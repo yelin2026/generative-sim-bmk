@@ -1,29 +1,432 @@
 """s4_tasks: 任务生成
-
-Input : s1 assets, s2 scene, s3 robot card, project.tasks {templates, include, exclude, max_tasks}
-Output: artifacts/s4_tasks/tasks.json (list[TaskSpec]), cards/<task_id>.yaml (judge card in the bmk spec dialect)
-  1. enumerate (code): templates.py x graspable assets x surfaces/containers/articulated objects, filtered by
-     capability (object width vs gripper, needs walking vs robot.mobile, reach map coverage of the surface)
-  2. rank + write language (llm): pick a diverse set, write zh/en instructions and names; without LLM the
-     template's own instruction patterns are used (code)
-  3. judge card (code): the template fills success / checkpoints / failure tags / violations; thresholds from rules
-  4. task freeze: tasks.json hash is what every later stage depends on (rules.FREEZE_TASK_BEFORE_LAYOUT)
+Input : s1 assets, s2 scene, s3 robot card, project.tasks {templates, include, exclude, max_tasks, require_mobile_share}
+Output: artifacts/s4_tasks/tasks.json (list[TaskSpec]), cards/<task_id>.yaml (judge card in the bmk spec dialect of
+        maxinsights_sim_self: same structure as K01 / K02 / K03), candidates.json (everything that was feasible)
+  1. enumerate (code): templates.py x graspable assets x surfaces / containers / articulated objects, filtered by
+     capability (grasp width vs gripper, articulated category in v1 list, shelf surfaces present, robot.mobile)
+  2. select + write language (llm): a diverse set with >= require_mobile_share mobile tasks, zh/en names and
+     instructions; without LLM: round-robin over templates, template sentence patterns (code)
+  3. judge card (code): per template card builder; geometry enters through $geo.* bindings that s6 computes per
+     layout (keys listed in TaskSpec.bindings["geo_keys"]); thresholds from rules
+  4. freeze: tasks.json is hashed; every later stage depends on it (rules.FREEZE_TASK_BEFORE_LAYOUT)
 """
 from __future__ import annotations
 
-from .. import rules  # noqa: F401
-from ..schema import *  # noqa: F401,F403
+import itertools
+import json
+import math
+from pathlib import Path
+
+from .. import rules
+from ..schema import AssetMeta, RobotCard, SceneMeta, TaskSpec
+from ..templates import TEMPLATES
 
 needs_isaac = False
-PROJECT_KEYS: list = []      # project sections whose change reruns this stage
-CODE_DEPS: list = []         # helper modules (paths relative to bmkgen/) whose change reruns this stage
+PROJECT_KEYS = ["tasks"]
+CODE_DEPS = ["templates.py", "schema.py"]
+
+MOBILE_DIST_M = 1.2          # sites further apart than this need the base to move (one stance cannot reach both)
 
 
 def provided(ctx) -> bool:
-    """True when the project already delivers this stage's output (the stage is then skipped)"""
     return False
 
 
+# ----------------------------------------------------------------------------- inputs
+def _load_inputs(ctx):
+    assets = {}
+    d1 = ctx.art / "s1_annotate"
+    for f in sorted(d1.glob("*.json")) if d1.exists() else []:
+        try:
+            a = AssetMeta.load(f)
+            assets[a.asset_id] = a
+        except Exception as e:  # a broken annotation must not kill task generation
+            ctx.log(f"[s4] skip asset {f.name}: {e}")
+    scene = SceneMeta.load(ctx.art / "s2_scene" / "scene_meta.json")
+    rc = ctx.art / "s3_robot" / "robot_card.json"
+    card = RobotCard.load(rc) if rc.exists() else None
+    return assets, scene, card
+
+
+def _gripper_max(card) -> float:
+    if card and card.grippers:
+        return max(g.max_width_m for g in card.grippers.values())
+    return 0.10
+
+
+def _graspable(a: AssetMeta, gmax: float) -> bool:
+    if a.articulated or a.container_inner or a.mass_kg > 3.0:
+        return False
+    return any(g.width_m <= gmax - rules.GRASP_MARGIN_M for g in a.grasps)
+
+
+def _centroid(poly):
+    xs, ys = zip(*poly) if poly else ((0,), (0,))
+    return (sum(xs) / len(xs), sum(ys) / len(ys))
+
+
+def _area(poly) -> float:
+    if len(poly) < 3:
+        return 0.0
+    return 0.5 * abs(sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(poly, poly[1:] + poly[:1])))
+
+
+def _fits(a: AssetMeta, s) -> bool:
+    fx, fy = a.size_m[0] + 2 * rules.PLACE_EDGE_MARGIN_M, a.size_m[1] + 2 * rules.PLACE_EDGE_MARGIN_M
+    return _area(s.free_polygon or s.polygon) >= 4 * fx * fy
+
+
+def _dist(s1, s2) -> float:
+    (x1, y1), (x2, y2) = _centroid(s1.polygon), _centroid(s2.polygon)
+    return math.hypot(x1 - x2, y1 - y2)
+
+
+# ----------------------------------------------------------------------------- enumerate
+def enumerate_candidates(assets, scene, card, allowed):
+    gmax = _gripper_max(card)
+    mobile_ok = bool(card.mobile) if card else True
+    grasp = [a for a in assets.values() if _graspable(a, gmax)]
+    surf = [s for s in scene.surfaces if s.kind != "floor"]
+    shelves = [s for s in surf if s.kind == "shelf"]
+    tables = [s for s in surf if s.kind != "shelf"]
+    containers = [a for a in assets.values() if a.container_inner and not a.articulated]
+    carts = [a for a in containers if a.category in ("shopping_cart", "cart") or "cart" in a.asset_id]
+    baskets = [a for a in containers if a not in carts]
+    arts = [a for a in assets.values() if a.articulated and a.category in ("cabinet", "microwave") and a.joints]
+    out = []
+
+    def add(template, bind, mobile, why=""):
+        if mobile and not mobile_ok:
+            return
+        out.append({"cand_id": f"c{len(out):03d}", "template": template, "bindings": bind, "mobile": bool(mobile), "why": why})
+
+    if "pick_place" in allowed:
+        for a in grasp:
+            srcs = [s for s in tables if _fits(a, s)]
+            for s, d in itertools.permutations(srcs, 2):
+                add("pick_place", {"obj": a.asset_id, "src": s.name, "dst": d.name}, _dist(s, d) > MOBILE_DIST_M)
+    if "fetch_from_shelf" in allowed:
+        for a in grasp:
+            for sh in [s for s in shelves if _fits(a, s)]:
+                for d in tables:
+                    add("fetch_from_shelf", {"obj": a.asset_id, "shelf": sh.name, "dst": d.name}, True)
+    if "put_in_container" in allowed:
+        for c in baskets:
+            for src in tables:
+                objs = [a.asset_id for a in grasp if _fits(a, src)][:3]
+                if objs:
+                    add("put_in_container", {"objs": objs, "src": src.name, "container": c.asset_id}, False)
+    if "push_then_load" in allowed:
+        for c in carts:
+            for src in tables:
+                objs = [a.asset_id for a in grasp if _fits(a, src)][:3]
+                if len(objs) >= 1:
+                    add("push_then_load", {"cart": c.asset_id, "objs": objs, "src": src.name}, True)
+    for a in arts:
+        j = a.joints[0]
+        if "open_articulated" in allowed:
+            add("open_articulated", {"art": a.asset_id, "joint": j.name}, False)
+        if "open_then_pick" in allowed:
+            for o in grasp:
+                if a.container_inner or a.category == "microwave":
+                    for d in tables:
+                        add("open_then_pick", {"art": a.asset_id, "joint": j.name, "obj": o.asset_id, "dst": d.name}, True)
+    return out
+
+
+# ----------------------------------------------------------------------------- selection
+def _select_code(cands, n, mobile_share):
+    """round-robin over templates and objects; mobile ones first until the share is met"""
+    by_t = {}
+    for c in cands:
+        by_t.setdefault(c["template"], []).append(c)
+    for v in by_t.values():  # spread objects / sites: interleave by first binding value
+        v.sort(key=lambda c: (json.dumps(c["bindings"], sort_keys=True)))
+    picked, used_obj = [], {}
+    need_mobile = math.ceil(n * mobile_share)
+    order = sorted(by_t, key=lambda t: (not any(c["mobile"] for c in by_t[t]), t))
+    while len(picked) < n and any(by_t.values()):
+        for t in order:
+            if not by_t[t] or len(picked) >= n:
+                continue
+            mob_left = need_mobile - sum(c["mobile"] for c in picked)
+            pool = by_t[t]
+            pool.sort(key=lambda c: (used_obj.get(_obj_key(c), 0), not c["mobile"] if mob_left > 0 else c["mobile"]))
+            c = pool.pop(0)
+            picked.append(c)
+            used_obj[_obj_key(c)] = used_obj.get(_obj_key(c), 0) + 1
+    return picked
+
+
+def _obj_key(c):
+    b = c["bindings"]
+    return b.get("obj") or b.get("art") or b.get("cart") or b.get("container") or ""
+
+
+def _names(assets, scene):
+    an = {a.asset_id: (a.name_zh or a.asset_id, (a.aliases[0] if a.aliases else a.asset_id.replace("_", " "))) for a in assets.values()}
+    sn = {s.name: (s.name, s.name.replace("_", " ")) for s in scene.surfaces}
+    return an, sn
+
+
+def _fill(pattern, bind, an, sn, lang):
+    i = 0 if lang == "zh" else 1
+    kw = {}
+    for k, v in bind.items():
+        if isinstance(v, list):
+            kw[f"{k}_{lang}"] = ("、" if lang == "zh" else ", ").join(an.get(x, (x, x))[i] for x in v)
+        elif v in an:
+            kw[f"{k}_{lang}"] = an[v][i]
+        elif v in sn:
+            kw[f"{k}_{lang}"] = sn[v][i]
+        else:
+            kw[f"{k}_{lang}"] = str(v)
+    kw.setdefault(f"part_{lang}", "门" if lang == "zh" else "door")
+    try:
+        return pattern.format(**kw)
+    except KeyError:
+        return pattern
+
+
+LLM_SCHEMA = {
+    "type": "object",
+    "properties": {"tasks": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"cand_id": {"type": "string"}, "name_zh": {"type": "string"},
+                       "instructions_zh": {"type": "array", "items": {"type": "string"}},
+                       "instructions_en": {"type": "array", "items": {"type": "string"}}},
+        "required": ["cand_id", "name_zh", "instructions_zh", "instructions_en"], "additionalProperties": False}}},
+    "required": ["tasks"], "additionalProperties": False,
+}
+
+
+def _select_llm(ctx, cands, n, mobile_share, an, sn):
+    brief = [{"cand_id": c["cand_id"], "template": c["template"], "mobile": c["mobile"],
+              "bindings": {k: (an.get(v, (v,))[0] if isinstance(v, str) else [an.get(x, (x,))[0] for x in v])
+                           for k, v in c["bindings"].items()}} for c in cands[:400]]
+    prompt = (f"Here are {len(brief)} feasible benchmark task candidates for a mobile manipulation robot (JSON below). "
+              f"Choose {n} that together form a diverse benchmark: cover every template that appears, vary the objects and "
+              f"the places, and make at least {math.ceil(n * mobile_share)} of them mobile (moving the base between "
+              f"manipulation steps is a required skill). For each chosen task give a short Chinese name and 2 natural "
+              f"Chinese instructions plus 1-2 English ones, as a shopper would say them. Use only the objects and places "
+              f"of that candidate.\n\n" + json.dumps(brief, ensure_ascii=False))
+    ans = ctx.llm.ask("You design robot manipulation benchmarks. Answer with JSON only.", prompt, schema=LLM_SCHEMA, tag="s4_select")
+    if not ans:
+        return None
+    ids = {c["cand_id"]: c for c in cands}
+    out = []
+    for t in ans["tasks"]:
+        c = ids.get(t["cand_id"])
+        if c and c not in out and t["instructions_zh"] and t["instructions_en"]:
+            c = dict(c, name_zh=t["name_zh"], instructions_zh=t["instructions_zh"], instructions_en=t["instructions_en"])
+            out.append(c)
+    return out[:n] if len(out) >= max(1, n // 2) else None
+
+
+# ----------------------------------------------------------------------------- judge cards
+def _hdr(card_id, name_zh, kind, caps, params, related, t_max, instr):
+    return {"id": card_id, "version": "0.1.0", "level": "task", "kind": kind, "name_zh": name_zh, "capabilities": caps,
+            "params": params, "related": related, "init": [], "t_max": t_max, "t_hold": rules.T_HOLD_S,
+            "instructions": instr, "body": {"embodiments": ["wheeled"]}}
+
+
+def _pick_steps(o, place_expr, tag=""):
+    return [
+        {"id": f"grasp{tag}", "expr": {"holding": {"obj": o}}, "keep_until": f"placed{tag}", "keep": {"holding": {"obj": o}}},
+        {"id": f"lifted{tag}", "expr": {"all": [{"holding": {"obj": o}}, {"lifted": {"obj": o, "min_cm": 5}}]}},
+        {"id": f"carried{tag}", "expr": {"all": [{"holding": {"obj": o}}, {"displaced": {"obj": o, "min_cm": 25}},
+                                                 {"near_polygon": {"obj": o, "polygon": "$geo.goal_polygon", "dist_m": 0.5}}]}},
+        {"id": f"placed{tag}", "expr": place_expr, "hold_s": 1.0, "keep_until": "end"},
+    ]
+
+
+def _common_fail(exclude):
+    return {
+        "others_disturbed": {"desc": "其他物体被碰动 ≥ 2 cm", "when": {"ever": {"others_moved": {"exclude": exclude, "min_cm": 2.0}}}},
+        "robot_hit_furniture": {"desc": "机器人底盘压进台面 / 家具投影 10 cm 以内（撞台）",
+                                "when": {"ever": {"robot_in_polygons": {"polygons": "$geo.furniture", "radius_m": 0.10}}}},
+        "robot_fell": {"desc": "机器人跌倒", "when": {"event": {"type": "fallen"}}},
+    }
+
+
+VIOL = ["knock_over", {"push": {"push_cm": 2.0}}, "drop_outside", "fallen"]
+
+
+def build_card(spec: TaskSpec, assets) -> dict:
+    t, b = spec.template, spec.bindings
+    cat = lambda aid: [assets[aid].category] if aid in assets else ["object"]  # noqa: E731
+    if t in ("pick_place", "fetch_from_shelf", "open_then_pick"):
+        placed = {"all": [{"on_polygon": {"obj": "$obj", "polygon": "$geo.goal_polygon", "top_z": "$geo.goal_top_z", "gap_cm": 2.0}},
+                          {"released": {"obj": "$obj"}}]}
+        params = {"obj": {"type": "object_ref", "category": cat(b["obj"])}, "geo": {"type": "text"}}
+        steps = _pick_steps("$obj", placed)
+        related = ["$obj"]
+        fails = {
+            "never_grasped": {"desc": "一直没抓住目标物体", "when": {"not": {"step_done": {"id": "grasp"}}}},
+            "dropped_in_transit": {"desc": "抓起后、放到目标前掉了", "when": {"step_lost": {"id": "grasp"}}},
+            "object_on_floor": {"desc": "目标物体掉到地上", "when": {"event": {"type": "drop_outside"}}},
+            "wrong_place": {"desc": "拿起过，最后放在了目标以外的地方",
+                            "when": {"all": [{"step_done": {"id": "lifted"}}, {"released": {"obj": "$obj"}},
+                                             {"not": {"near_polygon": {"obj": "$obj", "polygon": "$geo.goal_polygon", "dist_m": 0.0}}}]}},
+            "still_holding": {"desc": "到了目标附近但一直没松手",
+                              "when": {"all": [{"holding": {"obj": "$obj"}},
+                                               {"near_polygon": {"obj": "$obj", "polygon": "$geo.goal_polygon", "dist_m": 0.3}}]}},
+        }
+        if t == "open_then_pick":
+            params["art"] = {"type": "object_ref", "category": cat(b["art"])}
+            related.insert(0, "$art")
+            steps = [{"id": "door_45", "expr": {"joint_ge": {"joint": "$art.door", "deg": 45}}},
+                     {"id": "door_open", "expr": {"joint_ge": {"joint": "$art.door", "deg": 60}}, "hold_s": 1.0}] + steps
+            fails["door_not_opened"] = {"desc": "门没开到 60°", "when": {"not": {"ever": {"joint_ge": {"joint": "$art.door", "deg": 60}}}}}
+        card = _hdr(spec.bindings["card_id"], spec.name_zh, "basic", spec.capabilities, params, related, spec.t_max_s, spec.instructions_zh)
+        card.update(steps=steps, goal=placed, violations=VIOL, failure_tags={**fails, **_common_fail(related)})
+        return card
+    if t in ("put_in_container", "push_then_load"):
+        holder = "$cart" if t == "push_then_load" else "$container"
+        hid = b["cart"] if t == "push_then_load" else b["container"]
+        objs = b["objs"]
+        params = {holder[1:]: {"type": "object_ref", "category": cat(hid)}, "geo": {"type": "text"}}
+        steps, ins = [], []
+        if t == "push_then_load":
+            steps += [{"id": "cart_held", "expr": {"not": {"released": {"obj": "$cart"}}}},
+                      {"id": "cart_at_counter", "hold_s": 1.0, "expr": {"all": [
+                          {"footprint_near": {"obj": "$cart", "lo": "$geo.cart_lo", "hi": "$geo.cart_hi", "polygon": "$geo.counter_polygon", "max_cm": 30}},
+                          {"near_point": {"obj": "$cart", "xy": "$geo.items_xy", "dist_m": 0.9}},
+                          {"not": {"tilted": {"obj": "$cart", "min_deg": 15, "absolute": True}}}]}}]
+        for i, oid in enumerate(objs, 1):
+            o = f"$d{i}"
+            params[f"d{i}"] = {"type": "object_ref", "category": cat(oid)}
+            inbox = {"all": [{"in_local_box": {"obj": o, "frame": holder, "lo": "$geo.basket_lo", "hi": "$geo.basket_hi"}},
+                             {"released": {"obj": o}}]}
+            steps += [{"id": f"grasp_{i}", "expr": {"holding": {"obj": o}}, "keep_until": f"in_{i}", "keep": {"holding": {"obj": o}}},
+                      {"id": f"lifted_{i}", "expr": {"all": [{"holding": {"obj": o}}, {"lifted": {"obj": o, "min_cm": 3}}]}},
+                      {"id": f"in_{i}", "expr": inbox, "hold_s": 1.0, "keep_until": "end"}]
+            ins.append(f"in_{i}")
+        related = [holder] + [f"$d{i}" for i in range(1, len(objs) + 1)]
+        goal = {"all": [{"step_ok": {"id": s}} for s in ins] + [{"not": {"tilted": {"obj": holder, "min_deg": 15, "absolute": True}}}]}
+        fails = {
+            "item_on_floor": {"desc": "有物品掉到地上", "when": {"event": {"type": "drop_outside"}}},
+            "dropped_in_transit": {"desc": "有物品抓起后、放进容器前掉了", "when": {"any": [{"step_lost": {"id": f"grasp_{i}"}} for i in range(1, len(objs) + 1)]}},
+            "item_fell_out": {"desc": "放进去的物品后来又不在容器里了",
+                              "when": {"any": [{"all": [{"step_done": {"id": s}}, {"not": {"step_ok": {"id": s}}}]} for s in ins]}},
+            "not_all_in": {"desc": f"回合结束时容器里不到 {len(objs)} 件",
+                           "when": {"not": {"local_box_count_ge": {"objs": related[1:], "frame": holder, "lo": "$geo.basket_lo",
+                                                                   "hi": "$geo.basket_hi", "n": len(objs)}}}},
+        }
+        if t == "push_then_load":
+            fails["cart_not_at_counter"] = {"desc": "购物车没推到台前", "when": {"not": {"step_done": {"id": "cart_at_counter"}}}}
+            fails["cart_tipped"] = {"desc": "购物车倾斜 ≥ 15°", "when": {"ever": {"tilted": {"obj": "$cart", "min_deg": 15, "absolute": True}}}}
+        card = _hdr(spec.bindings["card_id"], spec.name_zh, "long_horizon", spec.capabilities, params, related, spec.t_max_s, spec.instructions_zh)
+        card["ops"] = {"items": len(objs), "kind": "装车" if t == "push_then_load" else "放入"}
+        card.update(steps=steps, goal=goal, violations=VIOL, failure_tags={**fails, **_common_fail(related)})
+        return card
+    if t == "open_articulated":
+        params = {"art": {"type": "object_ref", "category": cat(b["art"])}, "geo": {"type": "text"}}
+        steps = [{"id": "touch", "expr": {"not": {"released": {"obj": "$art"}}}, "progress_only": True},
+                 {"id": "door_20", "expr": {"joint_ge": {"joint": "$art.door", "deg": 20}}},
+                 {"id": "door_45", "expr": {"joint_ge": {"joint": "$art.door", "deg": 45}}},
+                 {"id": "door_60", "expr": {"joint_ge": {"joint": "$art.door", "deg": 60}}, "hold_s": 1.0, "keep_until": "end"}]
+        fails = {
+            "never_touched": {"desc": "从没碰到物体，门也没开到 60°",
+                              "when": {"all": [{"not": {"step_done": {"id": "touch"}}}, {"not": {"ever": {"joint_ge": {"joint": "$art.door", "deg": 60}}}}]}},
+            "insufficient_opening": {"desc": "门开过（≥ 5°）但没开到 60°",
+                                     "when": {"all": [{"ever": {"joint_ge": {"joint": "$art.door", "deg": 5}}},
+                                                      {"not": {"ever": {"joint_ge": {"joint": "$art.door", "deg": 60}}}}]}},
+            "door_closed_again": {"desc": "开到过 60° 后又被关回去",
+                                  "when": {"all": [{"ever": {"joint_ge": {"joint": "$art.door", "deg": 60}}},
+                                                   {"not": {"joint_ge": {"joint": "$art.door", "deg": 60}}}]}},
+            "body_moved": {"desc": "柜体 / 机身被拖动 ≥ 5 cm", "when": {"ever": {"moved_from_start": {"obj": "$art", "min_cm": 5.0}}}},
+        }
+        card = _hdr(spec.bindings["card_id"], spec.name_zh, "basic", spec.capabilities, params, ["$art"], spec.t_max_s, spec.instructions_zh)
+        card.update(steps=steps, goal={"joint_ge": {"joint": "$art.door", "deg": 60}}, violations=["knock_over", {"push": {"push_cm": 2.0}}, "fallen"],
+                    failure_tags={**fails, **_common_fail(["$art"])})
+        return card
+    raise ValueError(f"no card builder for template {t}")
+
+
+GEO_KEYS = {
+    "pick_place": ["goal_polygon", "goal_top_z", "goal_xy", "furniture"],
+    "fetch_from_shelf": ["goal_polygon", "goal_top_z", "goal_xy", "furniture"],
+    "open_then_pick": ["goal_polygon", "goal_top_z", "goal_xy", "furniture", "front"],
+    "put_in_container": ["basket_lo", "basket_hi", "furniture"],
+    "push_then_load": ["basket_lo", "basket_hi", "cart_lo", "cart_hi", "counter_polygon", "items_xy", "furniture"],
+    "open_articulated": ["furniture", "front"],
+}
+T_MAX_GUESS = {"pick_place": 120, "fetch_from_shelf": 150, "open_then_pick": 180, "put_in_container": 180,
+               "push_then_load": 300, "open_articulated": 90}
+
+
+def _yaml(card: dict) -> str:
+    try:
+        import yaml
+        return yaml.safe_dump(card, allow_unicode=True, sort_keys=False, width=140)
+    except ImportError:
+        return json.dumps(card, ensure_ascii=False, indent=1)
+
+
+# ----------------------------------------------------------------------------- run
 def run(ctx) -> dict:
-    """compute the stage output under ctx.art / "s4_tasks"; return {"ok": bool, ...summary}"""
-    raise NotImplementedError("s4_tasks")
+    assets, scene, card = _load_inputs(ctx)
+    cfg = ctx.p.tasks or {}
+    allowed = cfg.get("templates") or list(TEMPLATES)
+    n = int(cfg.get("max_tasks", 20))
+    share = float(cfg.get("require_mobile_share", 0.6))
+    cands = enumerate_candidates(assets, scene, card, allowed)
+    for c in cands:
+        if any(x in json.dumps(c["bindings"]) for x in cfg.get("exclude", [])):
+            c["excluded"] = True
+    cands = [c for c in cands if not c.get("excluded")]
+    out_dir = ctx.art / "s4_tasks"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "candidates.json").write_text(json.dumps(cands, ensure_ascii=False, indent=1))
+    if not cands:
+        ctx.review.add("s4.no_candidates", "s4_tasks", "no feasible task: check graspable assets / surfaces / robot card",
+                       blocking=True)
+        return {"ok": False, "candidates": 0}
+    an, sn = _names(assets, scene)
+    chosen = _select_llm(ctx, cands, n, share, an, sn)
+    lang_src = "llm"
+    if not chosen:
+        chosen, lang_src = _select_code(cands, n, share), "code"
+    specs = []
+    # bmk spec ids must match ^(ST|T|GS|K)[0-9]{2}$: generated cards take K<start>.. (K01-K03 are the hand-made ones)
+    card_start = int(cfg.get("card_id_start", 10))
+    if card_start + len(chosen) > 100:
+        raise ValueError(f"too many tasks for 2-digit card ids from K{card_start}")
+    for ci, c in enumerate(chosen):
+        tp = TEMPLATES[c["template"]]
+        key = "__".join([c["template"]] + [("+".join(v) if isinstance(v, list) else str(v)) for v in c["bindings"].values()])
+        task_id = key.replace(" ", "_")[:80]
+        zh = c.get("instructions_zh") or [_fill(p, c["bindings"], an, sn, "zh") for p in tp["instructions_zh"]]
+        en = c.get("instructions_en") or [_fill(p, c["bindings"], an, sn, "en") for p in tp["instructions_en"]]
+        caps = list(tp["capabilities"])
+        if c["mobile"] and "MOB" not in caps:
+            caps.append("MOB")
+        spec = TaskSpec(task_id=task_id, template=c["template"], name_zh=c.get("name_zh") or zh[0],
+                        instructions_zh=zh, instructions_en=en,
+                        bindings=dict(c["bindings"], geo_keys=GEO_KEYS[c["template"]], card_id=f"K{card_start + ci:02d}"),
+                        skills=list(tp["skills"]), capabilities=caps, requires_mobile=c["mobile"],
+                        t_max_s=float(T_MAX_GUESS[c["template"]]), t_hold_s=rules.T_HOLD_S,
+                        source={"selection": lang_src, "instructions": lang_src, "card": "code",
+                                "t_max": "default (s9 recalibrates from the oracle: x T_MAX_FACTOR)"})
+        cd = build_card(spec, assets)
+        spec.success, spec.checkpoints, spec.failure_tags = cd["goal"], cd["steps"], cd["failure_tags"]
+        cpath = out_dir / "cards" / f"{task_id}.yaml"
+        cpath.parent.mkdir(parents=True, exist_ok=True)
+        cpath.write_text(_yaml(cd))
+        spec.card_yaml = str(cpath)
+        specs.append(spec)
+    (out_dir / "tasks.json").write_text(json.dumps([s.to_dict() for s in specs], ensure_ascii=False, indent=1))
+    mob = sum(s.requires_mobile for s in specs)
+    if mob < math.ceil(len(specs) * share):
+        ctx.review.add("s4.mobile_share", "s4_tasks", f"only {mob}/{len(specs)} tasks are mobile (target {share:.0%})",
+                       proposed=mob, source="code")
+    by_t = {}
+    for s in specs:
+        by_t[s.template] = by_t.get(s.template, 0) + 1
+    ctx.log(f"[s4] {len(cands)} candidates -> {len(specs)} tasks ({mob} mobile) {by_t}, language by {lang_src}")
+    return {"ok": True, "candidates": len(cands), "tasks": len(specs), "mobile": mob, "by_template": by_t, "language": lang_src}
+
+
+def load_tasks(ctx):
+    return [TaskSpec.from_dict(d) for d in json.loads((ctx.art / "s4_tasks" / "tasks.json").read_text())]
