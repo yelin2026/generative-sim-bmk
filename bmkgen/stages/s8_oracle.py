@@ -173,26 +173,56 @@ def run_episode(ctx, e: dict, policy: str = "oracle", tag: str = "", judge: bool
 
 
 # ----------------------------------------------------------------------------- stage
+def _write_shared(path: Path, text: str):
+    """write a file other runs may also write (concurrent s8 / s9 runs on several GPUs share the out dir): unique temp
+    file + atomic rename, world-writable so a run under another uid can replace it later"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
+    tmp.write_text(text)
+    try:
+        os.chmod(tmp, 0o666)
+    except OSError:
+        pass
+    os.replace(tmp, path)
+
+
 def ik_check(ctx, man) -> dict:
-    """offline (CPU) plan expansion of every layout: which ones the genie IK + constraints can execute at all.
-    Cheap feedback for s5, whose reach model is not the oracle's planner."""
+    """offline (CPU) plan expansion of the selected layouts: which ones the genie IK + constraints can execute at all.
+    Cheap feedback for s5, whose reach model is not the oracle's planner. One file per layout
+    (s8_oracle/<task_id>/<layout>_ik_check.json); ik_check.json is the merge of all of them, rewritten under a lock
+    (two concurrent runs both rewrote ik_check.json and the later one failed with a permission error)."""
+    import fcntl
     out = {}
     for e in man:
         r = subprocess.run(["python3", str(PKG / "oracle_server.py"), "--plan", ctx.local(e["plan"]), "--check"],
                            capture_output=True, text=True, timeout=900)
         last = [ln for ln in r.stdout.splitlines() if '"event": "plan' in ln]
-        out[f"{e['task_id']}/{e['layout']}"] = {"ok": r.returncode == 0, "msg": (last[-1] if last else r.stderr[-300:])[:400]}
-    ctx.path("s8_oracle", "ik_check.json").write_text(json.dumps(out, indent=1, ensure_ascii=False))
-    ctx.log(f"[s8] offline IK: {sum(v['ok'] for v in out.values())}/{len(out)} layouts plannable")
+        v = {"ok": r.returncode == 0, "msg": (last[-1] if last else r.stderr[-300:])[:400]}
+        out[f"{e['task_id']}/{e['layout']}"] = v
+        _write_shared(ctx.path("s8_oracle", e["task_id"], f"{e['layout']}_ik_check.json"), json.dumps(v, indent=1, ensure_ascii=False))
+    base = ctx.path("s8_oracle", "ik_check.json").parent
+    try:
+        with open(base / ".ik_check.lock", "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            merged = {}
+            for f in sorted(base.glob("*/*_ik_check.json")):
+                try:
+                    merged[f"{f.parent.name}/{f.name[:-len('_ik_check.json')]}"] = json.loads(f.read_text())
+                except (OSError, ValueError):
+                    pass
+            _write_shared(base / "ik_check.json", json.dumps(merged, indent=1, ensure_ascii=False))
+    except OSError as ex:                       # the per-layout files are the record; the merge is a convenience
+        ctx.log(f"[s8] ik_check.json merge skipped ({type(ex).__name__}: {ex})")
+    ctx.log(f"[s8] offline IK: {sum(v['ok'] for v in out.values())}/{len(out)} selected layouts plannable")
     return out
 
 
 def run(ctx) -> dict:
     allm = genie_task.load_manifest(ctx)
-    ik = ik_check(ctx, allm) if ocfg(ctx).get("ik_check", True) else {}
     man = selected(ctx, allm)
     if not man:
         return {"ok": False, "error": "no manifest_g2m.json entries (run s6_build)"}
+    ik = ik_check(ctx, man) if ocfg(ctx).get("ik_check", True) else {}
     n_runs = int(ocfg(ctx).get("runs", rules.ORACLE_RUNS))
     out = {}
     for k, e in enumerate(man):
@@ -208,14 +238,14 @@ def run(ctx) -> dict:
             st = json.loads(steps_f.read_text())
             plan["executor"] = [{"kind": s["kind"], **({"name": s["name"], "n": len(s["traj"])} if s["kind"] == "jt" else
                                                         {k2: v for k2, v in s.items() if k2 != "kind"})} for s in st]
-        (d / f"{e['layout']}_plan.json").write_text(json.dumps(plan, indent=1))
+        _write_shared(d / f"{e['layout']}_plan.json", json.dumps(plan, indent=1))
         ok = all(r["success"] for r in runs) and len(runs) == n_runs
         steps = [r.get("steps_used") or 0 for r in runs]
         agree = ok and len({r["end_reason"] for r in runs}) == 1 and (max(steps) - min(steps) <= 0.1 * max(steps) if steps else True)
         hz = float(e.get("control_hz", 30.0))
         summ = {"ok": bool(ok and agree), "task": e["task"], "layout": e["layout"], "runs": runs, "agree": agree,
                 "duration_s": round(max(steps) / hz, 1) if steps else None, "steps_used": steps}
-        (d / f"{e['layout']}_summary.json").write_text(json.dumps(summ, indent=1, ensure_ascii=False))
+        _write_shared(d / f"{e['layout']}_summary.json", json.dumps(summ, indent=1, ensure_ascii=False))
         out[f"{e['task_id']}/{e['layout']}"] = summ["ok"]
         if not summ["ok"]:
             ctx.review.add(f"s8.{e['task']}", "s8_oracle", f"oracle failed on {e['task']}: "

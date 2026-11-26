@@ -94,11 +94,16 @@ class HostPlanner:
     with the hand-rotation fallbacks and the 64 deg early stop), the same checks (joint margin 0.05, elbow
     |y| >= 0.17 in base_link, 5 cm elbow slack on the joint-space approach) with the waist pinned at the plan's
     init body_state. All branches of all candidates run as rows of one batched IK. The cart block (hold .. push_to ..
-    release) replays primitives._plan_cart: each arm needs one rim branch (approach, descend, back off, home)."""
+    release) replays primitives._plan_cart: each arm needs one rim branch (approach, descend, back off, home).
+    With a scene (primitives.SceneCloud) it also checks every drive leg like the oracle executes it (s5 arm-aware
+    nav): base box + idle arm + planning arm (empty-handed: at the current posture) swept along primitives.drive_poses
+    >= DRIVE_SCENE_CLEAR_M; the lift picks the carry option per branch like primitives._try_block (first IK-feasible
+    option whose object + arm envelope clears CARRY_SCENE_CLEAR_M along the drive) and the block is accepted only if
+    the oracle's strict pass would find a branch (fewer than CARRY_STRICT_BRANCHES clearance failures before it)."""
 
-    def __init__(self, card, arm: str, body_state, init_arm, n_seeds: int = 240):
+    def __init__(self, card, arm: str, body_state, init_arm, n_seeds: int = 240, scene=None):
         import numpy as np
-        from . import kin, primitives as PR
+        from . import kin, primitives as PR, rules
         self.np, self.PR = np, PR
         side = "right" if "r" == arm.lower()[0] else "left"
         self.side, self.card, self.kin = side, card, kin
@@ -106,6 +111,50 @@ class HostPlanner:
         self._trackers = {}
         self.T, self.home = self.tracker(side)
         self.n_seeds = n_seeds
+        # drive clearance (s5, arm-aware nav): scene = primitives.SceneCloud of the static colliders. Every drive leg
+        # sweeps base box + both arms (+ the held object) along primitives.drive_poses: empty legs at the current
+        # posture, carry legs at the carry pose primitives._try_block would pick (its strict pass, emulated per branch)
+        self.scene = scene
+        self.drive_clear = rules.DRIVE_SCENE_CLEAR_M
+        self.carry_clear = rules.CARRY_SCENE_CLEAR_M
+        self.idle = "left" if side == "right" else "right"
+        self.drives = []
+
+    LINKS = ("link2", "link4", "link6", "end_link")      # + gripper centre: primitives.Arm.link_points
+
+    def link_points(self, side: str, Qa):
+        """(N, 5, 3) base_link points of shoulder, elbow, wrist, flange, gripper centre for arm joints Qa (N, 7)"""
+        np = self.np
+        T, _ = self.tracker(side)
+        ch = T.ch
+        frames, _ = ch.fk_frames(T.full(Qa))
+        out = []
+        for l in ["arm_%s_%s" % (side[0], k) for k in self.LINKS]:
+            i, Tf = ch.link_frame_index(l)
+            out.append((frames[:, i] @ Tf)[:, :3, 3])
+        out.append((frames[:, -1] @ ch.T_post_link)[:, :3, 3])
+        return np.stack(out, 1)
+
+    def _idle_links(self):
+        _, h = self.tracker(self.idle)
+        return self.link_points(self.idle, h[None])[0]
+
+    def drive_check(self, stance, step, q=None, holding=False):
+        """sweep one navigate step: base box + idle arm (+ the planning arm at q when empty-handed; while holding,
+        the planning arm and the object are the carry selection's job). -> failure dict or None"""
+        if self.scene is None or not step.get("path"):
+            return None
+        PR = self.PR
+        links = [self._idle_links()] + ([] if holding else [self.link_points(self.side, q[None])[0]])
+        pts, rad = PR.drive_envelope(links)
+        poses = PR.drive_poses(stance, [step], start=True)
+        cl, k = PR.sweep_clearance(pts, rad, poses, scene=self.scene, cap=self.drive_clear + 0.05)
+        self.drives.append({"site": step.get("site"), "holding": holding, "clearance": round(cl, 3)})
+        if cl < self.drive_clear:
+            return {"ok": False, "kind": "drive", "site": step.get("site"), "holding": holding, "drives": self.drives,
+                    "error": f"drive to {step.get('site')} ({'holding' if holding else 'empty'}): base / arms "
+                             f"{cl:.3f} m from the scene < {self.drive_clear} at base {[round(v, 2) for v in poses[k]]}"}
+        return None
 
     def tracker(self, side: str):
         """(PoseTracker, home arm joints) of one arm: waist pinned, joint margin, elbow keep-out of that side"""
@@ -221,10 +270,14 @@ class HostPlanner:
         steps = plan["steps"]
         stance = list(plan["start"])
         q = self.home.copy()
+        self.drives = []
         i = 0
         while i < len(steps):
             s = steps[i]
             if s["op"] == "navigate":
+                bad = self.drive_check(stance, s, q)
+                if bad:
+                    return bad
                 stance = list(s["path"][-1])
                 i += 1
                 continue
@@ -249,7 +302,7 @@ class HostPlanner:
                 continue
             return {"ok": False, "error": f"primitive {s['op']} outside a grasp..release block is not supported",
                     "kind": "unsupported"}
-        return {"ok": True, "error": ""}
+        return {"ok": True, "error": "", "drives": self.drives}
 
     def block(self, block, stance0, q0) -> dict:
         np, PR, T = self.np, self.PR, self.T
@@ -308,28 +361,54 @@ class HostPlanner:
         o = np.array(PR._yaw_to_base(stance0, gstep["xyz"]))
         off = G - o[None]
         stance = list(stance0)
-        for s in block[1:]:
+        carrying = any(x["op"] == "navigate" for x in block) and g0["op"] == "grasp"
+        clear_fail = np.zeros(len(Q), bool)       # rows whose lift found IK-feasible carry poses, none clear
+        best_cl = -np.inf
+        for bi, s in enumerate(block[1:], 1):
             op = s["op"]
             if not alive.any():
                 break
             if op == "lift":
+                # primitives._try_block: first carry option that is IK-feasible and (with a scene and a drive ahead)
+                # whose swept envelope (object + arm) clears the scene by CARRY_SCENE_CLEAR_M
+                poses = PR.drive_poses(stance, block[bi + 1:]) if self.scene is not None and carrying else []
+                obj = {"size": gstep.get("size", [0.05, 0.05, 0.1]), "bottom_offset": gstep.get("bottom_offset", 0.05),
+                       "round": gstep.get("round")}
                 todo = alive.copy()
+                feas = np.zeros(len(Q), bool)
                 newQ, newH = Q.copy(), hand.copy()
-                for opt in PR.carry_options(s):          # same order as primitives (scene clearance is s8-only)
+                for opt in PR.carry_options(s):          # same order as primitives
                     if not todo.any():
                         break
                     carry = PR.carry_point(opt, hand)
                     Qs, al = self.chain_pts(Q, todo.copy(), [hand, hand + [0, 0, s["dz"]], carry], R)
+                    if poses:
+                        ii = np.nonzero(al)[0]
+                        feas[ii] = True
+                        if ii.size:
+                            Lr = self.link_points(self.side, Qs[ii][:, T.arm_idx])
+                            for j, r in enumerate(ii):
+                                pts, rad = PR.carry_envelope(None, None, carry[r], dict(obj, off=off[r]), L=Lr[j])
+                                cl, _ = PR.sweep_clearance(pts, rad, poses, scene=self.scene, cap=self.carry_clear + 0.05)
+                                best_cl = max(best_cl, cl)
+                                if cl < self.carry_clear:
+                                    al[r] = False
                     newQ[al], newH[al] = Qs[al], carry[al]
                     todo &= ~al
+                clear_fail |= todo & feas
                 alive &= ~todo
                 Q, hand = newQ, newH
-                err = "lift/carry: IK / limits"
+                err = "lift/carry: IK / limits" if not poses else \
+                    f"lift/carry: IK / limits or scene clearance (best {best_cl:.3f} m < {self.carry_clear})"
             elif op == "retreat":
                 Q, alive = self.chain_pts(Q, alive, [hand, hand + [0, 0, s["dz"]]], R)
                 hand = hand + [0, 0, s["dz"]]
                 err = "retreat: IK / limits"
             elif op in ("navigate", "push_to"):
+                if op == "navigate":
+                    bad = self.drive_check(stance, s, holding=True)
+                    if bad:
+                        return bad
                 if s.get("path"):
                     stance = list(s["path"][-1])
             elif op == "transit":
@@ -360,6 +439,25 @@ class HostPlanner:
                 err = "release retreat: IK / limits"
             else:
                 return {"ok": False, "error": f"primitive {op} not supported inside a block", "kind": "unsupported"}
+        sites = [x.get("site") for x in block if x["op"] == "navigate"]
+        if self.scene is not None and carrying:
+            # primitives._plan_block strict pass: branches in cost order, the first that completes wins; it gives up
+            # (relaxed pass = best clearance, not accepted here) after CARRY_STRICT_BRANCHES scene-clearance failures
+            from . import rules
+            n_clear = 0
+            for r in np.argsort(cost, kind="stable"):
+                if not np.isfinite(cost[r]):
+                    break
+                if alive[r]:
+                    return {"ok": True, "error": "", "stance": stance, "q": Q[r, T.arm_idx].copy()}
+                if clear_fail[r]:
+                    n_clear += 1
+                    if n_clear >= rules.CARRY_STRICT_BRANCHES:
+                        break
+            if clear_fail.any():
+                return {"ok": False, "kind": "carry", "sites": sites, "drives": self.drives, "error": f"carry: no grasp branch within the "
+                        f"oracle's strict budget clears the scene along the drive (best {best_cl:.3f} m < "
+                        f"{self.carry_clear}; {int(clear_fail.sum())} branches failed on clearance)"}
         if not alive.any():
             return {"ok": False, "error": f"{len(idx)} grasp branches, none completes the block ({err})", "kind": "ik"}
         b = int(np.argmin(np.where(alive, cost, np.inf)))

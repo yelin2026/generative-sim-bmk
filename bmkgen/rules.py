@@ -122,3 +122,12 @@ CARRY_STRICT_BRANCHES = 12         # grasp branches tried with the clearance req
 CARRY_DRIVE_STEP_M = 0.4           # base step per inference while holding (free driving: 1.0 m -> up to 0.9 m/s)
 CARRY_DRIVE_YAW_DEG = 30.0
 CARRY_DRIVE_CHUNK = 30             # control steps per inference while holding (free driving: 90)
+
+# ---------------------------------------------------------------- arm-aware drive clearance (stage s5, 2026-11-26)
+DRIVE_SCENE_CLEAR_M = 0.04         # base box + both arms (+ held object) vs static scene colliders along every drive leg
+                                   # (cola L1 fell in a 0.78 m bar aisle: the idle left arm stood 0.46 m out to the side
+                                   # and the base turned while driving; s5 only kept the base centre 0.37 m clear)
+G2_BASE_BOX_M = ((-0.375, -0.318, 0.0), (0.382, 0.318, 0.35))   # wheeled base in base_link (robot USD bbox of
+                                   # /genie/base_link: x -0.375..0.382, y +-0.318, z 0.038..0.39 above the floor)
+DRIVE_WIDE_PATH_EXTRA_M = 0.06     # s5 re-plan: A* with the nav radius + this when no yaw profile clears a leg
+DRIVE_REPLAN_MAX = 10              # s5 re-plan attempts (yaw profile / wider path per failing leg) per layout

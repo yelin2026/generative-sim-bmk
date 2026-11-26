@@ -21,6 +21,10 @@ Generic-task fixes (2026-11-26, real cola / grape juice tasks): world -> base_li
 were 4 cm high); fingertips kept above the support at the grasp; place path stays above the target surface until it is
 over the release point (the cola was driven into the table edge); carry pose chosen by its clearance to the static scene
 along the drive (the grape juice hit a booth backrest); gentler base steps while holding.
+Drive envelope (2026-11-26, cola L1 hit a bar counter while driving empty-handed): body_envelope / arm_capsules /
+object_points / drive_envelope + drive_poses + sweep_clearance are shared with s5 (reach_check.HostPlanner), which
+sweeps base box + both arms (+ held object) along every drive leg; drive_poses also samples the start / end yaw of
+segments that move and turn at once (wheels_to does both concurrently at unplanned rates).
 """
 from __future__ import annotations
 
@@ -506,39 +510,120 @@ class SceneCloud:
         self.tree = cKDTree(self.pts)
         self.n_tri = len(T)
 
-    def dist(self, P):
+    FIELD_M = 0.04                # voxel size of the lower-bound distance field (dist with a cap)
+    FIELD_PAD_M = 0.5
+
+    def dist(self, P, cap=None):
+        """distance of points P (N, 3) to the nearest scene point. cap=None: exact. With a cap: exact for every point
+        closer than cap, some value >= cap for the others (a voxel distance field rules the far points out first;
+        the 7.6 M point Kosmo cloud takes ~60 us per exact query, s5 sweeps millions of points per layout)"""
         import numpy as np
-        d, _ = self.tree.query(np.asarray(P, float), k=1)
-        return d
+        P = np.asarray(P, float)
+        if cap is None:
+            d, _ = self.tree.query(P, k=1)
+            return d
+        lb = self.dist_lb(P)
+        out = np.maximum(lb, cap)
+        near = np.nonzero(lb < cap)[0]
+        if near.size:
+            d, _ = self.tree.query(P[near], k=1, distance_upper_bound=cap)
+            out[near] = np.minimum(d, cap)          # inf (nothing within cap) -> cap
+        return out
+
+    def dist_lb(self, P):
+        """lower bound of dist(P) from a FIELD_M voxel distance transform (nearest voxel minus two half diagonals);
+        FIELD_PAD_M outside the cloud's box"""
+        import numpy as np
+        if not hasattr(self, "_field"):
+            from scipy.ndimage import distance_transform_edt
+            h = self.FIELD_M
+            self._f0 = self.pts.min(0) - self.FIELD_PAD_M
+            dims = np.ceil((self.pts.max(0) + self.FIELD_PAD_M - self._f0) / h).astype(int) + 1
+            occ = np.ones(dims, bool)
+            ijk = np.floor((self.pts - self._f0) / h).astype(int)
+            occ[ijk[:, 0], ijk[:, 1], ijk[:, 2]] = False
+            self._field = (distance_transform_edt(occ, sampling=h) - h * math.sqrt(3.0)).astype(np.float32)
+        P = np.asarray(P, float)
+        ijk = np.floor((P - self._f0) / self.FIELD_M).astype(int)
+        inside = np.all((ijk >= 0) & (ijk < np.array(self._field.shape)), axis=1)
+        out = np.full(len(P), self.FIELD_PAD_M, float)
+        g = ijk[inside]
+        out[inside] = self._field[g[:, 0], g[:, 1], g[:, 2]]
+        return out
 
 
 ARM_LINK_RADIUS_M = 0.055     # arm / gripper links as capsules of this radius in the clearance envelope
+BASE_BOX_M = rules.G2_BASE_BOX_M          # wheeled base (base_link frame) in the drive envelope
 
 
-def carry_envelope(arm, q, hand, obj):
-    """(points (N, 3) base_link, radius (N,)) of the held object (surface samples) and the arm capsules at q"""
+def arm_capsules(L):
+    """(points, radius) of the capsules along link points L (K, 3): shoulder .. gripper centre (Arm.link_points)"""
     import numpy as np
-    pts, rad = [], []
+    pts = []
+    L = np.asarray(L, float)
+    for a, b in zip(L[:-1], L[1:]):
+        n = max(1, int(np.ceil(np.linalg.norm(b - a) / 0.03)))
+        pts += [a + (b - a) * k / n for k in range(n + 1)]
+    return np.array(pts), np.full(len(pts), ARM_LINK_RADIUS_M)
+
+
+def object_points(hand, obj):
+    """surface samples (base_link) of the held object: obj = {"off": grasp point - object origin, "size",
+    "bottom_offset", "round"}"""
+    import numpy as np
+    pts = []
     o = np.asarray(hand, float) - np.asarray(obj["off"], float)          # object origin
     sz = obj["size"]
     r = max(sz[0], sz[1]) / 2 if obj.get("round") else math.hypot(sz[0], sz[1]) / 2
     zb = o[2] - obj["bottom_offset"]
     for z in np.linspace(zb, zb + sz[2], 4):
-        pts.append([o[0], o[1], z]); rad.append(0.0)
+        pts.append([o[0], o[1], z])
         for a in np.linspace(0, 2 * math.pi, 12, endpoint=False):
-            pts.append([o[0] + r * math.cos(a), o[1] + r * math.sin(a), z]); rad.append(0.0)
-    L = arm.link_points(q)
-    for a, b in zip(L[:-1], L[1:]):
-        n = max(1, int(np.ceil(np.linalg.norm(b - a) / 0.03)))
-        for k in range(n + 1):
-            pts.append(a + (b - a) * k / n); rad.append(ARM_LINK_RADIUS_M)
-    return np.array(pts), np.array(rad)
+            pts.append([o[0] + r * math.cos(a), o[1] + r * math.sin(a), z])
+    return np.array(pts)
 
 
-def drive_poses(stance, block_rest):
+def carry_envelope(arm, q, hand, obj, L=None):
+    """(points (N, 3) base_link, radius (N,)) of the held object (surface samples) and the arm capsules at q
+    (L: the arm's link points when already known)"""
+    import numpy as np
+    po = object_points(hand, obj)
+    pa, ra = arm_capsules(arm.link_points(q) if L is None else L)
+    return np.concatenate([po, pa]), np.concatenate([np.zeros(len(po)), ra])
+
+
+def body_envelope(box=BASE_BOX_M, step=0.05, zs=None):
+    """(points, radius 0) on the side faces of the base box (base_link frame), at three heights"""
+    import numpy as np
+    (x0, y0, z0), (x1, y1, z1) = box
+    zs = zs or (max(z0, 0.02), (z0 + z1) / 2, z1)
+    ring = []
+    for (ax, ay), (bx, by) in (((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))):
+        n = max(1, int(math.ceil(math.hypot(bx - ax, by - ay) / step)))
+        ring += [(ax + (bx - ax) * k / n, ay + (by - ay) * k / n) for k in range(n)]
+    pts = np.array([[x, y, z] for z in zs for x, y in ring])
+    return pts, np.zeros(len(pts))
+
+
+def drive_envelope(arm_links, hand=None, obj=None, body=True):
+    """(points, radius) of everything that moves with the base on a drive leg: the base box, the capsules of every
+    arm (arm_links: list of link point arrays, e.g. [Arm.link_points(q) for both arms]) and the held object"""
+    import numpy as np
+    parts = [body_envelope()] if body else []
+    parts += [arm_capsules(L) for L in arm_links]
+    if obj is not None:
+        po = object_points(hand, obj)
+        parts.append((po, np.zeros(len(po))))
+    return np.concatenate([p for p, _ in parts]), np.concatenate([r for _, r in parts])
+
+
+def drive_poses(stance, block_rest, start=False):
     """base poses [x, y, yaw] sampled (<= 5 cm / 3 deg) along the navigate legs of a block after the lift, until the
-    next place / release"""
-    out, cur = [], list(stance)
+    next place / release (start=True: the pose `stance` itself first). A waypoint that both moves and turns is
+    executed by wheels_to as concurrent translation + rotation whose relative rates are not planned, so every
+    position sample of such a segment is also taken at the segment's start and end yaw (pure turns / pure
+    translations stay exact)."""
+    out, cur = ([list(stance)] if start else []), list(stance)
     for s in block_rest:
         if s["op"] in ("place", "place_in", "release"):
             break
@@ -546,20 +631,27 @@ def drive_poses(stance, block_rest):
             continue
         for w in s["path"]:
             dy = (w[2] - cur[2] + 180.0) % 360.0 - 180.0
-            n = max(1, int(math.ceil(math.hypot(w[0] - cur[0], w[1] - cur[1]) / 0.05)), int(math.ceil(abs(dy) / 3.0)))
+            dl = math.hypot(w[0] - cur[0], w[1] - cur[1])
+            n = max(1, int(math.ceil(dl / 0.05)), int(math.ceil(abs(dy) / 3.0)))
+            both = dl > 0.02 and abs(dy) > 3.0
             for k in range(1, n + 1):
-                out.append([cur[0] + (w[0] - cur[0]) * k / n, cur[1] + (w[1] - cur[1]) * k / n, cur[2] + dy * k / n])
+                x, y = cur[0] + (w[0] - cur[0]) * k / n, cur[1] + (w[1] - cur[1]) * k / n
+                out.append([x, y, cur[2] + dy * k / n])
+                if both:
+                    out += [[x, y, cur[2]], [x, y, cur[2] + dy]]
             cur = [w[0], w[1], w[2]]
     return out
 
 
-def sweep_clearance(pts_b, rad, poses):
-    """min over poses of (distance of the envelope to the static scene - capsule radius); (clearance, pose index)"""
+def sweep_clearance(pts_b, rad, poses, scene=None, cap=None):
+    """min over poses of (distance of the envelope to the static scene - capsule radius); (clearance, pose index).
+    scene: a SceneCloud (default: the module's SCENE); cap: exact only below cap (s5: decisions against a threshold)"""
     import numpy as np
-    if SCENE is None or not poses:
+    scene = SCENE if scene is None else scene
+    if scene is None or not poses:
         return float("inf"), -1
     W = np.concatenate([_base_to_world(p, pts_b) for p in poses])
-    d = SCENE.dist(W).reshape(len(poses), len(pts_b)) - rad[None]
+    d = scene.dist(W, None if cap is None else cap + float(np.max(rad))).reshape(len(poses), len(pts_b)) - rad[None]
     k = int(np.argmin(d.min(1)))
     return float(d[k].min()), k
 

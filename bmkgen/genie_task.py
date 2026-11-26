@@ -40,10 +40,14 @@ G2_DEFAULTS = {
     "robot_id": "G2", "arm": "right", "control_hz": 30.0, "physics_step": 60,
     "camera_list": ["/genie/head_link3/head_front_Camera", "/genie/gripper_l_camera_link/Left_Camera",
                     "/genie/gripper_r_camera_link/Right_Camera"],
-    # waist / head = OPEN_THE_DOOR_G2_90D_STATES, arms tucked (KOSMO_G2M_ORANGE_STATES): base for every G2m task so far
+    # waist / head = OPEN_THE_DOOR_G2_90D_STATES, arms tucked (KOSMO_G2M_ORANGE_STATES): base for every G2m task so far.
+    # Left (idle) arm tucked closer (2026-11-26): the orange posture [2.328, -1.647, -2.401, -2.299, -0.222, -0.801,
+    # 0.001] held its wrist / gripper 0.42-0.46 m out to the left (outside the 0.318 m base half width; cola L1 hit a
+    # bar counter); now the right arm's posture in the y = +0.22 plane (elbow 0.222 > ELBOW_ABS_Y_MIN 0.17, gripper
+    # 0.37 m ahead, fingers forward-up), found by FK search. The right (planning) arm keeps the hand-made posture.
     "init_state": {"body_state": [-0.6981123166979405, 1.3523379066598955, -0.6, 0, 0],
                    "head_state": [0, 0, 0.34921301919614245],
-                   "init_arm": [2.328, -1.647, -2.401, -2.299, -0.222, -0.801, 0.001,
+                   "init_arm": [2.326, -1.633, -1.51, -2.298, -0.147, -0.802, -0.16,
                                 -2.328, -1.447, 1.601, -2.299, 0.222, -0.801, -0.001],
                    "init_hand": [0.0, 0.0]},
 }
@@ -136,24 +140,58 @@ def _rdp(pts, eps=0.05):
     return _rdp(pts[:i + 2], eps)[:-1] + _rdp(pts[i + 1:], eps)
 
 
-def _leg_path(xy, yaw0, stance):
-    """grid path -> [[x, y, yaw]] waypoints; yaw turns from yaw0 to the stance yaw along the path length"""
+YAW_MODES = ("blend", "turn_first", "follow", "turn_last")
+
+
+def _leg_path(xy, yaw0, stance, mode="blend"):
+    """grid path -> [[x, y, yaw]] waypoints. Yaw profile (s5 picks the first one whose drive envelope clears the
+    scene, nav leg "yaw_mode"):
+      blend      yaw turns from yaw0 to the stance yaw along the path length (concurrent translation + rotation)
+      turn_first turn in place to the stance yaw at the start, then translate
+      follow     base axes aligned with each straight segment (the multiple of 90 deg nearest to the current yaw: the
+                 swerve base drives sideways as well), turning in place at the corners and at the stance
+      turn_last  translate at yaw0, turn in place at the stance"""
     pts = []
     for p in list(xy) + [stance[:2]]:
         if not pts or math.dist(pts[-1], p) > 1e-3:
             pts.append([float(p[0]), float(p[1])])
     pts = _rdp(pts)
-    seg = [math.dist(a, b) for a, b in zip(pts[:-1], pts[1:])]
-    tot = sum(seg) or 1.0
-    dy = (stance[2] - yaw0 + 180.0) % 360.0 - 180.0
-    out, acc = [], 0.0
-    for k, p in enumerate(pts[1:]):
-        acc += seg[k]
-        out.append([round(p[0], 4), round(p[1], 4), round(yaw0 + dy * acc / tot, 2)])
-    if not out:
-        out = [[float(stance[0]), float(stance[1]), float(stance[2])]]
-    out[-1] = [float(stance[0]), float(stance[1]), float(stance[2])]
-    return out
+    if len(pts) < 2:
+        return [[float(stance[0]), float(stance[1]), float(stance[2])]]
+    wrap = lambda a: (a + 180.0) % 360.0 - 180.0
+    out = []
+    if mode == "blend":
+        seg = [math.dist(a, b) for a, b in zip(pts[:-1], pts[1:])]
+        tot = sum(seg) or 1.0
+        dy = wrap(stance[2] - yaw0)
+        acc = 0.0
+        for k, p in enumerate(pts[1:]):
+            acc += seg[k]
+            out.append([round(p[0], 4), round(p[1], 4), round(yaw0 + dy * acc / tot, 2)])
+    elif mode in ("turn_first", "turn_last"):
+        y = yaw0 + wrap(stance[2] - yaw0) if mode == "turn_first" else yaw0
+        if mode == "turn_first":
+            out.append([round(pts[0][0], 4), round(pts[0][1], 4), round(y, 2)])
+        out += [[round(p[0], 4), round(p[1], 4), round(y, 2)] for p in pts[1:]]
+    elif mode == "follow":
+        y = yaw0
+        for a, b in zip(pts[:-1], pts[1:]):
+            h = math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))
+            y = y + min((wrap(h + o - y) for o in (0.0, 90.0, 180.0, 270.0)), key=abs)
+            out += [[round(a[0], 4), round(a[1], 4), round(y, 2)], [round(b[0], 4), round(b[1], 4), round(y, 2)]]
+    else:
+        raise ValueError(f"unknown yaw mode {mode!r}")
+    fin = [float(stance[0]), float(stance[1]), float(stance[2])]
+    if mode == "blend":
+        out[-1] = fin                                 # as before: the last grid point is the stance
+        return out
+    ded = []                                          # drop no-op waypoints (keeps the turns in place)
+    for w in out + [fin]:
+        if ded and math.dist(ded[-1][:2], w[:2]) < 1e-3 and abs(wrap(ded[-1][2] - w[2])) < 0.5:
+            ded[-1] = w
+            continue
+        ded.append(w)
+    return ded
 
 
 def layout_nav(task: TaskSpec, layout: Layout) -> dict:
@@ -179,7 +217,7 @@ def layout_nav(task: TaskSpec, layout: Layout) -> dict:
         st = [float(v) for v in site["stance"]]
         leg = next((g for g in legs if g.get("to") == i + 1), None)
         nav["stances"][key] = st
-        nav["paths"][key] = _leg_path((leg or {}).get("path") or [prev[:2]], prev[2], st)
+        nav["paths"][key] = _leg_path((leg or {}).get("path") or [prev[:2]], prev[2], st, (leg or {}).get("yaw_mode", "blend"))
         nav["site_keys"].append(key)
         for t in site.get("targets") or []:
             if t["kind"] in ("place", "drop") and t.get("xyz"):

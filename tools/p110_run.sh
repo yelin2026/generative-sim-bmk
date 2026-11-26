@@ -158,10 +158,12 @@ if [ "${BMKGEN_P110_NO_SYNC:-0}" != 1 ]; then
   if [ -n "${SEL_OUT:-}" ]; then
     printf '%s\n' "$SEL_OUT" > "/tmp/bmkgen_sel_$ID.txt"
     log "selective sync (${SEL_INFO:-}): $(wc -l < "/tmp/bmkgen_sel_$ID.txt") out-dir entries"
-    "${RSYNC[@]}" -a -r -e "$RSH" --files-from="/tmp/bmkgen_sel_$ID.txt" "$WS_OUT/" "$P:$P_OUT/"
+    # -u: a newer file on P110 (written there by a concurrent run, e.g. an s8 summary) is not replaced by an older
+    # workstation copy (it would come back with the next sync-back)
+    "${RSYNC[@]}" -a -r -u -e "$RSH" --files-from="/tmp/bmkgen_sel_$ID.txt" "$WS_OUT/" "$P:$P_OUT/"
     rm -f "/tmp/bmkgen_sel_$ID.txt"
   else
-    "${RSYNC[@]}" -a -e "$RSH" "${LATER[@]}" --exclude=/runs --exclude=/llm_cache --exclude=/cache --exclude='/tmp_*' --exclude=/pipeline.log \
+    "${RSYNC[@]}" -a -u -e "$RSH" "${LATER[@]}" --exclude=/runs --exclude=/llm_cache --exclude=/cache --exclude='/tmp_*' --exclude=/pipeline.log \
       --exclude=/p110_logs "$WS_OUT/" "$P:$P_OUT/"
   fi
   if [ -n "$GENIE_PAIRS" ]; then

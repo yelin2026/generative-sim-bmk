@@ -25,7 +25,12 @@ hand-edited layout is checked the same way:
   (reach / robust: card model, but only the planner's arm and its grasp approach)
   plan       : the reference solution is plannable - primitives.build_plan + reach_check.HostPlanner (host replica of
                primitives.expand); optional container pass verify_expand runs the real expand (genie IK) on the
-               accepted layouts and resamples the failures (PLAN_DEFAULTS, project `layout:` section)
+               accepted layouts and resamples the failures (PLAN_DEFAULTS, project `layout:` section).
+               Arm-aware nav (drive_clearance): each drive leg sweeps the base box + both arms in the posture the oracle
+               drives with (empty: current posture; holding: the carry pose it would pick, incl. the object) against
+               the scene's static colliders; a failing leg is re-planned (yaw profile blend -> turn_first -> follow ->
+               turn_last, then on a wider A* path; leg "yaw_mode" / path) before the layout is rejected (plan:drive /
+               plan:carry); other stances / starts come from the next draws
 LLM (optional): semantic placement seeds - not used in v1; the sampler is code only.
 """
 from __future__ import annotations
@@ -65,7 +70,12 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #   reject_unsupported reject layouts whose plan fails for a template reason the layout cannot fix (planner primitive
 #                     unsupported / handle data missing); default: keep them and flag "plan.unsupported"
 #   workers           sampling processes over tasks (0 = min(8, cpus))
-PLAN_DEFAULTS = {"plan_check": True, "verify_expand": False, "reject_unsupported": False, "verify_rounds": 3, "workers": 0}
+#   drive_clearance   arm-aware nav inside the plan check: every drive leg sweeps base box + both arms (+ the held
+#                     object at the carry pose the oracle picks) against the static scene colliders (primitives.SceneCloud
+#                     of the project scene USD, as oracle_server --scene) >= DRIVE_SCENE_CLEAR_M / CARRY_SCENE_CLEAR_M;
+#                     a failing leg is re-planned (yaw profile, wider A* path) before the layout is rejected
+PLAN_DEFAULTS = {"plan_check": True, "verify_expand": False, "reject_unsupported": False, "verify_rounds": 3, "workers": 0,
+                 "drive_clearance": True}
 
 # FALLBACK reach model, used only while bmkgen/kin.py has no `reachable` (another stage writes it); same interface.
 FALLBACK_R = (0.35, 0.75)        # horizontal distance from the base centre
@@ -201,6 +211,7 @@ class World:
         self.rc, self.body_fixed, self.plan_arms = None, None, None
         self._metas: Optional[Dict[str, AssetMeta]] = None
         self._planner = None
+        self._scene = None
         if self.reach_model == "kin":
             try:
                 from .. import genie_task
@@ -230,8 +241,27 @@ class World:
         if self._planner is None:
             from .. import reach_check
             st = self.rc["init_state"]
-            self._planner = reach_check.HostPlanner(self.card, self.rc["arm"], st["body_state"], st["init_arm"])
+            self._planner = reach_check.HostPlanner(self.card, self.rc["arm"], st["body_state"], st["init_arm"],
+                                                    scene=self.scene())
         return self._planner
+
+    def scene(self):
+        """primitives.SceneCloud of the scene USD's static colliders (what oracle_server --scene loads), with its
+        distance field built; None when drive_clearance is off or the scene cannot be read"""
+        if self._scene is None and self.cfg.get("drive_clearance"):
+            usd = ((getattr(self.ctx.p, "raw", None) or {}).get("scene") or {}).get("usd")
+            try:
+                import time
+                from .. import primitives
+                t0 = time.time()
+                sc = primitives.SceneCloud(usd)
+                sc.dist_lb(np.zeros((1, 3)))
+                self._scene = sc
+                self.ctx.log(f"[s5] scene cloud {len(sc.pts)} points ({time.time() - t0:.0f} s): arm-aware drive check on")
+            except Exception as e:  # noqa: BLE001 - no scene: the old nav check only
+                self.ctx.log(f"[s5] scene cloud of {usd} unavailable ({type(e).__name__}: {e}); drive clearance off")
+                self.cfg["drive_clearance"] = False
+        return self._scene
 
     def grasp_approach(self, prim_asset: Optional[str]):
         """approach the planner uses for an object grasp: "top" when the asset's first grasp is a top grasp
@@ -813,14 +843,79 @@ def plan_check(w: World, task: TaskSpec, L: Layout) -> dict:
     """reference-solution feasibility: primitives.build_plan on the layout (needs L.checks.nav legs), then the host
     replica of primitives.expand (reach_check.HostPlanner). detail.kind: "ik" (layout problem), "build" /
     "unsupported" (template / planner limitation the layout cannot fix), "crash"."""
-    from .. import reach_check
-    plan = reach_check.build_plans(task, {"L": L}, w.meta, w.metas(), w.rc)["L"]
-    r = reach_check.host_check(w.card, plan, w.planner())
+    from .. import genie_task, reach_check
+    legs = ((L.checks.get("nav") or {}).get("detail") or {}).get("legs") or []
+    keys = genie_task.layout_nav(task, L).get("site_keys") or []
+    leg_of = {k: next((g for g in legs if g.get("to") == i + 1), None) for i, k in enumerate(keys)}
+    opts = [(m, False) for m in genie_task.YAW_MODES] + [(m, True) for m in genie_task.YAW_MODES]
+    tried, replans = {}, []
+    for attempt in range(rules.DRIVE_REPLAN_MAX + 1):
+        plan = reach_check.build_plans(task, {"L": L}, w.meta, w.metas(), w.rc)["L"]
+        r = reach_check.host_check(w.card, plan, w.planner())
+        if r["ok"] or r.get("kind") not in ("drive", "carry") or attempt == rules.DRIVE_REPLAN_MAX:
+            break
+        # re-plan the leg(s) the sweep failed on: next yaw profile, then the same profiles on a wider A* path
+        sites = [r.get("site")] if r.get("kind") == "drive" else (r.get("sites") or [])
+        lg = [leg_of.get(k) for k in sites if leg_of.get(k) is not None and leg_of[k].get("length")]
+        if not lg:
+            break
+        k = tried.get(id(lg[0]), 0) + 1
+        while k < len(opts) and opts[k][1] and not _wide_path(w, L, lg):
+            k += 1
+        if k >= len(opts):
+            break
+        tried[id(lg[0])] = k
+        for g in lg:
+            g["yaw_mode"], wide = opts[k]
+            if wide and "path_wide" in g:
+                g.setdefault("path_grid", g["path"])
+                g["path"], g["length"] = g["path_wide"], g["length_wide"]
+        replans.append({"sites": sites, "kind": r["kind"], "to": list(opts[k]), "error": r.get("error", "")[:160]})
     kind = r.get("kind", "") if not r["ok"] else ""
     unsupported = kind in ("build", "unsupported")
     ok = r["ok"] or (unsupported and not w.cfg.get("reject_unsupported"))
+    if legs:
+        nd = L.checks["nav"]["detail"]
+        nd["first_leg_m"] = legs[0]["length"] if legs[0].get("length") is not None else nd.get("first_leg_m")
+        if ok and task.requires_mobile and (nd["first_leg_m"] or 0.0) < rules.MIN_NAV_DISTANCE_M:
+            ok, kind = False, "drive"
     return {"ok": bool(ok), "detail": {"model": "host_expand", "plannable": bool(r["ok"]), "kind": kind,
-                                       "unsupported": unsupported, "error": r.get("error", "")[:300]}}
+                                       "unsupported": unsupported, "error": r.get("error", "")[:300],
+                                       "drives": r.get("drives") or [], "replans": replans}}
+
+
+def _wide_path(w: World, L: Layout, lg) -> bool:
+    """A* with nav radius + DRIVE_WIDE_PATH_EXTRA_M for the legs lg (stored as path_wide / length_wide)"""
+    ok = True
+    for g in lg:
+        if "path_wide" in g:
+            continue
+        if g.get("path_wide_failed"):
+            ok = False
+            continue
+        pts = [(L.robot_xy[0], L.robot_xy[1])] + [tuple(s["stance"][:2]) for s in L.params.get("sites", [])]
+        a, b = pts[g["from"]], pts[g["to"]]
+        path, length = nav.astar(_obstacle_grid(w, L), a, b, w.nav_radius + rules.DRIVE_WIDE_PATH_EXTRA_M)
+        if path is None:
+            g["path_wide_failed"] = True
+            ok = False
+            continue
+        g["path_wide"] = [[round(x, 3), round(y, 3)] for x, y in path[:: max(1, len(path) // 40)]] + \
+            [[round(path[-1][0], 3), round(path[-1][1], 3)]]
+        g["length_wide"] = round(length, 3)
+    return ok
+
+
+def _obstacle_grid(w: World, L: Layout):
+    """nav grid with the layout's floor objects (not the held cart) as obstacles"""
+    rects = []
+    for prim, f in (L.params.get("floor_objects") or {}).items():
+        if f.get("held"):
+            continue
+        cfp, off = rect_fp(f["lo"], f["hi"])
+        cxy = np.asarray(f["xy"]) + _rot(math.radians(f["yaw_deg"])) @ off
+        rects.append(cfp.corners(cxy, math.radians(f["yaw_deg"])))
+    return w.grid.with_obstacles(rects) if rects else w.grid
 
 
 def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
@@ -829,14 +924,7 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
     floor = P.get("floor_objects", {})
     sites = P.get("sites", [])
     fp = nav.Footprint("robot", *P.get("robot_footprint", [w.fp.front, w.fp.back, w.fp.half_width]))
-    rects = []
-    for prim, f in floor.items():
-        if f.get("held"):
-            continue
-        cfp, off = rect_fp(f["lo"], f["hi"])
-        cxy = np.asarray(f["xy"]) + _rot(math.radians(f["yaw_deg"])) @ off
-        rects.append(cfp.corners(cxy, math.radians(f["yaw_deg"])))
-    g_obs = w.grid.with_obstacles(rects) if rects else w.grid
+    g_obs = _obstacle_grid(w, L)
     out = {}
 
     # ---------------- reach
@@ -1199,6 +1287,8 @@ def run(ctx) -> dict:
     for ti, t in enumerate(tasks):
         states[t.task_id] = {"task": t, "rng": np.random.default_rng(1000 + ti), "acc": [], "rej": {}, "tries": 0,
                              "done": False, "skip": skip.get(t.task_id, {})}
+    if w.cfg.get("plan_check"):
+        w.scene()                            # built once before the sampling workers fork
     _fill_all(w, states, list(states), int(w.cfg.get("workers") or min(8, os.cpu_count() or 1)), ctx.log)
     timing = {"sample_s": round(time.time() - t0, 1)}
     if w.cfg.get("plan_check") and w.cfg.get("verify_expand"):
@@ -1348,7 +1438,10 @@ def _fill(w: World, st: dict):
             checks["plan"] = plan_check(w, t, L)
             if not checks["plan"]["ok"]:
                 bump("plan")
+                bump(f"plan:{checks['plan']['detail'].get('kind') or 'other'}")
                 continue
+            if checks["plan"]["detail"].get("replans"):
+                bump("replanned")
         acc.append(L)
 
 

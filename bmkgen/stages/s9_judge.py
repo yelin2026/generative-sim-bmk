@@ -1,6 +1,6 @@
 """s9_judge: 判定自检（maxinsights_sim_self bmk 规格 + 在线判定 hook）
 Input : judge cards (s4), <out>/contract.yaml + manifest (s6), oracle summaries (s8)
-Output: artifacts/s9_judge/report.json  {task_id: {"ok", "validate", "compile", "oracle", "null_policies", "t_max_s",
+Output: artifacts/s9_judge/tasks/<task_id>.json (per task) and report.json (merge of all task files)  {task_id: {"ok", "validate", "compile", "oracle", "null_policies", "t_max_s",
                                                    "t_max_proposed_s"}}
   `python -m bmk.cli validate <card>` and `compile <card> --contract <out>/contract.yaml` (bmk mirror, container python)
   oracle: every s8 summary of the task ok (hook result.json success, all checkpoints)
@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .. import genie_task, rules
 from ..schema import *  # noqa: F401,F403
-from .s8_oracle import ocfg, run_episode, selected
+from .s8_oracle import _write_shared, ocfg, run_episode, selected
 
 needs_isaac = True
 PROJECT_KEYS: list = ["oracle", "external"]
@@ -91,11 +91,28 @@ def run(ctx) -> dict:
                                proposed=prop, source="code")
         rep["ok"] = bool(rep["validate"]["ok"] and rep["compile"]["ok"] and oracle_ok and nres and all(v["ok"] for v in nres.values()))
         report[tid] = rep
+        _write_shared(ctx.path("s9_judge", "tasks", f"{tid}.json"), json.dumps(rep, indent=1, ensure_ascii=False))
         if not rep["ok"]:
             ctx.review.add(f"s9.{tid}", "s9_judge", "judge self-check failed: " + json.dumps(
                 {"validate": rep["validate"]["ok"], "compile": rep["compile"]["ok"], "oracle": oracle_ok,
                  "null": {k: v["ok"] for k, v in nres.items()}}), source="code", blocking=True)
-    ctx.path("s9_judge", "report.json").write_text(json.dumps(report, indent=1, ensure_ascii=False))
+    # report.json = this run's tasks merged over the per-task files of earlier / concurrent runs (several s9 runs on
+    # different GPUs share the out dir)
+    import fcntl
+    base = ctx.path("s9_judge", "report.json").parent
+    try:
+        with open(base / ".report.lock", "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            merged = {}
+            for f in sorted((base / "tasks").glob("*.json")):
+                try:
+                    merged[f.stem] = json.loads(f.read_text())
+                except (OSError, ValueError):
+                    pass
+            merged.update(report)
+            _write_shared(base / "report.json", json.dumps(merged, indent=1, ensure_ascii=False))
+    except OSError as ex:
+        ctx.log(f"[s9] report.json merge skipped ({type(ex).__name__}: {ex})")
     return {"ok": bool(report) and all(r["ok"] for r in report.values()), "tasks": {k: v["ok"] for k, v in report.items()}}
 
 
