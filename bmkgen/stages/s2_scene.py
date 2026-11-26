@@ -38,6 +38,7 @@ from .. import nav, rules
 from ..schema import *  # noqa: F401,F403
 
 needs_isaac = False
+USES_LLM = True
 PROJECT_KEYS: list = ["scene"]
 CODE_DEPS: list = ["nav.py"]
 

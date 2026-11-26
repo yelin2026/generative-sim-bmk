@@ -3,7 +3,12 @@
 Design rule: the LLM only *proposes*; a code check accepts it or the item goes to the review queue.
 Every call is cached on disk by a hash of (model, prompt, schema, images) so reruns are free and reproducible.
 
-Backends (project `llm.backend`, default "claude_code"):
+Backends (project `llm.backend`):
+  gemini      - Google Gemini on Vertex AI through google-genai with the application default credentials
+                (~/.config/gcloud/application_default_credentials.json, project = its quota_project_id).
+                Default model gemini-4-argon, fallback gemini-4-hydrogen. Structured output via
+                response_json_schema; web lookups via the Google Search tool. This is what experiments use
+                on the workstation / P110 (user decision 2026-11-26: Claude Code tokens are too expensive there).
   claude_code - the Claude Code CLI on this machine (`claude -p`), headless. Structured output through
                 --json-schema; images are passed as file paths the CLI may Read; web lookups use its own
                 WebSearch / WebFetch tools. This is the default (user decision 2026-11-26).
@@ -27,7 +32,8 @@ CLAUDE_BIN_CANDIDATES = ["claude", os.path.expanduser("~/.local/bin/claude")]
 
 class LLM:
     def __init__(self, cache_dir: Path, enabled: bool = True, model: str = MODEL, effort: str = "high",
-                 backend: str = "claude_code", timeout_s: int = 900, oauth_token_file: str = "", log=print):
+                 backend: str = "claude_code", timeout_s: int = 900, oauth_token_file: str = "",
+                 fallback_models: Optional[List[str]] = None, gcp: Optional[dict] = None, log=print):
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.model, self.effort, self.timeout_s, self.log = model, effort, timeout_s, log
@@ -47,6 +53,19 @@ class LLM:
             self.claude = next((b for b in CLAUDE_BIN_CANDIDATES if shutil.which(b)), None)
             if not self.claude:
                 self.log("[llm] claude CLI not found; LLM steps fall back to code defaults + review queue")
+                self.backend = "off"
+        elif self.backend == "gemini":
+            self.fallback_models = list(fallback_models or [])
+            try:
+                from google import genai
+                g = dict(gcp or {})
+                adc = Path(g.get("credentials", "~/.config/gcloud/application_default_credentials.json")).expanduser()
+                project = g.get("project") or json.loads(adc.read_text()).get("quota_project_id")
+                if adc.exists():
+                    os.environ.setdefault("GOOGLE_APPLICATION_CREDENTIALS", str(adc))
+                self.client = genai.Client(vertexai=True, project=project, location=g.get("location", "global"))
+            except Exception as e:
+                self.log(f"[llm] Gemini unavailable ({type(e).__name__}: {e}); LLM off")
                 self.backend = "off"
         elif self.backend == "api":
             try:
@@ -74,6 +93,12 @@ class LLM:
             return None
         if self.backend == "claude_code":
             answer = self._ask_cli(system, prompt, schema, images, web, tag)
+        elif self.backend == "gemini":
+            answer = None
+            for m in [self.model] + self.fallback_models:
+                answer = self._ask_gemini(m, system, prompt, schema, images, web, max_tokens, tag)
+                if answer is not None:
+                    break
         else:
             answer = self._ask_api(system, prompt, schema, images, web, max_tokens, tag)
         if answer is None:
@@ -120,6 +145,34 @@ class LLM:
         if isinstance(out.get("structured_output"), (dict, list)):
             return out["structured_output"]
         return _first_json(out.get("result") or "")
+
+    def _ask_gemini(self, model, system, prompt, schema, images, web, max_tokens, tag):
+        from google.genai import errors, types
+        parts = [types.Part.from_bytes(data=Path(p).read_bytes(), mime_type=_mime(p)) for p in images or []]
+        parts.append(types.Part.from_text(text=prompt))
+        cfg = {"system_instruction": system, "max_output_tokens": max_tokens}
+        if web:   # search grounding cannot be combined with a response schema: ask for JSON in the prompt instead
+            cfg["tools"] = [types.Tool(google_search=types.GoogleSearch())]
+            if schema is not None:
+                parts[-1] = types.Part.from_text(text=prompt + "\n\nAnswer with one JSON value matching this JSON schema, nothing else:\n"
+                                                 + json.dumps(schema))
+        elif schema is not None:
+            cfg["response_mime_type"] = "application/json"
+            cfg["response_json_schema"] = schema
+        try:
+            r = self.client.models.generate_content(model=model, contents=[types.Content(role="user", parts=parts)],
+                                                    config=types.GenerateContentConfig(**cfg))
+        except errors.APIError as e:
+            self.log(f"[llm] Gemini {model} error {getattr(e, 'code', '')} ({tag}): {str(e)[:200]}")
+            return None
+        except Exception as e:   # network / auth
+            self.log(f"[llm] Gemini {model} failed ({tag}): {type(e).__name__}: {str(e)[:200]}")
+            return None
+        text = (r.text or "").strip()
+        if not text:
+            self.log(f"[llm] Gemini {model} returned no text ({tag})")
+            return None
+        return _first_json(text) if schema is not None else text
 
     def _ask_api(self, system, prompt, schema, images, web, max_tokens, tag):
         import base64
