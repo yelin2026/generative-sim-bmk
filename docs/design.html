@@ -71,7 +71,7 @@ footer { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line)
 </section>
 
 <section>
-  <h2>实现进度（2026-11-26 晚）</h2>
+  <h2>实现进度（2026-11-27，第一版验收批次）</h2>
   <div class="tbl"><table>
     <thead><tr><th>阶段</th><th>代码</th><th>茶水间实测</th></tr></thead>
     <tbody>
@@ -80,16 +80,16 @@ footer { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line)
       <tr><td>s2 场景</td><td>完成</td><td>18 个台面，高度误差 ≤ 1 cm，可行走区连通</td></tr>
       <tr><td>s3 机器人</td><td>完成</td><td>正运动学与 genie_sim 一致，可达图、官方规格表（待人工确认）</td></tr>
       <tr><td>s4 任务</td><td>完成</td><td>589 个可行组合 → 80 个任务（79 个含移动）；判定卡通过 bmk 校验</td></tr>
-      <tr><td>s5 layout</td><td>完成</td><td>只保留参考解能执行的布局（与 genie 逆解一致 36/36）；15 个任务各 5 个合格 layout，全是拿放</td></tr>
-      <tr><td>s6 genie 任务</td><td>完成</td><td>75 个 genie 任务，规划全部成功</td></tr>
+      <tr><td>s5 layout</td><td>完成</td><td>行驶检查已计入车身、双臂和手里物体的扫掠包络，不通过时先换转向方式或加宽路径重规划；剩 10 个任务、50 个 layout（原 15 个任务，吧台背侧通道太窄，相关任务全部丢弃），全是拿放</td></tr>
+      <tr><td>s6 genie 任务</td><td>完成</td><td>50 个 genie 任务</td></tr>
       <tr><td>s7 物理检查</td><td>完成</td><td>还没在 P110 上跑过</td></tr>
-      <tr><td>s8 参考解</td><td>完成，在修</td><td>拿橘子成功（1717 步）；真实生成的拿可乐（放置时撞桌）、拿葡萄汁（行驶中掉落）失败，正在修通用原语</td></tr>
-      <tr><td>s9 判定自检</td><td>完成</td><td>原地不动对照都正确判为“没抓到”</td></tr>
+      <tr><td>s8 参考解</td><td>完成，在修</td><td>P110 验收：50 个 layout 成功 33 个；10 个任务都至少成功 1 次，5 个任务 ≥4/5，1 个任务 5/5。失败主要是圆形物体在抬起或行驶中滑落（11 次），其余为逆解碰到关节 6 限位（3 次）、没抓到（2 次）、行驶中转向过冲摔倒（1 次）</td></tr>
+      <tr><td>s9 判定自检</td><td>完成</td><td>10 个任务的判定卡都通过校验；原地不动对照都正确判为“没抓到”；参考解实际用时 130–200 s，判定卡的 120 s 上限偏短</td></tr>
       <tr><td>s10 变体</td><td>完成</td><td>每个任务 120 个训练变体 + 20 个评测变体；layout 改过后待重跑</td></tr>
       <tr><td>s11 冻结与报告</td><td>完成</td><td>待最终运行</td></tr>
     </tbody>
   </table></div>
-  <p class="prose muted">未通过的任务类型：推车装货（夹爪没夹住车筐、饮料抓取规划不出来，暂时搁置）、开微波炉（5 个 layout 里只有 1 个能把门拉到 64°）、货架取货（茶水间的货架前没有站位）。第一版验收在数量上已有 15 个候选，但全是拿放，而且要等参考解在仿真里通过。</p>
+  <p class="prose muted">未通过的任务类型：推车装货（夹爪没夹住车筐、饮料抓取规划不出来，暂时搁置）、开微波炉（5 个 layout 里只有 1 个能把门拉到 64°）、货架取货（茶水间的货架前没有站位）。第一版验收：10 个任务都有参考解成功的 layout，判定自检全部正确，“10 个 BMK”在数量上达到；但只有 1 个任务 5 个 layout 全部通过，而且全是拿放。下一步：加强圆形物体的抓取（抓取力和抓取点）、s5 用 genie 逆解复核关节限位、按实测用时放宽判定卡时限。</p>
 </section>
 
 <section class="prose">
