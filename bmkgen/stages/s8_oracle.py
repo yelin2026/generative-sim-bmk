@@ -14,6 +14,7 @@ run_episode() is shared with s7 (hold policy) and s9 (null policies).
 from __future__ import annotations
 
 import glob
+import shlex
 import json
 import os
 
@@ -131,7 +132,10 @@ def run_episode(ctx, e: dict, policy: str = "oracle", tag: str = "", judge: bool
             return {"run_dir": str(W), "policy": policy, "success": False, "end_reason": "plan_timeout", "port": port}
         time.sleep(3)
     plan_s = round(time.time() - t0, 1)
-    env = dict(os.environ)
+    # clean login environment: this process imported isaacsim (pipeline._in_isaac), which puts Kit's pip_prebundle
+    # (old `coverage`) on the inherited PYTHONPATH; genie then dies importing numba (2026-11-26)
+    env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "TERM") if k in os.environ}
+    env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     env.update({"BMK_OUT": str(W / "hook"), "BMK_TARGET_FILE": str(tf), "BMK_CONTRACT": ctx.local(e["contract"])})
     if judge:
         env.update({"BMK_SPEC": ctx.local(e["spec"]), "BMK_BINDINGS": json.dumps(e["bindings"]), "BMK_CARD_END": "1"})
@@ -145,7 +149,8 @@ def run_episode(ctx, e: dict, policy: str = "oracle", tag: str = "", judge: bool
     ctx.log(f"[run] {e['task']} {policy} port {port} -> {W}")
     t1 = time.time()
     try:
-        rc = subprocess.run(["timeout", str(int(tmo))] + cmd, env=env, cwd="/workspace",
+        rc = subprocess.run(["bash", "-lc", "cd /workspace && exec timeout %d %s" % (int(tmo), " ".join(shlex.quote(c) for c in cmd))],
+                            env=env, cwd="/workspace",
                             stdout=open(W / "sim.log", "w"), stderr=subprocess.STDOUT).returncode
     finally:
         srv.terminate()
