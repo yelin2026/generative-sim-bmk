@@ -1,6 +1,6 @@
 """s0_ingest: 资产接入与规范化
 
-Input : project.assets[i] = {id, path, meta?}  (path: .usd/.usda/.usdc/.obj/.glb/.gltf/.stl/.ply/.fbx)
+Input : project.assets[i] = {id, path, meta?}  (path: .usd/.usda/.usdc/.obj/.glb/.gltf/.stl/.ply/.fbx, or a directory)
 Output: artifacts/s0_ingest/<id>/asset.usda (normalized), artifacts/s0_ingest/<id>/meta.json (AssetMeta, partial)
 Per field: provided -> code -> llm -> review
   format      : non-USD mesh -> USD via trimesh+pxr (code). fbx needs the Isaac asset converter (isaac stage) or review
@@ -11,22 +11,374 @@ Per field: provided -> code -> llm -> review
   friction    : provided physics material kept; else filled by s1 (material from category)
   articulation: joints read from USD physics (provided); a mesh with separate door/lid parts -> review (no auto-rigging)
 Checks: mass <= MAX_DYNAMIC_MASS_KG, collider not filling a cavity, watertight-ish volume
+
+Normalized USD layout: a provided USD is *referenced* (relative path, so host and container both resolve it), never
+rewritten. The root prim /<id> has an identity transform (= the object frame; placements override it) and is the
+rigid body (RigidBodyAPI + MassAPI, provided mass copied up). Its child /<id>/src references the source rigid-body prim
+(or the default prim for articulated assets) with one xformOp:transform = source world transform @ (Y-up -> Z-up,
+units -> metres); the source body's own RigidBodyAPI/MassAPI are removed by override (no nested bodies). Only overrides
+are added: collider approximation, box colliders for cavity objects (/<id>/bmkgen_colliders), hinge friction.
 """
 from __future__ import annotations
 
-from .. import rules  # noqa: F401
-from ..schema import *  # noqa: F401,F403
+import math
+import os
+import re
+import traceback
+from pathlib import Path
+
+import numpy as np
+
+from .. import geom, rules
+from ..schema import AssetMeta, Joint
 
 needs_isaac = False
-PROJECT_KEYS: list = []      # project sections whose change reruns this stage
-CODE_DEPS: list = []         # helper modules (paths relative to bmkgen/) whose change reruns this stage
+PROJECT_KEYS: list = ["assets"]
+CODE_DEPS: list = ["geom.py"]
+ARTICULATED_SUPPORTED = ("microwave", "cabinet")
+HANDLE_RE = re.compile(r"handle|pull|knob|grip", re.I)
+APPROX_MAP = {"convexHull": "convex_hull", "convexDecomposition": "convex_decomposition", "none": "mesh",
+              "boundingCube": "boxes", "boundingSphere": "sphere", "meshSimplification": "mesh", "sdf": "sdf"}
 
 
 def provided(ctx) -> bool:
-    """True when the project already delivers this stage's output (the stage is then skipped)"""
     return False
 
 
 def run(ctx) -> dict:
-    """compute the stage output under ctx.art / "s0_ingest"; return {"ok": bool, ...summary}"""
-    raise NotImplementedError("s0_ingest")
+    res = {"ok": True, "assets": {}, "failed": []}
+    for a in ctx.p.assets:
+        aid = a["id"]
+        try:
+            m = ingest_one(ctx, a)
+            res["assets"][aid] = {"size_m": [round(x, 4) for x in m.size_m], "mass_kg": round(m.mass_kg, 3),
+                                  "collider": m.collider, "articulated": m.articulated}
+            ctx.log(f"[s0_ingest] {aid}: size {res['assets'][aid]['size_m']} mass {m.mass_kg:.3f} collider {m.collider}"
+                    f"{' joints ' + ','.join(j.name for j in m.joints) if m.joints else ''}")
+        except Exception as e:
+            ctx.log(f"[s0_ingest] {aid} FAILED: {type(e).__name__}: {e}")
+            ctx.review.add(f"s0.{aid}.ingest_failed", "s0_ingest", f"asset {aid} could not be ingested: {type(e).__name__}: {e}",
+                           evidence={"path": a.get("path"), "trace": traceback.format_exc()[-1500:]}, source="code",
+                           blocking=True)
+            res["failed"].append(aid)
+    return res
+
+
+# ----------------------------------------------------------------------------- one asset
+def ingest_one(ctx, a: dict) -> AssetMeta:
+    aid = a["id"]
+    src = geom.main_file(ctx.local(a["path"]))
+    d = ctx.path("s0_ingest", aid, "asset.usda").parent
+    ext = src.suffix.lower()
+    if ext in geom.USD_EXTS:
+        meta = _ingest_usd(ctx, aid, src, d)
+    elif ext in geom.MESH_EXTS:
+        meta = _ingest_mesh(ctx, aid, src, d)
+    else:
+        raise ValueError(f"unsupported format {ext} (fbx needs the Isaac asset converter)")
+    for k, v in (a.get("meta") or {}).items():          # project-provided fields win
+        if hasattr(meta, k):
+            setattr(meta, k, v)
+            meta.source[k] = "provided"
+    if meta.mass_kg > rules.MAX_DYNAMIC_MASS_KG and not meta.articulated:
+        meta.notes.append(f"authored mass {meta.mass_kg:.1f} kg > {rules.MAX_DYNAMIC_MASS_KG} kg (s1 replaces it)")
+        ctx.review.add(f"s0.{aid}.mass_too_high", "s0_ingest",
+                       f"{aid}: authored mass {meta.mass_kg:.1f} kg exceeds MAX_DYNAMIC_MASS_KG; s1 proposes volume x density",
+                       proposed=None, source="provided", evidence={"mass_kg": meta.mass_kg})
+        meta.source["mass_kg"] = "provided_flagged"
+    meta.save(d / "meta.json")
+    return meta
+
+
+def _relref(target: Path, layer_dir: Path) -> str:
+    r = os.path.relpath(str(Path(target).resolve()), str(Path(layer_dir).resolve()))
+    return r if r.startswith(".") else "./" + r
+
+
+def _new_stage(path: Path, name: str):
+    from pxr import Usd, UsdGeom
+    if path.exists():
+        path.unlink()
+    st = Usd.Stage.CreateNew(str(path))
+    UsdGeom.SetStageUpAxis(st, UsdGeom.Tokens.z)
+    UsdGeom.SetStageMetersPerUnit(st, 1.0)
+    root = UsdGeom.Xform.Define(st, f"/{name}").GetPrim()
+    st.SetDefaultPrim(root)
+    return st, root
+
+
+def _set_xform(prim, M):
+    from pxr import UsdGeom
+    x = UsdGeom.Xformable(prim)
+    op = x.AddTransformOp(opSuffix="bmkgen") if not prim.HasAttribute("xformOp:transform:bmkgen") else \
+        UsdGeom.XformOp(prim.GetAttribute("xformOp:transform:bmkgen"))
+    op.Set(geom.np2gf(M))
+    x.SetXformOpOrder([op])
+
+
+def _ingest_usd(ctx, aid, src: Path, d: Path) -> AssetMeta:
+    from pxr import Gf, UsdPhysics, UsdGeom
+    sst = geom.open_stage(src)
+    up, mpu = geom.stage_axes(sst)
+    N = geom.norm_matrix(up, mpu)
+    dp = sst.GetDefaultPrim() or next(iter(sst.GetPseudoRoot().GetChildren()), None)
+    if dp is None:
+        raise ValueError("USD has no root prim")
+    joints = [p for p in sst.Traverse() if p.IsA(UsdPhysics.RevoluteJoint) or p.IsA(UsdPhysics.PrismaticJoint)]
+    art_roots = [p for p in sst.Traverse() if p.HasAPI(UsdPhysics.ArticulationRootAPI)]
+    bodies = [p for p in sst.Traverse() if p.HasAPI(UsdPhysics.RigidBodyAPI)]
+    articulated = bool(joints or art_roots)
+    notes = []
+    if articulated or len(bodies) != 1:
+        rsrc = dp
+        if not articulated and len(bodies) > 1:
+            notes.append(f"{len(bodies)} rigid bodies but no joints")
+            ctx.review.add(f"s0.{aid}.multi_body", "s0_ingest", f"{aid}: {len(bodies)} rigid bodies and no joints "
+                           "(unrigged multi-part asset?) - confirm or rig it", source="code",
+                           evidence={"bodies": [str(b.GetPath()) for b in bodies]})
+    else:
+        rsrc = bodies[0]
+    xc = UsdGeom.XformCache()
+    M = geom.gf2np(xc.GetLocalToWorldTransform(rsrc)) @ N
+    name = geom.safe_name(aid)
+    out = d / "asset.usda"
+    st, root = _new_stage(out, name)
+    child = st.DefinePrim(root.GetPath().AppendChild("src"))
+    child.GetReferences().AddReference(_relref(src, d), rsrc.GetPath())
+    _set_xform(child, M)
+    meta = AssetMeta(asset_id=aid, src=str(src), usd=str(out), articulated=articulated, notes=notes)
+    meta.source.update(up_axis="provided", units="provided", format="provided")
+    if up != "Z" or abs(mpu - 1) > 1e-9:
+        notes.append(f"source up {up}, {mpu} m/unit -> normalized to Z-up metres")
+    vis = geom.prim_mesh(st, root.GetPath())
+    if len(vis.faces) == 0:
+        raise ValueError("no visible geometry under the root prim")
+    _shape_fields(meta, vis)
+
+    if articulated:
+        _articulation(ctx, st, root, meta, vis)
+    else:
+        # the root is the rigid body; the referenced source body loses its own RigidBodyAPI/MassAPI (no nesting)
+        UsdPhysics.RigidBodyAPI.Apply(root)
+        UsdPhysics.MassAPI.Apply(root)
+        meta.source["rigid_body"] = "provided" if child.HasAPI(UsdPhysics.RigidBodyAPI) else "code"
+        if child.HasAPI(UsdPhysics.MassAPI):
+            ma = UsdPhysics.MassAPI(child)
+            mass, com = ma.GetMassAttr().Get(), ma.GetCenterOfMassAttr().Get()
+            if mass and mass > 0:
+                meta.mass_kg, meta.source["mass_kg"] = float(mass), "provided"
+                UsdPhysics.MassAPI(root).CreateMassAttr(float(mass))
+            if com is not None and all(math.isfinite(c) for c in com):
+                c = geom.xf([tuple(com)], M)[0]
+                meta.com, meta.source["com"] = tuple(float(x) for x in c), "provided"
+                UsdPhysics.MassAPI(root).CreateCenterOfMassAttr(Gf.Vec3f(*[float(x) for x in c]))
+        for api in (UsdPhysics.RigidBodyAPI, UsdPhysics.MassAPI):
+            if child.HasAPI(api):
+                child.RemoveAPI(api)
+        _collider(ctx, st, root, meta, vis)
+    _material(st, root, meta)
+    st.GetRootLayer().Save()
+    return meta
+
+
+def _shape_fields(meta: AssetMeta, vis):
+    lo, hi = geom.bbox(vis)
+    meta.size_m = tuple(float(x) for x in hi - lo)
+    c = (lo + hi) / 2
+    tol = 0.02 * max(meta.size_m)
+    meta.origin = "center" if np.all(np.abs(c) < tol) else ("bottom" if abs(lo[2]) < tol else "provided")
+    meta.bottom_offset_m = float(-lo[2])
+    meta.source.update(size_m="code", origin="provided", bottom_offset_m="code")
+
+
+def _collision_prims(root):
+    from pxr import Usd, UsdPhysics
+    return [p for p in Usd.PrimRange(root, Usd.TraverseInstanceProxies()) if p.HasAPI(UsdPhysics.CollisionAPI)]
+
+
+def _collider(ctx, st, root, meta: AssetMeta, vis):
+    from pxr import UsdGeom, UsdPhysics
+    cols = _collision_prims(root)
+    cav = geom.cavity_box(vis)
+    if cav is not None:
+        meta.container_inner = {"lo": cav["lo"], "hi": cav["hi"]}
+        meta.source["container_inner"] = "code"
+    if cav is not None and rules.COLLIDER_FOR_CAVITY == "boxes":
+        boxes = geom.cavity_boxes(vis, cav)
+        cov = geom.box_coverage(vis, boxes)
+        for p in cols:                                    # switch the provided colliders off (override only)
+            UsdPhysics.CollisionAPI(p).CreateCollisionEnabledAttr(False)
+        grp = UsdGeom.Scope.Define(st, root.GetPath().AppendChild("bmkgen_colliders")).GetPrim()
+        for b in boxes:
+            cube = UsdGeom.Cube.Define(st, grp.GetPath().AppendChild(geom.safe_name(b["name"])))
+            cube.CreateSizeAttr(1.0)
+            cube.CreatePurposeAttr(UsdGeom.Tokens.guide)
+            S = np.diag([*b["size"], 1.0])
+            S[3, :3] = b["center"]
+            _set_xform(cube.GetPrim(), S)
+            UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
+        meta.collider, meta.source["collider"] = "boxes", "code"
+        meta.notes.append(f"cavity {cav['depth_m']:.2f} m deep -> {len(boxes)} box colliders (coverage {cov:.2f}); "
+                          f"{len(cols)} provided colliders disabled")
+        if cov < 0.6:
+            ctx.review.add(f"s0.{meta.asset_id}.box_colliders", "s0_ingest",
+                           f"{meta.asset_id}: box colliders cover only {cov:.0%} of the surface - check them",
+                           proposed=boxes, source="code")
+        return
+    if cols:
+        approx = set()
+        for p in cols:
+            a = p.GetAttribute("physics:approximation")
+            approx.add(str(a.Get()) if a and a.Get() else ("primitive" if not p.IsA(UsdGeom.Mesh) else "none"))
+        meta.collider = "convex_hull" if approx <= {"convexHull", "primitive"} else \
+            APPROX_MAP.get(sorted(approx - {"primitive"})[0], sorted(approx)[0]) if approx - {"primitive"} else "primitives"
+        meta.source["collider"] = "provided"
+        return
+    from pxr import Usd
+    for p in Usd.PrimRange(root, Usd.TraverseInstanceProxies()):
+        if p.IsA(UsdGeom.Mesh):
+            UsdPhysics.CollisionAPI.Apply(p)
+            UsdPhysics.MeshCollisionAPI.Apply(p).CreateApproximationAttr(UsdPhysics.Tokens.convexHull)
+    meta.collider, meta.source["collider"] = rules.COLLIDER_DEFAULT, "code"
+
+
+def _material(st, root, meta: AssetMeta):
+    from pxr import Usd, UsdPhysics
+    for p in Usd.PrimRange(root, Usd.TraverseInstanceProxies()):
+        if p.HasAPI(UsdPhysics.MaterialAPI):
+            m = UsdPhysics.MaterialAPI(p)
+            sf, df, r = m.GetStaticFrictionAttr().Get(), m.GetDynamicFrictionAttr().Get(), m.GetRestitutionAttr().Get()
+            if sf is not None and df is not None and (sf > 0 or df > 0):
+                meta.static_friction, meta.dynamic_friction = float(sf), float(df)
+                meta.restitution = float(r or 0.0)
+                meta.source.update(static_friction="provided", dynamic_friction="provided", restitution="provided")
+                meta.notes.append(f"physics material {p.GetPath()}")
+                return
+
+
+# ----------------------------------------------------------------------------- articulation
+def _articulation(ctx, st, root, meta: AssetMeta, vis):
+    from pxr import Gf, Usd, UsdGeom, UsdPhysics
+    aid = meta.asset_id
+    key = f"{aid} {meta.src}".lower()
+    if not any(k in key for k in ARTICULATED_SUPPORTED):
+        ctx.review.add(f"s0.{aid}.articulated_unsupported", "s0_ingest",
+                       f"{aid}: articulated asset of a type v1 does not support (only {ARTICULATED_SUPPORTED})",
+                       source="code", blocking=True)
+    xc = UsdGeom.XformCache()
+    Wroot_inv = np.eye(4)                                 # root has an identity transform: world == object frame
+    total = 0.0
+    for p in Usd.PrimRange(root):
+        if p.HasAPI(UsdPhysics.MassAPI):
+            total += float(UsdPhysics.MassAPI(p).GetMassAttr().Get() or 0.0)
+    if total > 0:
+        meta.mass_kg, meta.source["mass_kg"] = total, "provided"
+    meta.collider, meta.source["collider"] = "provided", "provided"
+    for p in Usd.PrimRange(root):
+        is_rev = p.IsA(UsdPhysics.RevoluteJoint)
+        if not (is_rev or p.IsA(UsdPhysics.PrismaticJoint)):
+            continue
+        J = UsdPhysics.RevoluteJoint(p) if is_rev else UsdPhysics.PrismaticJoint(p)
+        b0 = J.GetBody0Rel().GetTargets()
+        b1 = J.GetBody1Rel().GetTargets()
+        B0 = geom.gf2np(xc.GetLocalToWorldTransform(st.GetPrimAtPath(b0[0]))) if b0 else np.eye(4)
+        ax = {"X": (1, 0, 0), "Y": (0, 1, 0), "Z": (0, 0, 1)}[str(J.GetAxisAttr().Get() or "X")]
+        r0 = J.GetLocalRot0Attr().Get() or Gf.Quatf(1)
+        a_local = np.array(Gf.Rotation(Gf.Quatd(r0)).TransformDir(Gf.Vec3d(*ax)))
+        T = B0 @ Wroot_inv
+        axis = a_local @ T[:3, :3]
+        axis /= np.linalg.norm(axis) or 1.0
+        pivot = geom.xf([np.array(J.GetLocalPos0Attr().Get() or (0, 0, 0))], T)[0]
+        lo, hi = J.GetLowerLimitAttr().Get(), J.GetUpperLimitAttr().Get()
+        lo = -math.inf if lo is None else float(lo)
+        hi = math.inf if hi is None else float(hi)
+        continuous = not (math.isfinite(lo) and math.isfinite(hi))
+        if is_rev:
+            lo, hi = (-math.pi, math.pi) if continuous else (math.radians(lo), math.radians(hi))
+        kind = "angular" if is_rev else "linear"
+        damp = p.GetAttribute(f"drive:{kind}:physics:damping").Get() if p.HasAttribute(f"drive:{kind}:physics:damping") else None
+        fr = p.GetAttribute(f"physxJointAxis:{kind}:staticFrictionEffort")
+        fr = fr.Get() if fr else None
+        if fr is None and p.HasAttribute("physxJoint:jointFriction"):
+            fr = p.GetAttribute("physxJoint:jointFriction").Get()
+        j = Joint(name=p.GetName(), kind="revolute" if is_rev else "prismatic", axis=tuple(float(x) for x in axis),
+                  lo=lo, hi=hi, damping=None if damp is None else float(damp), friction=None if fr is None else float(fr))
+        meta.notes.append(f"joint {j.name}: pivot {np.round(pivot, 4).tolist()} axis {np.round(axis, 3).tolist()}"
+                          f"{' continuous' if continuous else ''} prim {p.GetPath()} body1 {b1[0] if b1 else '-'}")
+        if b1 and not continuous and is_rev:            # a door / lid: handle near the free edge, hinge friction rule
+            j.handle_prim = _find_handle(st, st.GetPrimAtPath(b1[0]), pivot, axis, Wroot_inv)
+            if j.handle_prim is None:
+                ctx.review.add(f"s0.{aid}.{j.name}.handle", "s0_ingest", f"{aid}: no handle found on {b1[0]}",
+                               source="code", blocking=True)
+            if j.friction is None or j.friction < rules.MIN_HINGE_STATIC_FRICTION_NM:
+                rid = f"s0.{aid}.{j.name}.static_friction"
+                ctx.review.add(rid, "s0_ingest", f"{aid}: hinge {j.name} static friction {j.friction} N*m < "
+                               f"MIN_HINGE_STATIC_FRICTION_NM (door drifts open); raise it?",
+                               proposed=rules.MIN_HINGE_STATIC_FRICTION_NM, source="default",
+                               evidence={"provided": j.friction})
+                v = ctx.review.resolve(rid, rules.MIN_HINGE_STATIC_FRICTION_NM)
+                if v is not None and float(v) != (j.friction or 0):
+                    from pxr import Sdf
+                    p.CreateAttribute(f"physxJointAxis:{kind}:staticFrictionEffort", Sdf.ValueTypeNames.Float).Set(float(v))
+                    meta.notes.append(f"{j.name} static friction {j.friction} -> {v} (rule MIN_HINGE_STATIC_FRICTION_NM)")
+                    j.friction = float(v)
+                    meta.source[f"joints.{j.name}.friction"] = "default"
+        meta.joints.append(j)
+    meta.source["joints"] = "provided"
+
+
+def _find_handle(st, body, pivot, axis, Wroot_inv):
+    """handle prim of a moving link: by name first, else the small part farthest from the hinge axis"""
+    from pxr import Usd
+    best_name, best = None, None
+    for p in Usd.PrimRange(body):
+        if p == body:
+            continue
+        if HANDLE_RE.search(p.GetName()):
+            return str(p.GetPath())
+    body_m = geom.prim_mesh(st, body.GetPath(), purposes=("default", "render", "guide", "proxy"), include_invisible=True,
+                            extra=Wroot_inv)
+    diag = float(np.linalg.norm(body_m.extents)) if len(body_m.faces) else 1.0
+    for p in body.GetChildren():
+        for q in p.GetChildren():                         # Visuals/<part>, Collisions/<part>
+            m = geom.prim_mesh(st, q.GetPath(), purposes=("default", "render", "guide", "proxy"), include_invisible=True,
+                               extra=Wroot_inv)
+            if len(m.faces) == 0 or np.linalg.norm(m.extents) > 0.3 * diag:
+                continue
+            c = m.bounds.mean(0) - pivot
+            dist = np.linalg.norm(c - np.dot(c, axis) * axis)
+            if best is None or dist > best:
+                best, best_name = dist, str(q.GetPath())
+    return best_name
+
+
+# ----------------------------------------------------------------------------- bare mesh files
+def _ingest_mesh(ctx, aid, src: Path, d: Path) -> AssetMeta:
+    from pxr import UsdGeom, UsdPhysics, Vt
+    raw = geom.load_mesh_file(src)
+    up, mpu, doubts = geom.guess_file_axes(src, raw)
+    m = raw.copy()
+    m.vertices = geom.xf(m.vertices, geom.norm_matrix(up, mpu))
+    lo, hi = geom.bbox(m)
+    m.vertices = m.vertices - (lo + hi) / 2                 # origin = bbox centre
+    name = geom.safe_name(aid)
+    out = d / "asset.usda"
+    st, root = _new_stage(out, name)
+    mesh = UsdGeom.Mesh.Define(st, root.GetPath().AppendChild("Visual"))
+    mesh.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(np.asarray(m.vertices, np.float32)))
+    mesh.CreateFaceVertexCountsAttr(Vt.IntArray([3] * len(m.faces)))
+    mesh.CreateFaceVertexIndicesAttr(Vt.IntArray(np.asarray(m.faces, int).ravel().tolist()))
+    mesh.CreateSubdivisionSchemeAttr(UsdGeom.Tokens.none)
+    UsdPhysics.RigidBodyAPI.Apply(root)
+    UsdPhysics.MassAPI.Apply(root)
+    meta = AssetMeta(asset_id=aid, src=str(src), usd=str(out), origin="center")
+    meta.source.update(format="code", up_axis="code", units="code", rigid_body="code")
+    _shape_fields(meta, m)
+    meta.source["origin"] = "code"
+    _collider(ctx, st, root, meta, m)
+    st.GetRootLayer().Save()
+    if doubts:
+        meta.notes += doubts
+        ctx.review.add(f"s0.{aid}.axes", "s0_ingest", f"{aid}: " + "; ".join(doubts) + " - check the renders",
+                       proposed={"up": up, "meters_per_unit": mpu}, source="code")
+    return meta

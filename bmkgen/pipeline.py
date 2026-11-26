@@ -30,9 +30,9 @@ PKG = Path(__file__).resolve().parent
 # order matters: a stage may only read artifacts of stages listed before it
 STAGES = [
     "s0_ingest",       # assets -> normalized USD + physics defaults
+    "s3_robot",        # robot capability card + reach maps (before s1: grasps are filtered by the gripper width)
     "s1_annotate",     # category, grasps, stable poses, articulation, container cavity
     "s2_scene",        # scene_meta.json: surfaces, free area, walkable floor, furniture
-    "s3_robot",        # robot capability card + reach maps
     "s4_tasks",        # task templates x scene -> task specs + judge cards
     "s5_layout",       # layouts + static checks (reach, clearance, t=0 judge, robustness)
     "s6_build",        # task USDs (pxr only)
@@ -106,7 +106,7 @@ class Ctx:
         en = project.llm.get("enabled", True) if llm_enabled is None else llm_enabled
         self.llm = LLM(self.out / "llm_cache", enabled=en, model=project.llm.get("model", "claude-opus-5-5"),
                        effort=project.llm.get("effort", "high"), backend=project.llm.get("backend", "claude_code"),
-                       log=self.log)
+                       oauth_token_file=project.llm.get("oauth_token_file", ""), log=self.log)
         self.review = Review(self.out / "review.json")
         self.state_path = self.out / "state.json"
         self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
@@ -134,6 +134,8 @@ def _hash_inputs(ctx: Ctx, mod, name: str) -> str:
         h.update((PKG / dep).read_bytes())
     section = getattr(mod, "PROJECT_KEYS", [])
     h.update(json.dumps({k: ctx.p.raw.get(k) for k in section}, sort_keys=True, default=str).encode())
+    if getattr(mod, "USES_LLM", False):            # an answer with the LLM on differs from the code fallback
+        h.update(f"llm={ctx.llm.backend}".encode())
     for up in STAGES[:STAGES.index(name)]:
         h.update(ctx.state.get(up, {}).get("out_hash", "").encode())
     return h.hexdigest()[:16]

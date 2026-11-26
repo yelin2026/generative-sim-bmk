@@ -22,6 +22,7 @@ from ..schema import AssetMeta, RobotCard, SceneMeta, TaskSpec
 from ..templates import TEMPLATES
 
 needs_isaac = False
+USES_LLM = True
 PROJECT_KEYS = ["tasks"]
 CODE_DEPS = ["templates.py", "schema.py"]
 

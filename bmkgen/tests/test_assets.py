@@ -1,0 +1,145 @@
+"""s0_ingest + s1_annotate on the real Kosmo assets of projects/kosmo_teahouse.yaml (LLM off, temp out dir),
+plus synthetic checks of the geometry helpers and the bare-mesh ingest path."""
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+import trimesh
+import yaml
+
+from bmkgen import geom
+from bmkgen.pipeline import run
+from bmkgen.schema import AssetMeta
+
+ROOT = Path(__file__).resolve().parents[2]
+PROJECT = ROOT / "projects" / "kosmo_teahouse.yaml"
+
+
+def _project(tmp, assets=None):
+    d = yaml.safe_load(PROJECT.read_text())
+    d["out"] = str(tmp / "out")
+    d["llm"] = {"enabled": False}
+    if assets is not None:
+        d["assets"] = assets
+    p = tmp / "p.yaml"
+    p.write_text(yaml.safe_dump(d))
+    return p, Path(d["out"])
+
+
+@pytest.fixture(scope="module")
+def kosmo(tmp_path_factory):
+    d = yaml.safe_load(PROJECT.read_text())
+    missing = [a["path"] for a in d["assets"] if not Path(a["path"]).exists()]
+    if missing:
+        pytest.skip(f"assets not on this machine: {missing}")
+    p, out = _project(tmp_path_factory.mktemp("kosmo"))
+    res = run(str(p), only=["s0_ingest", "s1_annotate"], llm=False)
+    assert res == {"s0_ingest": "ok", "s1_annotate": "ok"}
+    metas = {f.stem: AssetMeta.load(f) for f in (out / "artifacts" / "s1_annotate").glob("*.json")}
+    review = {it["id"]: it for it in json.loads((out / "review.json").read_text())}
+    return metas, review, out
+
+
+def test_all_assets_annotated(kosmo):
+    metas, review, _ = kosmo
+    assert set(metas) == {"orange", "apple", "grape_juice", "orange_juice", "cola", "shopping_cart", "microwave"}
+    assert not [k for k, v in review.items() if v["blocking"] and k.startswith(("s0.", "s1."))]
+    for m in metas.values():
+        assert Path(m.usd).exists() and m.category != "unknown" and m.name_zh
+        assert all(v in ("provided", "code", "llm", "human", "default") for v in m.source.values()), m.source
+
+
+def test_orange(kosmo):
+    m = kosmo[0]["orange"]
+    assert np.allclose(m.size_m, (0.0744, 0.0743, 0.0641), atol=0.002)
+    assert m.category == "fruit" and m.name_zh == "橙子" and m.source["category"] == "provided"
+    assert abs(m.mass_kg - 0.174) < 0.002 and m.source["mass_kg"] == "provided"
+    assert m.grasps and all(g.width_m <= 0.09 for g in m.grasps)
+    assert m.stable_poses and len(m.stable_poses[0]) == 16
+
+
+@pytest.mark.parametrize("aid", ["grape_juice", "orange_juice", "cola"])
+def test_drinks_graspable(kosmo, aid):
+    m = kosmo[0][aid]
+    assert m.category in ("bottle", "can") and 0.1 < m.size_m[2] < 0.2   # upright, Z-up
+    assert len(m.grasps) >= 5 and all(0.03 < g.width_m <= 0.09 for g in m.grasps)
+    assert any(g.kind == "pinch" and abs(g.approach[2]) < 0.3 for g in m.grasps)   # a side grasp exists
+
+
+def test_cart(kosmo):
+    metas, review, _ = kosmo
+    m = metas["shopping_cart"]
+    assert m.category == "cart" and m.collider == "boxes" and 0 < m.mass_kg <= 30
+    assert "s1.shopping_cart.mass" in review and "s0.shopping_cart.mass_too_high" in review
+    lo, hi = np.array(m.container_inner["lo"]), np.array(m.container_inner["hi"])
+    assert np.all(hi - lo > [0.3, 0.2, 0.15]) and m.size_m[2] > 0.7
+    from pxr import Usd, UsdPhysics
+    st = Usd.Stage.Open(m.usd)
+    bodies = [p for p in st.Traverse() if p.HasAPI(UsdPhysics.RigidBodyAPI)]
+    assert [str(b.GetPath()) for b in bodies] == ["/shopping_cart"]
+    cols = [p for p in st.Traverse() if p.HasAPI(UsdPhysics.CollisionAPI) and p.GetAttribute("physics:collisionEnabled").Get() is not False]
+    assert len(cols) >= 5 and all(p.GetTypeName() == "Cube" for p in cols)
+    assert abs(st.GetDefaultPrim().GetAttribute("physics:mass").Get() - m.mass_kg) < 1e-3
+
+
+def test_microwave(kosmo):
+    metas, review, _ = kosmo
+    m = metas["microwave"]
+    assert m.articulated and m.category == "appliance"
+    j = {x.name: x for x in m.joints}["door_hinge"]
+    assert j.kind == "revolute" and abs(abs(j.axis[2]) - 1) < 1e-3 and abs(j.hi - np.radians(106)) < 0.01
+    assert j.handle_prim and "pull" in j.handle_prim
+    assert j.friction >= 1.5 and "s0.microwave.door_hinge.static_friction" in review
+    h = [g for g in m.grasps if g.kind == "handle"]
+    assert h and h[0].width_m <= 0.09
+    from pxr import Usd
+    assert Usd.Stage.Open(m.usd).GetPrimAtPath(j.handle_prim).IsValid()
+
+
+# ----------------------------------------------------------------------------- synthetic
+def _open_box(w=0.3, d=0.2, h=0.15, t=0.01):
+    parts = [trimesh.creation.box([w, d, t], trimesh.transformations.translation_matrix([0, 0, t / 2]))]
+    for c, e in [((w / 2 - t / 2, 0), (t, d)), ((-w / 2 + t / 2, 0), (t, d)), ((0, d / 2 - t / 2), (w, t)), ((0, -d / 2 + t / 2), (w, t))]:
+        parts.append(trimesh.creation.box([e[0], e[1], h], trimesh.transformations.translation_matrix([c[0], c[1], h / 2])))
+    return trimesh.util.concatenate(parts)
+
+
+def test_cavity_and_boxes():
+    m = _open_box()
+    cav = geom.cavity_box(m)
+    assert cav and abs(cav["hi"][2] - 0.15) < 0.02 and cav["lo"][2] < 0.03
+    assert cav["hi"][0] - cav["lo"][0] > 0.25
+    boxes = geom.cavity_boxes(m, cav)
+    assert geom.box_coverage(m, boxes) > 0.9
+    assert geom.cavity_box(trimesh.creation.icosphere(radius=0.05)) is None
+
+
+def test_grasps_cylinder():
+    m = trimesh.creation.cylinder(radius=0.03, height=0.12, sections=48)
+    gs = geom.antipodal_grasps(m, 0.10)
+    assert gs and all(abs(g["width_m"] - 0.06) < 0.005 for g in gs)
+    assert not geom.antipodal_grasps(trimesh.creation.cylinder(radius=0.08, height=0.1), 0.10)
+
+
+def test_render(tmp_path):
+    ps = geom.render_views(trimesh.creation.box([0.1, 0.2, 0.3]), tmp_path, "b", px=64)
+    from PIL import Image
+    assert len(ps) == 3 and all(np.asarray(Image.open(p)).min() < 200 for p in ps)
+
+
+def test_mesh_file_ingest(tmp_path):
+    """bare STL in millimetres -> Z-up metres USD + convex hull / box colliders, s1 fills mass and friction"""
+    b = trimesh.creation.box([60, 60, 120])
+    b.export(tmp_path / "block.stl")
+    m = _open_box()
+    m.apply_scale(1000)
+    m.export(tmp_path / "tray.stl")
+    p, out = _project(tmp_path, [{"id": "block", "path": str(tmp_path / "block.stl")},
+                                 {"id": "tray", "path": str(tmp_path / "tray.stl")}])
+    assert run(str(p), only=["s0_ingest", "s1_annotate"], llm=False) == {"s0_ingest": "ok", "s1_annotate": "ok"}
+    a = AssetMeta.load(out / "artifacts" / "s1_annotate" / "block.json")
+    assert np.allclose(sorted(a.size_m), [0.06, 0.06, 0.12], atol=1e-3) and a.collider == "convex_hull"
+    assert a.mass_kg > 0 and a.static_friction > 0 and a.source["mass_kg"] == "code"
+    t = AssetMeta.load(out / "artifacts" / "s0_ingest" / "tray" / "meta.json")
+    assert t.collider == "boxes" and t.container_inner is not None

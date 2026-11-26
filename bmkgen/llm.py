@@ -27,7 +27,7 @@ CLAUDE_BIN_CANDIDATES = ["claude", os.path.expanduser("~/.local/bin/claude")]
 
 class LLM:
     def __init__(self, cache_dir: Path, enabled: bool = True, model: str = MODEL, effort: str = "high",
-                 backend: str = "claude_code", timeout_s: int = 900, log=print):
+                 backend: str = "claude_code", timeout_s: int = 900, oauth_token_file: str = "", log=print):
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.model, self.effort, self.timeout_s, self.log = model, effort, timeout_s, log
@@ -35,6 +35,14 @@ class LLM:
         self.calls = 0
         self.claude = None
         self.client = None
+        self.env = dict(os.environ)
+        self.env["PATH"] = os.path.expanduser("~/.local/bin") + os.pathsep + self.env.get("PATH", "")
+        if oauth_token_file:   # a Claude Code login token file (CLAUDE_CODE_OAUTH_TOKEN), when the CLI itself is not logged in
+            tf = Path(oauth_token_file).expanduser()
+            if tf.exists():
+                self.env["CLAUDE_CODE_OAUTH_TOKEN"] = tf.read_text().strip()
+            else:
+                self.log(f"[llm] token file {tf} not found; using the CLI's own login")
         if self.backend == "claude_code":
             self.claude = next((b for b in CLAUDE_BIN_CANDIDATES if shutil.which(b)), None)
             if not self.claude:
@@ -92,7 +100,7 @@ class LLM:
             cmd += ["--json-schema", json.dumps(schema)]
         with tempfile.TemporaryDirectory(prefix="bmkgen_llm_") as cwd:
             try:
-                r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=self.timeout_s)
+                r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=self.timeout_s, env=self.env)
             except subprocess.TimeoutExpired:
                 self.log(f"[llm] claude CLI timed out ({tag})")
                 return None
