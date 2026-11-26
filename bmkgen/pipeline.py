@@ -33,6 +33,7 @@ STAGES = [
     "s0_ingest",       # assets -> normalized USD + physics defaults
     "s3_robot",        # robot capability card + reach maps (before s1: grasps are filtered by the gripper width)
     "s1_annotate",     # category, grasps, stable poses, articulation, container cavity
+    "s1b_physics",     # physics parameters: estimate when missing (code + LLM), verify + calibrate in simulation
     "s2_scene",        # scene_meta.json: surfaces, free area, walkable floor, furniture
     "s4_tasks",        # task templates x scene -> task specs + judge cards
     "s5_layout",       # layouts + static checks (reach, clearance, t=0 judge, robustness)
@@ -288,9 +289,13 @@ def _run_in_isaac(ctx: Ctx, name: str, project_path: str) -> dict:
     pcopy.write_text(json.dumps(ctx.p.raw, ensure_ascii=False, indent=1, default=str))
     full = f"{cmd} -m bmkgen.cli run {ctx.ctr(str(pcopy))} --only {name} --force {name}"
     ctx.log(f"[{name}] -> isaac: {full}")
+    t_hop = time.time()
     r = subprocess.run(full, shell=True)
     ctx.review = Review(ctx.review.path)       # keep the items the isaac run added (saved before the hop, so nothing is lost)
-    if r.returncode != 0:
+    fresh = ctx.state_path.exists() and ctx.state_path.stat().st_mtime >= t_hop - 1
+    st = json.loads(ctx.state_path.read_text()).get(name, {}) if fresh else {}
+    # the isaac-side cli exits 1 for a stage that ran and reported failed (e.g. an oracle episode failed):
+    # keep its result instead of turning it into an error without results
+    if r.returncode != 0 and not (st.get("status") == "failed" and "result" in st):
         raise RuntimeError(f"isaac run of {name} exited {r.returncode}")
-    st = json.loads(ctx.state_path.read_text()).get(name, {})
     return st.get("result", {"ok": st.get("status") == "ok"})
