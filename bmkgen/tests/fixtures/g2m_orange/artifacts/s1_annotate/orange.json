@@ -1,0 +1,61 @@
+{
+ "asset_id": "orange",
+ "src": "/home/yelin/codes/genie_sim_assets/background/kosmo_appliances/assets/fruit/orange/orange.usd",
+ "usd": "/home/yelin/codes/genie_sim_assets/background/kosmo_appliances/assets/fruit/orange/orange.usd",
+ "category": "orange",
+ "name_zh": "橘子",
+ "aliases": [
+  "orange"
+ ],
+ "size_m": [
+  0.074,
+  0.074,
+  0.064
+ ],
+ "origin": "center",
+ "bottom_offset_m": 0.0325,
+ "mass_kg": 0.174,
+ "com": [
+  0.0,
+  0.0,
+  0.0
+ ],
+ "static_friction": 0.5,
+ "dynamic_friction": 0.4,
+ "restitution": 0.08,
+ "collider": "convex_hull",
+ "articulated": false,
+ "joints": [],
+ "grasps": [
+  {
+   "pos": [
+    0.0,
+    0.0,
+    -0.024
+   ],
+   "approach": [
+    0.0,
+    0.0,
+    -1.0
+   ],
+   "closing": [
+    0.0,
+    1.0,
+    0.0
+   ],
+   "width_m": 0.074,
+   "kind": "top",
+   "score": 1.0,
+   "source": "human"
+  }
+ ],
+ "stable_poses": [],
+ "container_inner": null,
+ "source": {
+  "*": "provided",
+  "grasps": "human"
+ },
+ "notes": [
+  "P110-measured top grasp (README_move_orange.md)"
+ ]
+}

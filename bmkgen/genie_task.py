@@ -1,0 +1,553 @@
+"""Emit genie_sim (G2 mobile, free_base) task artifacts for one Layout of a TaskSpec.
+
+Generalizes maxinsights_sim_self tools/kosmo/g2m/build_*.py. Per layout i of task T (name N = bmkgen_<project>_<T>_l<i>):
+  GS/config/N.yaml                                     app.physics_step, benchmark{task_name N, platform, sub_task_name N}
+  GS/benchmark/config/eval_tasks/N.json                robot{arm, free_base, robot_cfg, robot_init_pose}, scene{scene_usd,
+                                                       scene_info_dir}, stages, generalization.init_base, recording_setting
+  GS/benchmark/config/llm_task/N/0/scene.usda          foreground objects /World/Objects/<Name> (payload + pose, PhysX contact
+                                                       report pre-applied, physics overrides CopySpec'd in when the project
+                                                       names an overrides layer: scene.physics_overrides)
+                                   scene_info.json, problems.json (ActionSetWaitAny genie checkers + final StepOut = t_max*hz),
+                                   instructions.json
+  GS/benchmark/config/robot_init_states.py             one block `# >>> bmkgen <project>` .. `# <<< bmkgen <project>` (replaced)
+  <out>/manifest_g2m.json                              per layout {task, spec, platform, bindings, robot, route, plan, ...}
+  <out>/contract.yaml                                  bmk asset contract: <Name> -> /Workspace/Objects/<Name>
+  <out>/genie_files.json                               every genie_sim file written (host paths; frozen by s11)
+GS = <external.genie_sim>/source/geniesim_benchmark/src/geniesim_benchmark. Only bmkgen_* files + the marked block are written.
+
+Layout.params keys consumed here and by primitives.build_plan (written by s5):
+  stances : {site: [x, y, yaw_deg]}   operating base pose per binding key (src, dst, shelf, art, cart, container)
+  paths   : {site: [[x, y, yaw], ...]} base waypoints from the previous stance to this site's stance (ends at it)
+  targets : {site: [x, y, z]}          place point for place/place_in (object origin xy; z = support top)
+  bindings: {...}                      per-layout override of TaskSpec.bindings (e.g. a different goal surface)
+Pieces missing from a layout fall back to: first stance = Layout.stance_xy/yaw or the start pose, straight paths,
+target = centroid of the goal surface's free polygon.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from . import rules
+from .schema import AssetMeta, Layout, Placement, RobotCard, SceneMeta, TaskSpec
+
+# G2 crsB 90d defaults (used when neither the project robot section nor the robot card says otherwise)
+G2_DEFAULTS = {
+    "platform": "g2_crsb_90d", "robot_cfg": "G2_crsB_90d_wbc.json", "robot_key": "G2_crsB_90d", "ik_cfg": "G2_crsB_90d",
+    "robot_id": "G2", "arm": "right", "control_hz": 30.0, "physics_step": 60,
+    "camera_list": ["/genie/head_link3/head_front_Camera", "/genie/gripper_l_camera_link/Left_Camera",
+                    "/genie/gripper_r_camera_link/Right_Camera"],
+    # waist / head = OPEN_THE_DOOR_G2_90D_STATES, arms tucked (KOSMO_G2M_ORANGE_STATES): base for every G2m task so far
+    "init_state": {"body_state": [-0.6981123166979405, 1.3523379066598955, -0.6, 0, 0],
+                   "head_state": [0, 0, 0.34921301919614245],
+                   "init_arm": [2.328, -1.647, -2.401, -2.299, -0.222, -0.801, 0.001,
+                                -2.328, -1.447, 1.601, -2.299, 0.222, -0.801, -0.001],
+                   "init_hand": [0.0, 0.0]},
+}
+SITE_KEYS = ("src", "shelf", "art", "cart", "container", "dst")
+
+
+# ----------------------------------------------------------------------------- names / paths
+def slug(s: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_]+", "_", s).strip("_")
+
+
+def task_name(project: str, task_id: str, i: int) -> str:
+    return f"bmkgen_{slug(project)}_{slug(task_id)}_l{i}"
+
+
+def gs_root(project) -> Path:
+    return Path(project.external["genie_sim"]) / "source/geniesim_benchmark/src/geniesim_benchmark"
+
+
+def robot_cfg(project, card: Optional[RobotCard]) -> dict:
+    """G2 defaults <- robot card control section <- project robot section"""
+    c = dict(G2_DEFAULTS)
+    init = dict(G2_DEFAULTS["init_state"])
+    for src in ((card.control or {}) if card is not None else {}, project.robot or {}):
+        c.update({k: v for k, v in src.items() if k in G2_DEFAULTS and k != "init_state"})
+    # start posture: the card's (genie's generic G2 state) leaves the wrist roll at its limit while carrying in most
+    # real layouts (offline IK, 2026-11-26); the hand-made G2m posture (waist = open_the_door, arms tucked) solves them.
+    # Only an explicit project robot.init_state overrides it.
+    init.update({k: v for k, v in ((project.robot or {}).get("init_state") or {}).items() if k in init})
+    c["init_state"] = init
+    return c
+
+
+def obj_name(prim: str) -> str:
+    return prim.rstrip("/").split("/")[-1]
+
+
+def layout_index(layout: Layout) -> int:
+    m = re.match(r"L(\d+)", layout.name)
+    return int(m.group(1)) if m else 0
+
+
+def yaw_quat(deg: float) -> List[float]:
+    h = math.radians(deg) / 2
+    return [round(math.cos(h), 6), 0.0, 0.0, round(math.sin(h), 6)]
+
+
+# ----------------------------------------------------------------------------- geometry for bindings
+def task_bindings(task: TaskSpec, layout: Layout) -> dict:
+    return {**task.bindings, **(layout.params.get("bindings") or {})}
+
+
+def surface(scene: SceneMeta, name: str):
+    for s in scene.surfaces:
+        if s.name == name:
+            return s
+    raise KeyError(f"surface {name!r} not in scene_meta")
+
+
+def centroid(poly) -> List[float]:
+    xs, ys = zip(*poly)
+    return [sum(xs) / len(xs), sum(ys) / len(ys)]
+
+
+def placement_for(layout: Layout, asset_id: str, k: int = 0):
+    ps = [p for p in layout.placements if p.asset_id == asset_id]
+    if len(ps) <= k:
+        raise KeyError(f"layout {layout.name}: no placement #{k} of asset {asset_id}")
+    return ps[k]
+
+
+def site_target(layout: Layout, scene: SceneMeta, b: dict, site: str) -> List[float]:
+    t = (layout.params.get("targets") or {}).get(site) or (layout.params.get("_nav") or {}).get("targets", {}).get(site)
+    if t is not None:
+        return [float(v) for v in t]
+    s = surface(scene, b[site])
+    return centroid(s.free_polygon or s.polygon) + [s.top_z]
+
+
+def _rdp(pts, eps=0.05):
+    """Ramer-Douglas-Peucker on xy points (s5 legs are 5 cm grid paths)"""
+    if len(pts) < 3:
+        return list(pts)
+    (x0, y0), (x1, y1) = pts[0], pts[-1]
+    L = math.hypot(x1 - x0, y1 - y0) or 1e-9
+    d = [abs((x1 - x0) * (y0 - y) - (x0 - x) * (y1 - y0)) / L for x, y in pts[1:-1]]
+    i = max(range(len(d)), key=d.__getitem__)
+    if d[i] <= eps:
+        return [pts[0], pts[-1]]
+    return _rdp(pts[:i + 2], eps)[:-1] + _rdp(pts[i + 1:], eps)
+
+
+def _leg_path(xy, yaw0, stance):
+    """grid path -> [[x, y, yaw]] waypoints; yaw turns from yaw0 to the stance yaw along the path length"""
+    pts = []
+    for p in list(xy) + [stance[:2]]:
+        if not pts or math.dist(pts[-1], p) > 1e-3:
+            pts.append([float(p[0]), float(p[1])])
+    pts = _rdp(pts)
+    seg = [math.dist(a, b) for a, b in zip(pts[:-1], pts[1:])]
+    tot = sum(seg) or 1.0
+    dy = (stance[2] - yaw0 + 180.0) % 360.0 - 180.0
+    out, acc = [], 0.0
+    for k, p in enumerate(pts[1:]):
+        acc += seg[k]
+        out.append([round(p[0], 4), round(p[1], 4), round(yaw0 + dy * acc / tot, 2)])
+    if not out:
+        out = [[float(stance[0]), float(stance[1]), float(stance[2])]]
+    out[-1] = [float(stance[0]), float(stance[1]), float(stance[2])]
+    return out
+
+
+def layout_nav(task: TaskSpec, layout: Layout) -> dict:
+    """stances / paths / targets / handle per site key, from either the explicit keys (fixture) or s5's
+    params.sites + checks.nav.detail.legs (site i is reached by leg i, leg 0 starts at the robot start)"""
+    from .primitives import expand_skills
+    P = layout.params or {}
+    if "stances" in P or "sites" not in P:
+        return {"stances": P.get("stances") or {}, "paths": P.get("paths") or {}, "targets": P.get("targets") or {},
+                "handle": P.get("handle") or {}}
+    b = task_bindings(task, layout)
+    sites = P["sites"]
+    legs = ((layout.checks.get("nav") or {}).get("detail") or {}).get("legs") or []
+    keys = [a[0] for p, a in expand_skills(task.skills, b) if p in ("navigate", "push_to")]
+    start = [layout.robot_xy[0], layout.robot_xy[1], layout.robot_yaw_deg]
+    nav = {"stances": {}, "paths": {}, "targets": {}, "handle": {}, "site_keys": []}
+    if task.template == "push_then_load":            # navigate(cart) = the start pose (behind the cart handle)
+        nav["stances"][keys[0]] = start
+        keys = keys[1:] + ["load"]
+    prev = start
+    for i, site in enumerate(sites):
+        key = keys[i] if i < len(keys) else f"site{i}"
+        st = [float(v) for v in site["stance"]]
+        leg = next((g for g in legs if g.get("to") == i + 1), None)
+        nav["stances"][key] = st
+        nav["paths"][key] = _leg_path((leg or {}).get("path") or [prev[:2]], prev[2], st)
+        nav["site_keys"].append(key)
+        for t in site.get("targets") or []:
+            if t["kind"] in ("place", "drop") and t.get("xyz"):
+                top = (P.get("geo") or {}).get("goal_top_z")
+                nav["targets"][key] = [t["xyz"][0], t["xyz"][1], top if (top is not None and t["kind"] == "place") else t["xyz"][2]]
+                nav["targets"].setdefault("dst" if t["kind"] == "place" else "container", nav["targets"][key])
+            elif t["kind"] == "handle":
+                nav["handle"] = dict(t, stance=st)
+        prev = st
+    for k in keys[len(sites):]:                       # one stance serves several sites
+        nav["stances"][k] = prev
+        nav["paths"][k] = [prev]
+    return nav
+
+
+def geo_for(task: TaskSpec, layout: Layout, scene: SceneMeta, assets: Dict[str, AssetMeta]) -> dict:
+    """the $geo.* values the card needs (TaskSpec.bindings["geo_keys"]), computed from scene + layout"""
+    b = task_bindings(task, layout)
+    keys = b.get("geo_keys") or []
+    g: Dict[str, Any] = {"layout": layout.name}
+    names = {n for n in (b.get("src"), b.get("dst"), b.get("shelf")) if isinstance(n, str)}
+    furn = [[list(p) for p in surface(scene, n).polygon] for n in names if any(s.name == n for s in scene.surfaces)]
+    furn += [[list(p) for p in f.footprint] for f in scene.furniture]
+    pre = layout.params.get("geo") or {}
+    for k in keys:
+        if k in pre:                                  # s5 already computed it (same scene / layout data)
+            g[k] = pre[k]
+        elif k == "goal_polygon":
+            g[k] = [list(p) for p in surface(scene, b["dst"]).polygon]
+        elif k == "goal_top_z":
+            g[k] = surface(scene, b["dst"]).top_z
+        elif k == "goal_xy":
+            g[k] = site_target(layout, scene, b, "dst")[:2]
+        elif k == "furniture":
+            g[k] = furn
+        elif k == "counter_polygon":
+            g[k] = [list(p) for p in surface(scene, b["src"]).polygon]
+        elif k == "items_xy":
+            pts = [placement_for(layout, o).xyz for o in b.get("objs", [])]
+            g[k] = [sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)] if pts else [0.0, 0.0]
+        elif k in ("basket_lo", "basket_hi"):
+            hid = b.get("cart") or b.get("container")
+            inner = (assets[hid].container_inner or {}) if hid in assets else {}
+            g[k] = inner.get("lo" if k.endswith("lo") else "hi", [0, 0, 0])
+        elif k in ("cart_lo", "cart_hi"):
+            a = assets.get(b.get("cart"))
+            sz = a.size_m if a else (0.8, 0.5, 0.9)
+            sgn = -1 if k.endswith("lo") else 1
+            g[k] = [sgn * sz[0] / 2, sgn * sz[1] / 2, sgn * sz[2] / 2]
+        elif k == "front":
+            st = (layout.params.get("stances") or {}).get("art")
+            g[k] = list(st[:2]) if st else list(layout.stance_xy or layout.robot_xy)
+        else:
+            g[k] = None
+    return g
+
+
+def card_bindings(task: TaskSpec, layout: Layout, scene: SceneMeta, assets: Dict[str, AssetMeta]) -> dict:
+    """card params -> values: object params (obj/art/cart/container/d1..dn) = contract ids (= foreground prim names)"""
+    b = task_bindings(task, layout)
+    out: Dict[str, Any] = {}
+    for k in ("obj", "art", "cart", "container"):
+        if isinstance(b.get(k), str) and any(p.asset_id == b[k] for p in layout.placements):
+            out[k] = obj_name(placement_for(layout, b[k]).prim)
+    seen: Dict[str, int] = {}
+    for i, oid in enumerate(b.get("objs") or [], 1):
+        out[f"d{i}"] = obj_name(placement_for(layout, oid, seen.get(oid, 0)).prim)
+        seen[oid] = seen.get(oid, 0) + 1
+    out["geo"] = geo_for(task, layout, scene, assets)
+    return out
+
+
+# ----------------------------------------------------------------------------- genie checkers (platform side)
+def _box(center, size) -> str:
+    return f"{center[0]:.3f},{center[1]:.3f},{center[2]:.3f}|{size[0]:.3f},{size[1]:.3f},{size[2]:.3f}"
+
+
+def genie_acts(task: TaskSpec, layout: Layout, scene: SceneMeta, arm: str, en: str) -> List[tuple]:
+    """(checker, step_out, instruction) chain. With BMK_CARD_END the card decides; these only feed genie's progress"""
+    b = task_bindings(task, layout)
+    g = f"{arm}_gripper"
+    out = []
+    if task.template in ("pick_place", "fetch_from_shelf", "open_then_pick"):
+        v = "/Workspace/Objects/" + obj_name(placement_for(layout, b["obj"]).prim)
+        s = surface(scene, b["dst"])
+        xs, ys = zip(*s.polygon)
+        gb = _box(((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, s.top_z + 0.03), (max(xs) - min(xs), max(ys) - min(ys), 0.06))
+        out = [({"Follow": f"{v}|[0.3,0.3,0.3]|{g}"}, 900, f"Go to the {en}."),
+               ({"PickUpOnGripper": f"{v}|{g}"}, 900, f"Pick up the {en}."),
+               ({"InBBox": f"{v}|{gb}"}, 3600, f"Put the {en} on the {b['dst']}.")]
+    elif task.template in ("put_in_container", "push_then_load"):
+        for oid in b.get("objs") or []:
+            v = "/Workspace/Objects/" + obj_name(placement_for(layout, oid).prim)
+            out += [({"Follow": f"{v}|[0.2,0.2,0.2]|{g}"}, 600, f"Reach the {oid}."),
+                    ({"PickUpOnGripper": f"{v}|{g}"}, 600, f"Pick up the {oid}.")]
+    else:   # open_articulated: genie has no generic joint checker we rely on -> card only
+        v = "/Workspace/Objects/" + obj_name(placement_for(layout, b["art"]).prim) if b.get("art") else "/Workspace/Objects"
+        out = [({"Follow": f"{v}|[0.4,0.4,0.4]|{g}"}, 900, "Go to the door handle.")]
+    return out
+
+
+# ----------------------------------------------------------------------------- writers
+def _copy_physics(src, dst, name: str):
+    """CopySpec /World/Objects/<name> of an overrides layer into the foreground layer; physics materials referenced under
+    /World/PhysicsMaterials are copied below the object (the foreground is mounted at /Workspace, see build_cart_drinks)"""
+    from pxr import Sdf
+    sp = Sdf.Path(f"/World/Objects/{name}")
+    if src is None or not src.GetPrimAtPath(sp):
+        return False
+    Sdf.CopySpec(src, sp, dst, sp)
+    mats = {}
+
+    def walk(path):
+        spec = dst.GetPrimAtPath(path)
+        for rel in spec.relationships:
+            if rel.name == "material:binding:physics":
+                tg = list(rel.targetPathList.prependedItems) + list(rel.targetPathList.explicitItems)
+                new = []
+                for t in tg:
+                    if str(t).startswith("/World/PhysicsMaterials/"):
+                        mats[t.name] = t
+                        new.append(sp.AppendChild("PhysicsMaterials").AppendChild(t.name))
+                    else:
+                        new.append(t)
+                rel.targetPathList.ClearEditsAndMakeExplicit()
+                rel.targetPathList.explicitItems = new
+        for c in spec.nameChildren:
+            walk(c.path)
+    walk(sp)
+    if mats:
+        m = Sdf.CreatePrimInLayer(dst, sp.AppendChild("PhysicsMaterials"))
+        m.specifier, m.typeName = Sdf.SpecifierDef, "Scope"
+        for n, t in mats.items():
+            Sdf.CopySpec(src, t, dst, sp.AppendChild("PhysicsMaterials").AppendChild(n))
+    return True
+
+
+def write_scene(d: Path, objs: List[dict], overrides: Optional[str], note: str, scene_id: str) -> List[Path]:
+    """objs: [{name, usd (container path), xyz, yaw}] -> scene.usda + scene_info.json in d"""
+    from pxr import Gf, Sdf
+    d.mkdir(parents=True, exist_ok=True)
+    out = d / "scene.usda"
+    if out.exists():
+        out.unlink()
+    src = Sdf.Layer.FindOrOpen(overrides) if overrides and Path(overrides).exists() else None
+    layer = Sdf.Layer.CreateNew(str(out))
+    layer.defaultPrim = "World"
+    layer.documentation = note
+    w = Sdf.CreatePrimInLayer(layer, "/World"); w.specifier = Sdf.SpecifierDef
+    o = Sdf.CreatePrimInLayer(layer, "/World/Objects"); o.specifier = Sdf.SpecifierDef
+    for ob in objs:
+        _copy_physics(src, layer, ob["name"])
+        spec = Sdf.CreatePrimInLayer(layer, f"/World/Objects/{ob['name']}")
+        spec.specifier, spec.typeName = Sdf.SpecifierDef, "Xform"
+        spec.payloadList.Prepend(Sdf.Payload(ob["usd"]))
+        # contact report pre-applied: applying it when the hook starts invalidates the physics view (2026-11-24)
+        spec.SetInfo("apiSchemas", Sdf.TokenListOp.Create(prependedItems=["PhysxContactReportAPI"]))
+        Sdf.AttributeSpec(spec, "physxContactReport:threshold", Sdf.ValueTypeNames.Float).default = 0.0
+        h = math.radians(ob["yaw"]) / 2
+        Sdf.AttributeSpec(spec, "xformOp:translate", Sdf.ValueTypeNames.Double3).default = Gf.Vec3d(*ob["xyz"])
+        Sdf.AttributeSpec(spec, "xformOp:orient", Sdf.ValueTypeNames.Quatf).default = Gf.Quatf(math.cos(h), 0, 0, math.sin(h))
+        Sdf.AttributeSpec(spec, "xformOp:scale", Sdf.ValueTypeNames.Float3).default = Gf.Vec3f(1, 1, 1)
+        Sdf.AttributeSpec(spec, "xformOpOrder", Sdf.ValueTypeNames.TokenArray, variability=Sdf.VariabilityUniform).default = \
+            ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+    layer.Save()
+    info = {"layout": {ob["name"]: {"description": {"semantic_name": [ob["name"]]}, "keywords": [], "tags": [],
+                                    "usd": ob["usd"].rstrip("/").split("/")[-2], "xyz": list(ob["xyz"]),
+                                    "xyzw": [0.0, 0.0, math.sin(math.radians(ob["yaw"]) / 2), math.cos(math.radians(ob["yaw"]) / 2)]}
+                       for ob in objs},
+            "relations": {"graph": {"directed": True, "graph": {"rankdir": "LR"}, "links": [], "multigraph": False,
+                                    "nodes": [{"id": "root_scene"}]}},
+            "scene_id": scene_id, "seed": 1}
+    (d / "scene_info.json").write_text(json.dumps(info, indent=2))
+    return [out, d / "scene_info.json"]
+
+
+def write_task_files(gs: Path, name: str, rc: dict, start, scene_usd: str, scene_dir: str, objs: List[dict],
+                     acts: List[tuple], instruction: str, t_max_steps: int) -> List[Path]:
+    pose = {"position": [float(start[0]), float(start[1]), 0.0], "quaternion": yaw_quat(start[2])}
+    first = objs[0] if objs else {"name": "", "xyz": [0, 0, 0]}
+    ev = {
+        "generalization": {"init_base": {"enable": True, "num": 0, "poses_by_instance": {"0": pose}, "x_thresh": 0.0, "y_thresh": 0.0},
+                           "init_joint": {"enable": True, "num": 0, "thresh": 0.1},
+                           "lights": {"enable": False, "intensity": [8000, 12000, 16000], "num": 0, "temperature": [3000, 6000, 9000]},
+                           "material": {"enable": False, "num": 0}},
+        "objects": {"constraints": None, "extra_objects": [], "fix_objects": [], "task_related_objects": []},
+        "problem_instance": 0,
+        "recording_setting": {"camera_list": rc["camera_list"], "fps": 30, "num_of_episode": 1},
+        "robot": {"arm": rc["arm"], "free_base": True, "robot_cfg": rc["robot_cfg"], "robot_id": rc["robot_id"],
+                  "robot_init_pose": {"workspace_00": pose}},
+        "scene": {"function_space_objects": {"workspace_00": {"material_obj_prim": {}, "position": list(first["xyz"]),
+                                                              "quaternion": [1.0, 0.0, 0.0, 0.0], "size": [0, 0, 0]}},
+                  "scene_id": "workspace_00", "scene_info_dir": scene_dir, "scene_usd": scene_usd},
+        "stages": [{"action": "pick", "active": {"object_id": "gripper", "primitive": None},
+                    "extra_params": {"pick_up_direction": "z", "pick_up_distance": 0.12},
+                    "passive": {"object_id": first["name"], "primitive": None}}],
+        "task": name,
+    }
+    files = []
+    p = gs / f"benchmark/config/eval_tasks/{name}.json"
+    p.write_text(json.dumps(ev, indent=2)); files.append(p)
+    p = gs / f"config/{name}.yaml"
+    p.write_text("app:\n  physics_step: %d\n  enable_rate_limit: true\n  enable_ros: false\nbenchmark:\n"
+                 "  task_name: %s\n  platform: %s\n  sub_task_name: %s\n  seed: 1\n  model_arc: corobot\n"
+                 "  num_episode: 1\n  record: false\n" % (rc["physics_step"], name, rc["platform"], name))
+    files.append(p)
+    d = gs / "benchmark/config/llm_task" / name / "0"
+    d.mkdir(parents=True, exist_ok=True)
+    al = [{"ActionSetWaitAny": [chk, {"StepOut": so}]} for chk, so, _ in acts]
+    al.append({"StepOut": int(t_max_steps)})     # ActionSetWaitAny chains need a final StepOut = t_max * hz (card ends it)
+    (d / "problems.json").write_text(json.dumps({"problem1": {"Acts": [{"ActionList": al}], "Init": [], "Objects": [],
+                                                              "Problem": name}}, indent=2))
+    (d / "instructions.json").write_text(json.dumps({"instructions": [{"instruction": instruction}],
+                                                     "subtask_steps": [{"checker": c, "instruction": i, "step_out": s} for c, s, i in acts],
+                                                     "task_id": name}, indent=2))
+    files += [d / "problems.json", d / "instructions.json"]
+    return files
+
+
+def update_init_states(gs: Path, project: str, subs: List[str], rc: dict) -> Path:
+    """replace the marked block of this project in robot_init_states.py (idempotent; other lines untouched)"""
+    p = gs / "benchmark/config/robot_init_states.py"
+    s = p.read_text()
+    begin, end = f"# >>> bmkgen {project}", f"# <<< bmkgen {project}"
+    s = re.sub(rf"\n?{re.escape(begin)}.*?{re.escape(end)}\n?", "\n", s, flags=re.S).rstrip() + "\n"
+    var = f"BMKGEN_{slug(project).upper()}_STATES"
+    block = [begin + " (generated by create_bmk bmkgen/genie_task.py; do not edit)",
+             f"{var} = {json.dumps(rc['init_state'])}",
+             "TASK_INFO_DICT.update({"] + [f'    "{x}": {{"{rc["robot_key"]}": {var}}},' for x in subs] + ["})", end]
+    p.write_text(s + "\n" + "\n".join(block) + "\n")
+    return p
+
+
+def write_contract(path: Path, objs: List[dict], assets: Dict[str, AssetMeta]):
+    import yaml
+    cats: Dict[str, list] = {}
+    seen = set()
+    for ob in objs:
+        if ob["name"] in seen:
+            continue
+        seen.add(ob["name"])
+        a = assets.get(ob["asset_id"])
+        cats.setdefault(a.category if a else "object", []).append(
+            {"id": ob["name"], "name_zh": (a.name_zh if a and a.name_zh else ob["name"]), "prim": f"/Workspace/Objects/{ob['name']}",
+             "attrs": {"asset_id": ob["asset_id"]}})
+    data = {"version": "bmkgen-0.1", "source": "create_bmk bmkgen/genie_task.py (foreground objects of the bmkgen tasks)",
+            "floor_z": 0.0, "grip_nominal_n": 28, "robot_radius_m": 0.35, "control_hz": G2_DEFAULTS["control_hz"],
+            "categories": {c: {"instances": v} for c, v in sorted(cats.items())}}
+    path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
+    return path
+
+
+def normalize(task: TaskSpec, layout: Layout) -> Layout:
+    """in memory: s5 floor objects (the cart) become placements; params._nav = layout_nav (idempotent)"""
+    if not layout.params.get("_normalized"):
+        for prim, f in (layout.params.get("floor_objects") or {}).items():
+            layout.placements.append(Placement(prim, f["asset_id"], (f["xy"][0], f["xy"][1], f["z"]), f.get("yaw_deg", 0.0), "floor"))
+        layout.params["_nav"] = layout_nav(task, layout)
+        layout.params["_normalized"] = True
+    return layout
+
+
+def write_wrapper(ctx, name: str, scene_usd: str, moved: List[str]) -> str:
+    """<out>/scenes/<name>.usda = genie background + `active = false` on the moved scene prims; returns the path relative
+    to the assets root (genie's scene_usd convention)"""
+    from pxr import Sdf
+    assets_root_ctr = "/geniesim_assets"
+    host_root = next((h for h, c in ctx.p.path_map if c == assets_root_ctr), None)
+    d = ctx.out / "scenes"
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / f"{name}.usda"
+    if f.exists():
+        f.unlink()
+    layer = Sdf.Layer.CreateNew(str(f))
+    layer.subLayerPaths.append(f"{assets_root_ctr}/{scene_usd}")
+    layer.defaultPrim = "World"
+    for prim in moved:
+        parts = Sdf.Path(prim).GetPrefixes()
+        for q in parts:
+            sp = Sdf.CreatePrimInLayer(layer, q)
+            sp.specifier = Sdf.SpecifierOver
+        layer.GetPrimAtPath(prim).active = False
+    layer.Save()
+    hp = str(f)
+    for h, c in ctx.p.path_map:
+        if hp.startswith(c):
+            hp = h + hp[len(c):]
+    return hp[len(host_root) + 1:] if host_root and hp.startswith(host_root) else hp
+
+
+def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: Dict[str, AssetMeta],
+                 card: Optional[RobotCard]) -> dict:
+    """write the genie files of one layout; return the manifest entry (host paths)"""
+    from . import primitives
+    p = ctx.p
+    rc = robot_cfg(p, card)
+    gs = Path(ctx.local(str(gs_root(p))))
+    i = layout_index(layout)
+    name = task_name(p.name, task.task_id, i)
+    normalize(task, layout)
+    objs = []
+    for pl in layout.placements:
+        a = assets.get(pl.asset_id)
+        usd = a.usd if a and a.usd else next((x["path"] for x in p.assets if x["id"] == pl.asset_id), "")
+        objs.append({"name": obj_name(pl.prim), "asset_id": pl.asset_id, "usd": ctx.ctr(usd), "xyz": [float(v) for v in pl.xyz],
+                     "yaw": float(pl.yaw_deg)})
+    scene_dir = p.scene.get("genie_scene_dir", "")
+    scene_usd = p.scene.get("genie_scene_usd") or (scene_dir.rstrip("/") + "/background.usda")
+    moved = layout.params.get("moved_scene_objects") or []
+    if moved:     # scene objects re-placed by s5 (e.g. the microwave): deactivate them in a per-layout scene wrapper
+        scene_usd = write_wrapper(ctx, name, scene_usd, moved)
+    ov = p.scene.get("physics_overrides")
+    files = write_scene(gs / "benchmark/config/llm_task" / name / "0", objs, ctx.local(ov) if ov else None,
+                        f"bmkgen {p.name} {task.task_id} {layout.name}", f"{slug(p.name)}_{name}")
+    bnd = task_bindings(task, layout)
+    oid = bnd.get("obj") or bnd.get("art") or bnd.get("cart") or (bnd.get("objs") or [""])[0]
+    en = (assets[oid].aliases[0] if oid in assets and assets[oid].aliases else str(oid).replace("_", " "))
+    instr = (task.instructions_en or task.instructions_zh or [task.task_id])[0]
+    t_max_steps = int(round(task.t_max_s * float(rc["control_hz"])))
+    start = (layout.robot_xy[0], layout.robot_xy[1], layout.robot_yaw_deg)
+    files += write_task_files(gs, name, rc, start, scene_usd, scene_dir, objs, genie_acts(task, layout, scene, rc["arm"], en),
+                              instr, t_max_steps)
+    try:
+        plan = primitives.build_plan(task, layout, scene, assets, rc)
+    except Exception as e:             # the genie task is still valid (s7 / null policies); s8 reports the plan error
+        plan = {"task_id": task.task_id, "layout": layout.name, "error": f"{type(e).__name__}: {e}", "arm": rc["arm"],
+                "ik_cfg": rc["ik_cfg"], "init_state": rc["init_state"], "start": list(start), "steps": []}
+    plan_path = ctx.path("s6_build", task.task_id, f"{layout.name}_plan.json")
+    plan_path.write_text(json.dumps(plan, indent=1))
+    return {"task": name, "task_id": task.task_id, "layout": layout.name, "template": task.template,
+            "spec": task.card_yaml, "card_id": task.bindings.get("card_id"), "platform": rc["platform"],
+            "bindings": card_bindings(task, layout, scene, assets), "robot": list(start), "arm": rc["arm"],
+            "route": layout.params["_nav"]["paths"], "stances": layout.params["_nav"]["stances"], "scene_usd": scene_usd, "plan": str(plan_path), "instruction": instr,
+            "t_max_steps": t_max_steps, "control_hz": rc["control_hz"], "objects": objs,
+            "files": [str(f) for f in files]}
+
+
+def build_all(ctx, tasks: List[TaskSpec], layouts: Dict[str, List[Layout]], scene: SceneMeta,
+              assets: Dict[str, AssetMeta], card: Optional[RobotCard]) -> List[dict]:
+    p = ctx.p
+    rc = robot_cfg(p, card)
+    gs = Path(ctx.local(str(gs_root(p))))
+    man, objs_all = [], []
+    for t in tasks:
+        for L in layouts.get(t.task_id, []):
+            e = build_layout(ctx, t, L, scene, assets, card)
+            man.append(e)
+            objs_all += e["objects"]
+    ip = update_init_states(gs, p.name, [e["task"] for e in man], rc)
+    contract = write_contract(ctx.out / "contract.yaml", objs_all, assets)
+    for e in man:
+        e["contract"] = str(contract)
+    (ctx.out / "manifest_g2m.json").write_text(json.dumps(man, indent=1, ensure_ascii=False))
+    files = sorted({f for e in man for f in e["files"]} | {str(ip)})
+    # host paths for s11 (this stage may run on either side)
+    host = []
+    for f in files:
+        for h, c in p.path_map:
+            if f.startswith(c):
+                f = h + f[len(c):]
+                break
+        host.append(f)
+    (ctx.out / "genie_files.json").write_text(json.dumps(host, indent=1))
+    return man
+
+
+def load_manifest(ctx) -> List[dict]:
+    f = ctx.out / "manifest_g2m.json"
+    return json.loads(f.read_text()) if f.exists() else []
+
+

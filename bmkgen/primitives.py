@@ -1,6 +1,600 @@
-"""Oracle motion primitives used by s8: goto, grasp, lift, transit, place, place_in, release,
-follow_joint, hold, push_to. Each turns the current state + a target into Cartesian keyframes for kin.ik
-and an executor step list (base pose, joint targets, finger command, attach/detach).
-Rules applied: transit height over remaining neighbours, low transit for the last item, open fingers
-before detach, pre-grasp back-off, waist search.
+"""Oracle motion primitives (stage s8): navigate, grasp, lift, retreat, transit, place, place_in, release,
+follow_joint, hold, push_to.
+
+Two layers:
+  build_plan(task, layout, scene, assets, robot_cfg) -> plan dict        (host or container, pure python)
+      binds TaskSpec.skills to concrete poses of one Layout: base paths per site, object poses, grasp, place targets.
+  expand(plan) -> executor steps                                          (container only: genie HardIK + WaistChain)
+      turns the plan into what bmkgen/oracle_server.py executes:
+        drive {goal [x, y, yaw], tol}               closed-loop wheels POSE_DELTA on ground truth
+        jt    {traj [[14 joints], ...], fix}         precomputed JOINT_ABS trajectory (EEF_ABS tracking failed on G2m)
+        grip  {grip open|closed, n}                  gripper command, base held, arms held
+      Arm planning = generalized tools/kosmo/g2m/orange_ik.py: multi-seed IK branches with the elbow kept out of the
+      torso (IK ignores self-collision), joint margins, and a whole grasp..release block solved with one branch
+      (a branch that grasps but cannot place is useless).
+
+Rules applied (from the hand-made G2m tasks): JOINT_ABS trajectories, elbow |y| >= 0.17 m, joints 0.05 rad off the limits,
+top-down grasp for small round objects, carry pose 0.25 m up / 0.20 m back (clears counter facades), place with the
+object 5 mm above the surface, open fingers before anything else at release, vertical retreat 0.10 m, base held still
+(zero wheels) during arm motion.
 """
+from __future__ import annotations
+
+import math
+import re
+from typing import Any, Dict, List, Optional
+
+from . import rules
+
+# ---------------------------------------------------------------- G2 tuned constants (P110 / workstation measured)
+PRE_GRASP_M = 0.12            # pre-grasp: back along the approach direction
+TOP_GRASP_FWD_M = 0.01        # top grasp of a round object: 1 cm forward in the base frame so the pads close below the equator
+LIFT_M = rules.LIFT_M         # 0.10
+CARRY_UP_M = 0.25             # carry pose above the grasp point
+CARRY_BACK_M = 0.20           # carry pose pulled back along base -x (counter facades, orange L0 hit the island wall at 0.10)
+CARRY_FALLBACKS = ((-0.10, 0.0, 0.20), (-0.20, 0.0, 0.15), (0.0, 0.0, 0.15), (-0.10, 0.0, 0.10))   # tried when the first fails
+PLACE_DROP_M = 0.15           # lower from the carry height before moving over the target
+PLACE_ABOVE_M = 0.06          # last approach from above the release point
+RELEASE_DZ_M = 0.005          # object bottom above the surface at release
+RETREAT_M = rules.PRE_GRASP_BACK_M   # 0.10 vertical retreat after release
+ELBOW_ABS_Y_MIN = 0.17        # elbow (arm_*_link4) |y| in base_link: the torso is hit at 0.15
+JOINT_MARGIN = 0.05
+TOP_YAWS = (0.0, 90.0, 45.0, -45.0)
+DOOR_MIN_DEG = 64.0           # follow_joint may stop early once past this (cards open at 60 deg)
+
+
+# ============================================================================ plan (pure python)
+def _parse_skill(s: str):
+    m = re.match(r"\s*(\w+)\s*\((.*)\)\s*$", s)
+    if not m:
+        raise ValueError(f"bad skill {s!r}")
+    return m.group(1), [a.strip() for a in m.group(2).split(",") if a.strip()]
+
+
+def expand_skills(skills: List[str], b: dict) -> List[tuple]:
+    """['navigate(src)', 'for o in objs: grasp(o), lift(o)', ...] -> [(prim, [arg values / binding keys]), ...]"""
+    out = []
+    for s in skills:
+        m = re.match(r"\s*for\s+(\w+)\s+in\s+(\w+)\s*:\s*(.*)$", s)
+        if m:
+            var, coll, body = m.groups()
+            parts = re.findall(r"\w+\([^)]*\)", body)
+            seen = {}
+            for item in b.get(coll) or []:
+                k = seen.get(item, 0)          # k-th placement of that asset (the same asset may appear twice)
+                seen[item] = k + 1
+                for p in parts:
+                    prim, args = _parse_skill(p)
+                    out.append((prim, [("@obj", item, k) if a == var else a for a in args]))
+            continue
+        out.append(_parse_skill(s))
+    return out
+
+
+def _yaw_to_base(stance, p):
+    x, y, yaw = stance
+    c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+    d = (p[0] - x, p[1] - y)
+    return [c * d[0] + s * d[1], -s * d[0] + c * d[1], p[2]]
+
+
+def _hinge_local(usd: str, joint: str):
+    """revolute joint anchor in the asset's root frame (pxr); None when unreadable"""
+    try:
+        from pxr import Usd, UsdGeom, UsdPhysics
+        st = Usd.Stage.Open(usd)
+        root = UsdGeom.Xformable(st.GetDefaultPrim()).ComputeLocalToWorldTransform(0).GetInverse()
+        for p in st.Traverse():
+            if p.GetName() == joint and p.IsA(UsdPhysics.RevoluteJoint):
+                j = UsdPhysics.RevoluteJoint(p)
+                b0 = j.GetBody0Rel().GetTargets()[0]
+                x = UsdGeom.Xformable(st.GetPrimAtPath(b0)).ComputeLocalToWorldTransform(0) * root
+                v = x.Transform(j.GetLocalPos0Attr().Get())
+                return [float(v[0]), float(v[1]), float(v[2])]
+    except Exception:
+        return None
+    return None
+
+
+def build_plan(task, layout, scene, assets, rc: dict) -> dict:
+    """bind the task's skill list to the poses of one layout (see genie_task docstring for the Layout.params keys)"""
+    from .genie_task import obj_name, placement_for, site_target, surface, task_bindings
+    b = task_bindings(task, layout)
+    from .genie_task import layout_nav
+    P = layout.params or {}
+    nav = P.get("_nav") or layout_nav(task, layout)
+    stances, paths = dict(nav["stances"]), nav["paths"]
+    P = dict(P, handle=P.get("handle") or nav.get("handle") or {}, targets={**nav.get("targets", {}), **(P.get("targets") or {})})
+    start = [layout.robot_xy[0], layout.robot_xy[1], layout.robot_yaw_deg]
+    first_site = next((s for s in ("src", "shelf", "art", "cart", "container") if s in b), None)
+    if first_site and first_site not in stances:
+        stances[first_site] = list(layout.stance_xy) + [layout.stance_yaw_deg] if layout.stance_xy else start
+    steps: List[dict] = []
+    idx: Dict[str, int] = {}
+
+    def obj_ref(a):
+        if isinstance(a, tuple):                    # loop variable over a list binding
+            _, aid, k = a
+            return aid, k
+        aid = b.get(a, a)
+        if isinstance(aid, str):
+            return aid, 0
+        raise ValueError(f"cannot resolve object {a!r}")
+
+    def obj_step(aid, k):
+        pl = placement_for(layout, aid, k)
+        am = assets.get(aid)
+        size = list(am.size_m) if am else [0.05, 0.05, 0.1]
+        bot = am.bottom_offset_m if am else size[2] / 2
+        grasps = [g.to_dict() for g in (am.grasps if am else [])]
+        return {"obj": obj_name(pl.prim), "asset_id": aid, "xyz": list(pl.xyz), "yaw": pl.yaw_deg, "size": size,
+                "bottom_offset": bot, "center_z": pl.xyz[2] - bot + size[2] / 2, "grasps": grasps,
+                "round": abs(size[0] - size[1]) < 0.01}
+
+    for prim, args in expand_skills(task.skills, b):
+        if prim == "navigate":
+            site = args[0]
+            st = stances.get(site)
+            path = [list(map(float, w)) for w in paths.get(site, [])]
+            if st is None and path:
+                st = path[-1]
+            if st is None:
+                raise ValueError(f"layout {layout.name}: no stance for site {site}")
+            if not path or path[-1][:2] != list(st[:2]):
+                path.append(list(map(float, st)))
+            steps.append({"op": "navigate", "site": site, "path": path})
+        elif prim == "grasp":
+            if args[0] == "handle":
+                art = b.get("art")
+                s = obj_step(art, 0)
+                am = assets.get(art)
+                jt = next((j for j in (am.joints if am else []) if j.name == b.get("joint")), None)
+                h = dict(P.get("handle") or {})
+                yw = math.radians(s["yaw"])
+                rot = lambda v: [math.cos(yw) * v[0] - math.sin(yw) * v[1], math.sin(yw) * v[0] + math.cos(yw) * v[1], v[2]]
+                if "pos" not in h and h.get("local") is not None:          # s5 site target: object-frame handle point
+                    lp = rot(h["local"])
+                    h["pos"] = [s["xyz"][0] + lp[0], s["xyz"][1] + lp[1], s["xyz"][2] + lp[2]]
+                    gr = next((g for g in (am.grasps if am else []) if g.kind == "handle"), None)
+                    h["approach"] = rot(h.get("approach") if isinstance(h.get("approach"), list) else (gr.approach if gr else [1, 0, 0]))
+                    h["closing"] = rot(gr.closing if gr else [0, 0, 1])
+                if "hinge_xy" not in h and am is not None and jt is not None:
+                    hl = _hinge_local(am.usd, jt.name)
+                    if hl is not None:
+                        lp = rot(hl)
+                        h["hinge_xy"] = [s["xyz"][0] + lp[0], s["xyz"][1] + lp[1]]
+                if "sign" not in h:
+                    h["sign"] = float((P.get("door") or {}).get("hinge_side", 1.0))
+                s.update(op="grasp_handle", handle=h, joint=(jt.to_dict() if jt else None))
+                steps.append(s)
+            else:
+                aid, k = obj_ref(args[0])
+                s = obj_step(aid, k)
+                s["op"] = "grasp"
+                steps.append(s)
+        elif prim == "lift":
+            steps.append({"op": "lift", "dz": LIFT_M, "carry": [-CARRY_BACK_M, 0.0, CARRY_UP_M]})
+        elif prim == "retreat":
+            steps.append({"op": "retreat", "dz": RETREAT_M})
+        elif prim == "transit":
+            site = args[0]
+            hid = b.get(site)
+            pl = placement_for(layout, hid) if isinstance(hid, str) and any(p.asset_id == hid for p in layout.placements) else None
+            tgt = list(pl.xyz) if pl else site_target(layout, scene, b, site)
+            steps.append({"op": "transit", "target": tgt})
+        elif prim in ("place", "place_in"):
+            aid, k = obj_ref(args[0])
+            am = assets.get(aid)
+            site = args[1]
+            if prim == "place":
+                tgt = site_target(layout, scene, b, site)
+                if (P.get("targets") or {}).get(site) is None:
+                    tgt[2] = surface(scene, b[site]).top_z
+            elif (P.get("targets") or {}).get("container") is not None or (P.get("targets") or {}).get("load") is not None:
+                tgt = list((P["targets"].get("container") or P["targets"]["load"]))       # s5 drop point (parked cart)
+            else:
+                hid = b.get(site)
+                pl = placement_for(layout, hid)
+                inner = (assets[hid].container_inner or {}) if hid in assets else {}
+                lo, hi = inner.get("lo", [0, 0, 0]), inner.get("hi", [0, 0, 0])
+                c = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2]
+                yw = math.radians(pl.yaw_deg)
+                tgt = [pl.xyz[0] + math.cos(yw) * c[0] - math.sin(yw) * c[1],
+                       pl.xyz[1] + math.sin(yw) * c[0] + math.cos(yw) * c[1], pl.xyz[2] + lo[2]]
+            steps.append({"op": prim, "obj": aid, "target": tgt, "bottom_offset": am.bottom_offset_m if am else 0.0,
+                          "release_dz": RELEASE_DZ_M if prim == "place" else 0.03,
+                          "drop": PLACE_DROP_M, "above": PLACE_ABOVE_M})
+        elif prim == "release":
+            steps.append({"op": "release", "retreat": RETREAT_M})
+            if args and args[0] == "cart" and "load" in stances:      # push_then_load: walk from the push end to the loading stance
+                steps.append({"op": "navigate", "site": "load", "path": [list(map(float, w)) for w in paths.get("load", [stances["load"]])]})
+        elif prim == "follow_joint":
+            steps.append({"op": "follow_joint", "joint": b.get("joint"), "to": args[1] if len(args) > 1 else "open",
+                          "open_deg": float(P.get("open_deg", 70.0))})
+        elif prim == "hold":
+            s = obj_step(b.get(args[0], args[0]), 0)
+            s.update(op="hold", handle=(P.get("handle") or {}))
+            steps.append(s)
+        elif prim == "push_to":
+            site = args[0]
+            path = [list(map(float, w)) for w in (P.get("push_paths") or {}).get(site, paths.get(site, []))]
+            steps.append({"op": "push_to", "site": site, "path": path})
+        else:
+            raise ValueError(f"unknown primitive {prim}")
+        idx[prim] = idx.get(prim, 0) + 1
+    return {"task_id": task.task_id, "layout": layout.name, "template": task.template, "arm": rc["arm"],
+            "ik_cfg": rc["ik_cfg"], "init_state": rc["init_state"], "start": start, "steps": steps}
+
+
+# ============================================================================ arm planning (container)
+class PlanError(Exception):
+    pass
+
+
+_G = {}
+
+
+def _genie(ik_cfg: str):
+    """genie HardIKFKSolver + WaistChain (only inside the geniesim4 container)"""
+    if ik_cfg in _G:
+        return _G[ik_cfg]
+    import contextlib
+    import io
+    import sys
+    sys.path.insert(0, "/workspace/source/geniesim_benchmark/src")
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        from geniesim_benchmark.utils.hard_ik import HardIKFKSolver, IKConvergenceError
+        from geniesim_benchmark.utils.waist_kinematics import WaistChain, _parse_chain
+        sv = HardIKFKSolver(robot_cfg=ik_cfg)
+    _G[ik_cfg] = (sv, IKConvergenceError, WaistChain, _parse_chain)
+    return _G[ik_cfg]
+
+
+def _urdf_limits(urdf: str, names: List[str]):
+    import xml.etree.ElementTree as ET
+    root = ET.parse(urdf).getroot()
+    lim = {}
+    for j in root.findall("joint"):
+        if j.get("name") in names and j.find("limit") is not None:
+            lim[j.get("name")] = (float(j.find("limit").get("lower")), float(j.find("limit").get("upper")))
+    import numpy as np
+    return np.array([lim[n][0] for n in names]), np.array([lim[n][1] for n in names])
+
+
+def frame(z, x):
+    import numpy as np
+    from scipy.spatial.transform import Rotation as R
+    z = np.asarray(z, float); z = z / np.linalg.norm(z)
+    x = np.asarray(x, float); x = x - (x @ z) * z; x = x / np.linalg.norm(x)
+    return R.from_matrix(np.column_stack([x, np.cross(z, x), z]))
+
+
+class Arm:
+    """one G2 arm (right / left) with the waist fixed at the init body state; poses = gripper centre in base_link"""
+
+    def __init__(self, side: str, waist, ik_cfg: str):
+        import contextlib
+        import io
+        import numpy as np
+        self.np = np
+        self.side = side
+        sv, self.IKErr, WC, parse = _genie(ik_cfg)
+        self.sv = sv
+        urdf = str(sv.urdf_path)
+        s = "r" if side == "right" else "l"
+        self.wc = WC(parse(urdf))
+        self.e2c = WC(parse(urdf, f"arm_{s}_end_link", f"gripper_{s}_center_link")).transform({})
+        self.elb = WC(parse(urdf, "base_link", f"arm_{s}_link4"))
+        self.jn = [f"idx{6 if s == 'r' else 2}{k}_arm_{s}_joint{k}" for k in range(1, 8)]
+        self.lo, self.hi = _urdf_limits(urdf, self.jn)
+        self.sl = slice(7, 14) if side == "right" else slice(0, 7)
+        self.waist = list(waist)
+        self.Tab = self.wc.transform(dict(zip(self.wc.actuated_joint_names, self.waist)))
+        self._quiet = lambda: contextlib.redirect_stdout(io.StringIO())
+
+    def _eef6(self, e):
+        from scipy.spatial.transform import Rotation as R
+        qq = e[3:]
+        return self.np.r_[e[:3], R.from_quat([qq[1], qq[2], qq[3], qq[0]]).as_euler("xyz")]
+
+    def solve(self, c, Rc, seed):
+        from scipy.spatial.transform import Rotation as R
+        np = self.np
+        Tc = np.eye(4); Tc[:3, :3] = Rc.as_matrix(); Tc[:3, 3] = c
+        Te = np.linalg.inv(self.Tab) @ (Tc @ np.linalg.inv(self.e2c))
+        tgt = np.r_[Te[:3, 3], R.from_matrix(Te[:3, :3]).as_euler("xyz")]
+        with self._quiet():
+            e = self.sv.compute_eef(list(seed))
+        row = np.r_[self._eef6(e["left"]), tgt, 0, 0] if self.side == "right" else np.r_[tgt, self._eef6(e["right"]), 0, 0]
+        with self._quiet():
+            return np.array(self.sv.eef_actions_to_joint([row], list(seed), [])[0][:14], float)
+
+    def fk(self, q):
+        from scipy.spatial.transform import Rotation as R
+        np = self.np
+        with self._quiet():
+            e = self.sv.compute_eef(list(q))[self.side]
+        T = np.eye(4); T[:3, :3] = R.from_quat([e[4], e[5], e[6], e[3]]).as_matrix(); T[:3, 3] = e[:3]
+        C = self.Tab @ T @ self.e2c
+        return C[:3, 3], R.from_matrix(C[:3, :3])
+
+    def elbow_out(self, q):
+        """signed distance of the elbow beyond ELBOW_ABS_Y_MIN on its own side (>= 0 is fine)"""
+        js = dict(zip(self.wc.actuated_joint_names, self.waist)); js.update(dict(zip(self.jn, q[self.sl])))
+        y = float(self.elb.transform(js)[1, 3])
+        return (-y if self.side == "right" else y) - ELBOW_ABS_Y_MIN
+
+    def ok(self, q):
+        r = self.np.asarray(q[self.sl])
+        return self.elbow_out(q) >= 0 and self.np.all(r > self.lo + JOINT_MARGIN) and self.np.all(r < self.hi - JOINT_MARGIN)
+
+    def march(self, p0, p1, R1, seed, R0=None, step=0.02):
+        from scipy.spatial.transform import Rotation as R, Slerp
+        np = self.np
+        R0 = R1 if R0 is None else R0
+        n = max(1, int(np.ceil(np.linalg.norm(np.subtract(p1, p0)) / step)), int(np.ceil(np.degrees((R1 * R0.inv()).magnitude()) / 6.0)))
+        sl = Slerp([0, 1], R.concatenate([R0, R1]))
+        q, out = np.asarray(seed, float), []
+        for k in range(1, n + 1):
+            try:
+                q = self.solve(np.asarray(p0) + np.subtract(p1, p0) * k / n, sl(k / n), q)
+            except self.IKErr as e:
+                raise PlanError(f"IK no convergence @{k}/{n}: {e}"[:160])
+            if not self.ok(q):
+                r = self.np.asarray(q[self.sl])
+                lim = [j + 1 for j in range(7) if not (self.lo[j] + JOINT_MARGIN < r[j] < self.hi[j] - JOINT_MARGIN)]
+                raise PlanError(f"elbow / joint limit @{k}/{n}: elbow_out {self.elbow_out(q):.3f} joints at limit {lim}")
+            out.append(q.copy())
+        return out
+
+    def chain(self, seed, pts, Rc, R0=None):
+        out, q = [], self.np.asarray(seed, float)
+        for k, (p0, p1) in enumerate(zip(pts[:-1], pts[1:])):
+            seg = self.march(p0, p1, Rc, q, R0=R0 if k == 0 else None)
+            out += seg
+            q = seg[-1]
+        return out
+
+    def branches(self, g, Rc, back_pts, home, n=240, rng_seed=0):
+        np = self.np
+        rng = np.random.default_rng(rng_seed)
+        out, seen = [], set()
+        for _ in range(n):
+            seed = np.array(home, float); seed[self.sl] = rng.uniform(self.lo, self.hi)
+            try:
+                q = self.solve(g, Rc, seed)
+            except self.IKErr:
+                continue
+            key = tuple(np.round(q[self.sl], 1))
+            if key in seen or not self.ok(q):
+                continue
+            seen.add(key)
+            try:
+                seg = self.chain(q, [g] + list(back_pts), Rc)
+            except PlanError:
+                continue
+            path = ([q] + seg)[::-1]
+            out.append((float(np.abs(path[0][self.sl] - np.asarray(home)[self.sl]).max()), path))
+        out.sort(key=lambda v: v[0])
+        return [p for _, p in out]
+
+    def interp(self, q0, q1, max_dq=0.06):
+        np = self.np
+        q0, q1 = np.asarray(q0, float), np.asarray(q1, float)
+        n = max(1, int(np.ceil(np.abs(q1 - q0).max() / max_dq)))
+        out = [q0 + (q1 - q0) * k / n for k in range(1, n + 1)]
+        for q in out:
+            if self.elbow_out(q) < -0.05:            # 5 cm slack on the way (still outside the torso)
+                raise PlanError(f"joint interpolation: elbow {self.elbow_out(q):.3f}")
+        return out
+
+
+def _grasp_candidates(step, stance):
+    """(g, Rc, pre) in the base frame for an object grasp step; top-down for round objects / 'top' grasps"""
+    import numpy as np
+    o = np.array(_yaw_to_base(stance, step["xyz"]))
+    gr = step["grasps"][0] if step.get("grasps") else {"pos": [0, 0, 0], "approach": [0, 0, -1], "closing": [0, 1, 0], "kind": "top"}
+    yw = math.radians(step.get("yaw", 0.0) - stance[2])
+    rot = lambda v: np.array([math.cos(yw) * v[0] - math.sin(yw) * v[1], math.sin(yw) * v[0] + math.cos(yw) * v[1], v[2]])
+    pos, app, clo = rot(gr["pos"]), rot(gr["approach"]), rot(gr["closing"])
+    out = []
+    if gr.get("kind") == "top" or app[2] < -0.9:
+        g = o + pos + ([TOP_GRASP_FWD_M, 0, 0] if step.get("round") else [0, 0, 0])
+        base_yaw = math.degrees(math.atan2(clo[1], clo[0])) - 90.0      # centre-frame x is normal to the closing axis
+        yaws = TOP_YAWS if step.get("round") else (0.0, 180.0)
+        for dy in yaws:
+            c, s = math.cos(math.radians(base_yaw + dy)), math.sin(math.radians(base_yaw + dy))
+            out.append((g, frame([0, 0, -1.0], [c, s, 0.0]), g + [0, 0, PRE_GRASP_M]))
+    else:
+        g = o + pos
+        x = np.cross(app, clo)                     # centre-frame x is normal to the closing axis (as for top grasps)
+        for flip in (1.0, -1.0):
+            out.append((g, frame(app, flip * x), g - app * PRE_GRASP_M))
+    return out
+
+
+def expand(plan: dict, log=print) -> List[dict]:
+    """plan -> executor steps (drive / jt / grip). Raises PlanError when no grasp branch carries a block through."""
+    import numpy as np
+    st = plan["init_state"]
+    home = np.array(st["init_arm"], float)
+    arm = Arm(plan["arm"], st["body_state"], plan["ik_cfg"])
+    steps = plan["steps"]
+    stance = list(plan["start"])
+    q = home.copy()
+    out: List[dict] = []
+    i = 0
+    while i < len(steps):
+        s = steps[i]
+        if s["op"] == "navigate":
+            out += [_drive(w, 0.03) for w in s["path"]]
+            out[-1]["tol"] = 0.015
+            stance = list(s["path"][-1])
+            i += 1
+            continue
+        if s["op"] in ("grasp", "grasp_handle", "hold"):
+            j = next((k for k in range(i + 1, len(steps)) if steps[k]["op"] == "release"), len(steps) - 1)
+            block, stance, q = _plan_block(arm, steps[i:j + 1], stance, q, home, log)
+            out += block
+            i = j + 1
+            continue
+        if s["op"] == "retreat":
+            p, Rc = arm.fk(q)
+            traj = arm.chain(q, [p, p + [0, 0, s["dz"]]], Rc)
+            out.append(_jt(traj, "retreat"))
+            q = traj[-1]
+            i += 1
+            continue
+        raise PlanError(f"primitive {s['op']} outside a grasp..release block is not supported")
+    return out
+
+
+def _drive(w, tol):
+    return {"kind": "drive", "goal": [float(w[0]), float(w[1]), float(w[2])], "tol": tol}
+
+
+def _jt(traj, name, slow=False, fix=None):
+    return {"kind": "jt", "traj": [list(map(float, x)) for x in traj], "slow": slow, "name": name, "fix": fix}
+
+
+def _grip(g, n):
+    return {"kind": "grip", "grip": g, "n": n}
+
+
+def _plan_block(arm, block, stance0, q0, home, log):
+    """grasp .. release solved with one IK branch; tries grasp yaws x branches nearest to the current posture first"""
+    import numpy as np
+    g0 = block[0]
+    if g0["op"] == "grasp_handle" or g0["op"] == "hold":
+        h = g0.get("handle") or {}
+        if not h.get("pos"):
+            raise PlanError(f"{g0['op']}: layout.params.handle {{pos, approach, closing}} (world) missing")
+        gstep = dict(g0, xyz=h["pos"], yaw=0.0, round=False,
+                     grasps=[{"pos": [0, 0, 0], "approach": h.get("approach", [1, 0, 0]), "closing": h.get("closing", [0, 0, 1]),
+                              "kind": "handle"}])
+    else:
+        gstep = g0
+    cands = []
+    for g, Rc, pre in _grasp_candidates(gstep, stance0):
+        for path in arm.branches(g, Rc, [pre], q0):
+            cands.append((float(np.abs(path[0][arm.sl] - q0[arm.sl]).max()), g, Rc, pre, path))
+    cands.sort(key=lambda v: v[0])
+    if not cands:
+        raise PlanError(f"no IK branch reaches the grasp of {gstep.get('obj')}")
+    errs = []
+    for cost, g, Rc, pre, path in cands:
+        try:
+            out, stance, q = _try_block(arm, block, stance0, q0, g, Rc, pre, path, gstep)
+            log(f"[primitives] block {g0.get('obj')}: branch cost {cost:.2f} of {len(cands)} ok")
+            return out, stance, q
+        except PlanError as e:
+            errs.append(str(e)[:90])
+    raise PlanError(f"{len(cands)} grasp branches, none completes the block: " + "; ".join(errs[:3]))
+
+
+def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep):
+    import numpy as np
+    out = []
+    approach = arm.interp(q, path[0])
+    o_nom = np.array(_yaw_to_base(stance, [gstep["xyz"][0], gstep["xyz"][1], gstep.get("center_z", gstep["xyz"][2])]))
+    out.append(_jt(approach, "approach"))
+    out.append(_jt(path, "descend", slow=True, fix={"pre": list(pre), "g": list(g), "R": Rc.as_quat().tolist(),
+                                                     "o_nom": list(o_nom), "obj": gstep.get("obj")}))
+    out += [_grip("closed", 4), _grip("closed", 2)]
+    g0op = block[0]["op"]
+    q = path[-1]
+    hand = np.asarray(g, float)
+    off = np.asarray(g) - np.array(_yaw_to_base(stance, gstep["xyz"]))      # grasp point - object origin, grasp-stance base frame
+    for s in block[1:]:
+        op = s["op"]
+        if op == "lift":
+            seg, err = None, ""
+            for co in [tuple(s["carry"])] + list(CARRY_FALLBACKS):
+                carry = hand + np.asarray(co)
+                try:
+                    seg = arm.chain(q, [hand, hand + [0, 0, s["dz"]], carry], Rc)
+                    break
+                except PlanError as e:
+                    err = str(e)
+            if seg is None:
+                raise PlanError("lift/carry: " + err)
+            out += [_jt(seg, "lift_carry", slow=True), _grip("closed", 1)]
+            q, hand = seg[-1], carry
+        elif op == "retreat":
+            seg = arm.chain(q, [hand, hand + [0, 0, s["dz"]]], Rc)
+            out.append(_jt(seg, "retreat", slow=True))
+            q, hand = seg[-1], hand + [0, 0, s["dz"]]
+        elif op == "navigate":
+            out += [_drive(w, 0.03) for w in s["path"]]
+            out[-1]["tol"] = 0.015
+            out.append(_grip("closed", 1))
+            stance = list(s["path"][-1])
+        elif op == "transit":
+            t = np.array(_yaw_to_base(stance, s["target"]))
+            dst = np.array([t[0], t[1], hand[2]])
+            seg = arm.chain(q, [hand, dst], Rc)
+            out.append(_jt(seg, "transit", slow=True))
+            q, hand = seg[-1], dst
+        elif op in ("place", "place_in"):
+            t = np.array(_yaw_to_base(stance, s["target"]))
+            gd = np.array([t[0], t[1], t[2] + s["bottom_offset"] + s["release_dz"]]) + [0, 0, off[2]]
+            gd[:2] += off[:2]
+            above = gd + [0, 0, s["above"]]
+            seg = arm.chain(q, [hand, hand - [0, 0, s["drop"]], above], Rc)
+            down = arm.chain(seg[-1], [above, gd], Rc)
+            out += [_jt(seg, "above", slow=True), _jt(down, "down", slow=True)]
+            q, hand = down[-1], gd
+        elif op == "follow_joint":
+            seg, hand = _arc(arm, q, hand, Rc, s, gstep, stance)
+            out.append(_jt(seg, "follow_joint", slow=True))
+            q = seg[-1]
+        elif op == "push_to":
+            out += [_drive(w, 0.03) for w in s["path"]]
+            stance = list(s["path"][-1]) if s["path"] else stance
+        elif op == "release":
+            if g0op == "grasp_handle":           # back off along the gripper axis, keeping the orientation
+                _, Rn = arm.fk(q)
+                ret = arm.chain(q, [hand, hand - Rn.apply([0, 0, s["retreat"]])], Rn)
+                out += [_grip("open", 3), _jt(ret, "release_retreat")]
+                q = ret[-1]
+                continue
+            ret = arm.chain(q, [hand, hand + [0, 0, s["retreat"]]], Rc)
+            out += [_grip("open", 3), _jt(ret, "release_retreat")]
+            q, hand = ret[-1], hand + [0, 0, s["retreat"]]
+        else:
+            raise PlanError(f"primitive {op} not supported inside a block")
+    return out, stance, q
+
+
+def _arc(arm, q, hand, Rc, s, gstep, stance):
+    """door arc: rotate the hand about the joint axis (vertical hinge at gstep.joint_pos world) by open_deg"""
+    import numpy as np
+    from scipy.spatial.transform import Rotation as R
+    hinge = (gstep.get("handle") or {}).get("hinge_xy")
+    if hinge is None:
+        raise PlanError("follow_joint: layout.params.handle.hinge_xy (world) missing")
+    hb = np.array(_yaw_to_base(stance, [hinge[0], hinge[1], hand[2]]))
+    sign = float((gstep.get("handle") or {}).get("sign", 1.0))
+    n = max(2, int(abs(s["open_deg"]) / 5))
+    out, qq = [], q
+    frac = 1.0
+    for k in range(1, n + 1):
+        a = math.radians(sign * s["open_deg"] * k / n)
+        p = hb + R.from_euler("z", a).apply(hand - hb)
+        # a vertical bar handle leaves the rotation about the bar free: let the hand turn less than the door when needed
+        for f in sorted({frac, 0.75, 0.5, 0.25, 0.0}, key=lambda v: abs(v - frac)):
+            try:
+                q1 = arm.solve(p, R.from_euler("z", a * f) * Rc, qq)
+            except arm.IKErr:
+                continue
+            if arm.ok(q1) and np.abs(q1 - qq).max() < 0.5:
+                qq, frac = q1, f
+                break
+        else:
+            done = abs(s["open_deg"]) * (k - 1) / n
+            if done >= s.get("min_deg", DOOR_MIN_DEG):     # far enough for the card (60 deg + margin): stop here
+                a = math.radians(sign * done)
+                break
+            raise PlanError(f"door arc @{k}/{n} ({math.degrees(a):.0f} deg): no orientation solves")
+        out.append(qq.copy())
+    return out, hb + R.from_euler("z", a).apply(hand - hb)

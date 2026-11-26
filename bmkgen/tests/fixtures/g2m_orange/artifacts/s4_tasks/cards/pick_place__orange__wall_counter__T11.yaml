@@ -1,0 +1,134 @@
+id: K10
+version: 0.1.0
+level: task
+kind: basic
+name_zh: 把橘子拿到卡座桌上
+capabilities:
+- DEX
+- MOB
+- SPA
+- PLN
+params:
+  obj:
+    type: object_ref
+    category:
+    - orange
+  geo:
+    type: text
+related: &id002
+- $obj
+init: []
+t_max: 180.0
+t_hold: 2.0
+instructions:
+- 把水吧台上的橘子拿到卡座桌上
+body:
+  embodiments:
+  - wheeled
+steps:
+- id: grasp
+  expr:
+    holding:
+      obj: $obj
+  keep_until: placed
+  keep:
+    holding:
+      obj: $obj
+- id: lifted
+  expr:
+    all:
+    - holding:
+        obj: $obj
+    - lifted:
+        obj: $obj
+        min_cm: 5
+- id: carried
+  expr:
+    all:
+    - holding:
+        obj: $obj
+    - displaced:
+        obj: $obj
+        min_cm: 25
+    - near_polygon:
+        obj: $obj
+        polygon: $geo.goal_polygon
+        dist_m: 0.5
+- id: placed
+  expr: &id001
+    all:
+    - on_polygon:
+        obj: $obj
+        polygon: $geo.goal_polygon
+        top_z: $geo.goal_top_z
+        gap_cm: 2.0
+    - released:
+        obj: $obj
+  hold_s: 1.0
+  keep_until: end
+goal: *id001
+violations:
+- knock_over
+- push:
+    push_cm: 2.0
+- drop_outside
+- fallen
+failure_tags:
+  never_grasped:
+    desc: 一直没抓住目标物体
+    when:
+      not:
+        step_done:
+          id: grasp
+  dropped_in_transit:
+    desc: 抓起后、放到目标前掉了
+    when:
+      step_lost:
+        id: grasp
+  object_on_floor:
+    desc: 目标物体掉到地上
+    when:
+      event:
+        type: drop_outside
+  wrong_place:
+    desc: 拿起过，最后放在了目标以外的地方
+    when:
+      all:
+      - step_done:
+          id: lifted
+      - released:
+          obj: $obj
+      - not:
+          near_polygon:
+            obj: $obj
+            polygon: $geo.goal_polygon
+            dist_m: 0.0
+  still_holding:
+    desc: 到了目标附近但一直没松手
+    when:
+      all:
+      - holding:
+          obj: $obj
+      - near_polygon:
+          obj: $obj
+          polygon: $geo.goal_polygon
+          dist_m: 0.3
+  others_disturbed:
+    desc: 其他物体被碰动 ≥ 2 cm
+    when:
+      ever:
+        others_moved:
+          exclude: *id002
+          min_cm: 2.0
+  robot_hit_furniture:
+    desc: 机器人底盘压进台面 / 家具投影 10 cm 以内（撞台）
+    when:
+      ever:
+        robot_in_polygons:
+          polygons: $geo.furniture
+          radius_m: 0.1
+  robot_fell:
+    desc: 机器人跌倒
+    when:
+      event:
+        type: fallen

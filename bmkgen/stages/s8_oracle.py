@@ -1,30 +1,218 @@
 """s8_oracle: 通用参考解（websocket 策略服务 + genie_sim）
-Input : genie tasks, tasks (skills), robot card, assets (grasps), layouts (stances, nav paths)
-Output: artifacts/s8_oracle/<task>/<layout>_plan.json, runs/<layout>_r{1..3}/ (hook result.json, states)
-  planner (code, offline): primitives navigate / grasp / lift / retreat / transit / place / place_in / release /
-           follow_joint / hold / push_to -> base waypoints (POSE_DELTA, closed loop on ground truth) + arm
-           keyframes -> IK -> precomputed JOINT_ABS trajectories (EEF_ABS tracking failed on G2m)
-  server   : bmkgen/oracle_server.py (websocket + msgpack, answers genie --infer-host), reads ground truth from
-             BMK_TARGET_FILE, keeps the base still with zero wheels during arm motion, gripper force 4,
-             large steps per inference (genie waits for settling before each observation)
-  runner   : maxinsights_sim_self tools/bmk_bench.sh with BMK_SPEC / BMK_BINDINGS / BMK_CONTRACT / BMK_CARD_END=1;
-             ports 19100 + 50*gpu + 10*layout; ORACLE_RUNS runs, results must match
+Input : <out>/manifest_g2m.json + plans of s6 (skills bound to poses), genie tasks, judge cards, contract
+Output: artifacts/s8_oracle/<task_id>/<layout>_plan.json   plan + expanded executor steps summary
+        artifacts/s8_oracle/<task_id>/<layout>_summary.json {"ok": all runs succeeded and agree, "runs": [...], "duration_s"}
+        <out>/runs/<genie task>/<tag>/  server.log, server_log.jsonl, sim.log, hook/<stamp>/result.json, states.jsonl
+  planner : bmkgen.primitives (build_plan in s6, expand here: IK = genie HardIKFKSolver + WaistChain, JOINT_ABS trajectories)
+  server  : bmkgen/oracle_server.py (websocket + msgpack, answers genie --infer-host), ground truth from BMK_TARGET_FILE,
+            zero wheels / stance hold during arm motion, gripper force 4, large steps per inference
+  runner  : <external.bmk_mirror>/tools/bmk_bench.sh <task> with BMK_SPEC / BMK_BINDINGS / BMK_CONTRACT / BMK_CARD_END=1;
+            one episode at a time (shared GPU: waits for GPU_FREE_MB), ports oracle.port_base (19400) + offset
+  project : oracle: {runs: n (default rules.ORACLE_RUNS), layouts: [L0, ...] subset, port_base, timeout_s, gripper_force}
+run_episode() is shared with s7 (hold policy) and s9 (null policies).
 """
 from __future__ import annotations
 
-from .. import rules  # noqa: F401
+import glob
+import json
+import os
+
+import socket
+import subprocess
+import time
+from pathlib import Path
+from typing import Optional
+
+from .. import genie_task, rules
 from ..schema import *  # noqa: F401,F403
 
 needs_isaac = True
-PROJECT_KEYS: list = []      # project sections whose change reruns this stage
-CODE_DEPS: list = []         # helper modules (paths relative to bmkgen/) whose change reruns this stage
+PROJECT_KEYS: list = ["oracle", "external"]
+CODE_DEPS: list = ["primitives.py", "oracle_server.py", "genie_task.py"]
+GPU_FREE_MB = 20000
+PKG = Path(__file__).resolve().parents[1]
 
 
 def provided(ctx) -> bool:
-    """True when the project already delivers this stage's output (the stage is then skipped)"""
     return False
 
 
+def ocfg(ctx) -> dict:
+    """project `oracle:` section, overridden by the env var BMKGEN_ORACLE (JSON) for one-off runs"""
+    c = dict(ctx.p.raw.get("oracle") or {})
+    c.update(json.loads(os.environ.get("BMKGEN_ORACLE") or "{}"))
+    return c
+
+
+def selected(ctx, man):
+    """oracle.layouts: [L0, ...] and/or oracle.pick: [[task_id, layout], ...] restrict the Isaac stages"""
+    c = ocfg(ctx)
+    lays, pick = c.get("layouts"), c.get("pick")
+    if pick:
+        return [e for e in man if [e["task_id"], e["layout"]] in [list(x) for x in pick]]
+    return [e for e in man if not lays or e["layout"] in lays]
+
+
+# ----------------------------------------------------------------------------- shared episode runner
+def _port_free(p: int) -> bool:
+    with socket.socket() as s:
+        try:
+            s.bind(("0.0.0.0", p))
+            return True
+        except OSError:
+            return False
+
+
+def pick_port(ctx, offset: int = 0) -> int:
+    base = int(ocfg(ctx).get("port_base", 19400))
+    for k in range(100):
+        p = base + (offset + k) % 100
+        if _port_free(p):
+            return p
+    raise RuntimeError("no free port in the oracle range")
+
+
+def gpu_wait(ctx, need_mb: int = GPU_FREE_MB, max_wait_s: float = 4 * 3600):
+    """the workstation GPU is shared: wait until enough memory is free"""
+    t0 = time.time()
+    while True:
+        try:
+            free = int(subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+                                      capture_output=True, text=True, timeout=30).stdout.split()[0])
+        except Exception:
+            return None
+        if free >= need_mb:
+            return free
+        if time.time() - t0 > max_wait_s:
+            raise RuntimeError(f"GPU busy: {free} MB free after {max_wait_s:.0f} s (need {need_mb})")
+        ctx.log(f"[gpu] {free} MB free < {need_mb}, waiting")
+        time.sleep(120)
+
+
+def _summ(res_path: Optional[Path]) -> dict:
+    if not res_path or not res_path.exists():
+        return {"result_json": None, "success": False, "end_reason": "no_result"}
+    r = json.loads(res_path.read_text())
+    j = r.get("result") or {}
+    return {"result_json": str(res_path), "success": bool(j.get("success")), "end_reason": j.get("end_reason"),
+            "steps_used": j.get("steps_used"), "t_max_steps": j.get("t_max_steps"), "progress": j.get("progress"),
+            "failure_tags": j.get("failure_tags") or [], "step_failure_tags": j.get("step_failure_tags") or [],
+            "checkpoints": {c["id"]: c.get("achieved_t") for c in j.get("checkpoints") or []},
+            "violations": j.get("violations") or [], "goal_first_t": j.get("goal_first_t"),
+            "hook_errors": (r.get("errors") or [])[:5], "control_steps": (r.get("diag") or {}).get("control_steps")}
+
+
+def run_episode(ctx, e: dict, policy: str = "oracle", tag: str = "", judge: bool = True, extra_env: Optional[dict] = None,
+                timeout_s: Optional[float] = None, offset: int = 0) -> dict:
+    """one genie_sim episode of manifest entry e with a policy of bmkgen/oracle_server.py; returns the run summary"""
+    cfg = ocfg(ctx)
+    ext = ctx.p.external
+    mss = ctx.local(ext["bmk_mirror"])
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    W = ctx.out / "runs" / e["task"] / f"{stamp}_{tag or policy}"
+    W.mkdir(parents=True, exist_ok=True)
+    os.chmod(W, 0o777)
+    port = pick_port(ctx, offset)
+    plan = ctx.local(e["plan"])
+    tf = W / "targets.json"
+    srv_cmd = ["python3", str(PKG / "oracle_server.py"), "--plan", plan, "--policy", policy, "--port", str(port),
+               "--targets-file", str(tf), "--log", str(W / "server_log.jsonl"), "--steps-out", str(W / "steps.json")]
+    t0 = time.time()
+    srv = subprocess.Popen(srv_cmd, stdout=open(W / "server.log", "w"), stderr=subprocess.STDOUT)
+    while True:                                     # IK planning happens before the server listens
+        txt = (W / "server.log").read_text() if (W / "server.log").exists() else ""
+        if "listening on" in txt:
+            break
+        if srv.poll() is not None:
+            return {"run_dir": str(W), "policy": policy, "success": False, "end_reason": "plan_error",
+                    "error": txt[-1500:], "port": port}
+        if time.time() - t0 > 1800:
+            srv.kill()
+            return {"run_dir": str(W), "policy": policy, "success": False, "end_reason": "plan_timeout", "port": port}
+        time.sleep(3)
+    plan_s = round(time.time() - t0, 1)
+    env = dict(os.environ)
+    env.update({"BMK_OUT": str(W / "hook"), "BMK_TARGET_FILE": str(tf), "BMK_CONTRACT": ctx.local(e["contract"])})
+    if judge:
+        env.update({"BMK_SPEC": ctx.local(e["spec"]), "BMK_BINDINGS": json.dumps(e["bindings"]), "BMK_CARD_END": "1"})
+    env.update(extra_env or {})
+    gf = str(cfg.get("gripper_force", rules.GRIPPER_FORCE_DEFAULT))
+    cmd = [f"{mss}/tools/bmk_bench.sh", e["task"], "--infer-host", f"localhost:{port}", "--",
+           "--benchmark.instance_ids=0", f"--benchmark.gripper_drive_max_force={gf}", "--benchmark.record=false",
+           f"--benchmark.output_dir={W / 'geniesim'}", "--benchmark.pause_physics_during_inference=true", "--app.headless=true"]
+    tmo = float(timeout_s or cfg.get("timeout_s", 7200))
+    gpu_wait(ctx, int(cfg.get("gpu_free_mb", GPU_FREE_MB)))
+    ctx.log(f"[run] {e['task']} {policy} port {port} -> {W}")
+    t1 = time.time()
+    try:
+        rc = subprocess.run(["timeout", str(int(tmo))] + cmd, env=env, cwd="/workspace",
+                            stdout=open(W / "sim.log", "w"), stderr=subprocess.STDOUT).returncode
+    finally:
+        srv.terminate()
+        try:
+            srv.wait(10)
+        except subprocess.TimeoutExpired:
+            srv.kill()
+    res = sorted(glob.glob(str(W / "hook" / "*" / "result.json")))
+    s = _summ(Path(res[-1]) if res else None)
+    s.update(run_dir=str(W), policy=policy, port=port, sim_exit=rc, plan_s=plan_s, wall_s=round(time.time() - t1, 1),
+             task=e["task"], layout=e["layout"])
+    (W / "summary.json").write_text(json.dumps(s, indent=1, ensure_ascii=False))
+    ctx.log(f"[run] {e['task']} {policy}: success={s['success']} end={s['end_reason']} steps={s.get('steps_used')} "
+            f"tags={s.get('failure_tags')} ({s['wall_s']} s)")
+    return s
+
+
+# ----------------------------------------------------------------------------- stage
+def ik_check(ctx, man) -> dict:
+    """offline (CPU) plan expansion of every layout: which ones the genie IK + constraints can execute at all.
+    Cheap feedback for s5, whose reach model is not the oracle's planner."""
+    out = {}
+    for e in man:
+        r = subprocess.run(["python3", str(PKG / "oracle_server.py"), "--plan", ctx.local(e["plan"]), "--check"],
+                           capture_output=True, text=True, timeout=900)
+        last = [ln for ln in r.stdout.splitlines() if '"event": "plan' in ln]
+        out[f"{e['task_id']}/{e['layout']}"] = {"ok": r.returncode == 0, "msg": (last[-1] if last else r.stderr[-300:])[:400]}
+    ctx.path("s8_oracle", "ik_check.json").write_text(json.dumps(out, indent=1, ensure_ascii=False))
+    ctx.log(f"[s8] offline IK: {sum(v['ok'] for v in out.values())}/{len(out)} layouts plannable")
+    return out
+
+
 def run(ctx) -> dict:
-    """compute the stage output under ctx.art / "s8_oracle"; return {"ok": bool, ...summary}"""
-    raise NotImplementedError("s8_oracle")
+    allm = genie_task.load_manifest(ctx)
+    ik = ik_check(ctx, allm) if ocfg(ctx).get("ik_check", True) else {}
+    man = selected(ctx, allm)
+    if not man:
+        return {"ok": False, "error": "no manifest_g2m.json entries (run s6_build)"}
+    n_runs = int(ocfg(ctx).get("runs", rules.ORACLE_RUNS))
+    out = {}
+    for k, e in enumerate(man):
+        d = ctx.path("s8_oracle", e["task_id"], "x").parent
+        runs = []
+        for r in range(n_runs):
+            runs.append(run_episode(ctx, e, "oracle", tag=f"oracle_r{r + 1}", offset=10 * k + r))
+            if runs[-1]["end_reason"] in ("plan_error", "plan_timeout"):
+                break
+        steps_f = Path(runs[0]["run_dir"]) / "steps.json"
+        plan = json.loads(Path(ctx.local(e["plan"])).read_text())
+        if steps_f.exists():
+            st = json.loads(steps_f.read_text())
+            plan["executor"] = [{"kind": s["kind"], **({"name": s["name"], "n": len(s["traj"])} if s["kind"] == "jt" else
+                                                        {k2: v for k2, v in s.items() if k2 != "kind"})} for s in st]
+        (d / f"{e['layout']}_plan.json").write_text(json.dumps(plan, indent=1))
+        ok = all(r["success"] for r in runs) and len(runs) == n_runs
+        steps = [r.get("steps_used") or 0 for r in runs]
+        agree = ok and len({r["end_reason"] for r in runs}) == 1 and (max(steps) - min(steps) <= 0.1 * max(steps) if steps else True)
+        hz = float(e.get("control_hz", 30.0))
+        summ = {"ok": bool(ok and agree), "task": e["task"], "layout": e["layout"], "runs": runs, "agree": agree,
+                "duration_s": round(max(steps) / hz, 1) if steps else None, "steps_used": steps}
+        (d / f"{e['layout']}_summary.json").write_text(json.dumps(summ, indent=1, ensure_ascii=False))
+        out[f"{e['task_id']}/{e['layout']}"] = summ["ok"]
+        if not summ["ok"]:
+            ctx.review.add(f"s8.{e['task']}", "s8_oracle", f"oracle failed on {e['task']}: "
+                           f"{[(r['end_reason'], r.get('failure_tags')) for r in runs]}", source="code",
+                           evidence={"runs": [r["run_dir"] for r in runs]}, blocking=True)
+    return {"ok": all(out.values()), "layouts": out,
+            "ik_plannable": f"{sum(v['ok'] for v in ik.values())}/{len(ik)}" if ik else None}
+
+

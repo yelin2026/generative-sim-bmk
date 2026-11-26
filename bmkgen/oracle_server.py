@@ -1,0 +1,279 @@
+"""Generic reference-solution policy server for genie_sim (G2 mobile) - runs inside the geniesim4 container.
+
+Answers genie's --infer-host websocket (msgpack {"result": actions}). Reads ground truth from BMK_TARGET_FILE (written by
+the bmk judge hook: objects / gripper centres in base_link, base pose in the world). Not a policy: it only proves that a
+layout + assets + judge chain is solvable.
+
+Policies:
+  oracle        execute bmkgen.primitives.expand(plan): drive (wheels POSE_DELTA, closed loop on ground truth), jt
+                (precomputed JOINT_ABS trajectories), grip; base pulled back to the planned stance with small steps while the
+                arms move; descend re-solved from the object's actual position
+  stand_still   arms hold the start posture, wheels zero (s7 hold run, s9 null policy)
+  flail         big sinusoidal sweeps of the arm joints around the start posture, gripper toggling, wheels zero
+  declare_done  claims task_done on the answers channel at once (answers.jsonl next to the targets file), then holds
+
+  python3 bmkgen/oracle_server.py --plan <plan.json> --port 19410 --targets-file <BMK_TARGET_FILE> [--policy oracle]
+  python3 bmkgen/oracle_server.py --plan <plan.json> --check          # IK only: expand the plan, print, exit 0/1
+"""
+import argparse
+import json
+import math
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--plan", required=True)
+ap.add_argument("--policy", default="oracle", choices=["oracle", "stand_still", "flail", "declare_done"])
+ap.add_argument("--port", type=int, default=19400)
+ap.add_argument("--targets-file", default="")
+ap.add_argument("--steps-out", default="", help="write the expanded executor steps here (json)")
+ap.add_argument("--check", action="store_true")
+ap.add_argument("--closed", type=float, default=-0.909, help="right_effector fully closed (0 open .. -0.909 closed)")
+ap.add_argument("--open", type=float, default=0.0)
+ap.add_argument("--chunk", type=int, default=6, help="control steps per inference during arm motion (30 Hz)")
+ap.add_argument("--pts-per-call", type=int, default=4)
+ap.add_argument("--slow-pts", type=int, default=2)
+ap.add_argument("--hold-chunk", type=int, default=15)
+ap.add_argument("--drive-chunk", type=int, default=90, help="large steps per inference: the card counts control steps")
+ap.add_argument("--drive-step", type=float, default=1.0)
+ap.add_argument("--drive-yaw", type=float, default=90.0)
+ap.add_argument("--idle-chunk", type=int, default=30, help="control steps per inference for stand_still / after the plan")
+ap.add_argument("--log", default="")
+a = ap.parse_args()
+
+import numpy as np  # noqa: E402
+
+PLAN = json.load(open(a.plan))
+ARM = PLAN.get("arm", "right")
+LOG = open(a.log, "a") if a.log else None
+
+
+def log(**kw):
+    line = json.dumps(kw, ensure_ascii=False, default=lambda o: np.round(np.asarray(o, float), 4).tolist())
+    print(line, flush=True)
+    if LOG:
+        LOG.write(line + "\n")
+        LOG.flush()
+
+
+STEPS = []
+ARM_IK = None
+if (a.policy == "oracle" or a.check) and PLAN.get("error"):
+    log(event="plan_error", error="build_plan: " + PLAN["error"])
+    sys.exit(2)
+if a.policy == "oracle" or a.check:
+    from bmkgen import primitives as PR
+    t0 = time.time()
+    try:
+        STEPS = PR.expand(PLAN, log=lambda m: log(event="planner", msg=m))
+    except PR.PlanError as e:
+        log(event="plan_error", error=str(e))
+        sys.exit(2)
+    ARM_IK = PR.Arm(ARM, PLAN["init_state"]["body_state"], PLAN["ik_cfg"])
+    log(event="plan", sec=round(time.time() - t0, 1), n=len(STEPS),
+        kinds=[s["kind"] + (":" + s["name"] if s["kind"] == "jt" else "") for s in STEPS])
+    if a.steps_out:
+        json.dump(STEPS, open(a.steps_out, "w"))
+    if a.check:
+        sys.exit(0)
+
+
+def new_state():
+    return {"i": 0, "n": 0, "jhold": None, "q0": None, "grip": a.open, "base_goal": None, "calls": 0, "claimed": False}
+
+
+st = new_state()
+
+
+def read_targets():
+    try:
+        with open(a.targets_file) as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def wrap(x):
+    return (x + math.pi) % (2 * math.pi) - math.pi
+
+
+def base_pose(tg):
+    bp, Rb = np.array(tg["base"]["pos"], float), np.array(tg["base"]["rot"], float)
+    return bp, Rb, math.atan2(Rb[1][0], Rb[0][0])
+
+
+def wheels_to(tg, goal, lim, lim_yaw_deg):
+    bp, Rb, yaw = base_pose(tg)
+    ew = np.array([goal[0] - bp[0], goal[1] - bp[1]])
+    c, s = math.cos(yaw), math.sin(yaw)
+    eb = np.array([c * ew[0] + s * ew[1], -s * ew[0] + c * ew[1]])
+    dyaw = wrap(math.radians(goal[2]) - yaw)
+    if np.linalg.norm(eb) > lim:
+        eb *= lim / np.linalg.norm(eb)
+    dy = float(np.clip(dyaw, -math.radians(lim_yaw_deg), math.radians(lim_yaw_deg)))
+    return [float(eb[0]), float(eb[1]), dy], float(np.linalg.norm(ew)), float(abs(dyaw))
+
+
+def arms(res, qs, n, grip=None):
+    qs = [np.asarray(q, float) for q in qs]
+    rep = max(1, n // len(qs))
+    seq = [q for q in qs for _ in range(rep)]
+    seq += [qs[-1]] * (n - len(seq))
+    res["left_arm"] = {"values": [list(q[:7]) for q in seq], "kind": "JOINT_ABS"}
+    res["right_arm"] = {"values": [list(q[7:]) for q in seq], "kind": "JOINT_ABS"}
+    g = st["grip"] if grip is None else grip
+    res["left_effector"] = [[a.open if ARM == "right" else g]] * n
+    res["right_effector"] = [[g if ARM == "right" else a.open]] * n
+
+
+def zero_wheels(res, n):
+    res["wheels"] = {"values": [[0.0, 0.0, 0.0]] * n, "kind": "POSE_DELTA"}
+
+
+def base_hold(res, tg, n):
+    """non-driving phases: pull the base back to the planned stance (<= 2 cm / 1 deg per inference), else zero wheels"""
+    cmd = [0.0, 0.0, 0.0]
+    if st["base_goal"] is not None and tg and "base" in tg:
+        c, dist, dyaw = wheels_to(tg, st["base_goal"], 0.02, 1.0)
+        if dist >= 0.004 or dyaw >= math.radians(0.3):
+            cmd = c
+    res["wheels"] = {"values": [cmd] * n, "kind": "POSE_DELTA"}
+
+
+def obj_world(tg, name, bp, Rb):
+    if name and name in (tg.get("objects") or {}):
+        return bp + Rb @ np.array(tg["objects"][name], float)
+    return None
+
+
+# ---------------------------------------------------------------- null policies
+FLAIL = [(0, 1.0, 3.0, 0.0), (1, 0.6, 4.1, 1.0), (3, 0.8, 2.3, 0.5), (7, 1.0, 3.4, 2.0), (8, 0.6, 3.7, 0.3), (10, 0.8, 2.9, 1.5)]
+
+
+def null_step(q):
+    res = {}
+    n = a.idle_chunk
+    if st["q0"] is None and len(q) == 14:
+        st["q0"] = q.copy()
+    q0 = st["q0"] if st["q0"] is not None else np.zeros(14)
+    if a.policy == "flail":
+        rows = []
+        for k in range(n):
+            t = (st["calls"] * n + k) / 30.0
+            r = q0.copy()
+            for j, amp, per, ph in FLAIL:
+                r[j] += min(1.0, t / 2.0) * amp * math.sin(2 * math.pi * t / per + ph)
+            rows.append(r)
+        st["grip"] = a.closed if (st["calls"] // 4) % 2 else a.open
+        arms(res, rows, n)
+    else:
+        if a.policy == "declare_done" and not st["claimed"] and a.targets_file:
+            with open(os.path.join(os.path.dirname(a.targets_file), "answers.jsonl"), "a") as f:
+                f.write(json.dumps({"key": "task_done", "value": True}) + "\n")
+            st["claimed"] = True
+            log(event="claim", key="task_done")
+        arms(res, [q0], n)
+    zero_wheels(res, n)
+    st["calls"] += 1
+    return res
+
+
+# ---------------------------------------------------------------- oracle
+def step(req):
+    S = req.get("params", {}).get("states", {})
+    q = np.array(S.get("arm_joint_states") or [], float)
+    if a.policy != "oracle":
+        return null_step(q)
+    if st["jhold"] is None and len(q) == 14:
+        st["jhold"] = q.copy()
+    tg = read_targets()
+    res = {}
+    if st["i"] >= len(STEPS) or not tg or "base" not in tg:
+        if st["i"] >= len(STEPS) and st["n"] == 0:
+            log(event="plan_done")
+            st["n"] = 1
+        n = a.idle_chunk if st["i"] >= len(STEPS) else a.chunk
+        if st["jhold"] is not None:
+            arms(res, [st["jhold"]], n)
+        base_hold(res, tg, n)
+        return res
+    w = STEPS[st["i"]]
+    bp, Rb, byaw = base_pose(tg)
+    st["n"] += 1
+    info = {}
+    if w["kind"] == "drive":
+        cmd, dist, dyaw = wheels_to(tg, w["goal"], a.drive_step, a.drive_yaw)
+        n = a.drive_chunk
+        arms(res, [st["jhold"]], n)
+        res["wheels"] = {"values": [cmd] * n, "kind": "POSE_DELTA"}
+        adv = (dist < w["tol"] and dyaw < math.radians(2.0)) or st["n"] >= 80
+        info.update(base=[round(float(bp[0]), 3), round(float(bp[1]), 3), round(math.degrees(byaw), 1)], goal=w["goal"],
+                    dist_cm=dist * 100, dyaw_deg=math.degrees(dyaw))
+        if adv:
+            st["base_goal"] = w["goal"]
+    elif w["kind"] == "grip":
+        st["grip"] = a.closed if w["grip"] == "closed" else a.open
+        n = a.hold_chunk
+        arms(res, [st["jhold"]], n)
+        base_hold(res, tg, n)
+        adv = st["n"] >= w["n"]
+        info.update(grip=st["grip"], grip_q=S.get("gripper_states"),
+                    touching=(tg.get("gripper_contacts") or {}).get(ARM))
+    else:
+        if st["n"] == 1:
+            st["k"], st["traj"] = 0, w["traj"]
+            fx = w.get("fix")
+            if fx:
+                ow = obj_world(tg, fx.get("obj"), bp, Rb)
+                if ow is not None:
+                    from scipy.spatial.transform import Rotation as R
+                    c, s = math.cos(byaw), math.sin(byaw)
+                    d = ow - bp
+                    delta = np.array([c * d[0] + s * d[1], -s * d[0] + c * d[1], ow[2]]) - np.asarray(fx["o_nom"])
+                    delta = np.clip(delta, -0.03, 0.03)
+                    if np.linalg.norm(delta) > 0.002:
+                        try:
+                            st["traj"] = ARM_IK.chain(w["traj"][0], [np.asarray(fx["pre"]) + delta, np.asarray(fx["g"]) + delta],
+                                                      R.from_quat(fx["R"]))
+                            info["fix_cm"] = delta * 100
+                        except Exception as e:
+                            log(event="fix_fail", error=str(e)[:160])
+        traj = st["traj"]
+        per = a.slow_pts if w["slow"] else a.pts_per_call
+        nxt = traj[st["k"]:st["k"] + per]
+        st["k"] += len(nxt)
+        if nxt:
+            st["jhold"] = np.array(nxt[-1], float)
+        arms(res, nxt or [st["jhold"]], a.chunk)
+        base_hold(res, tg, a.chunk)
+        jerr = float(np.abs(st["jhold"] - q).max()) if len(q) == 14 else 0.0
+        adv = (st["k"] >= len(traj) and jerr < 0.03) or st["n"] >= len(traj) // max(1, per) + 25
+        info.update(name=w["name"], k=st["k"], jerr=jerr, hand_b=(tg.get("gripper_center") or {}).get(ARM))
+    log(event="step", i=st["i"], kind=w["kind"], n=st["n"], **info)
+    if adv:
+        log(event="waypoint_done", i=st["i"], kind=w["kind"], n=st["n"], **info)
+        st["i"] += 1
+        st["n"] = 0
+    return res
+
+
+def handle(ws):
+    global st
+    st = new_state()
+    log(event="connect", policy=a.policy, plan=a.plan, steps=len(STEPS))
+    try:
+        for msg in ws:
+            ws.send(msgpack.packb({"result": step(msgpack.unpackb(msg, raw=False))}))
+    except Exception as e:
+        log(event="closed", error=f"{type(e).__name__}: {e}")
+
+
+import msgpack  # noqa: E402
+from websockets.sync.server import serve  # noqa: E402
+
+with serve(handle, "0.0.0.0", a.port, max_size=None) as server:
+    print(f"[bmkgen-oracle] {a.policy} {PLAN.get('task_id')} {PLAN.get('layout')} listening on {a.port}", flush=True)
+    server.serve_forever()

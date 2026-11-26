@@ -1,6 +1,6 @@
 """s6_build: genie_sim 任务生成（G2 移动版）
-Input : layouts, assets, robot card, scene, task cards
-Output (same artifacts the hand-written tools/kosmo/g2m/build_*.py produce, names prefixed bmkgen_<project>_):
+Input : layouts (s5), assets (s1), robot card (s3), scene_meta (s2), tasks + judge cards (s4)
+Output (same artifacts the hand-written tools/kosmo/g2m/build_*.py produce; names bmkgen_<project>_<task_id>_l<i>):
   GS/config/<sub>.yaml                                  app.physics_step, benchmark{task_name, platform, sub_task_name}
   GS/benchmark/config/eval_tasks/<task>.json            robot{arm, free_base, robot_cfg, robot_init_pose}, scene,
                                                         objects, stages, generalization.init_base, recording_setting
@@ -9,25 +9,79 @@ Output (same artifacts the hand-written tools/kosmo/g2m/build_*.py produce, name
                                           scene_info.json, problems.json (ActionSetWaitAny + final StepOut = t_max*30),
                                           instructions.json (instructions + subtask_steps with genie checkers)
   GS/benchmark/config/robot_init_states.py              one marked block per project (idempotent replace)
-  <out>/manifest_g2m.json                               per layout {task, spec, platform, bindings, robot, route, ...}
+  <out>/manifest_g2m.json                               per layout {task, spec, platform, bindings (card params incl.
+                                                        $geo computed from TaskSpec.bindings.geo_keys), robot, route, plan}
   <out>/contract.yaml                                   bmk contract: ids -> /Workspace/Objects/<Name> prims
+  <out>/genie_files.json                                every genie_sim file written (host paths, frozen by s11)
+  artifacts/s6_build/<task_id>/<layout>_plan.json       oracle plan (primitives.build_plan: skills bound to poses)
 (GS = genie_sim/source/geniesim_benchmark/src/geniesim_benchmark; writes only bmkgen_* files + the marked block)
+Layout.params conventions: see bmkgen/genie_task.py.
 """
 from __future__ import annotations
 
-from .. import rules  # noqa: F401
-from ..schema import *  # noqa: F401,F403
+import json
+import subprocess
+from pathlib import Path
+
+from .. import genie_task, rules  # noqa: F401
+from ..schema import AssetMeta, Layout, RobotCard, SceneMeta, TaskSpec
 
 needs_isaac = False
-PROJECT_KEYS: list = []      # project sections whose change reruns this stage
-CODE_DEPS: list = []         # helper modules (paths relative to bmkgen/) whose change reruns this stage
+PROJECT_KEYS: list = ["robot", "scene", "external", "path_map"]
+CODE_DEPS: list = ["genie_task.py", "primitives.py", "schema.py"]
 
 
 def provided(ctx) -> bool:
-    """True when the project already delivers this stage's output (the stage is then skipped)"""
     return False
 
 
+def load_inputs(ctx):
+    tasks = [TaskSpec.from_dict(d) for d in json.loads((ctx.art / "s4_tasks" / "tasks.json").read_text())]
+    kept = ctx.art / "s5_layout" / "kept_tasks.json"          # s5 drops tasks without enough valid layouts
+    if kept.exists():
+        ids = set(json.loads(kept.read_text()).get("kept") or [])
+        tasks = [t for t in tasks if t.task_id in ids]
+    layouts = {}
+    for t in tasks:
+        d = ctx.art / "s5_layout" / t.task_id
+        layouts[t.task_id] = [Layout.load(f) for f in sorted(d.glob("L*.json"))] if d.exists() else []
+    assets = {}
+    for f in sorted((ctx.art / "s1_annotate").glob("*.json")):
+        try:
+            a = AssetMeta.load(f)
+            assets[a.asset_id] = a
+        except Exception as e:
+            ctx.log(f"[s6] skip asset {f.name}: {e}")
+    scene = SceneMeta.load(ctx.art / "s2_scene" / "scene_meta.json")
+    rc = ctx.art / "s3_robot" / "robot_card.json"
+    card = RobotCard.load(rc) if rc.exists() else None
+    return tasks, layouts, assets, scene, card
+
+
 def run(ctx) -> dict:
-    """compute the stage output under ctx.art / "s6_build"; return {"ok": bool, ...summary}"""
-    raise NotImplementedError("s6_build")
+    tasks, layouts, assets, scene, card = load_inputs(ctx)
+    keep = {}
+    errors = {}
+    for t in tasks:          # a layout the genie writer cannot express is reported, the others still build
+        ok = []
+        for L in layouts.get(t.task_id, []):
+            if L.checks.get("ok") is False:
+                continue
+            try:
+                genie_task.card_bindings(t, genie_task.normalize(t, L), scene, assets)
+                ok.append(L)
+            except Exception as e:
+                errors[f"{t.task_id}/{L.name}"] = f"{type(e).__name__}: {e}"
+        keep[t.task_id] = ok
+    man = genie_task.build_all(ctx, tasks, keep, scene, assets, card)
+    # the Isaac stages run as isaac-sim in the container and write into <out>; the runner uses the bmk mirror
+    subprocess.run(["chmod", "-R", "a+rwX", str(ctx.out)], check=False)
+    repo = ctx.p.external.get("bmk_repo")
+    if repo and Path(repo).exists():
+        r = subprocess.run(["bash", "-c", f". {repo}/tools/_env.sh && mss_sync"], capture_output=True, text=True)
+        ctx.log(f"[s6] mss_sync -> {r.returncode}")
+    for k, v in errors.items():
+        ctx.review.add(f"s6.{k}", "s6_build", f"layout not built: {v}", source="code")
+    ctx.log(f"[s6] {len(man)} genie tasks for {sum(1 for t in tasks if keep[t.task_id])} specs; {len(errors)} layouts failed")
+    return {"ok": bool(man), "genie_tasks": len(man), "failed": errors,
+            "tasks": [m["task"] for m in man]}

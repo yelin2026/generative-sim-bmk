@@ -1,0 +1,81 @@
+{
+ "task_id": "pick_place__orange__wall_counter__T11",
+ "name": "L0",
+ "robot_xy": [
+  -4.23,
+  -3.01
+ ],
+ "robot_yaw_deg": 0.0,
+ "placements": [
+  {
+   "prim": "/World/Objects/Orange",
+   "asset_id": "orange",
+   "xyz": [
+    -3.7,
+    -3.11,
+    0.8695
+   ],
+   "yaw_deg": 0.0,
+   "support": "wall_counter"
+  }
+ ],
+ "stance_xy": [
+  -4.23,
+  -3.01
+ ],
+ "stance_yaw_deg": 0.0,
+ "params": {
+  "bindings": {
+   "dst": "T11"
+  },
+  "stances": {
+   "src": [
+    -4.23,
+    -3.01,
+    0.0
+   ],
+   "dst": [
+    -4.28,
+    -6.29,
+    -90.0
+   ]
+  },
+  "paths": {
+   "dst": [
+    [
+     -4.23,
+     -4.8,
+     0.0
+    ],
+    [
+     -4.23,
+     -4.8,
+     -90.0
+    ],
+    [
+     -4.28,
+     -4.8,
+     -90.0
+    ],
+    [
+     -4.28,
+     -6.29,
+     -90.0
+    ]
+   ]
+  },
+  "targets": {
+   "dst": [
+    -4.38,
+    -6.83,
+    0.723
+   ]
+  }
+ },
+ "seed": 0,
+ "parent": null,
+ "checks": {
+  "source": "hand-made (build_move_orange.py), 5/5 on P110"
+ },
+ "usd": ""
+}
