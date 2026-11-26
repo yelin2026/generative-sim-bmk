@@ -6,7 +6,9 @@ Change them here, not in the stages.
 
 # ---------------------------------------------------------------- assets (stage s0/s1)
 UP_AXIS = "Z"                      # genie_sim objects came Y-up -> every asset is normalized to Z-up metres
-MAX_DYNAMIC_MASS_KG = 30.0         # the shopping cart was authored at 158 kg; anything above this is flagged
+MAX_DYNAMIC_MASS_KG = 30.0
+CART_MASS_KG = 12.0               # wheeled containers (BMK1 Kosmo cart)
+CART_FLOOR_FRICTION = (0.08, 0.05) # (static, dynamic): rolling approximated when the asset has no wheel joints         # the shopping cart was authored at 158 kg; anything above this is flagged
 DENSITY_BY_CATEGORY = {            # kg/m^3 of the *solid* volume, used when no mass is provided
     "fruit": 850, "bottle": 1000, "can": 300, "box": 250, "kettle": 350, "cup": 400,
     "cart": 120, "appliance": 400, "default": 500,

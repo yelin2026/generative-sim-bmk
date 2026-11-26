@@ -278,10 +278,27 @@ def _physics(ctx, m: AssetMeta, vis):
                     m.com, m.source["com"] = tuple(float(x) for x in c), "code"
                 except Exception:
                     pass
-    if m.source.get("static_friction") != "provided":
+    if _wheeled(m):
+        # a wheeled container (shopping cart) without wheel joints: rolling approximated by low floor friction and a
+        # realistic mass (BMK1 used 12 kg and low-friction wheels for the Kosmo cart; 25.7 kg on mu 0.5 did not slide)
+        if m.mass_kg > rules.CART_MASS_KG and m.source.get("mass_kg") != "provided":
+            m.notes.append(f"wheeled container: mass {m.mass_kg:.1f} -> {rules.CART_MASS_KG} kg (rules.CART_MASS_KG)")
+            m.mass_kg, m.source["mass_kg"] = rules.CART_MASS_KG, "default"
+        m.static_friction, m.dynamic_friction = rules.CART_FLOOR_FRICTION
+        m.restitution = rules.RESTITUTION_DEFAULT
+        m.source.update(static_friction="default", dynamic_friction="default", restitution="default")
+        ctx.review.add(f"s1.{aid}.wheels", "s1_annotate", f"{aid}: no wheel joints; rolling approximated by friction "
+                       f"{rules.CART_FLOOR_FRICTION} and mass {m.mass_kg} kg", proposed=list(rules.CART_FLOOR_FRICTION),
+                       source="default")
+    elif m.source.get("static_friction") != "provided":
         sf, df = rules.FRICTION_BY_MATERIAL.get(_material(m), rules.FRICTION_BY_MATERIAL["default"])
         m.static_friction, m.dynamic_friction, m.restitution = sf, df, rules.RESTITUTION_DEFAULT
         m.source.update(static_friction="default", dynamic_friction="default", restitution="default")
+
+
+def _wheeled(m: AssetMeta) -> bool:
+    text = " ".join([m.category, m.asset_id, m.name_zh] + list(m.aliases)).lower()
+    return bool(m.container_inner) and any(k in text for k in ("cart", "trolley", "购物车", "推车"))
 
 
 def _grasps(ctx, m: AssetMeta, st, vis, maxw, wsrc):
