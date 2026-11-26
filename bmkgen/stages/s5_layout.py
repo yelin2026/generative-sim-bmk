@@ -41,6 +41,7 @@ import numpy as np
 
 from .. import nav, rules
 from ..schema import *  # noqa: F401,F403
+from . import s1b_physics
 
 needs_isaac = False
 PROJECT_KEYS: list = ["assets", "robot"]
@@ -219,7 +220,7 @@ class World:
             self._metas = {}
             for f in sorted((self.ctx.art / "s1_annotate").glob("*.json")):
                 try:
-                    a = AssetMeta.load(f)
+                    a = AssetMeta.load(s1b_physics.meta_path(self.ctx.art, f))   # s1b physics copy when it exists
                     self._metas[a.asset_id] = a
                 except Exception:  # noqa: BLE001
                     pass
@@ -302,7 +303,8 @@ class World:
         if aid in self.assets:
             return self.assets[aid]
         meta = None
-        for p in (self.ctx.art / "s1_annotate" / f"{aid}.json", self.ctx.art / "s0_ingest" / aid / "meta.json"):
+        for p in (self.ctx.art / "s1b_physics" / f"{aid}.meta.json", self.ctx.art / "s1_annotate" / f"{aid}.json",
+                  self.ctx.art / "s0_ingest" / aid / "meta.json"):
             if p.exists():
                 try:
                     meta = AssetMeta.load(p)

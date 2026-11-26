@@ -19,6 +19,7 @@ from pathlib import Path
 
 from .. import rules
 from ..schema import AssetMeta, RobotCard, SceneMeta, TaskSpec
+from . import s1b_physics
 from ..templates import TEMPLATES
 
 needs_isaac = False
@@ -39,7 +40,7 @@ def _load_inputs(ctx):
     d1 = ctx.art / "s1_annotate"
     for f in sorted(d1.glob("*.json")) if d1.exists() else []:
         try:
-            a = AssetMeta.load(f)
+            a = AssetMeta.load(s1b_physics.meta_path(ctx.art, f))   # s1b physics copy when it exists
             assets[a.asset_id] = a
         except Exception as e:  # a broken annotation must not kill task generation
             ctx.log(f"[s4] skip asset {f.name}: {e}")

@@ -25,6 +25,7 @@ from pathlib import Path
 
 from .. import genie_task, rules  # noqa: F401
 from ..schema import AssetMeta, Layout, RobotCard, SceneMeta, TaskSpec
+from . import s1b_physics
 
 needs_isaac = False
 PROJECT_KEYS: list = ["robot", "scene", "external", "path_map"]
@@ -48,7 +49,7 @@ def load_inputs(ctx):
     assets = {}
     for f in sorted((ctx.art / "s1_annotate").glob("*.json")):
         try:
-            a = AssetMeta.load(f)
+            a = AssetMeta.load(s1b_physics.meta_path(ctx.art, f))   # s1b physics copy when it exists
             assets[a.asset_id] = a
         except Exception as e:
             ctx.log(f"[s6] skip asset {f.name}: {e}")

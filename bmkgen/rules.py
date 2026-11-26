@@ -85,3 +85,40 @@ NULL_POLICIES = ("stand_still", "flail", "declare_done")   # must all fail with 
 # ---------------------------------------------------------------- process
 # change one thing -> rerun only what depends on it; the pipeline hashes every stage's inputs
 FREEZE_TASK_BEFORE_LAYOUT = True   # thermos -> orange late change cost every downstream stage
+
+# ---------------------------------------------------------------- physics parameters (stage s1b)
+# assets often come without physics: estimate (code + LLM), check plausibility, verify + calibrate in Isaac
+PHYS_DENSITY_RANGE = (50.0, 3000.0)        # kg/m^3 on the solid (convex hull) volume
+PHYS_DENSITY_RANGE_HOLLOW = (10.0, 3000.0) # containers / articulated cabinets: the hull is mostly air
+PHYS_MU_RANGE = (0.05, 1.2)
+PHYS_RESTITUTION_RANGE = (0.0, 0.6)
+PHYS_HINGE_FRICTION_NM_MAX = 6.0
+PHYS_AGREE_FACTOR = 1.5                    # code and LLM estimates agree within this factor -> their mean
+PHYS_CALIB_ROUNDS = 3
+PHYS_CART_MASS_BOUNDS = (6.0, 30.0)        # wheeled container (rolling approximation) calibration range
+PHYS_CART_FLOOR_MU_BOUNDS = (0.03, 0.2)
+PHYS_INCLINE_MU_TOL = 0.3                  # slide angle: |tan - mu| <= tol * mu + 0.03
+PHYS_GRASP_SLIP_MM = 5.0                   # lift + hold 3 s + shake in the G2 gripper
+PHYS_GRASP_ROT_DEG = 5.0
+PHYS_GRASP_PUSH_MM = 10.0                  # closing pushed the thermos 13.6 mm away when the pinch was too deep
+PHYS_CARRY_ACC = 1.0                       # m/s^2, G2 base acceleration while carrying
+PHYS_PLACE_ROLL_M = 0.02                   # round fruit must not roll away after release (flat and 1 deg tilt)
+PHYS_DOOR_FORCE_N = (5.0, 40.0)            # handle force that opens the door 60 deg within 3 s
+PHYS_DOOR_DRIFT_DEG = 1.0                  # closed door, support tilted 1 deg, 2 s (microwave drifted 4-9 deg)
+PHYS_PUSH_MAX_N = 60.0                     # cart 25.7 kg on mu 0.5 could not be pushed
+PHYS_PUSH_MIN_N = 2.0                      # ... and must not roll away by itself
+PHYS_PUSH_TIP_DEG = 5.0
+PHYS_GPU_FREE_MB = 4000                    # the workstation GPU is shared
+
+# ---------------------------------------------------------------- oracle on generated tasks (stage s8, 2026-11-26)
+BASE_LINK_Z_M = 0.04               # IK frame base_link is 4 cm above the floor (hook: gripper centre world z - base frame z
+                                   # = 0.0385); world z used as base z put grasps 3.6 cm high and dropped placed objects 4 cm
+FINGER_TIP_BELOW_CENTER_M = 0.05   # G2 90d fingertips below gripper_*_center_link (closed on 5-6 cm bottles: 0.039-0.049)
+GRASP_SUPPORT_CLEAR_M = 0.015      # top grasp: fingertips at least this far above the support surface
+SIDE_GRASP_MIN_ABOVE_SUPPORT_M = 0.035   # side grasp: gripper centre at least this far above the support surface
+CARRY_SCENE_CLEAR_M = 0.04         # carried object + arm vs static scene colliders along the drive (grape juice L0 hit a
+                                   # booth backrest: nav paths only keep the base 0.37 m clear, the hand is 0.6 m forward)
+CARRY_STRICT_BRANCHES = 12         # grasp branches tried with the clearance requirement before taking the best clearance
+CARRY_DRIVE_STEP_M = 0.4           # base step per inference while holding (free driving: 1.0 m -> up to 0.9 m/s)
+CARRY_DRIVE_YAW_DEG = 30.0
+CARRY_DRIVE_CHUNK = 30             # control steps per inference while holding (free driving: 90)
