@@ -82,7 +82,8 @@ if a.policy == "oracle" or a.check:
 
 
 def new_state():
-    return {"i": 0, "n": 0, "jhold": None, "q0": None, "grip": a.open, "base_goal": None, "calls": 0, "claimed": False}
+    return {"i": 0, "n": 0, "jhold": None, "q0": None, "grip": a.open, "grip_other": a.open, "base_goal": None, "calls": 0,
+            "claimed": False}
 
 
 st = new_state()
@@ -125,8 +126,9 @@ def arms(res, qs, n, grip=None):
     res["left_arm"] = {"values": [list(q[:7]) for q in seq], "kind": "JOINT_ABS"}
     res["right_arm"] = {"values": [list(q[7:]) for q in seq], "kind": "JOINT_ABS"}
     g = st["grip"] if grip is None else grip
-    res["left_effector"] = [[a.open if ARM == "right" else g]] * n
-    res["right_effector"] = [[g if ARM == "right" else a.open]] * n
+    go = st["grip_other"]                          # the second gripper (closed only while both hands hold the cart)
+    res["left_effector"] = [[go if ARM == "right" else g]] * n
+    res["right_effector"] = [[g if ARM == "right" else go]] * n
 
 
 def zero_wheels(res, n):
@@ -205,17 +207,22 @@ def step(req):
     st["n"] += 1
     info = {}
     if w["kind"] == "drive":
-        cmd, dist, dyaw = wheels_to(tg, w["goal"], a.drive_step, a.drive_yaw)
-        n = a.drive_chunk
+        # cart push (primitives._plan_cart): smaller steps / chunks per inference while the hands hold the cart
+        cmd, dist, dyaw = wheels_to(tg, w["goal"], w.get("step", a.drive_step), w.get("yaw", a.drive_yaw))
+        n = int(w.get("chunk", a.drive_chunk))
         arms(res, [st["jhold"]], n)
         res["wheels"] = {"values": [cmd] * n, "kind": "POSE_DELTA"}
-        adv = (dist < w["tol"] and dyaw < math.radians(2.0)) or st["n"] >= 80
+        adv = (dist < w["tol"] and dyaw < math.radians(2.0)) or st["n"] >= w.get("max_n", 80)
         info.update(base=[round(float(bp[0]), 3), round(float(bp[1]), 3), round(math.degrees(byaw), 1)], goal=w["goal"],
                     dist_cm=dist * 100, dyaw_deg=math.degrees(dyaw))
+        if w.get("name") == "push":
+            info.update(touching=tg.get("gripper_contacts"), grip_q=S.get("gripper_states"))
         if adv:
             st["base_goal"] = w["goal"]
     elif w["kind"] == "grip":
         st["grip"] = a.closed if w["grip"] == "closed" else a.open
+        if w.get("both"):
+            st["grip_other"] = st["grip"]
         n = a.hold_chunk
         arms(res, [st["jhold"]], n)
         base_hold(res, tg, n)

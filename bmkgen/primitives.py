@@ -212,8 +212,10 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             steps.append({"op": "follow_joint", "joint": b.get("joint"), "to": args[1] if len(args) > 1 else "open",
                           "open_deg": float(P.get("open_deg", 70.0))})
         elif prim == "hold":
-            s = obj_step(b.get(args[0], args[0]), 0)
-            s.update(op="hold", handle=(P.get("handle") or {}))
+            aid = b.get(args[0], args[0])
+            s = obj_step(aid, 0)
+            am = assets.get(aid)
+            s.update(op="hold", handle=(P.get("handle") or {}), inner=(am.container_inner if am else None) or {})
             steps.append(s)
         elif prim == "push_to":
             site = args[0]
@@ -432,6 +434,12 @@ def expand(plan: dict, log=print) -> List[dict]:
             stance = list(s["path"][-1])
             i += 1
             continue
+        if s["op"] == "hold":                 # cart: both arms hold, push, release (_plan_cart)
+            j = next((k for k in range(i + 1, len(steps)) if steps[k]["op"] == "release"), len(steps) - 1)
+            block, stance, q = _plan_cart(plan, steps[i:j + 1], stance, q, home, log)
+            out += block
+            i = j + 1
+            continue
         if s["op"] in ("grasp", "grasp_handle", "hold"):
             j = next((k for k in range(i + 1, len(steps)) if steps[k]["op"] == "release"), len(steps) - 1)
             block, stance, q = _plan_block(arm, steps[i:j + 1], stance, q, home, log)
@@ -598,3 +606,123 @@ def _arc(arm, q, hand, Rc, s, gstep, stance):
             raise PlanError(f"door arc @{k}/{n} ({math.degrees(a):.0f} deg): no orientation solves")
         out.append(qq.copy())
     return out, hb + R.from_euler("z", a).apply(hand - hb)
+
+
+# ============================================================================ shopping cart: hold / push_to / release (container)
+# Generalized tools/kosmo/g2m/ref_cart_drinks.py (hand-made G2m cart task): both grippers close on the cart, the arms
+# are then held in joint space and the base drives the push path with the cart attached; open both, back the hands
+# off along the fingers, arms home. Wheels are zero (stance hold) during every arm motion. bmkgen carts (s1 box
+# colliders) are grasped on the top rim of the basket wall that faces the robot (s5 parks the robot at the cart's
+# -x end, hold_m = robot front + 5 cm + half cart): fingers down / tilted towards the cart, pads closing across the
+# 15 mm wall, so pushing and pulling are carried by the finger geometry, not by friction.
+CART_WALL_T_M = 0.015         # basket wall thickness outside container_inner (s1 box colliders: wall_xn -0.398..-0.383)
+CART_HAND_DY_M = (0.13, 0.16, 0.10)   # hands left / right of the cart centre line (reference: 0.13)
+CART_PAD_M = 0.035            # rim this far along the fingers from the gripper centre (pads span 0.6..7.5 cm)
+CART_TILTS_DEG = (0.0, 25.0, 45.0)    # finger axis tilted from straight down towards the cart
+CART_PRE_M = 0.10             # pre-grasp back along the fingers
+CART_RETREAT_UP_M = 0.08      # after backing off along the fingers, lift this much
+CART_PUSH_STEP_M = 0.12       # base step per inference while pushing (reference push_step 0.12)
+CART_PUSH_YAW_DEG = 8.0
+CART_PUSH_CHUNK = 30          # control steps per push inference
+
+
+def _cart_grip_candidates(h: dict, stance) -> Dict[str, list]:
+    """{side: [(g, Rc, pre, zf), ...]} in the base frame of `stance` for a hold step (rim of the near basket wall)"""
+    import numpy as np
+    from scipy.spatial.transform import Rotation as R
+    inner = h.get("inner") or {}
+    if not inner.get("lo"):
+        raise PlanError(f"hold {h.get('obj')}: asset has no container_inner (s1) - rim grasp needs the basket box")
+    lo, hi = np.asarray(inner["lo"], float), np.asarray(inner["hi"], float)
+    c = np.asarray(h["xyz"], float)
+    yw = math.radians(h.get("yaw", 0.0))
+    ex, ey = np.array([math.cos(yw), math.sin(yw), 0.0]), np.array([-math.sin(yw), math.cos(yw), 0.0])
+    sx, sy, syaw = stance
+    near = float((np.array([sx, sy, c[2]]) - c) @ ex)
+    if near >= 0:
+        raise PlanError(f"hold {h.get('obj')}: robot faces the cart's +x (handle) end; only the -x basket wall rim is implemented")
+    xw = lo[0] - CART_WALL_T_M / 2                          # wall centre, cart frame
+    toward = ex                                              # robot -> cart, world
+    rl = np.array([-math.sin(math.radians(syaw)), math.cos(math.radians(syaw)), 0.0])
+    lat = ey if ey @ rl >= 0 else -ey                        # cart lateral axis pointing to the robot's left
+    Rb = R.from_euler("z", -syaw, degrees=True)
+    out = {"left": [], "right": []}
+    for dy in CART_HAND_DY_M:
+        for side, sg in (("left", 1.0), ("right", -1.0)):
+            rim = c + ex * xw + lat * sg * dy + np.array([0, 0, hi[2]])
+            for t in CART_TILTS_DEG:
+                zf = np.array([0, 0, -1.0]) * math.cos(math.radians(t)) + toward * math.sin(math.radians(t))
+                g = rim - zf * CART_PAD_M
+                pre = g - zf * CART_PRE_M
+                for flip in (1.0, -1.0):
+                    Rw = frame(zf, flip * lat)                  # centre-frame y (closing) = across the wall
+                    out[side].append((np.array(_yaw_to_base(stance, g)), Rb * Rw, np.array(_yaw_to_base(stance, pre)),
+                                      Rb.apply(zf)))
+    return out
+
+
+def _merge_arms(q0, parts):
+    """parts [(arm, [q14, ...]), ...] -> one 14-joint trajectory taking each arm's own joints (shorter ones hold their end)"""
+    import numpy as np
+    n = max([len(v) for _, v in parts] or [0])
+    out, q = [], np.asarray(q0, float)
+    for k in range(n):
+        q = q.copy()
+        for arm, v in parts:
+            if v:
+                q[arm.sl] = np.asarray(v[min(k, len(v) - 1)], float)[arm.sl]
+        out.append(q)
+    return out
+
+
+def _plan_cart(plan: dict, block: List[dict], stance0, q0, home, log):
+    """hold .. push_to .. release with both arms -> executor steps; returns (steps, stance, q)"""
+    import numpy as np
+    h = block[0]
+    waist = plan["init_state"]["body_state"]
+    arms = {sd: Arm(sd, waist, plan["ik_cfg"]) for sd in ("left", "right")}
+    cands = _cart_grip_candidates(h, stance0)
+    sel, errs = {}, []
+    for sd, arm in arms.items():
+        for g, Rc, pre, zf in cands[sd]:
+            for path in arm.branches(g, Rc, [pre], q0, n=120):
+                try:
+                    app = arm.interp(q0, path[0])
+                    back = g - zf * CART_PRE_M
+                    ret = arm.chain(path[-1], [g, back, back + [0, 0, CART_RETREAT_UP_M]], Rc)
+                    hm = arm.interp(ret[-1], home)
+                except PlanError as e:
+                    errs.append(f"{sd}: {e}"[:90])
+                    continue
+                sel[sd] = (app, path, ret, hm)
+                break
+            if sd in sel:
+                break
+        if sd not in sel:
+            raise PlanError(f"hold {h.get('obj')}: no {sd}-arm branch reaches the cart rim and backs off: " + "; ".join(errs[-3:]))
+        log(f"[primitives] cart hold {sd}: g {np.round(g, 3).tolist()} tilt {math.degrees(math.acos(max(-1.0, min(1.0, -zf[2])))):.0f} deg")
+    L, Rr = arms["left"], arms["right"]
+    pick = lambda k: [(L, sel["left"][k]), (Rr, sel["right"][k])]
+    app = _merge_arms(q0, pick(0))
+    desc = _merge_arms(app[-1], pick(1))
+    out = [_jt(app, "cart_approach"), _jt(desc, "cart_descend", slow=True),
+           {"kind": "grip", "grip": "closed", "n": 4, "both": True}, {"kind": "grip", "grip": "closed", "n": 2, "both": True}]
+    stance = list(stance0)
+    for s in block[1:]:
+        if s["op"] == "push_to":
+            for w in s["path"]:
+                d = _drive(w, 0.03)
+                d.update(step=CART_PUSH_STEP_M, yaw=CART_PUSH_YAW_DEG, chunk=CART_PUSH_CHUNK, max_n=200, name="push")
+                out.append(d)
+            if s["path"]:
+                out[-1]["tol"] = 0.02
+                stance = list(s["path"][-1])
+            out.append({"kind": "grip", "grip": "closed", "n": 2, "both": True})
+        elif s["op"] == "release":
+            ret = _merge_arms(desc[-1], pick(2))
+            hm = _merge_arms(ret[-1], pick(3))
+            out += [{"kind": "grip", "grip": "open", "n": 3, "both": True}, _jt(ret, "cart_release", slow=True), _jt(hm, "cart_home")]
+            return out, stance, np.asarray(hm[-1], float)
+        else:
+            raise PlanError(f"primitive {s['op']} not supported while holding the cart")
+    raise PlanError("hold without release")
