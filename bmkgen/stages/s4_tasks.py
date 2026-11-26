@@ -90,6 +90,21 @@ def _art_kind(a: AssetMeta):
     return None
 
 
+USABLE_Z = (0.40, 1.15)       # G2 support heights a gripper can work on comfortably (reach map: counter 16/16)
+MIN_SURFACE_M2 = 0.12
+SKIP_NAME = ("divider", "partition", "backrest", "隔板", "靠背")
+
+
+def _usable(s, card) -> bool:
+    """support surfaces worth generating tasks on: workable height, enough free area, not a divider /
+    backrest top (narrow, against walls)"""
+    if s.kind == "floor" or not (USABLE_Z[0] <= s.top_z <= USABLE_Z[1]):
+        return False
+    if any(k in s.name.lower() for k in SKIP_NAME):
+        return False
+    return _area(s.free_polygon or s.polygon) >= MIN_SURFACE_M2
+
+
 def _dist(s1, s2) -> float:
     (x1, y1), (x2, y2) = _centroid(s1.polygon), _centroid(s2.polygon)
     return math.hypot(x1 - x2, y1 - y2)
@@ -100,7 +115,7 @@ def enumerate_candidates(assets, scene, card, allowed):
     gmax = _gripper_max(card)
     mobile_ok = bool(card.mobile) if card else True
     grasp = [a for a in assets.values() if _graspable(a, gmax)]
-    surf = [s for s in scene.surfaces if s.kind != "floor"]
+    surf = [s for s in scene.surfaces if _usable(s, card)]
     shelves = [s for s in surf if s.kind == "shelf"]
     tables = [s for s in surf if s.kind != "shelf"]
     containers = [a for a in assets.values() if a.container_inner and not a.articulated]
@@ -215,9 +230,14 @@ LLM_SCHEMA = {
 
 
 def _select_llm(ctx, cands, n, mobile_share, an, sn):
+    by_t = {}
+    for c in cands:
+        by_t.setdefault(c["template"], []).append(c)
+    per = max(8, 240 // max(1, len(by_t)))
+    sample = [c for v in by_t.values() for c in v[:: max(1, len(v) // per)][:per]]   # every template represented
     brief = [{"cand_id": c["cand_id"], "template": c["template"], "mobile": c["mobile"],
               "bindings": {k: (an.get(v, (v,))[0] if isinstance(v, str) else [an.get(x, (x,))[0] for x in v])
-                           for k, v in c["bindings"].items()}} for c in cands[:400]]
+                           for k, v in c["bindings"].items()}} for c in sample]
     prompt = (f"Here are {len(brief)} feasible benchmark task candidates for a mobile manipulation robot (JSON below). "
               f"Choose {n} that together form a diverse benchmark: cover every template that appears, vary the objects and "
               f"the places, and make at least {math.ceil(n * mobile_share)} of them mobile (moving the base between "
@@ -402,6 +422,21 @@ def run(ctx) -> dict:
     lang_src = "llm"
     if not chosen:
         chosen, lang_src = _select_code(cands, n, share), "code"
+    else:   # the LLM must not drop whole templates: swap in one code-selected task per missing template
+        have = {c["template"] for c in chosen}
+        added = set()
+        for c in _select_code(cands, n, share):
+            if c["template"] in have or c["template"] in added:
+                continue
+            counts = {}
+            for x in chosen:
+                counts[x["template"]] = counts.get(x["template"], 0) + 1
+            top = max(counts, key=counts.get)
+            idx = max(i for i, x in enumerate(chosen) if x["template"] == top)
+            chosen[idx] = c
+            added.add(c["template"])
+        if added:
+            lang_src = "llm+code"
     specs = []
     # bmk spec ids must match ^(ST|T|GS|K)[0-9]{2}$: generated cards take K<start>.. (K01-K03 are the hand-made ones)
     card_start = int(cfg.get("card_id_start", 10))

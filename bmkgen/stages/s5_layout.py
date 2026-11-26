@@ -1141,9 +1141,16 @@ def run(ctx) -> dict:
     summary["negative_controls"] = negative_controls(w, first_ok)
     (out / "summary.json").write_text(json.dumps(summary, indent=1, ensure_ascii=False))
     (out / "negative_controls.json").write_text(json.dumps(summary["negative_controls"], indent=1))
-    ok = all(v["accepted"] >= rules.LAYOUTS_PER_TASK for v in summary["tasks"].values()) and \
-        all(v["rejected_as_expected"] for v in summary["negative_controls"])
-    return {"ok": bool(ok), "accepted": {k: v["accepted"] for k, v in summary["tasks"].items()},
+    # a task without enough valid layouts is dropped (recorded), not a stage failure: downstream stages only use
+    # tasks listed in kept_tasks.json; the stage fails only when no task survives or a negative control slips through
+    kept = [k for k, v in summary["tasks"].items() if v["accepted"] >= rules.LAYOUTS_PER_TASK]
+    dropped = {k: v.get("rejections", v.get("reasons", {})) for k, v in summary["tasks"].items() if k not in kept}
+    (out / "kept_tasks.json").write_text(json.dumps({"kept": kept, "dropped": dropped}, indent=1, ensure_ascii=False))
+    for k in dropped:
+        ctx.review.add(f"s5.dropped.{k}", "s5_layout", f"task {k} dropped: fewer than {rules.LAYOUTS_PER_TASK} valid layouts",
+                       proposed=summary["tasks"][k].get("accepted"), source="code")
+    ok = bool(kept) and all(v["rejected_as_expected"] for v in summary["negative_controls"])
+    return {"ok": bool(ok), "kept": len(kept), "dropped": len(dropped), "accepted": {k: v["accepted"] for k, v in summary["tasks"].items()},
             "negative_controls": [(n["name"], n["failed_checks"]) for n in summary["negative_controls"]]}
 
 
