@@ -42,3 +42,12 @@ def test_s4(tmp_path):
     for s in specs:
         card = yaml.safe_load(Path(s.card_yaml).read_text())
         assert card["steps"] and card["goal"] and card["failure_tags"]
+
+
+def test_s11_on_fixture(tmp_path):
+    from bmkgen.stages import s11_freeze
+    ctx = make_fixture(tmp_path)
+    s4_tasks.run(ctx)
+    res = s11_freeze.run(ctx)
+    assert res["ok"] and Path(res["report"]).exists()
+    assert "K10" in Path(res["report"]).read_text()
