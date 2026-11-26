@@ -121,6 +121,9 @@ flowchart LR
     <tr><td>s1_annotate</td><td>规范化资产 → 完整 AssetMeta、三视图</td>
       <td><span class="chip c-prov">asset.json</span><span class="chip c-code">对径抓取采样、稳定姿态、空腔检测、体积×密度算质量、摩擦默认值</span><span class="chip c-llm">类别/名称/材质/把手部位</span><span class="chip c-hum">影响任务的默认值</span></td>
       <td>至少一个抓取宽度 ≤ 夹爪开口 − 1 cm</td></tr>
+    <tr><td>s1b_physics</td><td>标注后的资产 → 每个资产的物理参数（带来源和取值范围）+ 仿真测试记录 + 物理覆盖层</td>
+      <td><span class="chip c-prov">资产自带物理参数</span><span class="chip c-code">体积×密度、网格质心、材质摩擦表</span><span class="chip c-llm">同类真实物体的质量、材质、摩擦、弹性</span><span class="chip c-code">仿真验证并在范围内自动调参（最多 3 轮）</span><span class="chip c-hum">调不过的</span></td>
+      <td>静置不抖、斜面滑动角与摩擦一致、G2 夹爪夹起摇晃不滑、搬运不掉、放下滚动 &lt; 2 cm、门拉力 5–40 N 且不自己漂开、推车推力 &lt; 60 N 且不翻</td></tr>
     <tr><td>s2_scene</td><td>场景 + 碰撞网格 → <code>scene_meta.json</code></td>
       <td><span class="chip c-prov">交付了 scene_meta 即跳过</span><span class="chip c-code">射线高度图、台面聚类、可放置区、可行走地面、家具外沿、已摆物体</span><span class="chip c-llm">给台面起名</span></td>
       <td>台面高度合理、可行走区连通</td></tr>
