@@ -1,0 +1,70 @@
+# bmkgen 使用说明
+
+从仿真资产自动生成并验证机器人操作评测集（BMK）。第一版目标机器人：智元 G2 移动版（crsB 90d），仿真：genie_sim（Isaac Sim 6.2），判定和运行器：maxinsights_sim_self 的 bmk 规格与 hook。
+
+## 1. 运行
+
+```bash
+cd /home/yelin/codes/create_bmk
+.venv/bin/python -m bmkgen.cli run projects/kosmo_teahouse.yaml            # 全流程；已缓存 / 已提供的阶段自动跳过
+.venv/bin/python -m bmkgen.cli run projects/kosmo_teahouse.yaml --until s5_layout   # 只跑到 layout（不需要 GPU）
+.venv/bin/python -m bmkgen.cli run projects/kosmo_teahouse.yaml --yes      # 仿真阶段不停下来等确认
+.venv/bin/python -m bmkgen.cli status projects/kosmo_teahouse.yaml         # 各阶段状态 + 待审核数
+.venv/bin/python -m bmkgen.cli review projects/kosmo_teahouse.yaml         # 待审核清单
+.venv/bin/python -m bmkgen.cli regress projects/kosmo_teahouse.yaml        # 只重跑改动影响的阶段，并和基线比较
+```
+
+- 流水线在工作站本机跑（`.venv`）；需要仿真的阶段（s7 物理检查、s8 参考解、s9 判定自检）自动切到 Isaac：工作站的 geniesim4 容器（`isaac.cmd: tools/run_in_isaac.sh`），或 P110（`BMKGEN_ISAAC_CMD=tools/p110_run.sh`）。
+- 仿真阶段开跑前会写出 `<out>/run_manifest.json`（任务数、layout 数、回合数、预计 GPU 小时），第一次需要 `--yes` 确认；清单不变时不再询问。
+- 每个阶段对输入（上游产物、本阶段代码、`rules.py`、项目配置、大模型开关）算哈希，改一处只重跑受影响的阶段。
+
+## 2. 项目文件（projects/*.yaml）
+
+| 字段 | 含义 |
+|---|---|
+| `out` | 产物目录（放在资产挂载目录下，工作站和容器都能访问） |
+| `path_map` | 本机路径 ↔ 容器路径的前缀对 |
+| `scene` | `usd`、`collision_usd`、`genie_scene_dir`；有 `scene_meta` 时跳过 s2 |
+| `assets` | `[{id, path, meta?}]`，path 可以是 USD 或 obj/glb/stl/ply |
+| `robot` | `id, platform, robot_cfg, urdf, usd, mobile`；有 `card` 时跳过 s3 |
+| `tasks` | `templates`、`max_tasks`（建议多生成，s5 会丢掉找不到合格 layout 的任务）、`require_mobile_share`、`exclude`、`card_id_start` |
+| `llm` | `backend: gemini`（Vertex，工作站的 ADC 凭据）/ `claude_code` / `api` / `off`；`model`、`fallback_models` |
+| `oracle` | `runs`（每个 layout 的参考解次数）、`pick`（只跑部分 layout）、`gpu_free_mb`、`port_base` |
+| `variants` | `per_layout`、`build_eval`、`oracle_eval` |
+| `repair` | `enabled`、`max_rounds` |
+| `external` | `bmk_repo`、`bmk_mirror`、`genie_sim` |
+
+## 3. 阶段与兜底
+
+每一步都是“资产已提供 → 跳过；否则代码计算；代码算不准 → 大模型提议；仍不可靠 → 进审核队列”。
+
+| 阶段 | 产物 |
+|---|---|
+| s0 接入 | `artifacts/s0_ingest/<id>/asset.usda`（Z 朝上、米制、刚体根、碰撞体） |
+| s3 机器人 | `artifacts/s3_robot/robot_card.json`、可达图、官方规格表（大模型联网 + 审核） |
+| s1 标注 | `artifacts/s1_annotate/<id>.json`：类别、质量、摩擦、抓取、稳定姿态、容器内腔、铰链 |
+| s2 场景 | `artifacts/s2_scene/scene_meta.json`：台面 / 货架层板、可放置区、可行走区、家具 |
+| s4 任务 | `artifacts/s4_tasks/tasks.json` + 判定卡 `cards/*.yaml`（bmk 规格，id K10 起） |
+| s5 layout | `artifacts/s5_layout/<task>/L*.json` + `kept_tasks.json`（可达、路径、间距、开局判定、扰动 5 项检查） |
+| s6 生成 | genie_sim 任务文件（`bmkgen_<项目>_*`）、`manifest_g2m.json`、`contract.yaml`、参考解规划 |
+| s7 物理 | 静置回合：漂移、倾斜、开局接触 |
+| s8 参考解 | 通用动作原语 + genie 逆解，回合结果 `*_summary.json` |
+| s9 判定自检 | 参考解必须判成功；站着不动 / 乱挥 / 开局宣布结束必须判对失败标签 |
+| s10 变体 | 每个 layout 的随机扰动，L4 留作评测集，评测集生成 genie 任务 |
+| s11 冻结 | `manifest.json`（sha256）、`report.html`、真机摆放卡 |
+
+失败修复循环（`bmkgen/repair.py`）：物理检查或逆解不通过的 layout 被拒并由 s5 重新采样；参考解回合失败时，大模型根据证据提出有边界的参数修改（代码限幅），s8 重跑；判定自检不一致只进人工审核，不自动改。最多 3 轮，记录在 `artifacts/repair/history.json`。
+
+## 4. 扩展
+
+- **新模板**：在 `bmkgen/templates.py` 加一条（绑定、技能序列、指令模式、判定卡类型）；`stages/s4_tasks.py` 的 `build_card` 加对应判定卡；需要新动作时在 `primitives.py` 加原语。
+- **新场景**：项目文件指向新的场景 USD 和碰撞层；资产团队若交付 `scene_meta.json`，s2 直接跳过。
+- **新机器人**：项目文件给 URDF/USD；s3 先按关节名推断手臂链，推断不出时问大模型，再不行进审核；参考解执行器需要按机器人的动作接口适配（`oracle_server.py`）。
+- **经验规则**：所有阈值在 `bmkgen/rules.py`，每条注明来自哪次事故；改阈值后 `regress` 会重跑受影响的阶段。
+
+## 5. 已知限制（v0.1）
+
+- 机器人只支持 G2 移动版；铰接物体只支持柜子和微波炉。
+- 购物车没有轮子关节，滚动用低摩擦近似。
+- 可达图只算运动学，没有完整自碰撞和平衡检查。
+- 货架取货任务在茶水间场景里找不到站位，需要在商超场景验证。

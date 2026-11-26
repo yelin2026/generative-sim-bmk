@@ -5,6 +5,8 @@
     python -m bmkgen.cli run P.yaml --until s5_layout --llm off      # code-only, stop after layouts
     python -m bmkgen.cli status P.yaml                               # stage table + open review items
     python -m bmkgen.cli review P.yaml                               # print the review queue
+    python -m bmkgen.cli run P.yaml --yes                            # start simulator stages without the confirmation stop
+    python -m bmkgen.cli regress P.yaml [--set-baseline]             # rerun what changed, compare with the saved baseline
 """
 import argparse
 import json
@@ -21,6 +23,12 @@ def main(argv=None):
     r.add_argument("--force", nargs="*")
     r.add_argument("--until")
     r.add_argument("--llm", choices=["on", "off"])
+    r.add_argument("--yes", action="store_true", help="confirm the run manifest (simulator episodes) without stopping")
+    g = sub.add_parser("regress")
+    g.add_argument("project")
+    g.add_argument("--set-baseline", action="store_true")
+    g.add_argument("--yes", action="store_true")
+    g.add_argument("--until")
     s = sub.add_parser("status")
     s.add_argument("project")
     v = sub.add_parser("review")
@@ -30,8 +38,10 @@ def main(argv=None):
     from .pipeline import STAGES, Project, run
     if a.cmd == "run":
         res = run(a.project, only=a.only, force=a.force, until=a.until,
-                  llm=None if a.llm is None else a.llm == "on")
+                  llm=None if a.llm is None else a.llm == "on", yes=a.yes)
         sys.exit(0 if all(v in ("ok", "cached", "provided") for v in res.values()) else 1)
+    if a.cmd == "regress":
+        sys.exit(regress(a.project, a.set_baseline, a.yes, a.until))
     p = Project.load(a.project)
     out = Path(p.out)
     state = json.loads((out / "state.json").read_text()) if (out / "state.json").exists() else {}
@@ -46,6 +56,49 @@ def main(argv=None):
         for i in items:
             mark = i.get("decision") or ("BLOCKING" if i["blocking"] else "open")
             print(f"[{mark}] {i['id']} ({i['stage']}, {i['source']}): {i['question']}\n    proposed: {json.dumps(i['proposed'], ensure_ascii=False)[:300]}")
+
+
+def _metrics(state: dict) -> dict:
+    """the numbers a regression compares per stage (status + the counts the stages report)"""
+    keys = ("tasks", "candidates", "mobile", "kept", "dropped", "variants", "eval_genie_tasks", "files", "placement_cards")
+    out = {}
+    for n, st in state.items():
+        if n.startswith("_"):
+            continue
+        r = st.get("result") or {}
+        out[n] = {"status": st.get("status"), **{k: r[k] for k in keys if k in r}}
+        for k in ("layouts", "accepted"):
+            if isinstance(r.get(k), dict):
+                out[n][k + "_ok"] = sum(1 for v in r[k].values() if v is True or (isinstance(v, int) and v >= 5))
+    return out
+
+
+def regress(project: str, set_baseline: bool, yes: bool, until=None) -> int:
+    """rerun only what changed (stage input hashes), then compare stage metrics with <out>/regress_baseline.json"""
+    from .pipeline import Project, run
+    p = Project.load(project)
+    out = Path(p.out)
+    run(project, yes=yes, until=until)
+    state = json.loads((out / "state.json").read_text())
+    cur = _metrics(state)
+    bpath = out / "regress_baseline.json"
+    if set_baseline or not bpath.exists():
+        bpath.write_text(json.dumps(cur, indent=1, ensure_ascii=False))
+        print(f"baseline saved: {bpath}")
+        return 0
+    base = json.loads(bpath.read_text())
+    worse = 0
+    for n in sorted(set(base) | set(cur), key=lambda x: (x not in cur, x)):
+        b, c = base.get(n, {}), cur.get(n, {})
+        if b == c:
+            continue
+        diffs = {k: (b.get(k), c.get(k)) for k in set(b) | set(c) if b.get(k) != c.get(k)}
+        bad = (b.get("status") in ("ok", "cached", "provided") and c.get("status") not in ("ok", "cached", "provided")) or any(
+            isinstance(x, (int, float)) and isinstance(y, (int, float)) and y < x for k, (x, y) in diffs.items() if k != "dropped")
+        worse += bad
+        print(f"{'WORSE' if bad else 'changed':8s} {n}: " + ", ".join(f"{k} {x} -> {y}" for k, (x, y) in sorted(diffs.items())))
+    print("regression: " + ("FAIL (%d stages worse)" % worse if worse else "OK"))
+    return 1 if worse else 0
 
 
 if __name__ == "__main__":

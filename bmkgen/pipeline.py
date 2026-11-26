@@ -15,6 +15,7 @@ import dataclasses as dc
 import hashlib
 import importlib
 import json
+import os
 import subprocess
 import sys
 import time
@@ -154,25 +155,96 @@ def _hash_outputs(ctx: Ctx, name: str) -> str:
 
 
 def run(project_path: str, only: Optional[List[str]] = None, force: Optional[List[str]] = None,
-        llm: Optional[bool] = None, until: Optional[str] = None) -> Dict[str, Any]:
+        llm: Optional[bool] = None, until: Optional[str] = None, yes: bool = False) -> Dict[str, Any]:
+    """run the stages in order; verifying stages (s7/s8/s9) may trigger repair rounds that rerun from an earlier stage"""
+    from . import repair
     ctx = Ctx(Project.load(project_path), llm_enabled=llm)
     ctx.log(f"=== bmkgen {ctx.p.name} -> {ctx.out} (llm {'on' if ctx.llm.enabled else 'off'})")
-    summary = {}
-    for name in STAGES:
+    rep_cfg = ctx.p.raw.get("repair", {}) or {}
+    max_rounds = int(rep_cfg.get("max_rounds", repair.MAX_ROUNDS)) if rep_cfg.get("enabled", True) else 0
+    summary: Dict[str, str] = {}
+    start, forced = 0, set(force or [])
+    for rnd in range(max_rounds + 1):
+        summary, stopped_at = _run_stages(ctx, project_path, start, only, forced, until, yes)
+        if rnd == max_rounds or stopped_at == "needs_confirm" or not _verifying_ran(summary):
+            break
+        fails = [f for st in ("s7_physics", "s8_oracle", "s9_judge") if summary.get(st) in ("ok", "failed")
+                 for f in repair.collect(ctx, st)]
+        if not fails:
+            break
+        acts = repair.plan_repairs(ctx, fails, rnd + 1)
+        frm = repair.rerun_from(acts)
+        ctx.log(f"=== repair round {rnd + 1}: {len(fails)} failures -> " +
+                ", ".join(f"{k} {len(v)}" for k, v in acts.items() if v) + (f"; rerun from {frm}" if frm else ""))
+        ctx.review.save()
+        if not frm:
+            break
+        start = STAGES.index(frm)
+        forced = set(STAGES[start:])      # rerun the affected stage and everything after it
+    blocking = ctx.review.open_items(blocking_only=True)
+    ctx.log(f"=== done: {summary}; open review items {len(ctx.review.open_items())} (blocking {len(blocking)}); llm calls {ctx.llm.calls}")
+    return summary
+
+
+def _verifying_ran(summary) -> bool:
+    return any(summary.get(s) in ("ok", "failed") for s in ("s7_physics", "s8_oracle", "s9_judge"))
+
+
+def run_manifest(ctx) -> dict:
+    """pre-launch summary (ASPIRE): what the simulator stages will run and roughly what it costs"""
+    kept = []
+    kp = ctx.art / "s5_layout" / "kept_tasks.json"
+    if kp.exists():
+        kept = json.loads(kp.read_text()).get("kept", [])
+    rej = {}
+    rp = ctx.art / "repair" / "rejected_layouts.json"
+    if rp.exists():
+        rej = json.loads(rp.read_text())
+    n_lay = sum(1 for t in kept for f in (ctx.art / "s5_layout" / t).glob("L*.json") if f.stem not in rej.get(t, {}))
+    o = ctx.p.raw.get("oracle", {}) or {}
+    runs = int(o.get("runs", 3))
+    nulls = len(ctx.p.raw.get("judge", {}).get("null_policies", ["stand_still", "flail", "declare_done"]))
+    var = ctx.p.raw.get("variants", {}) or {}
+    eval_eps = 20 * len(kept) if var.get("oracle_eval") else 0
+    eps = {"s7_physics": n_lay, "s8_oracle": n_lay * runs, "s9_judge": len(kept) * nulls, "s10_eval_oracle": eval_eps}
+    minutes = float(o.get("minutes_per_episode", 25))
+    gpus = max(1, int(ctx.p.isaac.get("parallel", 1)))
+    m = {"tasks": len(kept), "layouts": n_lay, "episodes": eps, "episodes_total": sum(eps.values()),
+         "est_gpu_hours": round(sum(eps.values()) * minutes / 60, 1),
+         "est_wall_hours": round(sum(eps.values()) * minutes / 60 / gpus, 1), "parallel_gpus": gpus,
+         "llm_backend": ctx.llm.backend, "isaac_cmd": os.environ.get("BMKGEN_ISAAC_CMD") or ctx.p.isaac.get("cmd")}
+    m["hash"] = hashlib.sha256(json.dumps(m, sort_keys=True).encode()).hexdigest()[:12]
+    (ctx.out / "run_manifest.json").write_text(json.dumps(m, indent=1, ensure_ascii=False))
+    return m
+
+
+def _run_stages(ctx, project_path, start, only, forced, until, yes):
+    summary, stopped_at = {}, None
+    for name in STAGES[start:]:
         if only and name not in only:
             continue
         mod = importlib.import_module(f"bmkgen.stages.{name}")
         t0 = time.time()
         in_hash = _hash_inputs(ctx, mod, name)
         st = ctx.state.get(name, {})
-        forced = force and (name in force or "all" in force)
+        is_forced = name in forced or "all" in forced
         try:
-            if not forced and hasattr(mod, "provided") and mod.provided(ctx):
+            if not is_forced and hasattr(mod, "provided") and mod.provided(ctx):
                 status = "provided"
-            elif not forced and st.get("in_hash") == in_hash and st.get("status") in ("ok", "provided"):
+            elif not is_forced and st.get("in_hash") == in_hash and st.get("status") in ("ok", "provided"):
                 status = "cached"
             else:
                 if getattr(mod, "needs_isaac", False) and not _in_isaac():
+                    m = run_manifest(ctx)
+                    confirmed = yes or not ctx.p.raw.get("confirm_runs", True) or ctx.state.get("_confirmed_manifest") == m["hash"]
+                    if not confirmed:
+                        ctx.log(f"[{name}] needs confirmation: {m['episodes_total']} episodes, ~{m['est_gpu_hours']} GPU h "
+                                f"(~{m['est_wall_hours']} h on {m['parallel_gpus']} GPU) -> see {ctx.out / 'run_manifest.json'}; "
+                                f"rerun with --yes to start")
+                        summary[name] = "needs_confirm"
+                        stopped_at = "needs_confirm"
+                        break
+                    ctx.state["_confirmed_manifest"] = m["hash"]
                     res = _run_in_isaac(ctx, name, project_path)
                 else:
                     res = mod.run(ctx) or {}
@@ -190,12 +262,11 @@ def run(project_path: str, only: Optional[List[str]] = None, force: Optional[Lis
         summary[name] = status
         ctx.log(f"[{name}] {status} ({st.get('sec', 0)} s){'  ' + st.get('error', '') if status == 'error' else ''}")
         if status in ("error", "failed"):
+            stopped_at = name
             break
         if until and name == until:
             break
-    blocking = ctx.review.open_items(blocking_only=True)
-    ctx.log(f"=== done: {summary}; open review items {len(ctx.review.open_items())} (blocking {len(blocking)}); llm calls {ctx.llm.calls}")
-    return summary
+    return summary, stopped_at
 
 
 def _in_isaac() -> bool:
@@ -207,7 +278,8 @@ def _in_isaac() -> bool:
 
 
 def _run_in_isaac(ctx: Ctx, name: str, project_path: str) -> dict:
-    cmd = ctx.p.isaac.get("cmd")
+    # BMKGEN_ISAAC_CMD overrides the project for one run (e.g. tools/p110_run.sh: the cloud GPU host P110)
+    cmd = os.environ.get("BMKGEN_ISAAC_CMD") or ctx.p.isaac.get("cmd")
     if not cmd:
         raise RuntimeError(f"{name} needs Isaac Sim: set isaac.cmd in the project (see tools/run_in_isaac.sh)")
     # the container sees neither the host repo path nor ~/: hand it a copy of the project inside the out dir
@@ -217,6 +289,7 @@ def _run_in_isaac(ctx: Ctx, name: str, project_path: str) -> dict:
     full = f"{cmd} -m bmkgen.cli run {ctx.ctr(str(pcopy))} --only {name} --force {name}"
     ctx.log(f"[{name}] -> isaac: {full}")
     r = subprocess.run(full, shell=True)
+    ctx.review = Review(ctx.review.path)       # keep the items the isaac run added (saved before the hop, so nothing is lost)
     if r.returncode != 0:
         raise RuntimeError(f"isaac run of {name} exited {r.returncode}")
     st = json.loads(ctx.state_path.read_text()).get(name, {})
