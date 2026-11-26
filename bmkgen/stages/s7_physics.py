@@ -1,10 +1,9 @@
-"""s7_physics: 物理检查
-
-Input : task USDs
-Output: artifacts/s7_physics/report.json per USD
-  (generalized kosmo/validate_variants.py): settle PRESETTLE_S, then SETTLE_S: interpenetration < PEN_MM in the
-  first 0.1 s (robot vs scene, objects vs anything), objects drift < DRIFT_MM, tilt < TILT_DEG, joints still.
-  A failing layout goes back to s5 with the offending pair as an exclusion (automatic re-sample, max 3 rounds)
+"""s7_physics: 物理检查（genie_sim 中静置回合）
+Input : genie tasks of s6
+Output: artifacts/s7_physics/<task>/<layout>.json
+  run each layout through tools/bmk_bench.sh with a hold policy (no motion, wheels zero) for SETTLE_S + PRESETTLE_S:
+  objects drift < DRIFT_MM, tilt < TILT_DEG, articulated joints still, no robot-scene contact at t=0 (hook
+  states.jsonl / contacts). A failing layout goes back to s5 with the offending pair excluded (max 3 rounds)
 """
 from __future__ import annotations
 

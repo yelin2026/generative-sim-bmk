@@ -1,17 +1,18 @@
-"""s5_layout: layout 设计与检验
-
-Input : tasks, scene_meta, robot card (+ reach maps), assets
+"""s5_layout: layout 设计与检验（移动 + 操作）
+Input : tasks, scene_meta (+ nav grid), robot card (+ reach maps), assets
 Output: artifacts/s5_layout/<task_id>/L*.json (Layout with checks)
-Sampler (code): per task LAYOUTS_PER_TASK layouts spread over different surfaces / positions / orders:
-  place objects on free_polygon with PLACE_EDGE_MARGIN_M / OBJECT_GAP_M, choose a stance by searching the
-  pelvis pose in walkable space STANCE_TO_EDGE_M from the edge, start pose = stance (fixed base) or an aisle
-  point (mobile)
-Static checks (all code, a layout is kept only if all pass):
-  reach      : every grasp / place target reachable with REACH_MARGIN_M slack (reach map + exact IK)
-  clearance  : robot in its start posture + objects vs furniture >= ROBOT_START_CLEARANCE_M (mesh distance)
-  judge_t0   : no checkpoint of the task's card is satisfied at t=0 (each distance threshold missed by JUDGE_T0_MARGIN)
-  robust     : still reachable when objects move ROBUST_PERTURB_M / ROBUST_PERTURB_DEG (variants will survive)
-LLM (optional): proposes semantic placements ("kettle next to the microwave") as sampler seeds; never bypasses checks
+Sampler (code): per task LAYOUTS_PER_TASK layouts over different surfaces / positions / orders:
+  place objects on free_polygon (PLACE_EDGE_MARGIN_M, OBJECT_GAP_M); for every manipulation site search an
+  operating stance (base pose) in walkable space from which all its targets are reachable; robot start = an aisle
+  point MIN_NAV_DISTANCE_M+ away for mobile tasks (so moving is really tested), = the stance for static ones
+Static checks (all code; a layout is kept only if all pass):
+  reach      : every grasp / place / handle target reachable from its stance with REACH_MARGIN_M slack
+  nav        : A* path start -> stance_1 -> ... -> stance_n on the nav grid, clearance >= footprint (+ cart);
+               path length >= MIN_NAV_DISTANCE_M for mobile tasks
+  clearance  : robot at start + objects vs furniture >= ROBOT_START_CLEARANCE_M (mesh distance)
+  judge_t0   : no checkpoint of the card is satisfied at t=0 (distance thresholds missed by JUDGE_T0_MARGIN)
+  robust     : still reachable / navigable when objects move ROBUST_PERTURB_M / ROBUST_PERTURB_DEG
+LLM (optional): semantic placement seeds ("orange on the fruit shelf"); never bypasses checks
 """
 from __future__ import annotations
 

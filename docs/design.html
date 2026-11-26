@@ -56,6 +56,19 @@ footer { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line)
   <p class="muted prose">仓库：GPU 工作站 <code>/home/yelin/codes/create_bmk</code>（git，分支 main）。当前状态：骨架、数据模型、经验规则、大模型层、审核队列、流水线框架已写好并通过冒烟测试；12 个阶段只有接口说明，等评审后实现。</p>
 </header>
 
+<section class="summary prose card">
+  <h2>已确认的决定（2026-11-26）</h2>
+  <ul>
+    <li><b>大模型</b>：用本机的 Claude Code（<code>claude -p</code>，结构化输出 + 联网检索），也保留 API 和关闭两种后端。</li>
+    <li><b>机器人</b>：第一版只支持智元 G2（crsB 90d 移动版），任务在 genie_sim 里生成和运行，产物格式与现有 G2 移动版手工任务一致。</li>
+    <li><b>移动 + 操作是必备</b>：模板默认组合导航和操作（取货架物品、跨台面搬运、开柜取物、推车装货），至少 60% 的任务包含移动；layout 检验增加路径可达和最短行驶距离。</li>
+    <li><b>判定和运行器</b>：判定卡用 maxinsights_sim_self 的 bmk 规格格式，并调用它的校验（validate/compile）、在线判定 hook 和运行器（bmk_bench.sh）。</li>
+    <li><b>铰接物体</b>：第一版只支持柜子和微波炉（带把手的转动门）。</li>
+    <li><b>验收</b>：在茶水间场景从原始资产自动生成不少于 10 个 BMK，参考解和判定自检全部通过。</li>
+    <li><b>运行方式</b>：流水线在工作站本机跑（仓库自带 .venv + Claude Code），物理检查、参考解、判定自检、变体这几步自动切到 geniesim4 容器；路径用 path_map 在本机和容器间换算。</li>
+  </ul>
+</section>
+
 <section class="prose">
   <h2>设计原则</h2>
   <ol>
@@ -155,6 +168,8 @@ flowchart LR
       <tr><td>put_in_container</td><td>1–3 个物体、台面、容器</td><td>逐个：抓 → 抬 → 横移 → 放进 → 松手</td><td>抓取、容器内腔</td><td>饮料放进购物篮（不推车）</td></tr>
       <tr><td>open_articulated</td><td>铰接物体、关节、把手</td><td>走近 → 抓把手 → 沿关节弧拉开 → 松手</td><td>把手抓取</td><td>开微波炉</td></tr>
       <tr><td>push_then_load</td><td>推车、物体、台面</td><td>握车 → 推到台前 → 松开 → 逐个放进车</td><td>抓取、移动</td><td>推车放饮料</td></tr>
+      <tr><td>fetch_from_shelf</td><td>货架层板上的物体、目标台面/篮子</td><td>导航到货架 → 抓 → 抬 → 后退 → 导航到目标 → 放</td><td>抓取、移动</td><td>商超取货（新增）</td></tr>
+      <tr><td>open_then_pick</td><td>柜子/微波炉、里面的物体、目标台面</td><td>导航 → 开门 → 取物 → 导航到目标 → 放</td><td>把手抓取、抓取、移动</td><td>开柜取物（新增）</td></tr>
     </tbody>
   </table></div>
   <p class="prose muted">新增模板 = 在 templates.py 加一条数据；需要新动作时，在 primitives.py 加一个原语。</p>
@@ -208,7 +223,7 @@ tools/run_in_isaac.sh -m bmkgen.cli status projects/kosmo_teahouse.yaml       # 
 </section>
 
 <section>
-  <h2>需要你确认的问题</h2>
+  <h2>需要你确认的问题（已于 2026-11-26 答复，见页首）</h2>
   <div class="grid2">
     <div class="card q"><h3>1. 大模型凭据</h3><p>工作站和容器里都还没装 Anthropic SDK，也没有 API key。需要一个 key（建议和 Opus 测试的额度分开）。没有的话，开发包照样能跑，只是大模型那几步会全部进人工审核。</p></div>
     <div class="card q"><h3>2. 需要移动的任务</h3><p>G1 在仿真里还不能走。跨台面的 pick_place 和 push_then_load，参考解只能“瞬移底座 + 步态动画”，证明不了真实可行。先只生成固定底座能完成的任务，还是两类都生成、只把移动类标成“待行走策略”？</p></div>

@@ -54,7 +54,8 @@ class Project:
     tasks: Dict[str, Any] = dc.field(default_factory=dict)       # {"templates": [...], "max_tasks": n, "include": [...]}
     llm: Dict[str, Any] = dc.field(default_factory=lambda: {"enabled": True})
     isaac: Dict[str, Any] = dc.field(default_factory=dict)       # {"cmd": "tools/run_in_isaac.sh", "python": "/isaac-sim/python.sh"}
-    external: Dict[str, Any] = dc.field(default_factory=dict)    # {"bmk_repo": path to maxinsights_sim_self for judge validation}
+    external: Dict[str, Any] = dc.field(default_factory=dict)    # {"bmk_repo": maxinsights_sim_self, "bmk_mirror": its mirror in genie_sim/output, "genie_sim": genie_sim root}
+    path_map: List[List[str]] = dc.field(default_factory=list)  # [[host_prefix, container_prefix], ...]; project paths are host paths
     raw: Dict[str, Any] = dc.field(default_factory=dict)
 
     @classmethod
@@ -73,18 +74,39 @@ class Project:
         return p
 
 
+def to_local(path: str, path_map: List[List[str]]) -> str:
+    """project paths are written as host paths; inside the Isaac container translate them with path_map"""
+    if not path or not _in_isaac():
+        return path
+    for host, ctr in path_map:
+        if str(path).startswith(host):
+            return ctr + str(path)[len(host):]
+    return path
+
+
+def to_container(path: str, path_map: List[List[str]]) -> str:
+    """host path -> the same file as the container sees it (for USD references and genie_sim configs)"""
+    for host, ctr in path_map:
+        if str(path).startswith(host):
+            return ctr + str(path)[len(host):]
+    return path
+
+
 class Ctx:
     """what a stage gets: project, paths, llm, review queue, logger, artifact helpers"""
 
     def __init__(self, project: Project, llm_enabled: Optional[bool] = None):
         self.p = project
-        self.out = Path(project.out)
+        self.local = lambda path: to_local(path, project.path_map)
+        self.ctr = lambda path: to_container(path, project.path_map)
+        self.out = Path(self.local(project.out))
         self.art = self.out / "artifacts"
         self.art.mkdir(parents=True, exist_ok=True)
         self.logf = open(self.out / "pipeline.log", "a")
         en = project.llm.get("enabled", True) if llm_enabled is None else llm_enabled
         self.llm = LLM(self.out / "llm_cache", enabled=en, model=project.llm.get("model", "claude-opus-5-5"),
-                       effort=project.llm.get("effort", "high"), log=self.log)
+                       effort=project.llm.get("effort", "high"), backend=project.llm.get("backend", "claude_code"),
+                       log=self.log)
         self.review = Review(self.out / "review.json")
         self.state_path = self.out / "state.json"
         self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}

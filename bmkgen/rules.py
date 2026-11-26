@@ -26,6 +26,7 @@ MIN_HINGE_STATIC_FRICTION_NM = 1.5
 # ---------------------------------------------------------------- grasps
 GRASP_MARGIN_M = 0.010             # object width must be <= gripper max width - margin
 GRASP_MIN_FINGER_CLEARANCE_M = 0.015
+GRIPPER_FORCE_DEFAULT = 4          # G2m 90d: 4 for small objects (the thermos needed 15)
 HANDLE_MIN_THICKNESS_M = 0.012     # the thermos handle was too thin / close to the body for parallel jaws
 
 # ---------------------------------------------------------------- scene (stage s2)
@@ -49,7 +50,10 @@ JUDGE_T0_MARGIN = 1.25             # every distance threshold of the task must b
 ROBUST_PERTURB_M = 0.03            # layout must stay reachable when objects move by this much
 ROBUST_PERTURB_DEG = 30.0
 REACH_MARGIN_M = 0.03              # targets must be reachable with this much IK slack (not just at the limit)
-STANCE_TO_EDGE_M = (0.30, 0.45)    # pelvis to support edge distance the stance search tries (fixed-base arm work)
+STANCE_TO_EDGE_M = (0.35, 0.60)    # base centre to support edge distances the stance search tries (G2 footprint 0.75 x 0.64 m)
+MIN_NAV_DISTANCE_M = 1.5           # mobile tasks: the robot must really drive (start -> first stance path length)
+NAV_GRID_M = 0.05
+AISLE_MIN_M = 0.81                 # narrowest aisle the G2m passed in Kosmo
 LAYOUTS_PER_TASK = 5
 VARIANTS_PER_LAYOUT = 30
 EVAL_LAYOUT = "L4"                 # held out (unseen layout) for evaluation, like K01/K03
