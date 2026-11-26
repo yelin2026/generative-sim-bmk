@@ -479,6 +479,8 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
     gs = Path(ctx.local(str(gs_root(p))))
     i = layout_index(layout)
     name = task_name(p.name, task.task_id, i)
+    if layout.parent and "_" in layout.name:      # s10 variant L4_s0007 -> ..._l4_s0007 (never overwrite the base task)
+        name += "_" + slug(layout.name.split("_", 1)[1]).lower()
     normalize(task, layout)
     objs = []
     for pl in layout.placements:
