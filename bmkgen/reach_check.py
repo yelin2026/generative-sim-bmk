@@ -90,7 +90,7 @@ def verify(plans: Dict[str, dict], work_dir: Path, path_map=None, procs: int = E
 class HostPlanner:
     """host replica of primitives.expand on bmkgen.kin (no genie): the same grasp candidates (primitives
     _grasp_candidates), the same 240 random IK seeds per candidate, the same keyframes and 2 cm marching
-    (grasp->pre-grasp, lift + carry with its fallbacks, transit, place drop/above/down, release retreat, door arc
+    (grasp->pre-grasp, lift + carry with its fallbacks, transit, place waypoints/above/down, release retreat, door arc
     with the hand-rotation fallbacks and the 64 deg early stop), the same checks (joint margin 0.05, elbow
     |y| >= 0.17 in base_link, 5 cm elbow slack on the joint-space approach) with the waist pinned at the plan's
     init body_state. All branches of all candidates run as rows of one batched IK. The cart block (hold .. push_to ..
@@ -315,10 +315,10 @@ class HostPlanner:
             if op == "lift":
                 todo = alive.copy()
                 newQ, newH = Q.copy(), hand.copy()
-                for co in [tuple(s["carry"])] + list(PR.CARRY_FALLBACKS):
+                for opt in PR.carry_options(s):          # same order as primitives (scene clearance is s8-only)
                     if not todo.any():
                         break
-                    carry = hand + np.asarray(co)
+                    carry = PR.carry_point(opt, hand)
                     Qs, al = self.chain_pts(Q, todo.copy(), [hand, hand + [0, 0, s["dz"]], carry], R)
                     newQ[al], newH[al] = Qs[al], carry[al]
                     todo &= ~al
@@ -341,8 +341,8 @@ class HostPlanner:
             elif op in ("place", "place_in"):
                 t = np.array(PR._yaw_to_base(stance, s["target"]))
                 gd = np.array([t[0], t[1], t[2] + s["bottom_offset"] + s["release_dz"]])[None] + off * [1, 1, 1]
-                above = gd + [0, 0, s["above"]]
-                Q, alive = self.chain_pts(Q, alive, [hand, hand - [0, 0, s["drop"]], above, gd], R)
+                pts, above = PR.place_waypoints(hand, gd, s)
+                Q, alive = self.chain_pts(Q, alive, pts + [gd], R)
                 hand = gd
                 err = f"{op}: IK / limits"
             elif op == "follow_joint":

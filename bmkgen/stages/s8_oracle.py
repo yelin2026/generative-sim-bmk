@@ -8,7 +8,8 @@ Output: artifacts/s8_oracle/<task_id>/<layout>_plan.json   plan + expanded execu
             zero wheels / stance hold during arm motion, gripper force 4, large steps per inference
   runner  : <external.bmk_mirror>/tools/bmk_bench.sh <task> with BMK_SPEC / BMK_BINDINGS / BMK_CONTRACT / BMK_CARD_END=1;
             one episode at a time (shared GPU: waits for GPU_FREE_MB), ports oracle.port_base (19400) + offset
-  project : oracle: {runs: n (default rules.ORACLE_RUNS), layouts: [L0, ...] subset, port_base, timeout_s, gripper_force}
+  project : oracle: {runs: n (default rules.ORACLE_RUNS), layouts: [L0, ...] subset, port_base, timeout_s, gripper_force,
+            scene_clearance (default true: oracle_server --scene <scene.usd>, carry pose chosen by clearance along the drive)}
 run_episode() is shared with s7 (hold policy) and s9 (null policies).
 """
 from __future__ import annotations
@@ -118,6 +119,9 @@ def run_episode(ctx, e: dict, policy: str = "oracle", tag: str = "", judge: bool
     tf = W / "targets.json"
     srv_cmd = ["python3", str(PKG / "oracle_server.py"), "--plan", plan, "--policy", policy, "--port", str(port),
                "--targets-file", str(tf), "--log", str(W / "server_log.jsonl"), "--steps-out", str(W / "steps.json")]
+    scene_usd = (ctx.p.raw.get("scene") or {}).get("usd")
+    if policy == "oracle" and scene_usd and cfg.get("scene_clearance", True):     # carry pose vs static scene colliders
+        srv_cmd += ["--scene", ctx.local(scene_usd)]
     t0 = time.time()
     srv = subprocess.Popen(srv_cmd, stdout=open(W / "server.log", "w"), stderr=subprocess.STDOUT)
     while True:                                     # IK planning happens before the server listens

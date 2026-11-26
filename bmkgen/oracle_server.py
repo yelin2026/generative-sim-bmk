@@ -42,6 +42,7 @@ ap.add_argument("--drive-step", type=float, default=1.0)
 ap.add_argument("--drive-yaw", type=float, default=90.0)
 ap.add_argument("--idle-chunk", type=int, default=30, help="control steps per inference for stand_still / after the plan")
 ap.add_argument("--log", default="")
+ap.add_argument("--scene", default="", help="scene USD: carry pose chosen by clearance to its static colliders")
 a = ap.parse_args()
 
 import numpy as np  # noqa: E402
@@ -67,6 +68,12 @@ if (a.policy == "oracle" or a.check) and PLAN.get("error"):
 if a.policy == "oracle" or a.check:
     from bmkgen import primitives as PR
     t0 = time.time()
+    if a.scene and a.policy == "oracle" and not a.check:
+        try:
+            PR.SCENE = PR.SceneCloud(a.scene)
+            log(event="scene", usd=a.scene, triangles=PR.SCENE.n_tri, points=len(PR.SCENE.pts), sec=round(time.time() - t0, 1))
+        except Exception as e:  # noqa: BLE001 - plan without the clearance check rather than not at all
+            log(event="scene_fail", error=f"{type(e).__name__}: {e}"[:200])
     try:
         STEPS = PR.expand(PLAN, log=lambda m: log(event="planner", msg=m))
     except PR.PlanError as e:
@@ -241,6 +248,7 @@ def step(req):
                     d = ow - bp
                     delta = np.array([c * d[0] + s * d[1], -s * d[0] + c * d[1], ow[2]]) - np.asarray(fx["o_nom"])
                     delta = np.clip(delta, -0.03, 0.03)
+                    delta[2] = 0.0      # xy only: the hook's object point is its AABB centre (loose in z); resting objects keep their height
                     if np.linalg.norm(delta) > 0.002:
                         try:
                             st["traj"] = ARM_IK.chain(w["traj"][0], [np.asarray(fx["pre"]) + delta, np.asarray(fx["g"]) + delta],

@@ -17,6 +17,10 @@ Rules applied (from the hand-made G2m tasks): JOINT_ABS trajectories, elbow |y| 
 top-down grasp for small round objects, carry pose 0.25 m up / 0.20 m back (clears counter facades), place with the
 object 5 mm above the surface, open fingers before anything else at release, vertical retreat 0.10 m, base held still
 (zero wheels) during arm motion.
+Generic-task fixes (2026-11-26, real cola / grape juice tasks): world -> base_link subtracts the base_link height (targets
+were 4 cm high); fingertips kept above the support at the grasp; place path stays above the target surface until it is
+over the release point (the cola was driven into the table edge); carry pose chosen by its clearance to the static scene
+along the drive (the grape juice hit a booth backrest); gentler base steps while holding.
 """
 from __future__ import annotations
 
@@ -41,6 +45,12 @@ ELBOW_ABS_Y_MIN = 0.17        # elbow (arm_*_link4) |y| in base_link: the torso 
 JOINT_MARGIN = 0.05
 TOP_YAWS = (0.0, 90.0, 45.0, -45.0)
 DOOR_MIN_DEG = 64.0           # follow_joint may stop early once past this (cards open at 60 deg)
+BASE_Z_M = rules.BASE_LINK_Z_M            # IK frame (base_link) above the floor
+FINGER_TIP_M = rules.FINGER_TIP_BELOW_CENTER_M
+GRASP_CLEAR_M = rules.GRASP_SUPPORT_CLEAR_M
+# carry targets in base_link (absolute), tried after the relative ones: the arm near the body, object beside the torso
+CARRY_ZONE_B = ((0.45, -0.30, 0.95), (0.50, -0.25, 1.00), (0.50, -0.20, 1.05), (0.40, -0.35, 0.90), (0.50, -0.30, 0.90))
+SCENE = None                  # SceneCloud of the static colliders (oracle_server --scene); None = no clearance checks
 
 
 # ============================================================================ plan (pure python)
@@ -72,10 +82,47 @@ def expand_skills(skills: List[str], b: dict) -> List[tuple]:
 
 
 def _yaw_to_base(stance, p):
+    """world point -> base_link of a base standing at stance [x, y, yaw_deg] (base_link is BASE_Z_M above the floor)"""
     x, y, yaw = stance
     c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
     d = (p[0] - x, p[1] - y)
-    return [c * d[0] + s * d[1], -s * d[0] + c * d[1], p[2]]
+    return [c * d[0] + s * d[1], -s * d[0] + c * d[1], p[2] - BASE_Z_M]
+
+
+def _base_to_world(pose, P):
+    """base_link points (N, 3) of a base at pose [x, y, yaw_deg] -> world (N, 3)"""
+    import numpy as np
+    x, y, yaw = pose
+    c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+    P = np.asarray(P, float)
+    return np.column_stack([x + c * P[:, 0] - s * P[:, 1], y + s * P[:, 0] + c * P[:, 1], P[:, 2] + BASE_Z_M])
+
+
+def carry_options(s):
+    """lift step -> carry targets in order: [("rel", offset from the lifted-from hand), ..., ("abs", base_link point)]"""
+    return ([("rel", tuple(s["carry"]))] + [("rel", tuple(c)) for c in CARRY_FALLBACKS]
+            + [("abs", tuple(c)) for c in CARRY_ZONE_B])
+
+
+def carry_point(opt, hand):
+    """carry target for hand (3,) or rows (N, 3)"""
+    import numpy as np
+    kind, v = opt
+    hand = np.asarray(hand, float)
+    return hand + np.asarray(v) if kind == "rel" else np.broadcast_to(np.asarray(v, float), hand.shape).copy()
+
+
+def place_waypoints(hand, gd, s):
+    """carry -> release keyframes for hand / gd (3,) or rows (N, 3): change height at the carry xy to z_t, cross over at
+    z_t, lower to `above`, then to gd. z_t = max(hand - drop, above): never lower than the above-release height before the
+    hand is over the release point (the old drop-then-move drove the cola into the edge of a higher target table)."""
+    import numpy as np
+    hand, gd = np.asarray(hand, float), np.asarray(gd, float)
+    above = gd + [0, 0, s["above"]]
+    zt = np.maximum(hand[..., 2] - s["drop"], above[..., 2])
+    p1 = hand.copy(); p1[..., 2] = zt
+    p2 = above.copy(); p2[..., 2] = zt
+    return [hand, p1, p2, above], above
 
 
 def _hinge_local(usd: str, joint: str):
@@ -282,6 +329,7 @@ class Arm:
         self.side = side
         sv, self.IKErr, WC, parse = _genie(ik_cfg)
         self.sv = sv
+        self.ik_cfg = ik_cfg
         urdf = str(sv.urdf_path)
         s = "r" if side == "right" else "l"
         self.wc = WC(parse(urdf))
@@ -319,6 +367,18 @@ class Arm:
         T = np.eye(4); T[:3, :3] = R.from_quat([e[4], e[5], e[6], e[3]]).as_matrix(); T[:3, 3] = e[:3]
         C = self.Tab @ T @ self.e2c
         return C[:3, 3], R.from_matrix(C[:3, :3])
+
+    def link_points(self, q):
+        """base_link positions of shoulder (link2), elbow (link4), wrist (link6), flange (end_link), gripper centre"""
+        np = self.np
+        if not hasattr(self, "_lc"):
+            WC, parse = _genie(self.ik_cfg)[2:4]
+            urdf = str(self.sv.urdf_path)
+            s = "r" if self.side == "right" else "l"
+            self._lc = [WC(parse(urdf, "base_link", f"arm_{s}_{k}")) for k in ("link2", "link4", "link6", "end_link")]
+            self._lc.append(WC(parse(urdf, "base_link", f"gripper_{s}_center_link")))
+        js = dict(zip(self.wc.actuated_joint_names, self.waist)); js.update(dict(zip(self.jn, np.asarray(q)[self.sl])))
+        return np.array([c.transform(js)[:3, 3] for c in self._lc])
 
     def elbow_out(self, q):
         """signed distance of the elbow beyond ELBOW_ABS_Y_MIN on its own side (>= 0 is fine)"""
@@ -391,6 +451,119 @@ class Arm:
         return out
 
 
+class SceneCloud:
+    """static colliders of the scene USD (meshes with a collision API, not under a rigid body) sampled into a point
+    cloud (<= SAMPLE_M spacing, world frame) for clearance queries of the carried object / arm along the drive"""
+    SAMPLE_M = 0.02
+
+    def __init__(self, usd: str, z_range=(0.05, 2.3)):
+        import numpy as np
+        from pxr import Usd, UsdGeom, UsdPhysics
+        from scipy.spatial import cKDTree
+        st = Usd.Stage.Open(usd)
+        tris = []
+        it = iter(Usd.PrimRange(st.GetPseudoRoot()))
+        for prim in it:
+            if prim.HasAPI(UsdPhysics.RigidBodyAPI) or prim.HasAPI(UsdPhysics.ArticulationRootAPI):
+                it.PruneChildren()                       # dynamic objects / articulations move: not static scene
+                continue
+            if not prim.IsA(UsdGeom.Mesh):
+                continue
+            q, coll = prim, False
+            while q and q.GetPath() != q.GetPath().absoluteRootPath:
+                if q.HasAPI(UsdPhysics.CollisionAPI):
+                    coll = True
+                    break
+                q = q.GetParent()
+            if not coll:
+                continue
+            m = UsdGeom.Mesh(prim)
+            P = np.array(m.GetPointsAttr().Get() or [], float)
+            if not len(P):
+                continue
+            X = np.array(UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(0))
+            P = (np.c_[P, np.ones(len(P))] @ X)[:, :3]
+            cnt = np.array(m.GetFaceVertexCountsAttr().Get()); idx = np.array(m.GetFaceVertexIndicesAttr().Get())
+            starts = np.r_[0, np.cumsum(cnt)[:-1]]
+            for c in np.unique(cnt):
+                if c < 3:
+                    continue
+                s0 = starts[cnt == c]
+                for j in range(1, c - 1):
+                    tris.append(P[np.stack([idx[s0], idx[s0 + j], idx[s0 + j + 1]], 1)])
+        T = np.concatenate(tris) if tris else np.zeros((0, 3, 3))
+        T = T[(T[:, :, 2].max(1) > z_range[0]) & (T[:, :, 2].min(1) < z_range[1])]
+        L = np.max(np.linalg.norm(T - np.roll(T, 1, axis=1), axis=2), axis=1)
+        n = np.maximum(1, np.ceil(L / self.SAMPLE_M)).astype(int)
+        pts = [T.mean(1)]
+        for k in np.unique(n):
+            Tk = T[n == k]
+            ab = np.array([(a, b) for a in range(k + 1) for b in range(k + 1 - a)], float) / k
+            w = np.c_[ab, 1 - ab.sum(1)]                 # barycentric grid
+            pts.append(np.einsum("pk,tkd->tpd", w, Tk).reshape(-1, 3))
+        self.pts = np.concatenate(pts)
+        self.pts = self.pts[(self.pts[:, 2] > z_range[0]) & (self.pts[:, 2] < z_range[1])]
+        self.tree = cKDTree(self.pts)
+        self.n_tri = len(T)
+
+    def dist(self, P):
+        import numpy as np
+        d, _ = self.tree.query(np.asarray(P, float), k=1)
+        return d
+
+
+ARM_LINK_RADIUS_M = 0.055     # arm / gripper links as capsules of this radius in the clearance envelope
+
+
+def carry_envelope(arm, q, hand, obj):
+    """(points (N, 3) base_link, radius (N,)) of the held object (surface samples) and the arm capsules at q"""
+    import numpy as np
+    pts, rad = [], []
+    o = np.asarray(hand, float) - np.asarray(obj["off"], float)          # object origin
+    sz = obj["size"]
+    r = max(sz[0], sz[1]) / 2 if obj.get("round") else math.hypot(sz[0], sz[1]) / 2
+    zb = o[2] - obj["bottom_offset"]
+    for z in np.linspace(zb, zb + sz[2], 4):
+        pts.append([o[0], o[1], z]); rad.append(0.0)
+        for a in np.linspace(0, 2 * math.pi, 12, endpoint=False):
+            pts.append([o[0] + r * math.cos(a), o[1] + r * math.sin(a), z]); rad.append(0.0)
+    L = arm.link_points(q)
+    for a, b in zip(L[:-1], L[1:]):
+        n = max(1, int(np.ceil(np.linalg.norm(b - a) / 0.03)))
+        for k in range(n + 1):
+            pts.append(a + (b - a) * k / n); rad.append(ARM_LINK_RADIUS_M)
+    return np.array(pts), np.array(rad)
+
+
+def drive_poses(stance, block_rest):
+    """base poses [x, y, yaw] sampled (<= 5 cm / 3 deg) along the navigate legs of a block after the lift, until the
+    next place / release"""
+    out, cur = [], list(stance)
+    for s in block_rest:
+        if s["op"] in ("place", "place_in", "release"):
+            break
+        if s["op"] != "navigate":
+            continue
+        for w in s["path"]:
+            dy = (w[2] - cur[2] + 180.0) % 360.0 - 180.0
+            n = max(1, int(math.ceil(math.hypot(w[0] - cur[0], w[1] - cur[1]) / 0.05)), int(math.ceil(abs(dy) / 3.0)))
+            for k in range(1, n + 1):
+                out.append([cur[0] + (w[0] - cur[0]) * k / n, cur[1] + (w[1] - cur[1]) * k / n, cur[2] + dy * k / n])
+            cur = [w[0], w[1], w[2]]
+    return out
+
+
+def sweep_clearance(pts_b, rad, poses):
+    """min over poses of (distance of the envelope to the static scene - capsule radius); (clearance, pose index)"""
+    import numpy as np
+    if SCENE is None or not poses:
+        return float("inf"), -1
+    W = np.concatenate([_base_to_world(p, pts_b) for p in poses])
+    d = SCENE.dist(W).reshape(len(poses), len(pts_b)) - rad[None]
+    k = int(np.argmin(d.min(1)))
+    return float(d[k].min()), k
+
+
 def _grasp_candidates(step, stance):
     """(g, Rc, pre) in the base frame for an object grasp step; top-down for round objects / 'top' grasps"""
     import numpy as np
@@ -399,9 +572,13 @@ def _grasp_candidates(step, stance):
     yw = math.radians(step.get("yaw", 0.0) - stance[2])
     rot = lambda v: np.array([math.cos(yw) * v[0] - math.sin(yw) * v[1], math.sin(yw) * v[0] + math.cos(yw) * v[1], v[2]])
     pos, app, clo = rot(gr["pos"]), rot(gr["approach"]), rot(gr["closing"])
+    # support surface below the object (base_link z); None for handles (no resting object)
+    sup = o[2] - step["bottom_offset"] if step.get("bottom_offset") is not None and step.get("op") != "grasp_handle" else None
     out = []
     if gr.get("kind") == "top" or app[2] < -0.9:
         g = o + pos + ([TOP_GRASP_FWD_M, 0, 0] if step.get("round") else [0, 0, 0])
+        if sup is not None:          # fingertips (FINGER_TIP_M below the centre) stay GRASP_CLEAR_M above the support
+            g[2] = max(g[2], sup + FINGER_TIP_M + GRASP_CLEAR_M)
         base_yaw = math.degrees(math.atan2(clo[1], clo[0])) - 90.0      # centre-frame x is normal to the closing axis
         yaws = TOP_YAWS if step.get("round") else (0.0, 180.0)
         for dy in yaws:
@@ -409,6 +586,8 @@ def _grasp_candidates(step, stance):
             out.append((g, frame([0, 0, -1.0], [c, s, 0.0]), g + [0, 0, PRE_GRASP_M]))
     else:
         g = o + pos
+        if sup is not None:
+            g[2] = max(g[2], sup + rules.SIDE_GRASP_MIN_ABOVE_SUPPORT_M)
         x = np.cross(app, clo)                     # centre-frame x is normal to the closing axis (as for top grasps)
         for flip in (1.0, -1.0):
             out.append((g, frame(app, flip * x), g - app * PRE_GRASP_M))
@@ -490,17 +669,25 @@ def _plan_block(arm, block, stance0, q0, home, log):
     if not cands:
         raise PlanError(f"no IK branch reaches the grasp of {gstep.get('obj')}")
     errs = []
-    for cost, g, Rc, pre, path in cands:
-        try:
-            out, stance, q = _try_block(arm, block, stance0, q0, g, Rc, pre, path, gstep)
-            log(f"[primitives] block {g0.get('obj')}: branch cost {cost:.2f} of {len(cands)} ok")
-            return out, stance, q
-        except PlanError as e:
-            errs.append(str(e)[:90])
+    carrying = any(s["op"] == "navigate" for s in block) and g0["op"] == "grasp"
+    for strict in ((True, False) if SCENE is not None and carrying else (False,)):
+        n_clear = 0                       # strict pass: give up after this many branches failed on scene clearance
+        for cost, g, Rc, pre, path in cands:
+            try:
+                out, stance, q = _try_block(arm, block, stance0, q0, g, Rc, pre, path, gstep, strict=strict, log=log)
+                log(f"[primitives] block {g0.get('obj')}: branch cost {cost:.2f} of {len(cands)} ok"
+                    + (" (relaxed: best scene clearance)" if SCENE is not None and carrying and not strict else ""))
+                return out, stance, q
+            except PlanError as e:
+                errs.append(str(e)[:90])
+                if strict and "scene clearance" in str(e):
+                    n_clear += 1
+                    if n_clear >= rules.CARRY_STRICT_BRANCHES:
+                        break
     raise PlanError(f"{len(cands)} grasp branches, none completes the block: " + "; ".join(errs[:3]))
 
 
-def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep):
+def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log=print):
     import numpy as np
     out = []
     approach = arm.interp(q, path[0])
@@ -513,27 +700,51 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep):
     q = path[-1]
     hand = np.asarray(g, float)
     off = np.asarray(g) - np.array(_yaw_to_base(stance, gstep["xyz"]))      # grasp point - object origin, grasp-stance base frame
-    for s in block[1:]:
+    obj = {"off": off, "size": gstep.get("size", [0.05, 0.05, 0.1]), "bottom_offset": gstep.get("bottom_offset", 0.05),
+           "round": gstep.get("round")}
+    for bi, s in enumerate(block[1:], 1):
         op = s["op"]
         if op == "lift":
-            seg, err = None, ""
-            for co in [tuple(s["carry"])] + list(CARRY_FALLBACKS):
-                carry = hand + np.asarray(co)
+            # carry pose: first feasible option whose swept envelope (object + arm) clears the static scene along the
+            # drive by CARRY_SCENE_CLEAR_M; without a scene the first feasible one (as reach_check's HostPlanner)
+            poses = drive_poses(stance, block[bi + 1:]) if SCENE is not None else []
+            seg, err, best = None, "", None
+            for opt in carry_options(s):
+                carry = carry_point(opt, hand)
                 try:
-                    seg = arm.chain(q, [hand, hand + [0, 0, s["dz"]], carry], Rc)
-                    break
+                    sg = arm.chain(q, [hand, hand + [0, 0, s["dz"]], carry], Rc)
                 except PlanError as e:
                     err = str(e)
+                    continue
+                if not poses:
+                    seg = (sg, carry, None)
+                    break
+                cl, k = sweep_clearance(*carry_envelope(arm, sg[-1], carry, obj), poses)
+                if best is None or cl > best[2]:
+                    best = (sg, carry, cl, opt, poses[k] if k >= 0 else None)
+                if cl >= rules.CARRY_SCENE_CLEAR_M:
+                    seg = (sg, carry, cl)
+                    break
+            if seg is None and best is not None and not strict:
+                seg = best[:3]
             if seg is None:
-                raise PlanError("lift/carry: " + err)
-            out += [_jt(seg, "lift_carry", slow=True), _grip("closed", 1)]
-            q, hand = seg[-1], carry
+                raise PlanError("lift/carry: " + (f"best scene clearance {best[2]:.3f} m {best[3]} at base {best[4]}"
+                                                  if best else err))
+            if seg[2] is not None:
+                log(f"[primitives] carry {np.round(seg[1], 3).tolist()}: scene clearance {seg[2]:.3f} m over "
+                    f"{len(poses)} drive poses")
+            out += [_jt(seg[0], "lift_carry", slow=True), _grip("closed", 1)]
+            q, hand = seg[0][-1], seg[1]
         elif op == "retreat":
             seg = arm.chain(q, [hand, hand + [0, 0, s["dz"]]], Rc)
             out.append(_jt(seg, "retreat", slow=True))
             q, hand = seg[-1], hand + [0, 0, s["dz"]]
-        elif op == "navigate":
-            out += [_drive(w, 0.03) for w in s["path"]]
+        elif op == "navigate":            # holding an object: smaller base steps per inference (gentler accelerations)
+            for w in s["path"]:
+                d = _drive(w, 0.03)
+                d.update(step=rules.CARRY_DRIVE_STEP_M, yaw=rules.CARRY_DRIVE_YAW_DEG, chunk=rules.CARRY_DRIVE_CHUNK,
+                         max_n=200, name="carry")
+                out.append(d)
             out[-1]["tol"] = 0.015
             out.append(_grip("closed", 1))
             stance = list(s["path"][-1])
@@ -547,8 +758,8 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep):
             t = np.array(_yaw_to_base(stance, s["target"]))
             gd = np.array([t[0], t[1], t[2] + s["bottom_offset"] + s["release_dz"]]) + [0, 0, off[2]]
             gd[:2] += off[:2]
-            above = gd + [0, 0, s["above"]]
-            seg = arm.chain(q, [hand, hand - [0, 0, s["drop"]], above], Rc)
+            pts, above = place_waypoints(hand, gd, s)
+            seg = arm.chain(q, pts, Rc)
             down = arm.chain(seg[-1], [above, gd], Rc)
             out += [_jt(seg, "above", slow=True), _jt(down, "down", slow=True)]
             q, hand = down[-1], gd
