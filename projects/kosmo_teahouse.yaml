@@ -30,7 +30,7 @@ tasks:
   templates: [pick_place, fetch_from_shelf, put_in_container, open_articulated, open_then_pick, push_then_load]
   require_mobile_share: 0.6   # at least 60% of the generated tasks combine moving with manipulation
   max_tasks: 20
-llm: {enabled: true, backend: claude_code, model: claude-opus-5-5, effort: high}
+llm: {enabled: true, backend: claude_code, model: claude-opus-5-5, effort: high, oauth_token_file: ~/.config/robodojo/claude-experiment.token}   # shared with the Agent2Act experiments
 isaac:
   cmd: tools/run_in_isaac.sh  # per-stage hop into geniesim4 for s7..s10
 external:

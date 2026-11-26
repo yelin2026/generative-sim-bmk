@@ -77,6 +77,19 @@ def _fits(a: AssetMeta, s) -> bool:
     return _area(s.free_polygon or s.polygon) >= 4 * fx * fy
 
 
+ART_KEYS = {"microwave": ("microwave", "微波炉"), "cabinet": ("cabinet", "cupboard", "柜")}
+
+
+def _art_kind(a: AssetMeta):
+    """v1 articulated objects: cabinets and microwaves, matched on category, id, Chinese name or aliases
+    (the LLM may answer a coarse category such as "appliance")"""
+    text = " ".join([a.category, a.asset_id, a.name_zh] + list(a.aliases)).lower()
+    for kind, keys in ART_KEYS.items():
+        if any(k in text for k in keys):
+            return kind
+    return None
+
+
 def _dist(s1, s2) -> float:
     (x1, y1), (x2, y2) = _centroid(s1.polygon), _centroid(s2.polygon)
     return math.hypot(x1 - x2, y1 - y2)
@@ -93,7 +106,7 @@ def enumerate_candidates(assets, scene, card, allowed):
     containers = [a for a in assets.values() if a.container_inner and not a.articulated]
     carts = [a for a in containers if a.category in ("shopping_cart", "cart") or "cart" in a.asset_id]
     baskets = [a for a in containers if a not in carts]
-    arts = [a for a in assets.values() if a.articulated and a.category in ("cabinet", "microwave") and a.joints]
+    arts = [a for a in assets.values() if a.articulated and a.joints and _art_kind(a)]
     out = []
 
     def add(template, bind, mobile, why=""):
