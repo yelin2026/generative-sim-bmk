@@ -1,0 +1,27 @@
+# Kosmo tea room + Unitree G1 (Dex1). Paths as seen inside the geniesim4 container.
+name: kosmo_teahouse_g1
+out: /geniesim_assets/bmkgen_out/kosmo_teahouse_g1   # inside the assets mount: visible from host and container, task USDs can reference the scene relatively
+scene:
+  usd: /geniesim_assets/background/kosmo_appliances/scene.usda
+  collision_usd: /geniesim_assets/background/kosmo_appliances/collision.usdc
+  # scene_meta: <path>        # a delivered scene_meta.json skips stage s2
+assets:
+  - {id: orange, path: /geniesim_assets/background/kosmo_appliances/assets/fruit/orange/orange.usd}
+  - {id: apple, path: /geniesim_assets/background/kosmo_appliances/assets/fruit/apple}
+  - {id: grape_juice, path: /geniesim_assets/objects/genie/beverage_bottle/genie_beverage_bottle_009/Aligned.usda}
+  - {id: orange_juice, path: /geniesim_assets/objects/genie/juice/Aligned.usda}
+  - {id: cola, path: /geniesim_assets/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda}
+  - {id: shopping_cart, path: /geniesim_assets/objects/benchmark/shopping_cart/benchmark_shopping_cart_000/Aligned.usda}
+  - {id: microwave, path: /geniesim_assets/background/kosmo_appliances/assets/microwave/asset.usda}
+robot:
+  id: unitree_g1_dex1
+  usd: /data/yelin/access/unitree/g1-29dof-dex1-base-fix-usd/g1_29dof_with_dex1_base_fix1.usd
+  mobile: false               # no walking policy in the eval runner yet
+tasks:
+  templates: [pick_place, put_in_container, open_articulated, push_then_load]
+  max_tasks: 20
+llm: {enabled: true, model: claude-opus-5-5, effort: high}
+isaac:
+  cmd: ""                    # the whole pipeline runs inside the container (tools/run_in_isaac.sh), so no per-stage hop
+external:
+  bmk_repo: /home/yelin/codes/maxinsights_sim_self

@@ -1,0 +1,194 @@
+"""Project config, run context and the stage pipeline.
+
+A project file (YAML or JSON) names the inputs; every stage reads artifacts of earlier stages from
+<out>/artifacts and writes its own. A stage is skipped when
+  (a) the project already provides its output (`provided(ctx)` -> True: e.g. a delivered scene_meta.json), or
+  (b) the hash of its inputs (upstream artifacts + its own code + rules.py + project section) is unchanged.
+So changing one thing reruns exactly what depends on it (report: "one change -> downstream reruns automatically").
+
+Stages that need Isaac Sim declare `needs_isaac = True`; the pipeline runs them through `isaac_cmd`
+(e.g. the geniesim4 container) unless it is already running inside Isaac's python.
+"""
+from __future__ import annotations
+
+import dataclasses as dc
+import hashlib
+import importlib
+import json
+import subprocess
+import sys
+import time
+import traceback
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from .llm import LLM
+from .review import Review
+
+PKG = Path(__file__).resolve().parent
+
+# order matters: a stage may only read artifacts of stages listed before it
+STAGES = [
+    "s0_ingest",       # assets -> normalized USD + physics defaults
+    "s1_annotate",     # category, grasps, stable poses, articulation, container cavity
+    "s2_scene",        # scene_meta.json: surfaces, free area, walkable floor, furniture
+    "s3_robot",        # robot capability card + reach maps
+    "s4_tasks",        # task templates x scene -> task specs + judge cards
+    "s5_layout",       # layouts + static checks (reach, clearance, t=0 judge, robustness)
+    "s6_build",        # task USDs (pxr only)
+    "s7_physics",      # Isaac settle / interpenetration / stability check of every layout USD
+    "s8_oracle",       # generic reference solution (plan offline, execute in Isaac, 3x determinism)
+    "s9_judge",        # judge self-check: oracle -> success, null policies -> expected failure tags
+    "s10_variants",    # per-layout perturbations + physics check + train/eval split
+    "s11_freeze",      # manifest (sha256 of every dependency) + HTML report
+]
+
+
+@dc.dataclass
+class Project:
+    name: str
+    out: str                                   # output dir (artifacts, task USDs, report)
+    scene: Dict[str, Any]                      # {"usd": ..., "collision_usd": ..., "scene_meta": optional provided json}
+    assets: List[Dict[str, Any]]               # [{"id":..., "path":..., "meta": optional provided json/fields}]
+    robot: Dict[str, Any]                      # {"id":..., "usd":..., "urdf":..., "card": optional provided json, "mobile": bool}
+    tasks: Dict[str, Any] = dc.field(default_factory=dict)       # {"templates": [...], "max_tasks": n, "include": [...]}
+    llm: Dict[str, Any] = dc.field(default_factory=lambda: {"enabled": True})
+    isaac: Dict[str, Any] = dc.field(default_factory=dict)       # {"cmd": "tools/run_in_isaac.sh", "python": "/isaac-sim/python.sh"}
+    external: Dict[str, Any] = dc.field(default_factory=dict)    # {"bmk_repo": path to maxinsights_sim_self for judge validation}
+    raw: Dict[str, Any] = dc.field(default_factory=dict)
+
+    @classmethod
+    def load(cls, path) -> "Project":
+        text = Path(path).read_text()
+        try:
+            import yaml
+            d = yaml.safe_load(text)
+        except ImportError:
+            d = json.loads(text)
+        base = Path(path).resolve().parent
+        d.setdefault("out", str(base / "out" / d["name"]))
+        fields = {f.name for f in dc.fields(cls)}
+        p = cls(**{k: v for k, v in d.items() if k in fields})
+        p.raw = d
+        return p
+
+
+class Ctx:
+    """what a stage gets: project, paths, llm, review queue, logger, artifact helpers"""
+
+    def __init__(self, project: Project, llm_enabled: Optional[bool] = None):
+        self.p = project
+        self.out = Path(project.out)
+        self.art = self.out / "artifacts"
+        self.art.mkdir(parents=True, exist_ok=True)
+        self.logf = open(self.out / "pipeline.log", "a")
+        en = project.llm.get("enabled", True) if llm_enabled is None else llm_enabled
+        self.llm = LLM(self.out / "llm_cache", enabled=en, model=project.llm.get("model", "claude-opus-5-5"),
+                       effort=project.llm.get("effort", "high"), log=self.log)
+        self.review = Review(self.out / "review.json")
+        self.state_path = self.out / "state.json"
+        self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
+
+    def log(self, msg: str):
+        line = f"{time.strftime('%H:%M:%S')} {msg}"
+        print(line, flush=True)
+        self.logf.write(line + "\n")
+        self.logf.flush()
+
+    def path(self, *parts) -> Path:
+        p = self.art.joinpath(*parts)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        return p
+
+    def save_state(self):
+        self.state_path.write_text(json.dumps(self.state, indent=1))
+
+
+def _hash_inputs(ctx: Ctx, mod, name: str) -> str:
+    h = hashlib.sha256()
+    h.update(Path(mod.__file__).read_bytes())
+    h.update((PKG / "rules.py").read_bytes())
+    for dep in getattr(mod, "CODE_DEPS", []):            # helper modules the stage imports
+        h.update((PKG / dep).read_bytes())
+    section = getattr(mod, "PROJECT_KEYS", [])
+    h.update(json.dumps({k: ctx.p.raw.get(k) for k in section}, sort_keys=True, default=str).encode())
+    for up in STAGES[:STAGES.index(name)]:
+        h.update(ctx.state.get(up, {}).get("out_hash", "").encode())
+    return h.hexdigest()[:16]
+
+
+def _hash_outputs(ctx: Ctx, name: str) -> str:
+    h = hashlib.sha256()
+    d = ctx.art / name
+    if d.exists():
+        for f in sorted(d.rglob("*")):
+            if f.is_file():
+                h.update(str(f.relative_to(d)).encode())
+                h.update(f.read_bytes())
+    return h.hexdigest()[:16]
+
+
+def run(project_path: str, only: Optional[List[str]] = None, force: Optional[List[str]] = None,
+        llm: Optional[bool] = None, until: Optional[str] = None) -> Dict[str, Any]:
+    ctx = Ctx(Project.load(project_path), llm_enabled=llm)
+    ctx.log(f"=== bmkgen {ctx.p.name} -> {ctx.out} (llm {'on' if ctx.llm.enabled else 'off'})")
+    summary = {}
+    for name in STAGES:
+        if only and name not in only:
+            continue
+        mod = importlib.import_module(f"bmkgen.stages.{name}")
+        t0 = time.time()
+        in_hash = _hash_inputs(ctx, mod, name)
+        st = ctx.state.get(name, {})
+        forced = force and (name in force or "all" in force)
+        try:
+            if not forced and hasattr(mod, "provided") and mod.provided(ctx):
+                status = "provided"
+            elif not forced and st.get("in_hash") == in_hash and st.get("status") in ("ok", "provided"):
+                status = "cached"
+            else:
+                if getattr(mod, "needs_isaac", False) and not _in_isaac():
+                    res = _run_in_isaac(ctx, name, project_path)
+                else:
+                    res = mod.run(ctx) or {}
+                status = "ok" if res.get("ok", True) else "failed"
+                st = {"status": status, "result": res}
+            st.update(in_hash=in_hash, out_hash=_hash_outputs(ctx, name), status=status if status != "cached" else st["status"],
+                      sec=round(time.time() - t0, 1))
+        except Exception as e:  # a stage crash stops the pipeline; the state records why
+            st = {"status": "error", "error": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()[-4000:],
+                  "in_hash": in_hash}
+            status = "error"
+        ctx.state[name] = st
+        ctx.save_state()
+        ctx.review.save()
+        summary[name] = status
+        ctx.log(f"[{name}] {status} ({st.get('sec', 0)} s){'  ' + st.get('error', '') if status == 'error' else ''}")
+        if status in ("error", "failed"):
+            break
+        if until and name == until:
+            break
+    blocking = ctx.review.open_items(blocking_only=True)
+    ctx.log(f"=== done: {summary}; open review items {len(ctx.review.open_items())} (blocking {len(blocking)}); llm calls {ctx.llm.calls}")
+    return summary
+
+
+def _in_isaac() -> bool:
+    try:
+        import isaacsim  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def _run_in_isaac(ctx: Ctx, name: str, project_path: str) -> dict:
+    cmd = ctx.p.isaac.get("cmd")
+    if not cmd:
+        raise RuntimeError(f"{name} needs Isaac Sim: set isaac.cmd in the project (see tools/run_in_isaac.sh)")
+    full = f"{cmd} -m bmkgen.cli run {project_path} --only {name} --force {name}"
+    ctx.log(f"[{name}] -> isaac: {full}")
+    r = subprocess.run(full, shell=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"isaac run of {name} exited {r.returncode}")
+    st = json.loads(ctx.state_path.read_text()).get(name, {})
+    return st.get("result", {"ok": st.get("status") == "ok"})

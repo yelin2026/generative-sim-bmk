@@ -1,0 +1,223 @@
+<title>create_bmk 开发包设计</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: reading column with wide tables; overview -> flow -> stage contracts -> data model -> rules -> LLM -> env -> open questions */
+:root {
+  --bg: #f5f6f8; --surface: #ffffff; --fg: #1c2230; --muted: #5d6677; --line: #d8dde6;
+  --accent: #2b5fb4; --accent-soft: #e4ecf8; --warn: #9a5b12; --warn-soft: #f6ead8; --ok: #2c7a4f; --ok-soft: #e1f1e8;
+  --f-display: "Noto Serif SC", "Songti SC", serif;
+  --f-body: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --f-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #12161d; --surface: #1a1f28; --fg: #e3e7ee; --muted: #9aa3b2; --line: #2c3340;
+  --accent: #7aa7f0; --accent-soft: #1f2c44; --warn: #e0a55a; --warn-soft: #3a2c1a; --ok: #6cc394; --ok-soft: #1c3528; color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #12161d; --surface: #1a1f28; --fg: #e3e7ee; --muted: #9aa3b2; --line: #2c3340;
+  --accent: #7aa7f0; --accent-soft: #1f2c44; --warn: #e0a55a; --warn-soft: #3a2c1a; --ok: #6cc394; --ok-soft: #1c3528; color-scheme: dark; }
+body { background: var(--bg); color: var(--fg); font-family: var(--f-body); font-size: 15px; line-height: 1.7;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.wrap { max-width: 1040px; margin: 0 auto; padding-block: 44px 72px; display: grid; gap: 40px; }
+.prose { max-width: 74ch; }
+header { display: grid; gap: 10px; border-bottom: 1px solid var(--line); padding-bottom: 24px; }
+.eyebrow { font-size: 12.5px; letter-spacing: .12em; color: var(--accent); font-weight: 500; }
+h1 { font-family: var(--f-display); font-size: clamp(26px, 4vw, 36px); line-height: 1.3; margin: 0; text-wrap: balance; }
+h2 { font-family: var(--f-display); font-size: 22px; margin: 0 0 4px; }
+h3 { font-size: 15.5px; margin: 0; }
+p, ul, ol { margin: 0; }
+ul, ol { padding-left: 1.3em; display: grid; gap: 4px; }
+.muted { color: var(--muted); }
+section { display: grid; gap: 14px; }
+.tbl { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; min-width: 860px; font-size: 13.8px; }
+th, td { text-align: left; vertical-align: top; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+th { font-size: 12px; letter-spacing: .05em; color: var(--muted); font-weight: 500; background: var(--bg); }
+tr:last-child td { border-bottom: 0; }
+td:first-child { white-space: nowrap; font-family: var(--f-mono); font-size: 12.8px; }
+code { font-family: var(--f-mono); font-size: .88em; }
+.chip { display: inline-block; font-size: 11.5px; padding: 0 7px; border-radius: 999px; margin: 1px 3px 1px 0; white-space: nowrap; }
+.c-prov { background: var(--ok-soft); color: var(--ok); }
+.c-code { background: var(--accent-soft); color: var(--accent); }
+.c-llm { background: var(--warn-soft); color: var(--warn); }
+.c-hum { background: var(--line); color: var(--fg); }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: grid; gap: 6px; min-width: 0; }
+.q { border-left: 3px solid var(--warn); padding-left: 12px; }
+pre { margin: 0; overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; font-family: var(--f-mono); font-size: 12.8px; line-height: 1.55; }
+pre.mermaid { background: var(--surface); }
+footer { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 16px; }
+</style>
+
+<div class="wrap">
+<header>
+  <div class="eyebrow">create_bmk · 架构与接口设计 · 待评审</div>
+  <h1>从仿真资产自动建立并验证 BMK 的开发包</h1>
+  <p class="muted prose">仓库：GPU 工作站 <code>/home/yelin/codes/create_bmk</code>（git，分支 main）。当前状态：骨架、数据模型、经验规则、大模型层、审核队列、流水线框架已写好并通过冒烟测试；12 个阶段只有接口说明，等评审后实现。</p>
+</header>
+
+<section class="prose">
+  <h2>设计原则</h2>
+  <ol>
+    <li><b>每一步都有兜底链</b>：资产已提供 → 跳过；没提供 → 代码计算；代码算不准 → 大模型提议；大模型也不可靠 → 进人工审核队列。只给一个无标注 mesh 也能从头跑到尾，只是审核项会多。</li>
+    <li><b>大模型只提议，代码来核验</b>：大模型生成的任何内容（类别、抓取部位、任务语言、机器人规格）都要过代码检查（几何、IK、物理、判定自检），过不了就退回或进审核。</li>
+    <li><b>一次生成，自动回归</b>：流水线给每个阶段的输入算哈希，改一处只重跑受影响的阶段，最后出一份通过/失败报告。</li>
+    <li><b>经验写成规则</b>：报告里的经验（起点离家具留余量、判定阈值开局不能已满足、腰部搜索 70°、最后一件物品低横移……）都写在 <code>rules.py</code>，由各阶段自动检查，不靠人记。</li>
+    <li><b>借鉴 ASPIRE</b>：代码生成 → 执行 → 按执行反馈修正的循环；开跑前出“运行清单”（任务、种子、次数、成本）供确认；用当前场景状态核验结果，不靠回放轨迹；区分中间状态和最终验证状态。</li>
+  </ol>
+</section>
+
+<section>
+  <h2>总体流程</h2>
+<pre class="mermaid">
+flowchart LR
+  A[资产 mesh/USD] --> S0[s0 接入规范化]
+  S0 --> S1[s1 语义与抓取标注]
+  SC[场景 USD] --> S2[s2 场景元数据]
+  R[机器人 USD/URDF] --> S3[s3 能力卡+可达图]
+  S1 --> S4[s4 任务生成]
+  S2 --> S4
+  S3 --> S4
+  S4 --> S5[s5 layout 设计与检验]
+  S5 --> S6[s6 生成任务 USD]
+  S6 --> S7[s7 物理检查]
+  S7 -- 失败: 带排除条件重采样 --> S5
+  S7 --> S8[s8 通用参考解]
+  S8 --> S9[s9 判定自检]
+  S9 --> S10[s10 随机变体+划分]
+  S10 --> S11[s11 冻结+报告+真机摆放卡]
+  L((大模型)) -.提议.-> S1
+  L -.-> S2
+  L -.-> S3
+  L -.-> S4
+  H((人工审核)) -.确认.-> S1
+  H -.-> S3
+  H -.-> S9
+</pre>
+</section>
+
+<section>
+  <h2>各阶段接口</h2>
+  <p class="prose muted">图例：<span class="chip c-prov">已提供即跳过</span><span class="chip c-code">代码兜底</span><span class="chip c-llm">大模型提议</span><span class="chip c-hum">人工审核</span>。产物都写在 <code>&lt;out&gt;/artifacts/&lt;阶段&gt;/</code>。</p>
+  <div class="tbl"><table>
+    <thead><tr><th>阶段</th><th>输入 → 输出</th><th>做什么（兜底链）</th><th>自动检查</th></tr></thead>
+    <tbody>
+    <tr><td>s0_ingest</td><td>资产文件（usd/obj/glb/stl/ply/fbx）→ 规范化 <code>asset.usda</code> + 部分 AssetMeta</td>
+      <td><span class="chip c-prov">USD 元数据</span><span class="chip c-code">格式转换、Z 朝上、米制、原点、凸包/方块碰撞体</span><span class="chip c-llm">看渲染图判断朝向</span><span class="chip c-hum">铰接物体无关节时</span></td>
+      <td>质量 ≤ 30 kg；空腔物体不用凸分解</td></tr>
+    <tr><td>s1_annotate</td><td>规范化资产 → 完整 AssetMeta、三视图</td>
+      <td><span class="chip c-prov">asset.json</span><span class="chip c-code">对径抓取采样、稳定姿态、空腔检测、体积×密度算质量、摩擦默认值</span><span class="chip c-llm">类别/名称/材质/把手部位</span><span class="chip c-hum">影响任务的默认值</span></td>
+      <td>至少一个抓取宽度 ≤ 夹爪开口 − 1 cm</td></tr>
+    <tr><td>s2_scene</td><td>场景 + 碰撞网格 → <code>scene_meta.json</code></td>
+      <td><span class="chip c-prov">交付了 scene_meta 即跳过</span><span class="chip c-code">射线高度图、台面聚类、可放置区、可行走地面、家具外沿、已摆物体</span><span class="chip c-llm">给台面起名</span></td>
+      <td>台面高度合理、可行走区连通</td></tr>
+    <tr><td>s3_robot</td><td>机器人 USD/URDF → <code>robot_card.json</code> + 可达图</td>
+      <td><span class="chip c-prov">交付了能力卡即跳过</span><span class="chip c-code">关节链、夹爪开口、IK 可达图（含腰部搜索）</span><span class="chip c-llm">识别手臂关节链；联网查官方规格并附来源</span><span class="chip c-hum">规格逐项确认；仿真能否行走</span></td>
+      <td>FK 与物理仿真对比误差</td></tr>
+    <tr><td>s4_tasks</td><td>资产 + 场景 + 能力卡 → TaskSpec 列表 + 判定卡</td>
+      <td><span class="chip c-code">模板 × 物体 × 台面枚举，按能力过滤；模板生成判定卡</span><span class="chip c-llm">挑选多样组合、写中英文指令</span></td>
+      <td>任务冻结（哈希）后才进 layout</td></tr>
+    <tr><td>s5_layout</td><td>任务 → 每任务 5 个 Layout</td>
+      <td><span class="chip c-code">采样摆放、站位搜索</span><span class="chip c-llm">可选：语义摆放建议作为采样种子</span></td>
+      <td>可达（留 3 cm 余量）、开局与家具间距 ≥ 5 cm、开局不满足任何检查点、扰动 ±3 cm/±30° 后仍可达</td></tr>
+    <tr><td>s6_build</td><td>Layout → 任务 USD</td><td><span class="chip c-code">通用版 build_tasks（pxr）</span></td><td>引用路径可解析</td></tr>
+    <tr><td>s7_physics</td><td>任务 USD → 物理报告</td><td><span class="chip c-code">通用版 validate_variants（Isaac）</span></td><td>穿透 &lt; 5 mm、漂移 &lt; 5 mm、倾斜 &lt; 3°；失败自动回 s5 重采样（最多 3 轮）</td></tr>
+    <tr><td>s8_oracle</td><td>任务 USD + 技能序列 → 规划 + 3 次执行记录</td>
+      <td><span class="chip c-code">动作原语（抓、放、横移、开门、推车）→ IK 关键帧 → Isaac 执行</span></td>
+      <td>3 次结果一致；邻近物体扰动 &lt; 5 mm；抓取偏差</td></tr>
+    <tr><td>s9_judge</td><td>判定卡 + 参考解 + 空策略 → 自检报告</td>
+      <td><span class="chip c-code">参考解必须判成功；站着不动/乱挥/开局宣布结束必须判对失败标签</span><span class="chip c-hum">不一致时</span></td>
+      <td>t_max = 参考解时长 × 2</td></tr>
+    <tr><td>s10_variants</td><td>基准 layout → 每个 30 个变体 + 训练/评测划分</td><td><span class="chip c-code">扰动采样 + 静态检查 + 物理检查；评测集跑参考解得上限</span></td><td>拒绝率、参考解上限</td></tr>
+    <tr><td>s11_freeze</td><td>全部 → manifest、报告、真机摆放卡</td><td><span class="chip c-code">sha256 冻结、HTML 报告、相对地标的摆放卡和容差</span></td><td>—</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section>
+  <h2>核心数据结构（bmkgen/schema.py）</h2>
+  <div class="grid2">
+    <div class="card"><h3>AssetMeta</h3><p class="muted">类别、尺寸、原点、质量、质心、摩擦、碰撞体类型、关节（含把手）、抓取候选、稳定姿态、容器内腔。每个字段记录来源（provided/code/llm/human/default）。</p></div>
+    <div class="card"><h3>SceneMeta</h3><p class="muted">台面（高度、外轮廓、可放置区）、可行走地面、家具外沿、场景里已摆的物体、扫描中被抠掉的物体。即报告中的 <code>scene_meta.json</code>。</p></div>
+    <div class="card"><h3>RobotCard</h3><p class="muted">仿真中能否移动、底座类型、手臂关节链和工具坐标、夹爪开口和夹持力、可达图、控制频率和动作空间、相机、官方规格（带来源）、待确认项。</p></div>
+    <div class="card"><h3>TaskSpec</h3><p class="muted">模板、绑定的物体和台面、中英文指令、技能序列、所需能力、成功条件、检查点、失败标签、t_max、判定卡路径。</p></div>
+    <div class="card"><h3>Layout</h3><p class="muted">机器人起点和操作站位、物体摆放、模板参数、种子、父 layout（变体）、静态检查结果、USD 路径。</p></div>
+    <div class="card"><h3>Review 审核项</h3><p class="muted">问题、提议值、来源、证据、是否阻塞；人填 accept / reject / value 后重跑，值的来源记为 human。</p></div>
+  </div>
+</section>
+
+<section>
+  <h2>任务模板（bmkgen/templates.py）</h2>
+  <div class="tbl"><table>
+    <thead><tr><th>模板</th><th>绑定</th><th>技能序列</th><th>需要</th><th>对应这次的 BMK</th></tr></thead>
+    <tbody>
+      <tr><td>pick_place</td><td>物体、起始台面、目标台面</td><td>走近 → 抓 → 抬 → 走到目标 → 放 → 松手</td><td>抓取；跨台面时需移动</td><td>拿橘子到卡座桌</td></tr>
+      <tr><td>put_in_container</td><td>1–3 个物体、台面、容器</td><td>逐个：抓 → 抬 → 横移 → 放进 → 松手</td><td>抓取、容器内腔</td><td>饮料放进购物篮（不推车）</td></tr>
+      <tr><td>open_articulated</td><td>铰接物体、关节、把手</td><td>走近 → 抓把手 → 沿关节弧拉开 → 松手</td><td>把手抓取</td><td>开微波炉</td></tr>
+      <tr><td>push_then_load</td><td>推车、物体、台面</td><td>握车 → 推到台前 → 松开 → 逐个放进车</td><td>抓取、移动</td><td>推车放饮料</td></tr>
+    </tbody>
+  </table></div>
+  <p class="prose muted">新增模板 = 在 templates.py 加一条数据；需要新动作时，在 primitives.py 加一个原语。</p>
+</section>
+
+<section>
+  <h2>报告经验 → 自动规则（bmkgen/rules.py）</h2>
+  <div class="tbl"><table>
+    <thead><tr><th>规则</th><th>值</th><th>来源事件</th></tr></thead>
+    <tbody>
+      <tr><td>ROBOT_START_CLEARANCE_M</td><td>0.05 m</td><td>推车 L3/L4 起点手臂和购物车插进卡座靠背 8–37 mm</td></tr>
+      <tr><td>JUDGE_T0_MARGIN</td><td>×1.25</td><td>推车开局离饮料 0.62 m，阈值 0.9 m，开局白拿一分</td></tr>
+      <tr><td>WAIST_YAW_SEARCH_DEG</td><td>−10 … 70°</td><td>评测变体第三瓶在 40° 时 IK 残差 1.1–4.4 cm</td></tr>
+      <tr><td>ROBUST_PERTURB_M / DEG</td><td>3 cm / 30°</td><td>基准 layout 能过、扰动后够不着</td></tr>
+      <tr><td>LAST_ITEM_LOW_TRANSIT_M</td><td>0.03 m</td><td>最后一瓶横移高度过高导致够不着</td></tr>
+      <tr><td>OPEN_FINGERS_BEFORE_DETACH</td><td>是</td><td>先解除吸附再张手，瓶子被弹飞</td></tr>
+      <tr><td>MAX_DYNAMIC_MASS_KG</td><td>30 kg</td><td>购物车原始质量 158 kg</td></tr>
+      <tr><td>COLLIDER_FOR_CAVITY</td><td>方块</td><td>凸分解把车筐填实</td></tr>
+      <tr><td>MIN_HINGE_STATIC_FRICTION_NM</td><td>1.5 N·m</td><td>微波炉门自己漂开 4–9°</td></tr>
+      <tr><td>FREEZE_TASK_BEFORE_LAYOUT</td><td>是</td><td>保温壶后期换成橘子，下游全部返工</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section class="prose">
+  <h2>大模型的使用点</h2>
+  <ul>
+    <li><b>资产语义</b>：看三视图 + 文件名，给类别、中英文名、材质、把手部位（结构化输出 JSON）。</li>
+    <li><b>机器人规格</b>：联网检索官方文档，填能力卡模板（速度、负载、夹持力、自由度、传感器、接口），每项附来源链接，全部标为待人工确认。</li>
+    <li><b>任务</b>：从代码枚举的可行组合里挑多样的一组，写中英文指令。</li>
+    <li><b>场景</b>：给台面起可读的名字；可选给出语义摆放建议。</li>
+    <li><b>修复循环（ASPIRE 式）</b>：参考解或 layout 检查失败时，把失败证据给大模型，让它改参数或代码，再交给代码复核。</li>
+  </ul>
+  <p class="muted">实现：官方 Anthropic SDK，模型 claude-opus-5-5，自适应思考，结构化输出；所有调用按输入哈希缓存到磁盘，重跑不重复花钱；没有凭据时自动退化为“只走代码 + 审核队列”。</p>
+</section>
+
+<section class="prose">
+  <h2>运行方式和仓库结构</h2>
+<pre>create_bmk/
+  bmkgen/            schema.py rules.py llm.py review.py pipeline.py cli.py
+                     templates.py kin.py geom.py primitives.py
+                     stages/s0_ingest.py … s11_freeze.py   tests/
+  projects/          kosmo_teahouse.yaml   （项目文件：场景、资产、机器人、模板、大模型设置）
+  tools/run_in_isaac.sh   （整条流水线在 geniesim4 容器里跑：容器的 python 有 Isaac/pxr/numpy/trimesh）
+  docs/design.html
+
+tools/run_in_isaac.sh -m bmkgen.cli run projects/kosmo_teahouse.yaml          # 全流程
+tools/run_in_isaac.sh -m bmkgen.cli run projects/kosmo_teahouse.yaml --until s5_layout --llm off
+tools/run_in_isaac.sh -m bmkgen.cli status projects/kosmo_teahouse.yaml       # 各阶段状态 + 待审核项</pre>
+  <p class="muted">产物写在资产挂载目录下（<code>/geniesim_assets/bmkgen_out/&lt;项目&gt;</code>），工作站和容器都能访问，任务 USD 可以用相对路径引用场景。</p>
+</section>
+
+<section>
+  <h2>需要你确认的问题</h2>
+  <div class="grid2">
+    <div class="card q"><h3>1. 大模型凭据</h3><p>工作站和容器里都还没装 Anthropic SDK，也没有 API key。需要一个 key（建议和 Opus 测试的额度分开）。没有的话，开发包照样能跑，只是大模型那几步会全部进人工审核。</p></div>
+    <div class="card q"><h3>2. 需要移动的任务</h3><p>G1 在仿真里还不能走。跨台面的 pick_place 和 push_then_load，参考解只能“瞬移底座 + 步态动画”，证明不了真实可行。先只生成固定底座能完成的任务，还是两类都生成、只把移动类标成“待行走策略”？</p></div>
+    <div class="card q"><h3>3. 支持哪些机器人</h3><p>先做宇树 G1（Dex1 夹爪）。智元 G2 要不要第一版就支持？能力卡和关节链读取是通用的，但执行器和接口要各适配一次。</p></div>
+    <div class="card q"><h3>4. 判定和运行器</h3><p>判定卡沿用 maxinsights_sim_self 的 bmk 规格格式，并调用它的校验和运行器（项目里配置路径），还是 create_bmk 自带一套精简判定器？前者能和现有评测、报告直接衔接。</p></div>
+    <div class="card q"><h3>5. 无标注的铰接物体</h3><p>只有一个整体 mesh 的柜子、微波炉，代码无法可靠地切出门并装关节。计划是检测出来后进人工审核，不自动绑关节。可以接受吗？</p></div>
+    <div class="card q"><h3>6. 第一版验收标准</h3><p>建议：在茶水间场景上从原始资产自动生成不少于 10 个 BMK，参考解和判定自检全部通过，并能复现开微波炉、拿橘子两个手工 BMK 的效果。</p></div>
+  </div>
+</section>
+
+<footer>设计依据：本次茶水间 BMK 的搭建经验（见“评测集搭建提速”报告）、NVIDIA ASPIRE 的智能体技能编程思路。接口细节见仓库中各阶段文件的文档字符串。</footer>
+</div>
