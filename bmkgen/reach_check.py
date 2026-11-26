@@ -1,0 +1,474 @@
+"""Planner-consistent reachability for s5: run the oracle planner (primitives.build_plan + expand, genie HardIK +
+WaistChain) on candidate layouts, in a batch, inside the geniesim4 container.
+
+Why: s5's host reach model (kin.reachable) is a fast prefilter, but only expand() decides whether the reference
+solution can execute a layout (one IK branch for the whole grasp..release block, elbow keep-out, joint margins,
+carry / place / door-arc keyframes). s5 calls verify() on the layouts that passed its static checks and rejects
+the ones expand cannot plan.
+
+Host side
+    plans = build_plans(task, layouts, scene, assets, rc)        # primitives.build_plan (pure python + pxr for hinges)
+    res   = verify(plans, work_dir, path_map)                     # {key: {"ok", "error", "sec"}}  (docker exec)
+Container side
+    python3 -m bmkgen.reach_check --expand <in.json> --out <out.json> [--procs N]
+        in.json = [{"key": str, "plan": plan dict} | {"key": str, "plan_file": path}, ...]
+"""
+from __future__ import annotations
+
+import argparse
+import math
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+from typing import Dict, List, Optional
+
+REPO = Path(__file__).resolve().parents[1]
+EXPAND_PROCS = 16                 # worker processes in the container (CPU only; genie IK is single threaded)
+VERIFY_TIMEOUT_S = 3600
+
+
+# ----------------------------------------------------------------------------- host: plans
+def build_plans(task, layouts, scene, assets, rc: dict) -> Dict[str, dict]:
+    """{layout key: plan} for layouts that passed s5's checks (needs checks.nav legs); a build error becomes a plan
+    with "error" (expand then reports it as a failure)"""
+    import copy
+
+    from . import genie_task, primitives
+    out = {}
+    for key, L in layouts.items():
+        L2 = copy.deepcopy(L)
+        try:
+            genie_task.normalize(task, L2)
+            out[key] = primitives.build_plan(task, L2, scene, assets, rc)
+        except Exception as e:  # noqa: BLE001 - reported as a planner failure of this layout
+            out[key] = {"error": f"build_plan {type(e).__name__}: {e}"[:300]}
+    return out
+
+
+def verify(plans: Dict[str, dict], work_dir: Path, path_map=None, procs: int = EXPAND_PROCS,
+           container: Optional[str] = None, log=print) -> Dict[str, dict]:
+    """expand every plan inside the container; returns {key: {"ok": bool, "error": str, "sec": float}}.
+    work_dir must be visible from the container (inside a path_map host prefix)."""
+    if not plans:
+        return {}
+    work_dir = Path(work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    stamp = f"{time.strftime('%Y%m%d%H%M%S')}_{os.getpid()}"
+    fin, fout = work_dir / f"expand_in_{stamp}.json", work_dir / f"expand_out_{stamp}.json"
+    fin.write_text(json.dumps([{"key": k, "plan": p} for k, p in plans.items()]))
+    os.chmod(fin, 0o666)
+    os.chmod(work_dir, 0o777)
+
+    def ctr(p):
+        for h, c in (path_map or []):
+            if str(p).startswith(h):
+                return c + str(p)[len(h):]
+        return str(p)
+
+    env = dict(os.environ)
+    if container:
+        env["BMKGEN_CONTAINER"] = container
+    t0 = time.time()
+    r = subprocess.run([str(REPO / "tools" / "run_in_isaac.sh"), "-m", "bmkgen.reach_check", "--expand", ctr(fin),
+                        "--out", ctr(fout), "--procs", str(procs)], capture_output=True, text=True, env=env,
+                       timeout=VERIFY_TIMEOUT_S)
+    if not fout.exists():
+        raise RuntimeError(f"container expand failed (exit {r.returncode}): {(r.stderr or r.stdout)[-800:]}")
+    res = json.loads(fout.read_text())
+    for f in (fin, fout):
+        try:
+            f.unlink()
+        except OSError:
+            pass
+    log(f"[reach_check] expand {sum(v['ok'] for v in res.values())}/{len(res)} plannable ({time.time() - t0:.0f} s)")
+    return res
+
+
+# ----------------------------------------------------------------------------- host: expand emulation (kin)
+class HostPlanner:
+    """host replica of primitives.expand on bmkgen.kin (no genie): the same grasp candidates (primitives
+    _grasp_candidates), the same 240 random IK seeds per candidate, the same keyframes and 2 cm marching
+    (grasp->pre-grasp, lift + carry with its fallbacks, transit, place drop/above/down, release retreat, door arc
+    with the hand-rotation fallbacks and the 64 deg early stop), the same checks (joint margin 0.05, elbow
+    |y| >= 0.17 in base_link, 5 cm elbow slack on the joint-space approach) with the waist pinned at the plan's
+    init body_state. All branches of all candidates run as rows of one batched IK. The cart block (hold .. push_to ..
+    release) replays primitives._plan_cart: each arm needs one rim branch (approach, descend, back off, home)."""
+
+    def __init__(self, card, arm: str, body_state, init_arm, n_seeds: int = 240):
+        import numpy as np
+        from . import kin, primitives as PR
+        self.np, self.PR = np, PR
+        side = "right" if "r" == arm.lower()[0] else "left"
+        self.side, self.card, self.kin = side, card, kin
+        self.body_state, self.init_arm = list(body_state), np.asarray(init_arm, float)
+        self._trackers = {}
+        self.T, self.home = self.tracker(side)
+        self.n_seeds = n_seeds
+
+    def tracker(self, side: str):
+        """(PoseTracker, home arm joints) of one arm: waist pinned, joint margin, elbow keep-out of that side"""
+        if side not in self._trackers:
+            PR, kin = self.PR, self.kin
+            a = kin.arm_ik_from_card(self.card, next(x.name for x in self.card.arms if x.name.lower().startswith(side[0])))
+            ch = a.chain
+            body = {n: float(self.body_state[int(n.split("body_joint")[1]) - 1]) for n in ch.names if "body_joint" in n}
+            link = "arm_%s_link4" % side[0]
+            ko = (link, 1, None, -PR.ELBOW_ABS_Y_MIN) if side == "right" else (link, 1, PR.ELBOW_ABS_Y_MIN, None)
+            T = kin.PoseTracker(ch, a.arm_joints, body, margin=PR.JOINT_MARGIN, keepout=[ko])
+            self._trackers[side] = (T, self.init_arm[7:14] if side == "right" else self.init_arm[0:7])
+        return self._trackers[side]
+
+    # ------------------------------------------------------------------ batched marching
+    def march(self, Q, alive, p0, p1, R, step=0.02, T=None):
+        """rows march p0 -> p1 (N,3) at fixed orientation R (N,3,3); a row dies on IK failure / limit / elbow"""
+        np = self.np
+        T = T or self.T
+        d = np.linalg.norm(p1 - p0, axis=1)
+        n = max(1, int(np.ceil((d[alive].max() if alive.any() else 0.0) / step)))
+        Q = Q.copy()
+        for k in range(1, n + 1):
+            idx = np.nonzero(alive)[0]
+            if idx.size == 0:
+                break
+            p = p0[idx] + (p1[idx] - p0[idx]) * (k / n)
+            Qn, conv = T.solve(p, R[idx], Q[idx])
+            good = conv & T.ok(Qn)
+            Q[idx[good]] = Qn[good]
+            alive[idx[~good]] = False
+        return Q, alive
+
+    def chain_pts(self, Q, alive, pts, R, T=None):
+        for p0, p1 in zip(pts[:-1], pts[1:]):
+            Q, alive = self.march(Q, alive, p0, p1, R, T=T)
+        return Q, alive
+
+    def interp_ok(self, T, qa, qb, slack=0.05, max_dq=0.06):
+        """rows: joint interpolation qa -> qb (N,7) keeps the elbow keep-out within `slack` (Arm.interp)"""
+        np = self.np
+        n = max(1, int(np.ceil(np.abs(qb - qa).max() / max_dq))) if len(qa) else 1
+        ok = np.ones(len(qa), bool)
+        for k in range(1, n + 1):
+            ok &= np.all(T.keepout_values(T.full(qa + (qb - qa) * (k / n))) >= -slack, axis=1)
+        return ok
+
+    def branches(self, T, cands, q0, n_seeds):
+        """Arm.branches for every candidate (g, Rc, pre) at once: rng-0 seeds, solve at g, ok, dedupe, march g->pre.
+        returns Qg (at g), Qpre, alive, cid, G, R"""
+        np = self.np
+        rng = np.random.default_rng(0)
+        lo, hi = T.lo[T.arm_idx], T.hi[T.arm_idx]
+        seeds = rng.uniform(lo, hi, (n_seeds, len(lo)))
+        G = np.concatenate([np.repeat(np.asarray(c[0], float)[None], n_seeds, 0) for c in cands])
+        R = np.concatenate([np.repeat(c[1].as_matrix()[None], n_seeds, 0) for c in cands])
+        PRE = np.concatenate([np.repeat(np.asarray(c[2], float)[None], n_seeds, 0) for c in cands])
+        cid = np.repeat(np.arange(len(cands)), n_seeds)
+        Q, conv = T.solve(G, R, T.full(np.tile(seeds, (len(cands), 1))))
+        alive = conv & T.ok(Q)
+        seen = set()
+        for r in np.nonzero(alive)[0]:
+            key = (cid[r],) + tuple(np.round(Q[r, T.arm_idx], 1))
+            if key in seen:
+                alive[r] = False
+            seen.add(key)
+        Qpre, alive = self.march(Q, alive, G, PRE, R, T=T)
+        return Q, Qpre, alive, cid, G, R
+
+    def cart(self, block, stance0, q0) -> dict:
+        """primitives._plan_cart: each arm needs one rim branch that approaches (joint interp), descends, backs off
+        along the fingers + lifts, and returns home; push_to moves the stance; both arms end at home"""
+        np, PR = self.np, self.PR
+        h = block[0]
+        try:
+            cands = PR._cart_grip_candidates(h, stance0)
+        except PR.PlanError as e:
+            return {"ok": False, "error": str(e)[:300], "kind": "ik"}
+        for sd in ("left", "right"):
+            T, home = self.tracker(sd)
+            qs = q0 if sd == self.side else home
+            c = [(g, Rc, pre) for g, Rc, pre, zf in cands[sd]]
+            ZF = np.concatenate([np.repeat(np.asarray(zf, float)[None], 120, 0) for *_, zf in cands[sd]])
+            Qg, Qpre, alive, cid, G, R = self.branches(T, c, qs, 120)
+            idx = np.nonzero(alive)[0]
+            alive[idx[~self.interp_ok(T, np.repeat(qs[None], idx.size, 0), Qpre[idx][:, T.arm_idx])]] = False
+            back = G - ZF * PR.CART_PRE_M
+            Qr, alive = self.chain_pts(Qg, alive, [G, back, back + [0, 0, PR.CART_RETREAT_UP_M]], R, T=T)
+            idx = np.nonzero(alive)[0]
+            alive[idx[~self.interp_ok(T, Qr[idx][:, T.arm_idx], np.repeat(home[None], idx.size, 0))]] = False
+            if not alive.any():
+                return {"ok": False, "error": f"hold {h.get('obj')}: no {sd}-arm branch reaches the cart rim and backs off",
+                        "kind": "ik"}
+        stance = list(stance0)
+        for s in block[1:]:
+            if s["op"] == "push_to":
+                if s["path"]:
+                    stance = list(s["path"][-1])
+            elif s["op"] == "release":
+                return {"ok": True, "error": "", "stance": stance, "q": self.home.copy()}
+            else:
+                return {"ok": False, "error": f"primitive {s['op']} not supported while holding the cart", "kind": "unsupported"}
+        return {"ok": False, "error": "hold without release", "kind": "unsupported"}
+
+    # ------------------------------------------------------------------ plan
+    def run(self, plan) -> dict:
+        """-> {"ok": bool, "error": str}; mirrors primitives.expand step by step"""
+        np = self.np
+        if plan.get("error"):
+            return {"ok": False, "error": plan["error"], "kind": "build"}
+        for T, _ in self._trackers.values():          # same retry perturbations for every plan (deterministic)
+            T.rng = np.random.default_rng(0)
+        steps = plan["steps"]
+        stance = list(plan["start"])
+        q = self.home.copy()
+        i = 0
+        while i < len(steps):
+            s = steps[i]
+            if s["op"] == "navigate":
+                stance = list(s["path"][-1])
+                i += 1
+                continue
+            if s["op"] in ("grasp", "grasp_handle", "hold"):
+                j = next((k for k in range(i + 1, len(steps)) if steps[k]["op"] == "release"), len(steps) - 1)
+                cart = s["op"] == "hold" and hasattr(self.PR, "_plan_cart")
+                r = self.cart(steps[i:j + 1], stance, q) if cart else self.block(steps[i:j + 1], stance, q)
+                if not r["ok"]:
+                    return r
+                stance, q = r["stance"], r["q"]
+                i = j + 1
+                continue
+            if s["op"] == "retreat":
+                Q = self.T.full(q)
+                F = self.T.fk(Q)
+                p = F[:, :3, 3]
+                Q, al = self.march(Q, np.ones(1, bool), p, p + [0, 0, s["dz"]], F[:, :3, :3])
+                if not al[0]:
+                    return {"ok": False, "error": "retreat: IK / limits", "kind": "ik"}
+                q = Q[0, self.T.arm_idx]
+                i += 1
+                continue
+            return {"ok": False, "error": f"primitive {s['op']} outside a grasp..release block is not supported",
+                    "kind": "unsupported"}
+        return {"ok": True, "error": ""}
+
+    def block(self, block, stance0, q0) -> dict:
+        np, PR, T = self.np, self.PR, self.T
+        from scipy.spatial.transform import Rotation as Rot
+        g0 = block[0]
+        if g0["op"] in ("grasp_handle", "hold"):
+            h = g0.get("handle") or {}
+            if not h.get("pos"):
+                return {"ok": False, "error": f"{g0['op']}: layout.params.handle {{pos, approach, closing}} (world) missing",
+                        "kind": "unsupported"}
+            gstep = dict(g0, xyz=h["pos"], yaw=0.0, round=False,
+                         grasps=[{"pos": [0, 0, 0], "approach": h.get("approach", [1, 0, 0]),
+                                  "closing": h.get("closing", [0, 0, 1]), "kind": "handle"}])
+        else:
+            gstep = g0
+        cands = PR._grasp_candidates(gstep, stance0)
+        # ---- branches: 240 random seeds per candidate (rng 0 each, as Arm.branches), solve at g, dedupe, ok
+        rng = np.random.default_rng(0)
+        lo, hi = T.lo[T.arm_idx], T.hi[T.arm_idx]
+        seeds = rng.uniform(lo, hi, (self.n_seeds, len(lo)))
+        Gs, Rs, Pre, S, cid = [], [], [], [], []
+        for c, (g, Rc, pre) in enumerate(cands):
+            Gs.append(np.repeat(np.asarray(g, float)[None], self.n_seeds, 0))
+            Rs.append(np.repeat(Rc.as_matrix()[None], self.n_seeds, 0))
+            Pre.append(np.repeat(np.asarray(pre, float)[None], self.n_seeds, 0))
+            S.append(seeds)
+            cid += [c] * self.n_seeds
+        G, R, PRE = np.concatenate(Gs), np.concatenate(Rs), np.concatenate(Pre)
+        Q, conv = T.solve(G, R, T.full(np.concatenate(S)))
+        alive = conv & T.ok(Q)
+        cid = np.asarray(cid)
+        seen = set()
+        for r in np.nonzero(alive)[0]:
+            key = (cid[r],) + tuple(np.round(Q[r, T.arm_idx], 1))
+            if key in seen:
+                alive[r] = False
+            seen.add(key)
+        if not alive.any():
+            return {"ok": False, "error": f"no IK branch reaches the grasp of {gstep.get('obj')}", "kind": "ik"}
+        Qg = Q.copy()
+        Qpre, alive = self.march(Q, alive, G, PRE, R)          # path g -> pre (reversed later: approach from pre)
+        if not alive.any():
+            return {"ok": False, "error": f"no IK branch reaches the grasp of {gstep.get('obj')}", "kind": "ik"}
+        idx = np.nonzero(alive)[0]
+        cost = np.full(len(Q), np.inf)
+        cost[idx] = np.abs(Qpre[idx][:, T.arm_idx] - q0[None]).max(axis=1)
+        # ---- joint-space approach q0 -> pre: elbow slack 5 cm (Arm.interp, max_dq 0.06)
+        n = max(1, int(np.ceil(cost[idx].max() / 0.06)))
+        for k in range(1, n + 1):
+            qa = q0[None] + (Qpre[idx][:, T.arm_idx] - q0[None]) * (k / n)
+            bad = np.any(T.keepout_values(T.full(qa)) < -0.05, axis=1)
+            alive[idx[bad]] = False
+        err = "approach: elbow"
+        Q = Qg
+        hand = G.copy()
+        o = np.array(PR._yaw_to_base(stance0, gstep["xyz"]))
+        off = G - o[None]
+        stance = list(stance0)
+        for s in block[1:]:
+            op = s["op"]
+            if not alive.any():
+                break
+            if op == "lift":
+                todo = alive.copy()
+                newQ, newH = Q.copy(), hand.copy()
+                for co in [tuple(s["carry"])] + list(PR.CARRY_FALLBACKS):
+                    if not todo.any():
+                        break
+                    carry = hand + np.asarray(co)
+                    Qs, al = self.chain_pts(Q, todo.copy(), [hand, hand + [0, 0, s["dz"]], carry], R)
+                    newQ[al], newH[al] = Qs[al], carry[al]
+                    todo &= ~al
+                alive &= ~todo
+                Q, hand = newQ, newH
+                err = "lift/carry: IK / limits"
+            elif op == "retreat":
+                Q, alive = self.chain_pts(Q, alive, [hand, hand + [0, 0, s["dz"]]], R)
+                hand = hand + [0, 0, s["dz"]]
+                err = "retreat: IK / limits"
+            elif op in ("navigate", "push_to"):
+                if s.get("path"):
+                    stance = list(s["path"][-1])
+            elif op == "transit":
+                t = np.array(PR._yaw_to_base(stance, s["target"]))
+                dst = np.column_stack([np.full(len(hand), t[0]), np.full(len(hand), t[1]), hand[:, 2]])
+                Q, alive = self.chain_pts(Q, alive, [hand, dst], R)
+                hand = dst
+                err = "transit: IK / limits"
+            elif op in ("place", "place_in"):
+                t = np.array(PR._yaw_to_base(stance, s["target"]))
+                gd = np.array([t[0], t[1], t[2] + s["bottom_offset"] + s["release_dz"]])[None] + off * [1, 1, 1]
+                above = gd + [0, 0, s["above"]]
+                Q, alive = self.chain_pts(Q, alive, [hand, hand - [0, 0, s["drop"]], above, gd], R)
+                hand = gd
+                err = f"{op}: IK / limits"
+            elif op == "follow_joint":
+                Q, alive, hand = self.arc(Q, alive, hand, R, s, gstep, stance)
+                err = "door arc: no orientation solves"
+            elif op == "release":
+                if g0["op"] == "grasp_handle":
+                    F = T.fk(Q)
+                    Rn = F[:, :3, :3]
+                    Q, alive = self.march(Q, alive, hand, hand - Rn[:, :, 2] * s["retreat"], Rn)
+                    err = "release retreat: IK / limits"
+                    continue
+                Q, alive = self.chain_pts(Q, alive, [hand, hand + [0, 0, s["retreat"]]], R)
+                hand = hand + [0, 0, s["retreat"]]
+                err = "release retreat: IK / limits"
+            else:
+                return {"ok": False, "error": f"primitive {op} not supported inside a block", "kind": "unsupported"}
+        if not alive.any():
+            return {"ok": False, "error": f"{len(idx)} grasp branches, none completes the block ({err})", "kind": "ik"}
+        b = int(np.argmin(np.where(alive, cost, np.inf)))
+        return {"ok": True, "error": "", "stance": stance, "q": Q[b, T.arm_idx].copy()}
+
+    def arc(self, Q, alive, hand, Rc, s, gstep, stance):
+        np, T = self.np, self.T
+        from scipy.spatial.transform import Rotation as Rot
+        h = gstep.get("handle") or {}
+        hinge = h.get("hinge_xy")
+        if hinge is None:
+            alive = alive & False
+            return Q, alive, hand
+        hb = np.column_stack([np.array(self.PR._yaw_to_base(stance, [hinge[0], hinge[1], 0.0]))[None, :2].repeat(len(hand), 0),
+                              hand[:, 2]])
+        sign = float(h.get("sign", 1.0))
+        od = float(s["open_deg"])
+        n = max(2, int(abs(od) / 5))
+        min_deg = s.get("min_deg", self.PR.DOOR_MIN_DEG)
+        frac = np.ones(len(Q))
+        a_end = np.full(len(Q), math.radians(sign * od))
+        running = alive.copy()
+        Q = Q.copy()
+        Rz = lambda ang: Rot.from_euler("z", ang).as_matrix()
+        for k in range(1, n + 1):
+            idx = np.nonzero(running)[0]
+            if idx.size == 0:
+                break
+            a = math.radians(sign * od * k / n)
+            p = hb[idx] + (Rz(a) @ (hand[idx] - hb[idx]).T).T
+            solved = np.zeros(idx.size, bool)
+            opts = [sorted({frac[r], 0.75, 0.5, 0.25, 0.0}, key=lambda v: abs(v - frac[r])) for r in idx]
+            for m in range(max(len(o) for o in opts)):
+                sub = np.array([j for j in range(idx.size) if not solved[j] and m < len(opts[j])], int)
+                if sub.size == 0:
+                    break
+                f = np.array([opts[j][m] for j in sub])
+                Rt = np.array([Rz(a * fj) @ Rc[idx[j]] for j, fj in zip(sub, f)])
+                Qn, conv = T.solve(p[sub], Rt, Q[idx[sub]])
+                good = conv & T.ok(Qn) & (np.abs(Qn - Q[idx[sub]]).max(axis=1) < 0.5)
+                Q[idx[sub[good]]] = Qn[good]
+                frac[idx[sub[good]]] = f[good]
+                solved[sub[good]] = True
+            done = abs(od) * (k - 1) / n
+            for j in np.nonzero(~solved)[0]:
+                r = idx[j]
+                running[r] = False
+                if done >= min_deg:
+                    a_end[r] = math.radians(sign * done)
+                else:
+                    alive[r] = False
+        c, sn = np.cos(a_end), np.sin(a_end)
+        d = hand - hb
+        hand = hb + np.column_stack([c * d[:, 0] - sn * d[:, 1], sn * d[:, 0] + c * d[:, 1], d[:, 2]])
+        return Q, alive, hand
+
+
+def host_check(card, plan: dict, planner: Optional[HostPlanner] = None) -> dict:
+    """expand emulation on the host; plan as primitives.build_plan returns it"""
+    if plan.get("error"):
+        return {"ok": False, "error": plan["error"], "kind": "build"}
+    hp = planner or HostPlanner(card, plan["arm"], plan["init_state"]["body_state"], plan["init_state"]["init_arm"])
+    try:
+        return hp.run(plan)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": f"host planner {type(e).__name__}: {e}"[:300], "kind": "crash"}
+
+
+# ----------------------------------------------------------------------------- container: expand
+def _expand_one(item) -> tuple:
+    import contextlib
+    import io
+    key, plan = item
+    t0 = time.time()
+    if plan.get("error"):
+        return key, {"ok": False, "error": plan["error"], "sec": 0.0}
+    from . import primitives as PR
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            steps = PR.expand(plan, log=lambda m: None)
+        return key, {"ok": True, "error": "", "sec": round(time.time() - t0, 1), "n_steps": len(steps)}
+    except PR.PlanError as e:
+        return key, {"ok": False, "error": str(e)[:300], "sec": round(time.time() - t0, 1)}
+    except Exception as e:  # noqa: BLE001 - any planner crash = not plannable
+        return key, {"ok": False, "error": f"{type(e).__name__}: {e}"[:300], "sec": round(time.time() - t0, 1)}
+
+
+def expand_batch(items: List[dict], procs: int = EXPAND_PROCS) -> Dict[str, dict]:
+    work = []
+    for it in items:
+        plan = it.get("plan") or json.loads(Path(it["plan_file"]).read_text())
+        work.append((it["key"], plan))
+    if procs <= 1 or len(work) <= 1:
+        return dict(_expand_one(w) for w in work)
+    import multiprocessing as mp
+    with mp.get_context("fork").Pool(min(procs, len(work))) as pool:
+        return dict(pool.imap_unordered(_expand_one, work))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--expand", required=True, help="json list of {key, plan | plan_file}")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--procs", type=int, default=EXPAND_PROCS)
+    a = ap.parse_args(argv)
+    res = expand_batch(json.loads(Path(a.expand).read_text()), a.procs)
+    Path(a.out).write_text(json.dumps(res, indent=1))
+    print(f"[reach_check] {sum(v['ok'] for v in res.values())}/{len(res)} plannable")
+
+
+if __name__ == "__main__":
+    main()

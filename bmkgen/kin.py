@@ -11,7 +11,10 @@ API
     T     = chain.fk(q: dict | array) -> 4x4                 # missing joints = chain.q_default
     q, pos_err, rot_err = chain.ik(T_target, q0, w_rot=0.3, joints=None, extra_search=None, mode="pose")
     maps  = reach_map(chain, bounds, step, approaches=("top", "side"), ik=IKParams) -> dict of arrays
-    ok, residual = reachable(card, arm, p_base, approach="top")      # uses card.urdf / card.arms / card.reach[arm]["ik"]
+    ok, residual = reachable(card, arm, p_base, approach="top", fixed=None)   # uses card.urdf / card.arms / card.reach[arm]["ik"];
+                                                             # fixed = pinned joints (planner body posture)
+    T = PoseTracker(chain, arm_joints, fixed, margin, keepout)   # batched exact-pose IK = the oracle planner's model
+                                                             # (bmkgen/reach_check.HostPlanner replays expand on it)
 
 Conventions
     target "approach" = direction the gripper moves when closing in on the object (tool +z axis of the ee frame for
@@ -717,12 +720,110 @@ def arm_ik_from_card(card, arm: str) -> ArmIK:
     return _ARM_CACHE[key]
 
 
-def reachable(card, arm: str, p_base, approach="top") -> Tuple[bool, float]:
+def reachable(card, arm: str, p_base, approach="top", fixed: Optional[Dict[str, float]] = None) -> Tuple[bool, float]:
     """is the base-frame point p_base reachable by `arm` with the given approach ("top" | "side" | 3-vector)?
+    fixed = {joint: value} pins those chain joints (e.g. the G2 body at the planner's init body_state: the oracle
+    planner never moves the waist, so searching it over its range accepts targets the planner cannot reach).
     returns (ok, residual) with residual = position error [m] + w_rot * axis error [rad] of the best solution"""
     a = arm_ik_from_card(card, arm)
+    if fixed:
+        a = fixed_arm(a, fixed)
     r = solve_points(a, np.asarray(p_base, float)[None], approach)
     return bool(r["ok"][0]), float(r["pos_err"][0] + a.params.w_rot * r["rot_err"][0])
+
+
+_FIXED_CACHE: Dict[tuple, ArmIK] = {}
+
+
+def fixed_arm(a: ArmIK, fixed: Dict[str, float]) -> ArmIK:
+    """copy of `a` with the joints in `fixed` pinned (removed from the search, set in every seed and the rest pose);
+    linear constraints over pinned joints only are dropped"""
+    key = (id(a), tuple(sorted((k, round(float(v), 9)) for k, v in fixed.items())))
+    if key in _FIXED_CACHE:
+        return _FIXED_CACHE[key]
+    fx = {k: float(v) for k, v in fixed.items() if k in a.chain.index}
+    search = {k: (fx[k], fx[k]) if k in fx else v for k, v in a.search.items()}
+    cons = [c for c in a.constraints if not (c.kind == "linear" and c.coef and all(k in fx for k in c.coef))]
+    seen, seeds = set(), []
+    for sd in (dict(s, **fx) for s in a.seeds):       # seeds that only differed in the body collapse
+        k = tuple(sorted((n, round(v, 4)) for n, v in sd.items()))
+        if k not in seen:
+            seen.add(k)
+            seeds.append(sd)
+    b = dc.replace(a, search=search, constraints=cons, seeds=seeds, rest=dict(a.rest, **fx))
+    _FIXED_CACHE[key] = b
+    return b
+
+
+class PoseTracker:
+    """batched exact-pose IK of one arm with every other chain joint pinned - the model of the oracle planner
+    (bmkgen/primitives.py: genie HardIKFKSolver started from the previous solution, 3 retries from a +-0.6 rad
+    perturbed seed, URDF limits; joint margin and elbow keep-out are checked afterwards, not optimised).
+    Rows are independent: Q (N, chain.n), targets P (N,3), R (N,3,3) in the chain base frame.
+    keepout = [(link, axis, lo, hi)]: lo <= p_link[axis] (chain base frame) <= hi, None = open side."""
+
+    def __init__(self, chain: Chain, arm_joints: Sequence[str], fixed: Dict[str, float], margin: float = 0.05,
+                 keepout: Sequence[tuple] = (), pos_tol: float = 5e-4, rot_tol_deg: float = 0.2,
+                 retries: int = 3, perturb: float = 0.6, rng_seed: int = 0):
+        self.ch = chain
+        arm = set(arm_joints)
+        self.active = np.array([n in arm for n in chain.names])
+        self.arm_idx = np.nonzero(self.active)[0]
+        self.lo, self.hi = chain.lo.copy(), chain.hi.copy()
+        self.margin = margin
+        self.fixed = np.array([fixed.get(n, chain.q_default[i]) for i, n in enumerate(chain.names)], float)
+        self.keepout = [(chain.link_frame_index(l), ax, lo, hi) for l, ax, lo, hi in keepout]
+        self.pos_tol, self.rot_tol = pos_tol, np.radians(rot_tol_deg)
+        self.retries, self.perturb = retries, perturb
+        self.rng = np.random.default_rng(rng_seed)
+        self.P = IKParams(w_rot=0.3, iters=200, damping=0.02, max_step=0.3, null_gain=0.0, pos_tol=pos_tol,
+                          rot_tol_deg=rot_tol_deg, joint_margin=0.0, stall_iters=30, done_pos=1e-4, done_rot_deg=0.05)
+
+    def full(self, arm_q) -> np.ndarray:
+        """(N, n_arm) arm joints -> (N, chain.n) with the pinned joints"""
+        arm_q = np.atleast_2d(np.asarray(arm_q, float))
+        Q = np.repeat(self.fixed[None], len(arm_q), 0)
+        Q[:, self.arm_idx] = arm_q
+        return Q
+
+    def solve(self, P, R, Q0) -> Tuple[np.ndarray, np.ndarray]:
+        """-> (Q, converged); rows that do not converge keep Q0"""
+        P, R, Q0 = np.atleast_2d(P), np.asarray(R, float).reshape(-1, 3, 3), np.atleast_2d(Q0)
+        N = len(Q0)
+        Q, conv = Q0.copy(), np.zeros(N, bool)
+        for att in range(self.retries + 1):
+            idx = np.nonzero(~conv)[0]
+            if idx.size == 0:
+                break
+            S = Q0[idx].copy()
+            if att:
+                S[:, self.arm_idx] += self.rng.uniform(-self.perturb, self.perturb, (idx.size, self.arm_idx.size))
+            S = np.clip(S, self.lo, self.hi)
+            Qs, pe, re, _ = self.ch.solve_batch(P[idx], R[idx], S, self.active, self.lo, self.hi, "pose", (), None,
+                                                self.P)
+            ok = (pe <= self.pos_tol) & (re <= self.rot_tol)
+            Q[idx[ok]] = Qs[ok]
+            conv[idx[ok]] = True
+        return Q, conv
+
+    def keepout_values(self, Q) -> np.ndarray:
+        """(N, n_keepout) signed slack of every keep-out (>= 0 is fine)"""
+        frames, _ = self.ch.fk_frames(np.atleast_2d(Q))
+        out = []
+        for (li, Tf), ax, lo, hi in self.keepout:
+            p = (frames[:, li] @ Tf)[:, ax, 3] if li >= 0 else np.full(len(frames), Tf[ax, 3])
+            out.append(np.minimum(p - lo if lo is not None else np.inf, hi - p if hi is not None else np.inf))
+        return np.stack(out, 1) if out else np.zeros((len(frames), 0))
+
+    def ok(self, Q, slack: float = 0.0) -> np.ndarray:
+        """joints more than `margin` inside the limits and every keep-out held (with `slack` m)"""
+        Q = np.atleast_2d(Q)
+        a = Q[:, self.arm_idx]
+        lim = np.all((a > self.lo[self.arm_idx] + self.margin) & (a < self.hi[self.arm_idx] - self.margin), axis=1)
+        return lim & np.all(self.keepout_values(Q) >= -slack, axis=1)
+
+    def fk(self, Q) -> np.ndarray:
+        return self.ch.fk_batch(np.atleast_2d(Q))
 
 
 def reach_lookup(npz_path, p_base, approach="top") -> bool:

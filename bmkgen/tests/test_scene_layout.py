@@ -143,6 +143,9 @@ def test_kosmo_surfaces(kosmo):
 def test_kosmo_layouts(kosmo):
     from bmkgen.stages import s5_layout as S5
     from bmkgen.schema import Layout
+    # static sampler + checks only: the fixture project has no s1 grasps, and the planner check (primitives.expand
+    # replica) is covered by test_reach_check.py
+    kosmo.p.raw["layout"] = {"plan_check": False}
     res = S5.run(kosmo)
     summ = json.loads((kosmo.art / "s5_layout" / "summary.json").read_text())
     need = rules.LAYOUTS_PER_TASK if summ["reach_model"] == "kin" else 1     # the fallback reach model is crude

@@ -22,12 +22,17 @@ hand-edited layout is checked the same way:
   judge_t0   : no checkpoint / goal of the card holds at t=0, and every distance leaf (near_point, near_polygon,
                footprint_near, on_polygon, in_local_box) is missed by JUDGE_T0_MARGIN
   robust     : every target still reachable and floor objects still clear when objects move ROBUST_PERTURB_M / _DEG
+  (reach / robust: card model, but only the planner's arm and its grasp approach)
+  plan       : the reference solution is plannable - primitives.build_plan + reach_check.HostPlanner (host replica of
+               primitives.expand); optional container pass verify_expand runs the real expand (genie IK) on the
+               accepted layouts and resamples the failures (PLAN_DEFAULTS, project `layout:` section)
 LLM (optional): semantic placement seeds - not used in v1; the sampler is code only.
 """
 from __future__ import annotations
 
 import json
 import math
+import os
 import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -39,7 +44,7 @@ from ..schema import *  # noqa: F401,F403
 
 needs_isaac = False
 PROJECT_KEYS: list = ["assets", "robot"]
-CODE_DEPS: list = ["nav.py", "kin.py"]
+CODE_DEPS: list = ["nav.py", "kin.py", "reach_check.py", "primitives.py", "genie_task.py"]
 
 PKG = Path(__file__).resolve().parents[1]
 FIXTURE = PKG / "tests" / "fixtures" / "kosmo_tasks.json"
@@ -52,6 +57,14 @@ MW_HANDLE_SHIFT_M = (0.0, 0.10)  # stance shifted towards the handle side (away 
 CART_GAP_M = 0.05                # robot front to the handle of the cart it pushes
 PARK_GAP_M = 0.08                # robot to a parked cart beside it (> ROBOT_START_CLEARANCE_M)
 DIVERSE_M = 0.10                 # accepted layouts differ by at least this (primary object or stance)
+# planner-consistent reachability (project `layout:` section overrides; env BMKGEN_S5_VERIFY=1 turns verify on):
+#   plan_check        host replica of primitives.expand (reach_check.HostPlanner) on every layout that passed the
+#                     static checks: the reference solution must be plannable (agreement with expand: 65/65 + 45/46, 11-26)
+#   verify_expand     also run the real expand (genie IK) in the container on the accepted layouts, resample on failure
+#   reject_unsupported reject layouts whose plan fails for a template reason the layout cannot fix (planner primitive
+#                     unsupported / handle data missing); default: keep them and flag "plan.unsupported"
+#   workers           sampling processes over tasks (0 = min(8, cpus))
+PLAN_DEFAULTS = {"plan_check": True, "verify_expand": False, "reject_unsupported": False, "verify_rounds": 3, "workers": 0}
 
 # FALLBACK reach model, used only while bmkgen/kin.py has no `reachable` (another stage writes it); same interface.
 FALLBACK_R = (0.35, 0.75)        # horizontal distance from the base centre
@@ -71,10 +84,12 @@ def _fallback_reach(arm: str, p, approach="top") -> Tuple[bool, float]:
     return m >= 0, m
 
 
-def reach(card, p_base, approach: str = "top", margin: float = 0.0) -> dict:
+def reach(card, p_base, approach: str = "top", margin: float = 0.0, fixed: Optional[dict] = None,
+          arms: Optional[List[str]] = None) -> dict:
     """target p_base in the base frame (x forward, y left, z above the floor). Uses kin.reachable(card, arm, p_base,
-    approach) when available (switches automatically once kin.py provides it), else the FALLBACK model."""
-    arms = [a.name for a in card.arms] if card is not None and card.arms else ["right_arm", "left_arm"]
+    approach, fixed) when available (switches automatically once kin.py provides it), else the FALLBACK model.
+    fixed = pinned joints (the planner's body posture); arms = arms to try (default: all arms of the card)."""
+    arms = arms or ([a.name for a in card.arms] if card is not None and card.arms else ["right_arm", "left_arm"])
     try:
         from .. import kin
         kfun = getattr(kin, "reachable", None)
@@ -83,7 +98,8 @@ def reach(card, p_base, approach: str = "top", margin: float = 0.0) -> dict:
     if kfun is not None and card is not None:
         try:
             for arm in arms:
-                r = kfun(card, arm, np.asarray(p_base, float), approach)
+                r = (kfun(card, arm, np.asarray(p_base, float), approach, fixed=fixed) if fixed else
+                     kfun(card, arm, np.asarray(p_base, float), approach))
                 ok, res = _norm_kin(r)
                 if ok:
                     return {"ok": True, "arm": arm, "model": "kin", "residual": res}
@@ -177,6 +193,53 @@ class World:
                 self.reach_model = "kin"
         except Exception:
             pass
+        # planner model (bmkgen/primitives.py expand): one arm, waist pinned at the init body_state
+        self.cfg = dict(PLAN_DEFAULTS, **((getattr(ctx.p, "raw", None) or {}).get("layout") or {}))
+        if os.environ.get("BMKGEN_S5_VERIFY"):
+            self.cfg["verify_expand"] = os.environ["BMKGEN_S5_VERIFY"] not in ("0", "false", "")
+        self.rc, self.body_fixed, self.plan_arms = None, None, None
+        self._metas: Optional[Dict[str, AssetMeta]] = None
+        self._planner = None
+        if self.reach_model == "kin":
+            try:
+                from .. import genie_task
+                self.rc = genie_task.robot_cfg(ctx.p, self.card)
+                bs = self.rc["init_state"]["body_state"]
+                names = [n for a in self.card.arms for n in a.joints if "body_joint" in n]
+                self.body_fixed = {n: float(bs[int(n.split("body_joint")[1]) - 1]) for n in dict.fromkeys(names)}
+                self.plan_arms = [a.name for a in self.card.arms if a.name.lower().startswith(self.rc["arm"][0])] or None
+            except Exception as e:  # noqa: BLE001 - no planner model: the reach check stays the card model
+                ctx.log(f"[s5] planner model unavailable ({type(e).__name__}: {e}); plan check off")
+                self.cfg["plan_check"] = False
+
+    # ---------------------------------------------------------------- planner model
+    def metas(self) -> Dict[str, AssetMeta]:
+        """s1 AssetMeta of every annotated asset (what primitives.build_plan reads)"""
+        if self._metas is None:
+            self._metas = {}
+            for f in sorted((self.ctx.art / "s1_annotate").glob("*.json")):
+                try:
+                    a = AssetMeta.load(f)
+                    self._metas[a.asset_id] = a
+                except Exception:  # noqa: BLE001
+                    pass
+        return self._metas
+
+    def planner(self):
+        if self._planner is None:
+            from .. import reach_check
+            st = self.rc["init_state"]
+            self._planner = reach_check.HostPlanner(self.card, self.rc["arm"], st["body_state"], st["init_arm"])
+        return self._planner
+
+    def grasp_approach(self, prim_asset: Optional[str]):
+        """approach the planner uses for an object grasp: "top" when the asset's first grasp is a top grasp
+        (primitives._grasp_candidates), else None (keep the layout target's approach)"""
+        m = self.metas().get(prim_asset) if prim_asset else None
+        if m is None or not m.grasps:
+            return None
+        g = m.grasps[0]
+        return "top" if g.kind == "top" or (g.approach and g.approach[2] < -0.9) else None
 
     @property
     def base_z(self) -> float:
@@ -730,6 +793,34 @@ def _pt(xy):
 
 
 # ============================================================================= checks
+def _reach_tg(w: World, tg, plc, floor, st, p, perturb, margin) -> dict:
+    """reach of one layout target (cheap prefilter; the plan check decides): the card model (waist searched), but
+    only with the arm(s) the planner uses (rc["arm"]; primitives.build_plan / expand always plan with it) and, for
+    object grasps, the planner's approach (top grasp when the asset's first grasp is top).
+    Pinning the waist here (kin.reachable(..., fixed=body)) was too strict as a prefilter: with REACH_MARGIN_M and the
+    robust perturbations it rejected ~95 % of the samples on kosmo_teahouse, most of which expand can plan."""
+    ap = _approach(tg, plc, floor, st, perturb)
+    if w.body_fixed is not None and tg.get("kind") == "grasp":
+        prim = tg.get("obj")
+        aid = plc[prim].asset_id if prim in plc else (floor.get(prim) or {}).get("asset_id")
+        ap = w.grasp_approach(aid) or ap
+    return reach(w.card, _to_base(st, p, w.base_z), ap, margin, arms=w.plan_arms)
+
+
+def plan_check(w: World, task: TaskSpec, L: Layout) -> dict:
+    """reference-solution feasibility: primitives.build_plan on the layout (needs L.checks.nav legs), then the host
+    replica of primitives.expand (reach_check.HostPlanner). detail.kind: "ik" (layout problem), "build" /
+    "unsupported" (template / planner limitation the layout cannot fix), "crash"."""
+    from .. import reach_check
+    plan = reach_check.build_plans(task, {"L": L}, w.meta, w.metas(), w.rc)["L"]
+    r = reach_check.host_check(w.card, plan, w.planner())
+    kind = r.get("kind", "") if not r["ok"] else ""
+    unsupported = kind in ("build", "unsupported")
+    ok = r["ok"] or (unsupported and not w.cfg.get("reject_unsupported"))
+    return {"ok": bool(ok), "detail": {"model": "host_expand", "plannable": bool(r["ok"]), "kind": kind,
+                                       "unsupported": unsupported, "error": r.get("error", "")[:300]}}
+
+
 def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
     P = L.params
     plc = {p.prim: p for p in L.placements}
@@ -752,7 +843,7 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
         st = (s["stance"][0], s["stance"][1], math.radians(s["stance"][2]))
         for tg in s["targets"]:
             p = _target_xyz(tg, plc, floor, stance=st)
-            r = reach(w.card, _to_base(st, p, w.base_z), _approach(tg, plc, floor, st), rules.REACH_MARGIN_M)
+            r = _reach_tg(w, tg, plc, floor, st, p, None, rules.REACH_MARGIN_M)
             det.append({"site": si, "kind": tg["kind"], "obj": tg.get("obj"), "xyz": [round(v, 3) for v in p], **r})
             ok &= r["ok"]
     out["reach"] = {"ok": bool(ok), "detail": {"model": w.reach_model, "targets": det}}
@@ -863,7 +954,7 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
                         continue
                     n += 1
                     p = _target_xyz(tg, plc, floor, (prim, np.array([px, py]), pyaw), stance=st)
-                    r = reach(w.card, _to_base(st, p, w.base_z), _approach(tg, plc, floor, st, (prim, None, pyaw)), 0.0)
+                    r = _reach_tg(w, tg, plc, floor, st, p, (prim, None, pyaw), 0.0)
                     if not r["ok"]:
                         fails.append({"obj": prim, "perturb": [px, py, pyaw], "kind": tg["kind"]})
             if prim in floor:
@@ -1093,48 +1184,46 @@ def run(ctx) -> dict:
     tasks, src = load_tasks(ctx)
     ctx.log(f"[s5] {len(tasks)} tasks from {src}; reach model: {w.reach_model}; footprint {w.fp}")
     out = ctx.art / "s5_layout"
+    skip = rejected_seeds(ctx, out)          # layouts later stages rejected (repair loop): never drawn again
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
-    summary = {"tasks_source": src, "reach_model": w.reach_model, "tasks": {}}
+    summary = {"tasks_source": src, "reach_model": w.reach_model, "tasks": {},
+               "plan_check": {k: w.cfg.get(k) for k in PLAN_DEFAULTS} if w.cfg.get("plan_check") else False}
     first_ok = {}
+    states = {}
+    import time
+    t0 = time.time()
     for ti, t in enumerate(tasks):
-        rng = np.random.default_rng(1000 + ti)
-        acc, rej, tries = [], {}, 0
+        states[t.task_id] = {"task": t, "rng": np.random.default_rng(1000 + ti), "acc": [], "rej": {}, "tries": 0,
+                             "done": False, "skip": skip.get(t.task_id, {})}
+    _fill_all(w, states, list(states), int(w.cfg.get("workers") or min(8, os.cpu_count() or 1)), ctx.log)
+    timing = {"sample_s": round(time.time() - t0, 1)}
+    if w.cfg.get("plan_check") and w.cfg.get("verify_expand"):
+        t1 = time.time()
+        timing["verify"] = _verify_rounds(ctx, w, states)
+        timing["verify_s"] = round(time.time() - t1, 1)
+    summary["timing"] = timing
+    for t in tasks:
+        st = states[t.task_id]
+        acc, rej, tries = st["acc"], st["rej"], st["tries"]
         tdir = out / t.task_id
-        while len(acc) < rules.LAYOUTS_PER_TASK and tries < N_TRY:
-            tries += 1
-            seed = int(rng.integers(1 << 30))
-            try:
-                L = Sampler(w, t, np.random.default_rng(seed)).sample()
-            except SampleError as e:
-                k = "sample: " + str(e).split(" on ")[0].split(" for ")[0]
-                rej[k] = rej.get(k, 0) + 1
-                continue
-            except KeyError as e:
-                rej[f"binding: {e}"] = rej.get(f"binding: {e}", 0) + 1
-                break
-            L.seed = seed
-            checks = check_layout(w, t, L)
-            L.checks = checks
-            bad = [c for c in CHECK_ORDER if not checks[c]["ok"]]
-            if bad:
-                rej[bad[0]] = rej.get(bad[0], 0) + 1
-                for c in bad:
-                    rej[f"any:{c}"] = rej.get(f"any:{c}", 0) + 1
-                continue
-            if any(_similar(L, a) for a in acc):
-                rej["duplicate"] = rej.get("duplicate", 0) + 1
-                continue
-            L.name = f"L{len(acc)}"
-            acc.append(L)
+        for k, L in enumerate(acc):
+            L.name = f"L{k}"
             L.save(tdir / f"{L.name}.json")
+        unsup = sorted({L.checks["plan"]["detail"]["error"][:120] for L in acc
+                        if (L.checks.get("plan") or {}).get("detail", {}).get("unsupported")})
         summary["tasks"][t.task_id] = {"template": t.template, "mobile": t.requires_mobile, "accepted": len(acc),
                                        "tries": tries, "rejected": rej,
-                                       "first_leg_m": [a.checks["nav"]["detail"]["first_leg_m"] for a in acc]}
+                                       "first_leg_m": [a.checks["nav"]["detail"]["first_leg_m"] for a in acc],
+                                       "plan_unsupported": unsup}
         ctx.log(f"[s5] {t.task_id}: {len(acc)}/{rules.LAYOUTS_PER_TASK} layouts in {tries} tries; rejected {rej}")
         if acc:
             first_ok[t.task_id] = (t, acc[0])
+        if unsup:
+            ctx.review.add(f"s5.plan_unsupported.{t.task_id}", "s5_layout",
+                           f"{t.task_id}: kept, but the oracle planner cannot plan this template: {unsup[0]}",
+                           proposed=unsup, source="code", blocking=False)
         if len(acc) < rules.LAYOUTS_PER_TASK:
             ctx.review.add(f"s5.short.{t.task_id}", "s5_layout", f"only {len(acc)} layouts for {t.task_id}",
                            proposed=rej, source="code", blocking=False)
@@ -1152,6 +1241,158 @@ def run(ctx) -> dict:
     ok = bool(kept) and all(v["rejected_as_expected"] for v in summary["negative_controls"])
     return {"ok": bool(ok), "kept": len(kept), "dropped": len(dropped), "accepted": {k: v["accepted"] for k, v in summary["tasks"].items()},
             "negative_controls": [(n["name"], n["failed_checks"]) for n in summary["negative_controls"]]}
+
+
+REJECTED_SEEDS = "s5_rejected_seeds.json"     # artifacts/: seeds of layouts rejected downstream (survives s5 reruns)
+
+
+def rejected_seeds(ctx, out: Path) -> Dict[str, Dict[str, str]]:
+    """{task_id: {seed: reason}} of layouts that later stages rejected (bmkgen.repair.rejected_layouts names them by
+    layout name, which s5 reassigns each run). Each new rejection is mapped to the seed of the layout file it named
+    (the previous s5 output, still on disk) once, and kept in artifacts/s5_rejected_seeds.json. The sampler skips
+    those seeds, so a rejected layout is replaced by the next draw while the task's other layouts stay the same."""
+    try:
+        from .. import repair
+        rej = repair.rejected_layouts(ctx) or {}
+    except Exception:  # noqa: BLE001 - no repair module / file: nothing rejected
+        rej = {}
+    sp = ctx.art / REJECTED_SEEDS
+    store = json.loads(sp.read_text()) if sp.exists() else {"seeds": {}, "seen": []}
+    seen = set(store.get("seen", []))
+    for tid, lays in rej.items():
+        for lname, info in (lays or {}).items():
+            info = info if isinstance(info, dict) else {"kind": str(info)}
+            key = f"{tid}/{lname}/{info.get('round')}/{info.get('stage')}/{info.get('kind')}"
+            if key in seen:
+                continue
+            f = out / tid / f"{lname}.json"
+            if not f.exists():
+                continue
+            seed = json.loads(f.read_text()).get("seed")
+            if seed is None:
+                continue
+            store["seeds"].setdefault(tid, {})[str(seed)] = f"{info.get('stage')}:{info.get('kind')}"
+            seen.add(key)
+    store["seen"] = sorted(seen)
+    if rej or sp.exists():
+        sp.write_text(json.dumps(store, indent=1))
+    return store["seeds"]
+
+
+_POOL_W: Optional["World"] = None
+
+
+def _fill_one(st: dict) -> dict:
+    _fill(_POOL_W, st)
+    return st
+
+
+def _fill_all(w: World, states: Dict[str, dict], ids: List[str], workers: int, log=print):
+    """_fill for the given tasks; tasks are independent (own rng), so they run in forked worker processes"""
+    global _POOL_W
+    if workers <= 1 or len(ids) <= 1:
+        for tid in ids:
+            _fill(w, states[tid])
+        return
+    import multiprocessing as mp
+    _POOL_W = w
+    try:
+        with mp.get_context("fork").Pool(min(workers, len(ids))) as pool:
+            for st in pool.imap(_fill_one, [states[t] for t in ids]):
+                states[st["task"].task_id] = st
+    except Exception as e:  # noqa: BLE001 - fall back to serial sampling
+        log(f"[s5] parallel sampling failed ({type(e).__name__}: {e}); serial")
+        for tid in ids:
+            _fill(w, states[tid])
+    finally:
+        _POOL_W = None
+
+
+def _fill(w: World, st: dict):
+    """sample layouts of one task until LAYOUTS_PER_TASK are accepted or N_TRY attempts are used (continues st)"""
+    t, rng, acc, rej = st["task"], st["rng"], st["acc"], st["rej"]
+
+    def bump(k):
+        rej[k] = rej.get(k, 0) + 1
+
+    while len(acc) < rules.LAYOUTS_PER_TASK and st["tries"] < N_TRY and not st["done"]:
+        st["tries"] += 1
+        seed = int(rng.integers(1 << 30))
+        try:
+            L = Sampler(w, t, np.random.default_rng(seed)).sample()
+        except SampleError as e:
+            bump("sample: " + str(e).split(" on ")[0].split(" for ")[0])
+            continue
+        except KeyError as e:
+            bump(f"binding: {e}")
+            st["done"] = True
+            break
+        L.seed = seed
+        if str(seed) in st.get("skip", {}):
+            bump("repair_rejected")
+            continue
+        checks = check_layout(w, t, L)
+        L.checks = checks
+        bad = [c for c in CHECK_ORDER if not checks[c]["ok"]]
+        if bad:
+            bump(bad[0])
+            for c in bad:
+                bump(f"any:{c}")
+            continue
+        if any(_similar(L, a) for a in acc):
+            bump("duplicate")
+            continue
+        if w.cfg.get("plan_check"):
+            checks["plan"] = plan_check(w, t, L)
+            if not checks["plan"]["ok"]:
+                bump("plan")
+                continue
+        acc.append(L)
+
+
+def _verify_rounds(ctx, w: World, states: Dict[str, dict]) -> List[dict]:
+    """container pass: the real primitives.expand (genie IK) on every accepted, not yet verified layout of all tasks
+    in one batch; failures are dropped and the task resampled (host checks), up to cfg.verify_rounds rounds"""
+    from .. import reach_check
+    log = []
+    for rnd in range(int(w.cfg.get("verify_rounds", 3))):
+        plans, where = {}, {}
+        for tid, st in states.items():
+            for i, L in enumerate(st["acc"]):
+                if "verify" in L.checks:
+                    continue
+                pc = (L.checks.get("plan") or {}).get("detail") or {}
+                if pc.get("unsupported"):         # the planner cannot plan the template at all: nothing to verify
+                    L.checks["verify"] = {"ok": True, "detail": {"skipped": "plan unsupported"}}
+                    continue
+                key = f"{tid}#{id(L)}"
+                plans.update(reach_check.build_plans(st["task"], {key: L}, w.meta, w.metas(), w.rc))
+                where[key] = (tid, L)
+        if not plans:
+            break
+        try:
+            res = reach_check.verify(plans, ctx.out / "tmp_reach", ctx.p.path_map, log=ctx.log)
+        except Exception as e:  # noqa: BLE001 - the container is optional: keep the host decision
+            ctx.log(f"[s5] verify_expand failed ({type(e).__name__}: {e}); host plan check stands")
+            log.append({"round": rnd, "error": str(e)[:300]})
+            break
+        refill = set()
+        n_bad = 0
+        for key, (tid, L) in where.items():
+            r = res.get(key) or {"ok": False, "error": "no result"}
+            L.checks["verify"] = {"ok": bool(r["ok"]), "detail": {"model": "genie_expand", "error": r.get("error", "")[:300]}}
+            if not r["ok"]:
+                n_bad += 1
+                st = states[tid]
+                st["acc"].remove(L)
+                st["rej"]["verify_expand"] = st["rej"].get("verify_expand", 0) + 1
+                refill.add(tid)
+        log.append({"round": rnd, "verified": len(where), "failed": n_bad})
+        ctx.log(f"[s5] verify round {rnd}: {len(where) - n_bad}/{len(where)} plannable in genie; resampling {len(refill)} tasks")
+        if not refill:
+            break
+        _fill_all(w, states, sorted(refill), int(w.cfg.get("workers") or min(8, os.cpu_count() or 1)), ctx.log)
+    return log
 
 
 def _similar(a: Layout, b: Layout) -> bool:
