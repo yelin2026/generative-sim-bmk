@@ -1,0 +1,1336 @@
+[
+ {
+  "task_id": "pick_place__orange__wall_counter__T07",
+  "template": "pick_place",
+  "name_zh": "pick_place__orange__wall_counter__T07",
+  "instructions_zh": [
+   "pick_place__orange__wall_counter__T07"
+  ],
+  "instructions_en": [
+   "pick_place__orange__wall_counter__T07"
+  ],
+  "bindings": {
+   "obj": "orange",
+   "src": "wall_counter",
+   "dst": "T07",
+   "geo_keys": [
+    "goal_polygon",
+    "goal_top_z",
+    "goal_xy",
+    "furniture"
+   ],
+   "card_id": "K90",
+   "surface_hints": {
+    "wall_counter": {
+     "xy": [
+      -3.7,
+      -1.0
+     ],
+     "top_z": 0.836
+    },
+    "T07": {
+     "xy": [
+      -8.4,
+      -2.3
+     ],
+     "top_z": 0.75
+    }
+   }
+  },
+  "skills": [
+   "navigate(src)",
+   "grasp(obj)",
+   "lift(obj)",
+   "navigate(dst)",
+   "place(obj, dst)",
+   "release(obj)"
+  ],
+  "capabilities": [
+   "DEX",
+   "SPA",
+   "PLN",
+   "MOB"
+  ],
+  "requires_mobile": true,
+  "success": {
+   "all": [
+    {
+     "on_polygon": {
+      "obj": "$obj",
+      "polygon": "$geo.goal_polygon",
+      "top_z": "$geo.goal_top_z",
+      "gap_cm": 2.0
+     }
+    },
+    {
+     "released": {
+      "obj": "$obj"
+     }
+    }
+   ]
+  },
+  "checkpoints": [
+   {
+    "id": "grasp",
+    "expr": {
+     "holding": {
+      "obj": "$obj"
+     }
+    },
+    "keep_until": "placed",
+    "keep": {
+     "holding": {
+      "obj": "$obj"
+     }
+    }
+   },
+   {
+    "id": "lifted",
+    "expr": {
+     "all": [
+      {
+       "holding": {
+        "obj": "$obj"
+       }
+      },
+      {
+       "lifted": {
+        "obj": "$obj",
+        "min_cm": 5
+       }
+      }
+     ]
+    }
+   },
+   {
+    "id": "carried",
+    "expr": {
+     "all": [
+      {
+       "holding": {
+        "obj": "$obj"
+       }
+      },
+      {
+       "displaced": {
+        "obj": "$obj",
+        "min_cm": 25
+       }
+      },
+      {
+       "near_polygon": {
+        "obj": "$obj",
+        "polygon": "$geo.goal_polygon",
+        "dist_m": 0.5
+       }
+      }
+     ]
+    }
+   },
+   {
+    "id": "placed",
+    "expr": {
+     "all": [
+      {
+       "on_polygon": {
+        "obj": "$obj",
+        "polygon": "$geo.goal_polygon",
+        "top_z": "$geo.goal_top_z",
+        "gap_cm": 2.0
+       }
+      },
+      {
+       "released": {
+        "obj": "$obj"
+       }
+      }
+     ]
+    },
+    "hold_s": 1.0,
+    "keep_until": "end"
+   }
+  ],
+  "failure_tags": {
+   "never_grasped": {
+    "desc": "一直没抓住目标物体",
+    "when": {
+     "not": {
+      "step_done": {
+       "id": "grasp"
+      }
+     }
+    }
+   },
+   "dropped_in_transit": {
+    "desc": "抓起后、放到目标前掉了",
+    "when": {
+     "step_lost": {
+      "id": "grasp"
+     }
+    }
+   },
+   "object_on_floor": {
+    "desc": "目标物体掉到地上",
+    "when": {
+     "event": {
+      "type": "drop_outside"
+     }
+    }
+   },
+   "wrong_place": {
+    "desc": "拿起过，最后放在了目标以外的地方",
+    "when": {
+     "all": [
+      {
+       "step_done": {
+        "id": "lifted"
+       }
+      },
+      {
+       "released": {
+        "obj": "$obj"
+       }
+      },
+      {
+       "not": {
+        "near_polygon": {
+         "obj": "$obj",
+         "polygon": "$geo.goal_polygon",
+         "dist_m": 0.0
+        }
+       }
+      }
+     ]
+    }
+   },
+   "still_holding": {
+    "desc": "到了目标附近但一直没松手",
+    "when": {
+     "all": [
+      {
+       "holding": {
+        "obj": "$obj"
+       }
+      },
+      {
+       "near_polygon": {
+        "obj": "$obj",
+        "polygon": "$geo.goal_polygon",
+        "dist_m": 0.3
+       }
+      }
+     ]
+    }
+   },
+   "others_disturbed": {
+    "desc": "其他物体被碰动 ≥ 2 cm",
+    "when": {
+     "ever": {
+      "others_moved": {
+       "exclude": [
+        "$obj"
+       ],
+       "min_cm": 2.0
+      }
+     }
+    }
+   },
+   "robot_hit_furniture": {
+    "desc": "机器人底盘压进台面 / 家具投影 10 cm 以内（撞台）",
+    "when": {
+     "ever": {
+      "robot_in_polygons": {
+       "polygons": "$geo.furniture",
+       "radius_m": 0.1
+      }
+     }
+    }
+   },
+   "robot_fell": {
+    "desc": "机器人跌倒",
+    "when": {
+     "event": {
+      "type": "fallen"
+     }
+    }
+   }
+  },
+  "t_max_s": 120.0,
+  "t_hold_s": 2.0,
+  "card_yaml": "",
+  "source": {
+   "fixture": "human"
+  }
+ },
+ {
+  "task_id": "put_in_container__grape_juice+orange_juice+cola__wall_counter__shopping_cart",
+  "template": "put_in_container",
+  "name_zh": "put_in_container__grape_juice+orange_juice+cola__wall_counter__shopping_cart",
+  "instructions_zh": [
+   "put_in_container__grape_juice+orange_juice+cola__wall_counter__shopping_cart"
+  ],
+  "instructions_en": [
+   "put_in_container__grape_juice+orange_juice+cola__wall_counter__shopping_cart"
+  ],
+  "bindings": {
+   "objs": [
+    "grape_juice",
+    "orange_juice",
+    "cola"
+   ],
+   "src": "wall_counter",
+   "container": "shopping_cart",
+   "geo_keys": [
+    "basket_lo",
+    "basket_hi",
+    "furniture"
+   ],
+   "card_id": "K91",
+   "surface_hints": {
+    "wall_counter": {
+     "xy": [
+      -3.7,
+      -1.0
+     ],
+     "top_z": 0.836
+    },
+    "T07": {
+     "xy": [
+      -8.4,
+      -2.3
+     ],
+     "top_z": 0.75
+    }
+   }
+  },
+  "skills": [
+   "navigate(src)",
+   "for o in objs: grasp(o), lift(o), transit(container), place_in(o, container), release(o)"
+  ],
+  "capabilities": [
+   "DEX",
+   "SPA",
+   "PLN"
+  ],
+  "requires_mobile": false,
+  "success": {
+   "all": [
+    {
+     "step_ok": {
+      "id": "in_1"
+     }
+    },
+    {
+     "step_ok": {
+      "id": "in_2"
+     }
+    },
+    {
+     "step_ok": {
+      "id": "in_3"
+     }
+    },
+    {
+     "not": {
+      "tilted": {
+       "obj": "$container",
+       "min_deg": 15,
+       "absolute": true
+      }
+     }
+    }
+   ]
+  },
+  "checkpoints": [
+   {
+    "id": "grasp_1",
+    "expr": {
+     "holding": {
+      "obj": "$d1"
+     }
+    },
+    "keep_until": "in_1",
+    "keep": {
+     "holding": {
+      "obj": "$d1"
+     }
+    }
+   },
+   {
+    "id": "lifted_1",
+    "expr": {
+     "all": [
+      {
+       "holding": {
+        "obj": "$d1"
+       }
+      },
+      {
+       "lifted": {
+        "obj": "$d1",
+        "min_cm": 3
+       }
+      }
+     ]
+    }
+   },
+   {
+    "id": "in_1",
+    "expr": {
+     "all": [
+      {
+       "in_local_box": {
+        "obj": "$d1",
+        "frame": "$container",
+        "lo": "$geo.basket_lo",
+        "hi": "$geo.basket_hi"
+       }
+      },
+      {
+       "released": {
+        "obj": "$d1"
+       }
+      }
+     ]
+    },
+    "hold_s": 1.0,
+    "keep_until": "end"
+   },
+   {
+    "id": "grasp_2",
+    "expr": {
+     "holding": {
+      "obj": "$d2"
+     }
+    },
+    "keep_until": "in_2",
+    "keep": {
+     "holding": {
+      "obj": "$d2"
+     }
+    }
+   },
+   {
+    "id": "lifted_2",
+    "expr": {
+     "all": [
+      {
+       "holding": {
+        "obj": "$d2"
+       }
+      },
+      {
+       "lifted": {
+        "obj": "$d2",
+        "min_cm": 3
+       }
+      }
+     ]
+    }
+   },
+   {
+    "id": "in_2",
+    "expr": {
+     "all": [
+      {
+       "in_local_box": {
+        "obj": "$d2",
+        "frame": "$container",
+        "lo": "$geo.basket_lo",
+        "hi": "$geo.basket_hi"
+       }
+      },
+      {
+       "released": {
+        "obj": "$d2"
+       }
+      }
+     ]
+    },
+    "hold_s": 1.0,
+    "keep_until": "end"
+   },
+   {
+    "id": "grasp_3",
+    "expr": {
+     "holding": {
+      "obj": "$d3"
+     }
+    },
+    "keep_until": "in_3",
+    "keep": {
+     "holding": {
+      "obj": "$d3"
+     }
+    }
+   },
+   {
+    "id": "lifted_3",
+    "expr": {
+     "all": [
+      {
+       "holding": {
+        "obj": "$d3"
+       }
+      },
+      {
+       "lifted": {
+        "obj": "$d3",
+        "min_cm": 3
+       }
+      }
+     ]
+    }
+   },
+   {
+    "id": "in_3",
+    "expr": {
+     "all": [
+      {
+       "in_local_box": {
+        "obj": "$d3",
+        "frame": "$container",
+        "lo": "$geo.basket_lo",
+        "hi": "$geo.basket_hi"
+       }
+      },
+      {
+       "released": {
+        "obj": "$d3"
+       }
+      }
+     ]
+    },
+    "hold_s": 1.0,
+    "keep_until": "end"
+   }
+  ],
+  "failure_tags": {
+   "item_on_floor": {
+    "desc": "有物品掉到地上",
+    "when": {
+     "event": {
+      "type": "drop_outside"
+     }
+    }
+   },
+   "dropped_in_transit": {
+    "desc": "有物品抓起后、放进容器前掉了",
+    "when": {
+     "any": [
+      {
+       "step_lost": {
+        "id": "grasp_1"
+       }
+      },
+      {
+       "step_lost": {
+        "id": "grasp_2"
+       }
+      },
+      {
+       "step_lost": {
+        "id": "grasp_3"
+       }
+      }
+     ]
+    }
+   },
+   "item_fell_out": {
+    "desc": "放进去的物品后来又不在容器里了",
+    "when": {
+     "any": [
+      {
+       "all": [
+        {
+         "step_done": {
+          "id": "in_1"
+         }
+        },
+        {
+         "not": {
+          "step_ok": {
+           "id": "in_1"
+          }
+         }
+        }
+       ]
+      },
+      {
+       "all": [
+        {
+         "step_done": {
+          "id": "in_2"
+         }
+        },
+        {
+         "not": {
+          "step_ok": {
+           "id": "in_2"
+          }
+         }
+        }
+       ]
+      },
+      {
+       "all": [
+        {
+         "step_done": {
+          "id": "in_3"
+         }
+        },
+        {
+         "not": {
+          "step_ok": {
+           "id": "in_3"
+          }
+         }
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "not_all_in": {
+    "desc": "回合结束时容器里不到 3 件",
+    "when": {
+     "not": {
+      "local_box_count_ge": {
+       "objs": [
+        "$d1",
+        "$d2",
+        "$d3"
+       ],
+       "frame": "$container",
+       "lo": "$geo.basket_lo",
+       "hi": "$geo.basket_hi",
+       "n": 3
+      }
+     }
+    }
+   },
+   "others_disturbed": {
+    "desc": "其他物体被碰动 ≥ 2 cm",
+    "when": {
+     "ever": {
+      "others_moved": {
+       "exclude": [
+        "$container",
+        "$d1",
+        "$d2",
+        "$d3"
+       ],
+       "min_cm": 2.0
+      }
+     }
+    }
+   },
+   "robot_hit_furniture": {
+    "desc": "机器人底盘压进台面 / 家具投影 10 cm 以内（撞台）",
+    "when": {
+     "ever": {
+      "robot_in_polygons": {
+       "polygons": "$geo.furniture",
+       "radius_m": 0.1
+      }
+     }
+    }
+   },
+   "robot_fell": {
+    "desc": "机器人跌倒",
+    "when": {
+     "event": {
+      "type": "fallen"
+     }
+    }
+   }
+  },
+  "t_max_s": 180.0,
+  "t_hold_s": 2.0,
+  "card_yaml": "",
+  "source": {
+   "fixture": "human"
+  }
+ },
+ {
+  "task_id": "push_then_load__shopping_cart__grape_juice+orange_juice+cola__wall_counter",
+  "template": "push_then_load",
+  "name_zh": "push_then_load__shopping_cart__grape_juice+orange_juice+cola__wall_counter",
+  "instructions_zh": [
+   "push_then_load__shopping_cart__grape_juice+orange_juice+cola__wall_counter"
+  ],
+  "instructions_en": [
+   "push_then_load__shopping_cart__grape_juice+orange_juice+cola__wall_counter"
+  ],
+  "bindings": {
+   "cart": "shopping_cart",
+   "objs": [
+    "grape_juice",
+    "orange_juice",
+    "cola"
+   ],
+   "src": "wall_counter",
+   "geo_keys": [
+    "basket_lo",
+    "basket_hi",
+    "cart_lo",
+    "cart_hi",
+    "counter_polygon",
+    "items_xy",
+    "furniture"
+   ],
+   "card_id": "K92",
+   "surface_hints": {
+    "wall_counter": {
+     "xy": [
+      -3.7,
+      -1.0
+     ],
+     "top_z": 0.836
+    },
+    "T07": {
+     "xy": [
+      -8.4,
+      -2.3
+     ],
+     "top_z": 0.75
+    }
+   }
+  },
+  "skills": [
+   "navigate(cart)",
+   "hold(cart)",
+   "push_to(src)",
+   "release(cart)",
+   "for o in objs: grasp(o), lift(o), place_in(o, cart), release(o)"
+  ],
+  "capabilities": [
+   "DEX",
+   "MOB",
+   "SPA",
+   "PLN"
+  ],
+  "requires_mobile": true,
+  "success": {
+   "all": [
+    {
+     "step_ok": {
+      "id": "in_1"
+     }
+    },
+    {
+     "step_ok": {
+      "id": "in_2"
+     }
+    },
+    {
+     "step_ok": {
+      "id": "in_3"
+     }
+    },
+    {
+     "not": {
+      "tilted": {
+       "obj": "$cart",
+       "min_deg": 15,
+       "absolute": true
+      }
+     }
+    }
+   ]
+  },
+  "checkpoints": [
+   {
+    "id": "cart_held",
+    "expr": {
+     "not": {
+      "released": {
+       "obj": "$cart"
+      }
+     }
+    }
+   },
+   {
+    "id": "cart_at_counter",
+    "hold_s": 1.0,
+    "expr": {
+     "all": [
+      {
+       "footprint_near": {
+        "obj": "$cart",
+        "lo": "$geo.cart_lo",
+        "hi": "$geo.cart_hi",
+        "polygon": "$geo.counter_polygon",
+        "max_cm": 30
+       }
+      },
+      {
+       "near_point": {
+        "obj": "$cart",
+        "xy": "$geo.items_xy",
+        "dist_m": 0.9
+       }
+      },
+      {
+       "not": {
+        "tilted": {
+         "obj": "$cart",
+         "min_deg": 15,
+         "absolute": true
+        }
+       }
+      }
+     ]
+    }
+   },
+   {
+    "id": "grasp_1",
+    "expr": {
+     "holding": {
+      "obj": "$d1"
+     }
+    },
+    "keep_until": "in_1",
+    "keep": {
+     "holding": {
+      "obj": "$d1"
+     }
+    }
+   },
+   {
+    "id": "lifted_1",
+    "expr": {
+     "all": [
+      {
+       "holding": {
+        "obj": "$d1"
+       }
+      },
+      {
+       "lifted": {
+        "obj": "$d1",
+        "min_cm": 3
+       }
+      }
+     ]
+    }
+   },
+   {
+    "id": "in_1",
+    "expr": {
+     "all": [
+      {
+       "in_local_box": {
+        "obj": "$d1",
+        "frame": "$cart",
+        "lo": "$geo.basket_lo",
+        "hi": "$geo.basket_hi"
+       }
+      },
+      {
+       "released": {
+        "obj": "$d1"
+       }
+      }
+     ]
+    },
+    "hold_s": 1.0,
+    "keep_until": "end"
+   },
+   {
+    "id": "grasp_2",
+    "expr": {
+     "holding": {
+      "obj": "$d2"
+     }
+    },
+    "keep_until": "in_2",
+    "keep": {
+     "holding": {
+      "obj": "$d2"
+     }
+    }
+   },
+   {
+    "id": "lifted_2",
+    "expr": {
+     "all": [
+      {
+       "holding": {
+        "obj": "$d2"
+       }
+      },
+      {
+       "lifted": {
+        "obj": "$d2",
+        "min_cm": 3
+       }
+      }
+     ]
+    }
+   },
+   {
+    "id": "in_2",
+    "expr": {
+     "all": [
+      {
+       "in_local_box": {
+        "obj": "$d2",
+        "frame": "$cart",
+        "lo": "$geo.basket_lo",
+        "hi": "$geo.basket_hi"
+       }
+      },
+      {
+       "released": {
+        "obj": "$d2"
+       }
+      }
+     ]
+    },
+    "hold_s": 1.0,
+    "keep_until": "end"
+   },
+   {
+    "id": "grasp_3",
+    "expr": {
+     "holding": {
+      "obj": "$d3"
+     }
+    },
+    "keep_until": "in_3",
+    "keep": {
+     "holding": {
+      "obj": "$d3"
+     }
+    }
+   },
+   {
+    "id": "lifted_3",
+    "expr": {
+     "all": [
+      {
+       "holding": {
+        "obj": "$d3"
+       }
+      },
+      {
+       "lifted": {
+        "obj": "$d3",
+        "min_cm": 3
+       }
+      }
+     ]
+    }
+   },
+   {
+    "id": "in_3",
+    "expr": {
+     "all": [
+      {
+       "in_local_box": {
+        "obj": "$d3",
+        "frame": "$cart",
+        "lo": "$geo.basket_lo",
+        "hi": "$geo.basket_hi"
+       }
+      },
+      {
+       "released": {
+        "obj": "$d3"
+       }
+      }
+     ]
+    },
+    "hold_s": 1.0,
+    "keep_until": "end"
+   }
+  ],
+  "failure_tags": {
+   "item_on_floor": {
+    "desc": "有物品掉到地上",
+    "when": {
+     "event": {
+      "type": "drop_outside"
+     }
+    }
+   },
+   "dropped_in_transit": {
+    "desc": "有物品抓起后、放进容器前掉了",
+    "when": {
+     "any": [
+      {
+       "step_lost": {
+        "id": "grasp_1"
+       }
+      },
+      {
+       "step_lost": {
+        "id": "grasp_2"
+       }
+      },
+      {
+       "step_lost": {
+        "id": "grasp_3"
+       }
+      }
+     ]
+    }
+   },
+   "item_fell_out": {
+    "desc": "放进去的物品后来又不在容器里了",
+    "when": {
+     "any": [
+      {
+       "all": [
+        {
+         "step_done": {
+          "id": "in_1"
+         }
+        },
+        {
+         "not": {
+          "step_ok": {
+           "id": "in_1"
+          }
+         }
+        }
+       ]
+      },
+      {
+       "all": [
+        {
+         "step_done": {
+          "id": "in_2"
+         }
+        },
+        {
+         "not": {
+          "step_ok": {
+           "id": "in_2"
+          }
+         }
+        }
+       ]
+      },
+      {
+       "all": [
+        {
+         "step_done": {
+          "id": "in_3"
+         }
+        },
+        {
+         "not": {
+          "step_ok": {
+           "id": "in_3"
+          }
+         }
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "not_all_in": {
+    "desc": "回合结束时容器里不到 3 件",
+    "when": {
+     "not": {
+      "local_box_count_ge": {
+       "objs": [
+        "$d1",
+        "$d2",
+        "$d3"
+       ],
+       "frame": "$cart",
+       "lo": "$geo.basket_lo",
+       "hi": "$geo.basket_hi",
+       "n": 3
+      }
+     }
+    }
+   },
+   "cart_not_at_counter": {
+    "desc": "购物车没推到台前",
+    "when": {
+     "not": {
+      "step_done": {
+       "id": "cart_at_counter"
+      }
+     }
+    }
+   },
+   "cart_tipped": {
+    "desc": "购物车倾斜 ≥ 15°",
+    "when": {
+     "ever": {
+      "tilted": {
+       "obj": "$cart",
+       "min_deg": 15,
+       "absolute": true
+      }
+     }
+    }
+   },
+   "others_disturbed": {
+    "desc": "其他物体被碰动 ≥ 2 cm",
+    "when": {
+     "ever": {
+      "others_moved": {
+       "exclude": [
+        "$cart",
+        "$d1",
+        "$d2",
+        "$d3"
+       ],
+       "min_cm": 2.0
+      }
+     }
+    }
+   },
+   "robot_hit_furniture": {
+    "desc": "机器人底盘压进台面 / 家具投影 10 cm 以内（撞台）",
+    "when": {
+     "ever": {
+      "robot_in_polygons": {
+       "polygons": "$geo.furniture",
+       "radius_m": 0.1
+      }
+     }
+    }
+   },
+   "robot_fell": {
+    "desc": "机器人跌倒",
+    "when": {
+     "event": {
+      "type": "fallen"
+     }
+    }
+   }
+  },
+  "t_max_s": 300.0,
+  "t_hold_s": 2.0,
+  "card_yaml": "",
+  "source": {
+   "fixture": "human"
+  }
+ },
+ {
+  "task_id": "open_articulated__microwave__door_hinge",
+  "template": "open_articulated",
+  "name_zh": "open_articulated__microwave__door_hinge",
+  "instructions_zh": [
+   "open_articulated__microwave__door_hinge"
+  ],
+  "instructions_en": [
+   "open_articulated__microwave__door_hinge"
+  ],
+  "bindings": {
+   "art": "microwave",
+   "joint": "door_hinge",
+   "geo_keys": [
+    "furniture",
+    "front"
+   ],
+   "card_id": "K93",
+   "surface_hints": {
+    "wall_counter": {
+     "xy": [
+      -3.7,
+      -1.0
+     ],
+     "top_z": 0.836
+    },
+    "T07": {
+     "xy": [
+      -8.4,
+      -2.3
+     ],
+     "top_z": 0.75
+    }
+   }
+  },
+  "skills": [
+   "navigate(art)",
+   "grasp(handle)",
+   "follow_joint(joint, target)",
+   "release(handle)"
+  ],
+  "capabilities": [
+   "DEX",
+   "SPA"
+  ],
+  "requires_mobile": false,
+  "success": {
+   "joint_ge": {
+    "joint": "$art.door",
+    "deg": 60
+   }
+  },
+  "checkpoints": [
+   {
+    "id": "touch",
+    "expr": {
+     "not": {
+      "released": {
+       "obj": "$art"
+      }
+     }
+    },
+    "progress_only": true
+   },
+   {
+    "id": "door_20",
+    "expr": {
+     "joint_ge": {
+      "joint": "$art.door",
+      "deg": 20
+     }
+    }
+   },
+   {
+    "id": "door_45",
+    "expr": {
+     "joint_ge": {
+      "joint": "$art.door",
+      "deg": 45
+     }
+    }
+   },
+   {
+    "id": "door_60",
+    "expr": {
+     "joint_ge": {
+      "joint": "$art.door",
+      "deg": 60
+     }
+    },
+    "hold_s": 1.0,
+    "keep_until": "end"
+   }
+  ],
+  "failure_tags": {
+   "never_touched": {
+    "desc": "从没碰到物体，门也没开到 60°",
+    "when": {
+     "all": [
+      {
+       "not": {
+        "step_done": {
+         "id": "touch"
+        }
+       }
+      },
+      {
+       "not": {
+        "ever": {
+         "joint_ge": {
+          "joint": "$art.door",
+          "deg": 60
+         }
+        }
+       }
+      }
+     ]
+    }
+   },
+   "insufficient_opening": {
+    "desc": "门开过（≥ 5°）但没开到 60°",
+    "when": {
+     "all": [
+      {
+       "ever": {
+        "joint_ge": {
+         "joint": "$art.door",
+         "deg": 5
+        }
+       }
+      },
+      {
+       "not": {
+        "ever": {
+         "joint_ge": {
+          "joint": "$art.door",
+          "deg": 60
+         }
+        }
+       }
+      }
+     ]
+    }
+   },
+   "door_closed_again": {
+    "desc": "开到过 60° 后又被关回去",
+    "when": {
+     "all": [
+      {
+       "ever": {
+        "joint_ge": {
+         "joint": "$art.door",
+         "deg": 60
+        }
+       }
+      },
+      {
+       "not": {
+        "joint_ge": {
+         "joint": "$art.door",
+         "deg": 60
+        }
+       }
+      }
+     ]
+    }
+   },
+   "body_moved": {
+    "desc": "柜体 / 机身被拖动 ≥ 5 cm",
+    "when": {
+     "ever": {
+      "moved_from_start": {
+       "obj": "$art",
+       "min_cm": 5.0
+      }
+     }
+    }
+   },
+   "others_disturbed": {
+    "desc": "其他物体被碰动 ≥ 2 cm",
+    "when": {
+     "ever": {
+      "others_moved": {
+       "exclude": [
+        "$art"
+       ],
+       "min_cm": 2.0
+      }
+     }
+    }
+   },
+   "robot_hit_furniture": {
+    "desc": "机器人底盘压进台面 / 家具投影 10 cm 以内（撞台）",
+    "when": {
+     "ever": {
+      "robot_in_polygons": {
+       "polygons": "$geo.furniture",
+       "radius_m": 0.1
+      }
+     }
+    }
+   },
+   "robot_fell": {
+    "desc": "机器人跌倒",
+    "when": {
+     "event": {
+      "type": "fallen"
+     }
+    }
+   }
+  },
+  "t_max_s": 90.0,
+  "t_hold_s": 2.0,
+  "card_yaml": "",
+  "source": {
+   "fixture": "human"
+  }
+ }
+]

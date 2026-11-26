@@ -1,34 +1,1208 @@
 """s5_layout: layout 设计与检验（移动 + 操作）
-Input : tasks, scene_meta (+ nav grid), robot card (+ reach maps), assets
-Output: artifacts/s5_layout/<task_id>/L*.json (Layout with checks)
-Sampler (code): per task LAYOUTS_PER_TASK layouts over different surfaces / positions / orders:
-  place objects on free_polygon (PLACE_EDGE_MARGIN_M, OBJECT_GAP_M); for every manipulation site search an
-  operating stance (base pose) in walkable space from which all its targets are reachable; robot start = an aisle
-  point MIN_NAV_DISTANCE_M+ away for mobile tasks (so moving is really tested), = the stance for static ones
-Static checks (all code; a layout is kept only if all pass):
-  reach      : every grasp / place / handle target reachable from its stance with REACH_MARGIN_M slack
-  nav        : A* path start -> stance_1 -> ... -> stance_n on the nav grid, clearance >= footprint (+ cart);
-               path length >= MIN_NAV_DISTANCE_M for mobile tasks
-  clearance  : robot at start + objects vs furniture >= ROBOT_START_CLEARANCE_M (mesh distance)
-  judge_t0   : no checkpoint of the card is satisfied at t=0 (distance thresholds missed by JUDGE_T0_MARGIN)
-  robust     : still reachable / navigable when objects move ROBUST_PERTURB_M / ROBUST_PERTURB_DEG
-LLM (optional): semantic placement seeds ("orange on the fruit shelf"); never bypasses checks
+Input : tasks (artifacts/s4_tasks/tasks.json; until s4 has run: bmkgen/tests/fixtures/kosmo_tasks.json), scene_meta
+        (+ nav_grid.npz, scene_extra.json), robot card (+ reach maps), assets (s1 meta, else bbox of the asset USD)
+Output: artifacts/s5_layout/<task_id>/L*.json (Layout with checks), summary.json (accepted / rejected by reason),
+        negative_controls.json (deliberately bad layouts that the checks must reject)
+Sampler (code): per task LAYOUTS_PER_TASK layouts over different surfaces / positions / orders, stance first:
+  pick an operating stance in front of the support (nav.stance_candidates: footprint clears furniture by
+  ROBOT_START_CLEARANCE_M), place objects on the free region (scene_extra free_static minus the scene objects that stay,
+  PLACE_EDGE_MARGIN_M, OBJECT_GAP_M) inside the reach zone of that stance; containers on the floor (cart) park beside
+  the stance, baskets go on the surface; articulated objects (microwave) go on a counter, front to the aisle, stance
+  0.78-0.90 m in front of them (G2 0.823 m measured); robot start = an aisle point >= MIN_NAV_DISTANCE_M of geodesic path
+  from the first stance for mobile tasks (facing along the path), = the stance for static ones
+Static checks (all code; a layout is kept only if all pass) - computed from the Layout alone (check_layout), so a
+hand-edited layout is checked the same way:
+  reach      : every grasp / place / drop / handle target reachable from its stance (kin.reachable when bmkgen/kin.py
+               provides it, else the FALLBACK model below) with REACH_MARGIN_M slack
+  nav        : A* path start -> stance_1 -> ... on the nav grid (clearance >= nav radius; floor objects added);
+               push tasks also sweep robot + cart along the path; first leg >= MIN_NAV_DISTANCE_M for mobile tasks
+  clearance  : robot footprint at start and at every stance, floor objects at t=0 vs furniture >= ROBOT_START_CLEARANCE_M
+               (exact distance to the projected collision mesh); surface objects inside the free region with the edge
+               margin and OBJECT_GAP_M apart; microwave door sweep free of objects
+  judge_t0   : no checkpoint / goal of the card holds at t=0, and every distance leaf (near_point, near_polygon,
+               footprint_near, on_polygon, in_local_box) is missed by JUDGE_T0_MARGIN
+  robust     : every target still reachable and floor objects still clear when objects move ROBUST_PERTURB_M / _DEG
+LLM (optional): semantic placement seeds - not used in v1; the sampler is code only.
 """
 from __future__ import annotations
 
-from .. import rules  # noqa: F401
+import json
+import math
+import shutil
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+
+from .. import nav, rules
 from ..schema import *  # noqa: F401,F403
 
 needs_isaac = False
-PROJECT_KEYS: list = []      # project sections whose change reruns this stage
-CODE_DEPS: list = []         # helper modules (paths relative to bmkgen/) whose change reruns this stage
+PROJECT_KEYS: list = ["assets", "robot"]
+CODE_DEPS: list = ["nav.py", "kin.py"]
+
+PKG = Path(__file__).resolve().parents[1]
+FIXTURE = PKG / "tests" / "fixtures" / "kosmo_tasks.json"
+N_TRY = 120                      # sampling attempts per task
+CHECK_ORDER = ("reach", "nav", "clearance", "judge_t0", "robust")
+ZONE_R = (0.40, 0.70)            # objects are sampled in this ring in front of the stance ...
+ZONE_ANG_DEG = 60.0              # ... within +-this of the stance heading
+MW_STANCE_M = (0.75, 0.90)       # base centre to microwave centre along the door normal (G2 0.823, G1 0.87)
+MW_HANDLE_SHIFT_M = (0.0, 0.10)  # stance shifted towards the handle side (away from the door swing)
+CART_GAP_M = 0.05                # robot front to the handle of the cart it pushes
+PARK_GAP_M = 0.08                # robot to a parked cart beside it (> ROBOT_START_CLEARANCE_M)
+DIVERSE_M = 0.10                 # accepted layouts differ by at least this (primary object or stance)
+
+# FALLBACK reach model, used only while bmkgen/kin.py has no `reachable` (another stage writes it); same interface.
+FALLBACK_R = (0.35, 0.75)        # horizontal distance from the base centre
+FALLBACK_Z = (0.60, 1.30)        # height above the floor
+FALLBACK_ANG = {"right": (-100.0, 40.0), "left": (-40.0, 100.0)}   # deg, 0 = straight ahead, + = left
 
 
+# ============================================================================= reach
+def _fallback_reach(arm: str, p, approach="top") -> Tuple[bool, float]:
+    """FALLBACK (not kinematics): annulus FALLBACK_R in front of the base, height FALLBACK_Z. Returns (ok, margin m)."""
+    x, y, z = float(p[0]), float(p[1]), float(p[2])
+    r = math.hypot(x, y)
+    ang = math.degrees(math.atan2(y, x))
+    lo, hi = FALLBACK_ANG["left" if "left" in arm.lower() else "right"]
+    m_ang = min(ang - lo, hi - ang) * math.pi / 180 * max(r, 0.1)
+    m = min(r - FALLBACK_R[0], FALLBACK_R[1] - r, z - FALLBACK_Z[0], FALLBACK_Z[1] - z, m_ang)
+    return m >= 0, m
+
+
+def reach(card, p_base, approach: str = "top", margin: float = 0.0) -> dict:
+    """target p_base in the base frame (x forward, y left, z above the floor). Uses kin.reachable(card, arm, p_base,
+    approach) when available (switches automatically once kin.py provides it), else the FALLBACK model."""
+    arms = [a.name for a in card.arms] if card is not None and card.arms else ["right_arm", "left_arm"]
+    try:
+        from .. import kin
+        kfun = getattr(kin, "reachable", None)
+    except Exception:
+        kfun = None
+    if kfun is not None and card is not None:
+        try:
+            for arm in arms:
+                r = kfun(card, arm, np.asarray(p_base, float), approach)
+                ok, res = _norm_kin(r)
+                if ok:
+                    return {"ok": True, "arm": arm, "model": "kin", "residual": res}
+            return {"ok": False, "arm": None, "model": "kin"}
+        except Exception as e:  # noqa: BLE001 - kin is written in parallel; never crash the stage on it
+            err = f"{type(e).__name__}: {e}"
+        else:
+            err = None
+    else:
+        err = None
+    best = {"ok": False, "arm": None, "model": "fallback", "margin": -9.0}
+    for arm in arms:
+        ok, m = _fallback_reach(arm, p_base, approach)
+        if m > best["margin"]:
+            best = {"ok": m >= margin, "arm": arm, "model": "fallback", "margin": round(m, 4)}
+    if err:
+        best["kin_error"] = err[:200]
+    return best
+
+
+def _norm_kin(r) -> Tuple[bool, Optional[float]]:
+    if isinstance(r, dict):
+        return bool(r.get("ok", r.get("reachable", False))), r.get("residual", r.get("pos_err"))
+    if isinstance(r, (tuple, list)):
+        return bool(r[0]), (float(r[1]) if len(r) > 1 and r[1] is not None else None)
+    return bool(r), None
+
+
+# ============================================================================= world
+class AssetInfo:
+    def __init__(self, aid, lo, hi, category="unknown", container_inner=None, handle=None, front=(0.0, -1.0)):
+        self.id, self.lo, self.hi = aid, np.asarray(lo, float), np.asarray(hi, float)
+        self.category = category
+        self.container_inner = container_inner
+        self.handle = None if handle is None else np.asarray(handle, float)
+        self.front = np.asarray(front, float)
+
+    @property
+    def size(self):
+        return self.hi - self.lo
+
+    @property
+    def radius(self):
+        return float(math.hypot(*self.size[:2]) / 2)
+
+    @property
+    def on_floor(self):
+        return self.size[2] > 0.5 or self.category in ("shopping_cart", "cart")
+
+
+def _rot(yaw):
+    c, s = math.cos(yaw), math.sin(yaw)
+    return np.array([[c, -s], [s, c]])
+
+
+def rect_poly(xy, yaw, lo, hi):
+    from shapely.geometry import Polygon
+    c = np.array([[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]]) @ _rot(yaw).T + np.asarray(xy)[:2]
+    return Polygon(c)
+
+
+def rect_fp(lo, hi, name="obj") -> Tuple[nav.Footprint, np.ndarray]:
+    """footprint about the rect centre + the centre offset in the object frame"""
+    cx, cy = (lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2
+    hx, hy = (hi[0] - lo[0]) / 2, (hi[1] - lo[1]) / 2
+    return nav.Footprint(name, hx, hx, hy), np.array([cx, cy])
+
+
+class World:
+    """everything s5 reads, loaded once"""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+        d = ctx.art / "s2_scene"
+        self.meta = SceneMeta.load(d / "scene_meta.json")
+        self.extra = json.loads((d / "scene_extra.json").read_text()) if (d / "scene_extra.json").exists() else {}
+        self.grid = nav.NavGrid.load(d / "nav_grid.npz")
+        self.nav_radius = float(self.extra.get("nav_radius", nav.G2_NAV_RADIUS))
+        cp = ctx.art / "s3_robot" / "robot_card.json"
+        self.card = RobotCard.load(cp) if cp.exists() else None
+        self.fp = nav.footprint_from_card(self.card)
+        self.assets: Dict[str, AssetInfo] = {}
+        self._stances: Dict[str, list] = {}
+        self._dfield: Dict[tuple, np.ndarray] = {}
+        self._free: Dict[tuple, Any] = {}
+        self._main = None
+        self.reach_model = "fallback"
+        try:
+            from .. import kin
+            if getattr(kin, "reachable", None) and self.card is not None:
+                self.reach_model = "kin"
+        except Exception:
+            pass
+
+    @property
+    def base_z(self) -> float:
+        """kin works in the card's base_link frame (base_height_m above the floor); the fallback model in floor height"""
+        return self.meta.floor_z + (self.card.base_height_m if self.reach_model == "kin" and self.card is not None else 0.0)
+
+    # ---------------------------------------------------------------- surfaces
+    def surface(self, name, hints=None) -> Surface:
+        for s in self.meta.surfaces:
+            if s.name == name:
+                return s
+        h = (hints or {}).get(name)
+        if h:
+            from shapely.geometry import Point, Polygon
+            best, bd = None, 1e9
+            for s in self.meta.surfaces:
+                if abs(s.top_z - h["top_z"]) > 0.03 or len(s.polygon) < 3:
+                    continue
+                d = Polygon(s.polygon).distance(Point(*h["xy"]))
+                if d < bd:
+                    best, bd = s, d
+            if best is not None and bd < 0.5:
+                return best
+        raise KeyError(f"surface {name!r} not in scene_meta (and no matching surface_hints)")
+
+    def plane_z(self, s: Surface, xy) -> float:
+        pl = self.extra.get("surfaces", {}).get(s.name, {}).get("plane")
+        if pl:
+            z = pl[0] * xy[0] + pl[1] * xy[1] + pl[2]
+            if abs(z - s.top_z) < 0.02:
+                return float(z)
+        return s.top_z
+
+    def free_region(self, s: Surface, removed=()):
+        """placeable area of a surface: static free cells minus the footprints of scene objects that stay"""
+        key = (s.name, tuple(sorted(removed)))
+        if key not in self._free:
+            self._free[key] = self._free_region(s, removed)
+        return self._free[key]
+
+    def _free_region(self, s: Surface, removed=()):
+        from shapely.geometry import Polygon, box, shape
+        e = self.extra.get("surfaces", {}).get(s.name, {})
+        gj = e.get("free_static_geojson") or e.get("free_geojson")
+        g = shape(gj) if gj else Polygon(s.free_polygon)
+        for prim, o in self.extra.get("objects", {}).items():
+            if prim in removed:
+                continue
+            lo, hi = o["bbox_lo"], o["bbox_hi"]
+            if hi[2] < s.top_z - 0.02 or lo[2] > s.top_z + 0.40:
+                continue
+            g = g.difference(box(lo[0], lo[1], hi[0], hi[1]).buffer(0.01))
+        return g.buffer(0)
+
+    def scene_prims_of(self, aid) -> List[str]:
+        return [o.prim for o in self.meta.objects if o.asset_id == aid]
+
+    # ---------------------------------------------------------------- assets
+    def asset(self, aid) -> AssetInfo:
+        if aid in self.assets:
+            return self.assets[aid]
+        meta = None
+        for p in (self.ctx.art / "s1_annotate" / f"{aid}.json", self.ctx.art / "s0_ingest" / aid / "meta.json"):
+            if p.exists():
+                try:
+                    meta = AssetMeta.load(p)
+                    break
+                except Exception:
+                    pass
+        path = next((a.get("path") for a in (self.ctx.p.assets or []) if a.get("id") == aid), None)
+        lo = hi = None
+        handle, front = None, (0.0, -1.0)
+        if path:
+            try:
+                lo, hi, handle, front = _usd_info(self.ctx.local(path))
+            except Exception as e:  # noqa: BLE001
+                self.ctx.log(f"[s5] bbox of {aid} from {path} failed: {e}")
+        if meta is not None and any(meta.size_m):
+            sz = np.asarray(meta.size_m, float)
+            if lo is None:
+                lo, hi = -sz / 2, sz / 2
+                if meta.origin == "bottom":
+                    lo[2], hi[2] = 0.0, sz[2]
+        if lo is None:
+            lo, hi = np.array([-0.04, -0.04, -0.06]), np.array([0.04, 0.04, 0.06])
+        cat = meta.category if meta is not None else ("shopping_cart" if "cart" in aid else "unknown")
+        inner = meta.container_inner if meta is not None and meta.container_inner else None
+        if inner is None and ("cart" in aid or cat in ("shopping_cart", "cart", "basket")):
+            # default (s1 not run yet): basket = bbox shrunk 10 % in xy, upper 58 % of the height (cart measured: 0.074..0.414)
+            inner = {"lo": [lo[0] * 0.89, lo[1] * 0.89, lo[2] + 0.59 * (hi[2] - lo[2])], "hi": [hi[0] * 0.89, hi[1] * 0.89, hi[2]],
+                     "source": "default"}
+        info = AssetInfo(aid, lo, hi, cat, inner, handle, front)
+        self.assets[aid] = info
+        return info
+
+    # ---------------------------------------------------------------- stances / starts
+    def stances(self, s: Surface) -> list:
+        """stance candidates of a surface that connect to the main walkable region (not behind walls)"""
+        if s.name not in self._stances:
+            c = nav.stance_candidates(s, self.fp.front, rules.STANCE_TO_EDGE_M, self.grid, step=0.10, n_dist=4, fp=self.fp)
+            self._stances[s.name] = [q for q in c if self.on_main(q["xy"])]
+        return self._stances[s.name]
+
+    def on_main(self, xy, snap=0.40) -> bool:
+        if self._main is None:
+            lab, n = self.grid.components(self.nav_radius)
+            if n == 0:
+                self._main = np.zeros(self.grid.shape, bool)
+            else:
+                cnt = np.bincount(lab.ravel())
+                cnt[0] = 0
+                self._main = lab == int(np.argmax(cnt))
+        i, j = self.grid.to_cell(xy)
+        r = int(math.ceil(snap / self.grid.res))
+        sub = self._main[max(0, i - r): i + r + 1, max(0, j - r): j + r + 1]
+        return bool(sub.any())
+
+    def dfield(self, xy, grid=None) -> np.ndarray:
+        key = (round(xy[0], 2), round(xy[1], 2), id(grid))
+        if key not in self._dfield:
+            self._dfield[key] = nav.distance_field(grid or self.grid, xy, self.nav_radius)
+        return self._dfield[key]
+
+
+def _usd_info(path):
+    """bbox in the asset frame (Z up, metres) + handle centre and door front axis for articulated assets"""
+    from pxr import Usd, UsdGeom
+    p = Path(path)
+    if p.is_dir():
+        c = sorted(x for x in p.iterdir() if x.suffix in (".usd", ".usda", ".usdc"))
+        p = c[0]
+    st = Usd.Stage.Open(str(p))
+    mpu = UsdGeom.GetStageMetersPerUnit(st)
+    root = st.GetDefaultPrim() or st.GetPseudoRoot()
+    bc = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default", "render"])
+    r = bc.ComputeWorldBound(root).ComputeAlignedRange()
+    lo, hi = np.array(r.GetMin()) * mpu, np.array(r.GetMax()) * mpu
+    if UsdGeom.GetStageUpAxis(st) == "Y":
+        lo, hi = np.array([lo[0], -hi[2], lo[1]]), np.array([hi[0], -lo[2], hi[1]])
+    handle, front = None, (0.0, -1.0)
+    hp = [q for q in st.Traverse() if any(k in q.GetName().lower() for k in ("pull", "handle"))]
+    if hp:
+        xc = UsdGeom.XformCache()
+        P = []
+        for q in Usd.PrimRange(hp[0]):
+            if q.IsA(UsdGeom.Mesh) and UsdGeom.Mesh(q).GetPointsAttr().Get():
+                M = np.asarray(xc.GetLocalToWorldTransform(q))
+                P.append(np.asarray(UsdGeom.Mesh(q).GetPointsAttr().Get(), float) @ M[:3, :3] + M[3, :3])
+    if hp and P:
+        P = np.concatenate(P)
+        handle = (P.min(0) + P.max(0)) / 2 * mpu
+        half = (hi - lo) / 2
+        cen = (hi + lo) / 2
+        rel = (handle - cen)[:2] / np.maximum(half[:2], 1e-3)
+        ax = int(np.argmax(np.abs(rel)))
+        f = np.zeros(2)
+        f[ax] = np.sign(rel[ax])
+        front = tuple(f)
+    return lo, hi, handle, front
+
+
+# ============================================================================= helpers
+def _sector(xy, yaw, r=ZONE_R, ang=ZONE_ANG_DEG):
+    from shapely.geometry import Polygon
+    a = np.radians(np.linspace(-ang, ang, 25)) + yaw
+    outer = [(xy[0] + r[1] * math.cos(t), xy[1] + r[1] * math.sin(t)) for t in a]
+    inner = [(xy[0] + r[0] * math.cos(t), xy[1] + r[0] * math.sin(t)) for t in a[::-1]]
+    return Polygon(outer + inner)
+
+
+def _sample_point(rng, region, tries=300):
+    from shapely.geometry import Point
+    if region is None or region.is_empty:
+        return None
+    x0, y0, x1, y1 = region.bounds
+    for _ in range(tries):
+        p = (rng.uniform(x0, x1), rng.uniform(y0, y1))
+        if region.contains(Point(p)):
+            return p
+    return None
+
+
+def _to_base(stance, xyz, z0=0.0):
+    """world target -> base frame (x forward, y left); z0 = height of the base frame above the world origin"""
+    x, y, yaw = stance
+    d = np.asarray(xyz[:2], float) - [x, y]
+    c, s = math.cos(-yaw), math.sin(-yaw)
+    return np.array([c * d[0] - s * d[1], s * d[0] + c * d[1], float(xyz[2]) - z0])
+
+
+def _name(aid):
+    return "".join(w.capitalize() for w in str(aid).split("_"))
+
+
+def _target_xyz(tg, plc: Dict[str, Placement], floor: Dict[str, dict], perturb=None, stance=None):
+    """world xyz of a target; perturb = (prim, (dx, dy), dyaw_deg) moves one object. A drop into a container goes
+    to the point of its inner box (inset 10 cm) nearest to the stance, as the oracle does."""
+    if tg.get("obj") is None:
+        return np.asarray(tg["xyz"], float)
+    if tg.get("kind") == "drop" and stance is not None and "inner_lo" in tg:
+        prim = tg["obj"]
+        f = plc[prim] if prim in plc else None
+        xy = np.asarray(f.xyz[:2] if f else floor[prim]["xy"], float)
+        z = float(f.xyz[2] if f else floor[prim].get("z", 0.0))
+        yaw = math.radians(f.yaw_deg if f else floor[prim]["yaw_deg"])
+        if perturb and perturb[0] == prim:
+            xy = xy + np.asarray(perturb[1], float)
+            yaw += math.radians(perturb[2])
+        lo, hi = np.asarray(tg["inner_lo"]), np.asarray(tg["inner_hi"])
+        loc = _rot(-yaw) @ (np.asarray(stance[:2]) - xy)
+        q = np.clip(loc, np.minimum(lo[:2] + 0.10, (lo[:2] + hi[:2]) / 2), np.maximum(hi[:2] - 0.10, (lo[:2] + hi[:2]) / 2))
+        w = _rot(yaw) @ q + xy
+        return np.array([w[0], w[1], z + hi[2] + 0.08])
+    prim = tg["obj"]
+    if prim in plc:
+        p = plc[prim]
+        xy, z, yaw = np.asarray(p.xyz[:2], float), float(p.xyz[2]), math.radians(p.yaw_deg)
+    else:
+        f = floor[prim]
+        xy, z, yaw = np.asarray(f["xy"], float), float(f.get("z", 0.0)), math.radians(f["yaw_deg"])
+    if perturb and perturb[0] == prim:
+        xy = xy + np.asarray(perturb[1], float)
+        yaw += math.radians(perturb[2])
+    loc = np.asarray(tg.get("local", (0, 0, 0)), float)
+    w = _rot(yaw) @ loc[:2] + xy
+    return np.array([w[0], w[1], z + loc[2]])
+
+
+def _approach(tg, plc, floor, stance, perturb=None):
+    """approach as kin takes it: "top" / "side", or a base-frame 3-vector (targets store vectors in the object frame)"""
+    ap = tg.get("approach", "top")
+    if isinstance(ap, str):
+        return ap
+    v = np.asarray(ap, float)
+    prim = tg.get("obj")
+    yaw = 0.0
+    if prim in plc:
+        yaw = math.radians(plc[prim].yaw_deg)
+    elif prim in floor:
+        yaw = math.radians(floor[prim]["yaw_deg"])
+    if perturb and perturb[0] == prim:
+        yaw += math.radians(perturb[2])
+    xy = _rot(yaw - stance[2]) @ v[:2]
+    return [float(xy[0]), float(xy[1]), float(v[2])]
+
+
+# ============================================================================= samplers
+class Sampler:
+    def __init__(self, world: World, task: TaskSpec, rng):
+        self.w, self.t, self.rng = world, task, rng
+        self.b = task.bindings
+        self.hints = self.b.get("surface_hints", {})
+
+    def surf(self, key):
+        return self.w.surface(self.b[key], self.hints)
+
+    def stance(self, s: Surface, need_targets=None, need_area=0.0, removed=(), radius=0.05):
+        c = self.w.stances(s)
+        if need_area > 0:
+            reg = self.w.free_region(s, removed).buffer(-(radius + rules.PLACE_EDGE_MARGIN_M))
+            c = [q for q in c if reg.intersection(_sector(q["xy"], q["yaw"])).area >= need_area]
+        if not c:
+            raise SampleError(f"no stance at {s.name}")
+        if need_targets is not None:
+            c = [q for q in c if np.min(np.linalg.norm(np.asarray(need_targets)[:, :2] - q["xy"], axis=1)) < 0.85]
+            if not c:
+                raise SampleError(f"no stance near the targets on {s.name}")
+        q = c[int(self.rng.integers(len(c)))]
+        return (q["xy"][0], q["xy"][1], q["yaw"])
+
+    def place_objs(self, s: Surface, stance, aids, removed=(), taken=None) -> List[Placement]:
+        region = self.w.free_region(s, removed)
+        zone = _sector(stance[:2], stance[2])
+        out, taken = [], list(taken or [])
+        for aid in aids:
+            a = self.w.asset(aid)
+            r = a.radius
+            reg = region.buffer(-(r + rules.PLACE_EDGE_MARGIN_M)).intersection(zone)
+            for (q, rq) in taken:
+                reg = reg.difference(_pt(q).buffer(r + rq + rules.OBJECT_GAP_M))
+            p = _sample_point(self.rng, reg)
+            if p is None:
+                raise SampleError(f"no free spot for {aid} on {s.name}")
+            yaw = float(self.rng.uniform(-180, 180))
+            z = self.w.plane_z(s, p) - a.lo[2] + 0.002
+            prim = f"/World/Objects/{_name(aid)}"
+            out.append(Placement(prim, aid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(yaw, 2), s.name))
+            taken.append((p, r))
+        return out
+
+    def start_for(self, goal_xy, fp=None, grid=None, cart=None):
+        """aisle point MIN_NAV+ of geodesic path from goal, facing along the path"""
+        g = grid or self.w.grid
+        D = self.w.dfield(goal_xy, g)
+        lo, hi = rules.MIN_NAV_DISTANCE_M + 0.2, rules.MIN_NAV_DISTANCE_M + 3.0
+        ii, jj = np.nonzero((D >= lo) & (D <= hi))
+        if not len(ii):
+            raise SampleError("no aisle point at the minimum nav distance")
+        for _ in range(40):
+            k = int(self.rng.integers(len(ii)))
+            i, j = ii[k], jj[k]
+            # heading: towards the neighbour with the smallest distance (downhill)
+            best, bd = None, D[i, j]
+            for di in (-2, 0, 2):
+                for dj in (-2, 0, 2):
+                    a, b = i + di, j + dj
+                    if 0 <= a < D.shape[0] and 0 <= b < D.shape[1] and D[a, b] < bd:
+                        best, bd = (di, dj), D[a, b]
+            if best is None:
+                continue
+            yaw = math.atan2(best[1], best[0]) + math.radians(float(self.rng.uniform(-20, 20)))
+            xy = g.to_world((i, j))
+            if g.rect_clearance(xy, yaw, fp or self.w.fp) < rules.ROBOT_START_CLEARANCE_M:
+                continue
+            if cart is not None:
+                cxy = np.asarray(xy) + _rot(yaw) @ [cart, 0.0]
+                cfp = self._cart_fp()
+                if g.rect_clearance(cxy, yaw, cfp) < rules.ROBOT_START_CLEARANCE_M:
+                    continue
+            return (float(xy[0]), float(xy[1]), yaw)
+        raise SampleError("no collision-free start pose")
+
+    def _cart_fp(self):
+        a = self.w.asset(self.b.get("cart") or self.b.get("container"))
+        f, _ = rect_fp(a.lo, a.hi, "cart")
+        return f
+
+    # ---------------------------------------------------------------- templates
+    def sample(self) -> Layout:
+        fn = getattr(self, "_" + self.t.template, None)
+        if fn is None:
+            raise SampleError(f"template {self.t.template} not supported by s5")
+        return fn()
+
+    def _pick_place(self):
+        src, dst = self.surf("src" if "src" in self.b else "shelf"), self.surf("dst")
+        aid = self.b["obj"]
+        a = self.w.asset(aid)
+        removed = self.w.scene_prims_of(aid)
+        st1 = self.stance(src, need_area=0.005, removed=removed, radius=a.radius)
+        plc = self.place_objs(src, st1, [aid], removed)
+        if self.t.requires_mobile:
+            st2 = self.stance(dst, need_area=0.005, removed=removed, radius=a.radius)
+        else:
+            st2 = st1
+        region = self.w.free_region(dst, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M)).intersection(_sector(st2[:2], st2[2]))
+        if dst.name == src.name:
+            region = region.difference(_pt(plc[0].xyz[:2]).buffer(0.30))
+        g = _sample_point(self.rng, region)
+        if g is None:
+            raise SampleError(f"no goal spot on {dst.name}")
+        gz = self.w.plane_z(dst, g)
+        app = "side" if a.size[2] > 1.4 * max(a.size[:2]) else "top"
+        sites = [{"stance": _st(st1), "targets": [{"kind": "grasp", "obj": plc[0].prim, "local": [0, 0, 0], "approach": app}]},
+                 {"stance": _st(st2), "targets": [{"kind": "place", "obj": None, "xyz": [g[0], g[1], gz - a.lo[2] + 0.01], "approach": "top"}]}]
+        if not self.t.requires_mobile:
+            sites = [{"stance": _st(st1), "targets": sites[0]["targets"] + sites[1]["targets"]}]
+        start = self.start_for(st1[:2]) if self.t.requires_mobile else st1
+        geo = {"goal_polygon": dst.polygon, "goal_top_z": dst.top_z, "goal_xy": [round(g[0], 4), round(g[1], 4)],
+               "furniture": [src.polygon] + ([dst.polygon] if dst.name != src.name else [])}
+        return self._layout(start, plc, sites, geo, removed=removed, primary=plc[0].xyz[:2])
+
+    _fetch_from_shelf = _pick_place
+
+    def _container_on_floor(self, st, side):
+        """cart parked beside the stance, long axis pointing away from the robot"""
+        a = self.w.asset(self.b.get("container") or self.b.get("cart"))
+        cfp, coff = rect_fp(a.lo, a.hi)
+        lat = max(self.w.fp.front, self.w.fp.half_width) + PARK_GAP_M + cfp.front
+        yaw = st[2] + side * math.pi / 2
+        xy = np.asarray(st[:2]) + _rot(st[2]) @ [0.0, side * lat]
+        return xy, yaw, a
+
+    def _drop_target(self, a: AssetInfo, prim):
+        inner = a.container_inner or {"lo": list(a.lo), "hi": list(a.hi)}
+        lo, hi = np.asarray(inner["lo"]), np.asarray(inner["hi"])
+        return {"kind": "drop", "obj": prim, "local": [float(lo[0] + 0.12), float((lo[1] + hi[1]) / 2), float(hi[2] + 0.08)],
+                "approach": "top", "inner_lo": lo.tolist(), "inner_hi": hi.tolist()}
+
+    def _put_in_container(self):
+        src = self.surf("src")
+        objs = list(self.b["objs"])
+        self.rng.shuffle(objs)
+        cid = self.b["container"]
+        ca = self.w.asset(cid)
+        removed = self.w.scene_prims_of(cid) + sum((self.w.scene_prims_of(o) for o in objs), [])
+        rmax = max(self.w.asset(o).radius for o in objs)
+        st = self.stance(src, need_area=len(objs) * (2 * rmax + rules.OBJECT_GAP_M) ** 2, removed=removed, radius=rmax)
+        cprim = f"/World/Objects/{_name(cid)}"
+        floor = {}
+        if ca.on_floor:
+            side = 1 if self.rng.random() < 0.5 else -1
+            cxy, cyaw, _ = self._container_on_floor(st, side)
+            floor[cprim] = {"asset_id": cid, "xy": [round(cxy[0], 4), round(cxy[1], 4)], "yaw_deg": round(math.degrees(cyaw), 2),
+                            "z": round(self.w.meta.floor_z - ca.lo[2] + 0.002, 4), "lo": ca.lo.tolist(), "hi": ca.hi.tolist()}
+            plc = self.place_objs(src, st, objs, removed)
+        else:
+            plc_c = self.place_objs(src, st, [cid], removed)
+            plc_c[0].prim = cprim
+            plc = plc_c + self.place_objs(src, st, objs, removed, taken=[(plc_c[0].xyz[:2], ca.radius)])
+        tg = [{"kind": "grasp", "obj": p.prim, "local": [0, 0, 0], "approach": "side"} for p in plc if p.asset_id in objs]
+        tg.append(self._drop_target(ca, cprim))
+        inner = ca.container_inner or {}
+        geo = {"basket_lo": inner.get("lo"), "basket_hi": inner.get("hi"), "furniture": [src.polygon]}
+        return self._layout(st, plc, [{"stance": _st(st), "targets": tg}], geo, floor=floor, removed=removed,
+                            primary=plc[0].xyz[:2])
+
+    def _push_then_load(self):
+        src = self.surf("src")
+        objs = list(self.b["objs"])
+        self.rng.shuffle(objs)
+        cid = self.b["cart"]
+        removed = self.w.scene_prims_of(cid) + sum((self.w.scene_prims_of(o) for o in objs), [])
+        rmax = max(self.w.asset(o).radius for o in objs)
+        st = self.stance(src, need_area=len(objs) * (2 * rmax + rules.OBJECT_GAP_M) ** 2, removed=removed, radius=rmax)
+        side = 1 if self.rng.random() < 0.5 else -1
+        pxy, pyaw, ca = self._container_on_floor(st, side)
+        cfp, _ = rect_fp(ca.lo, ca.hi)
+        if self.w.grid.rect_clearance(pxy, pyaw, cfp) < rules.ROBOT_START_CLEARANCE_M:
+            raise SampleError("cart park pose collides")
+        hold = self.w.fp.front + CART_GAP_M + cfp.back
+        push_end = (float(pxy[0] - hold * math.cos(pyaw)), float(pxy[1] - hold * math.sin(pyaw)), pyaw)
+        plc = self.place_objs(src, st, objs, removed)
+        # the start is drawn until the card's t=0 judge is clean (cart not already "at the counter"); check_layout
+        # re-verifies it, so this only saves sampling attempts
+        L = None
+        for _ in range(12):
+            start = self.start_for(push_end[:2], fp=nav.cart_push_footprint(self.w.fp, cfp.front + cfp.back, cfp.half_width, CART_GAP_M),
+                                   cart=hold)
+            cxy = np.asarray(start[:2]) + _rot(start[2]) @ [hold, 0.0]
+            cprim = f"/World/Objects/{_name(cid)}"
+            floor = {cprim: {"asset_id": cid, "xy": [round(cxy[0], 4), round(cxy[1], 4)], "yaw_deg": round(math.degrees(start[2]), 2),
+                             "z": round(self.w.meta.floor_z - ca.lo[2] + 0.002, 4), "lo": ca.lo.tolist(), "hi": ca.hi.tolist(),
+                             "held": True, "hold_m": hold}}
+            park = {cprim: {"xy": [round(pxy[0], 4), round(pxy[1], 4)], "yaw_deg": round(math.degrees(pyaw), 2),
+                            "z": floor[cprim]["z"]}}
+            tg = [{"kind": "grasp", "obj": p.prim, "local": [0, 0, 0], "approach": "side"} for p in plc]
+            d = self._drop_target(ca, cprim)
+            d["xyz"] = _target_xyz(d, {}, park, stance=st).tolist()
+            d["obj"] = None                           # drop point is in the cart's parked pose, not its start pose
+            tg.append(d)
+            inner = ca.container_inner or {}
+            items = np.mean([p.xyz[:2] for p in plc], axis=0)
+            geo = {"basket_lo": inner.get("lo"), "basket_hi": inner.get("hi"), "cart_lo": ca.lo.tolist(), "cart_hi": ca.hi.tolist(),
+                   "counter_polygon": src.polygon, "items_xy": [round(items[0], 4), round(items[1], 4)], "furniture": [src.polygon]}
+            sites = [{"stance": _st(push_end), "targets": [], "push": True}, {"stance": _st(st), "targets": tg}]
+            L = self._layout(start, plc, sites, geo, floor=floor, removed=removed, primary=plc[0].xyz[:2])
+            L.params["cart_park"] = park[cprim]
+            if judge_t0(self.w, self.t, L)["ok"]:
+                break
+        return L
+
+    def _open_articulated(self):
+        aid = self.b["art"]
+        a = self.w.asset(aid)
+        prims = self.w.scene_prims_of(aid)
+        sup = None
+        if prims:
+            o = self.w.extra.get("objects", {}).get(prims[0], {})
+            sup = o.get("support")
+        # its own support (where the scene has it) and every table / counter at 0.6-1.0 m (hand-made L1-L4: booth tables)
+        cands = [s for s in self.w.meta.surfaces if s.name == sup or (s.kind in ("counter", "table") and 0.6 <= s.top_z - self.w.meta.floor_z <= 1.0)]
+        if not cands:
+            raise SampleError(f"no counter for {aid}")
+        s = cands[int(self.rng.integers(len(cands)))]
+        c = self.w.stances(s)
+        if not c:
+            raise SampleError(f"no stance at {s.name}")
+        q = c[int(self.rng.integers(len(c)))]
+        n = -np.array([math.cos(q["yaw"]), math.sin(q["yaw"])])        # outward normal at the edge
+        f_loc = a.front
+        depth = float(abs(np.dot(f_loc, (a.hi - a.lo)[:2])) / 2)
+        inset = float(self.rng.uniform(0.06, 0.30))
+        center = np.asarray(q["edge_xy"]) - n * (depth + inset) - _rot(0) @ [0, 0]
+        yaw = math.atan2(n[1], n[0]) - math.atan2(f_loc[1], f_loc[0])
+        yaw = (yaw + math.pi) % (2 * math.pi) - math.pi
+        # handle side: lateral sign of the handle in the world
+        h = a.handle if a.handle is not None else np.array([0.4 * a.hi[0], a.lo[1], 0.0])
+        hw = _rot(yaw) @ h[:2]
+        lat_dir = np.array([-n[1], n[0]])
+        hs = 1.0 if np.dot(hw, lat_dir) > 0 else -1.0
+        st = None
+        for d in self.rng.permutation(np.linspace(MW_STANCE_M[0], MW_STANCE_M[1], 7)):
+            shift = float(self.rng.uniform(*MW_HANDLE_SHIFT_M))
+            sxy = center + n * d + lat_dir * hs * shift
+            yaw_r = math.atan2(-n[1], -n[0])
+            if self.w.grid.rect_clearance(sxy, yaw_r, self.w.fp) >= rules.ROBOT_START_CLEARANCE_M:
+                st = (float(sxy[0]), float(sxy[1]), yaw_r)
+                break
+        if st is None:
+            raise SampleError(f"no stance in front of {aid}")
+        z = self.w.plane_z(s, center) - a.lo[2] + 0.002
+        region = self.w.free_region(s, prims)
+        if not region.buffer(1e-6).contains(rect_poly(center, yaw, a.lo, a.hi).buffer(0.01)):
+            raise SampleError(f"{aid} does not fit on {s.name}")
+        prim = prims[0] if prims else f"/World/Objects/{_name(aid)}"
+        plc = [Placement(prim, aid, (round(center[0], 4), round(center[1], 4), round(z, 4)), round(math.degrees(yaw), 2), s.name)]
+        tg = [{"kind": "handle", "obj": prim, "local": [float(v) for v in h], "approach": [float(-f_loc[0]), float(-f_loc[1]), 0.0]}]
+        geo = {"front": [round(n[0], 4), round(n[1], 4)], "furniture": [s.polygon]}
+        L = self._layout(st, plc, [{"stance": _st(st), "targets": tg}], geo, removed=prims, primary=center)
+        L.params["door"] = {"joint": self.b.get("joint"), "hinge_side": -hs, "front_local": list(map(float, f_loc))}
+        return L
+
+    def _open_then_pick(self):
+        L = self._open_articulated()
+        a = self.w.asset(self.b["art"])
+        oa = self.w.asset(self.b["obj"])
+        mw = L.placements[0]
+        inner_z = a.lo[2] + 0.04 - oa.lo[2]
+        p_in = _rot(math.radians(mw.yaw_deg)) @ [(a.lo[0] + a.hi[0]) / 2 * 0.5, (a.lo[1] + a.hi[1]) / 2] + mw.xyz[:2]
+        pin = Placement(f"/World/Objects/{_name(oa.id)}", oa.id, (round(p_in[0], 4), round(p_in[1], 4), round(mw.xyz[2] + inner_z, 4)),
+                        0.0, mw.prim)
+        L.placements.append(pin)
+        L.params["sites"][0]["targets"].append({"kind": "grasp", "obj": pin.prim, "local": [0, 0, 0], "approach": [float(-a.front[0]), float(-a.front[1]), 0.0]})
+        dst = self.surf("dst")
+        st2 = self.stance(dst)
+        g = _sample_point(self.rng, self.w.free_region(dst).buffer(-(oa.radius + rules.PLACE_EDGE_MARGIN_M)).intersection(_sector(st2[:2], st2[2])))
+        if g is None:
+            raise SampleError(f"no goal spot on {dst.name}")
+        L.params["sites"].append({"stance": _st(st2), "targets": [{"kind": "place", "obj": None,
+                                                                    "xyz": [g[0], g[1], self.w.plane_z(dst, g) - oa.lo[2] + 0.01], "approach": "top"}]})
+        L.params["geo"].update(goal_polygon=dst.polygon, goal_top_z=dst.top_z, goal_xy=[round(g[0], 4), round(g[1], 4)])
+        st0 = L.params["sites"][0]["stance"]
+        if self.t.requires_mobile:
+            s = self.start_for(st0[:2])
+            L.robot_xy, L.robot_yaw_deg = (round(s[0], 4), round(s[1], 4)), round(math.degrees(s[2]), 2)
+        return L
+
+    def _layout(self, start, plc, sites, geo, floor=None, removed=(), primary=None) -> Layout:
+        st0 = sites[0]["stance"]
+        return Layout(task_id=self.t.task_id, name="", robot_xy=(round(start[0], 4), round(start[1], 4)),
+                      robot_yaw_deg=round(math.degrees(start[2]), 2), placements=plc,
+                      stance_xy=(st0[0], st0[1]), stance_yaw_deg=st0[2],
+                      params={"geo": geo, "sites": sites, "floor_objects": floor or {}, "moved_scene_objects": list(removed),
+                              "primary_xy": [float(primary[0]), float(primary[1])] if primary is not None else None,
+                              "robot_footprint": [self.w.fp.front, self.w.fp.back, self.w.fp.half_width],
+                              "nav_radius": self.w.nav_radius, "requires_mobile": self.t.requires_mobile})
+
+
+class SampleError(Exception):
+    pass
+
+
+def _st(st):
+    return [round(float(st[0]), 4), round(float(st[1]), 4), round(math.degrees(st[2]), 2)]
+
+
+def _pt(xy):
+    from shapely.geometry import Point
+    return Point(float(xy[0]), float(xy[1]))
+
+
+# ============================================================================= checks
+def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
+    P = L.params
+    plc = {p.prim: p for p in L.placements}
+    floor = P.get("floor_objects", {})
+    sites = P.get("sites", [])
+    fp = nav.Footprint("robot", *P.get("robot_footprint", [w.fp.front, w.fp.back, w.fp.half_width]))
+    rects = []
+    for prim, f in floor.items():
+        if f.get("held"):
+            continue
+        cfp, off = rect_fp(f["lo"], f["hi"])
+        cxy = np.asarray(f["xy"]) + _rot(math.radians(f["yaw_deg"])) @ off
+        rects.append(cfp.corners(cxy, math.radians(f["yaw_deg"])))
+    g_obs = w.grid.with_obstacles(rects) if rects else w.grid
+    out = {}
+
+    # ---------------- reach
+    det, ok = [], True
+    for si, s in enumerate(sites):
+        st = (s["stance"][0], s["stance"][1], math.radians(s["stance"][2]))
+        for tg in s["targets"]:
+            p = _target_xyz(tg, plc, floor, stance=st)
+            r = reach(w.card, _to_base(st, p, w.base_z), _approach(tg, plc, floor, st), rules.REACH_MARGIN_M)
+            det.append({"site": si, "kind": tg["kind"], "obj": tg.get("obj"), "xyz": [round(v, 3) for v in p], **r})
+            ok &= r["ok"]
+    out["reach"] = {"ok": bool(ok), "detail": {"model": w.reach_model, "targets": det}}
+
+    # ---------------- nav
+    legs, ok = [], True
+    pts = [(L.robot_xy[0], L.robot_xy[1], math.radians(L.robot_yaw_deg))] + \
+          [(s["stance"][0], s["stance"][1], math.radians(s["stance"][2])) for s in sites]
+    held = next((f for f in floor.values() if f.get("held")), None)
+    for k in range(len(pts) - 1):
+        a, b = pts[k], pts[k + 1]
+        if math.hypot(a[0] - b[0], a[1] - b[1]) < 0.05:
+            legs.append({"from": k, "to": k + 1, "length": 0.0, "ok": True})
+            continue
+        path, length = nav.astar(g_obs, a[:2], b[:2], w.nav_radius)
+        leg = {"from": k, "to": k + 1, "length": round(length, 3) if path else None, "ok": path is not None}
+        if path is not None and held is not None and sites[k].get("push"):
+            cfp, _ = rect_fp(held["lo"], held["hi"])
+            comb = nav.cart_push_footprint(fp, cfp.front + cfp.back, cfp.half_width, CART_GAP_M)
+            worst = _sweep(g_obs, path, comb, skip_end=1.0)
+            leg["cart_sweep_min_clear"] = round(worst, 3)
+            leg["ok"] = worst >= 0.0
+        if path is not None:
+            leg["path"] = [[round(x, 3), round(y, 3)] for x, y in path[:: max(1, len(path) // 40)]] + [[round(path[-1][0], 3), round(path[-1][1], 3)]]
+        legs.append(leg)
+        ok &= leg["ok"]
+    first = legs[0]["length"] if legs and legs[0]["length"] is not None else 0.0
+    if task.requires_mobile:
+        ok &= first >= rules.MIN_NAV_DISTANCE_M
+    out["nav"] = {"ok": bool(ok), "detail": {"legs": legs, "first_leg_m": first, "min_required_m": rules.MIN_NAV_DISTANCE_M if task.requires_mobile else 0.0,
+                                             "radius": w.nav_radius}}
+
+    # ---------------- clearance
+    cl = {}
+    held_rect = None
+    if held is not None:
+        held_rect = rect_fp(held["lo"], held["hi"])[0]
+    cl["robot_start"] = round(g_obs.rect_clearance(L.robot_xy, math.radians(L.robot_yaw_deg), fp), 4)
+    ok = cl["robot_start"] >= rules.ROBOT_START_CLEARANCE_M
+    for si, (x, y, yaw) in enumerate(pts[1:]):
+        c = g_obs.rect_clearance((x, y), yaw, fp)
+        cl[f"stance_{si}"] = round(c, 4)
+        ok &= c >= rules.ROBOT_START_CLEARANCE_M
+    for prim, f in floor.items():
+        cfp, off = rect_fp(f["lo"], f["hi"])
+        yaw = math.radians(f["yaw_deg"])
+        c = w.grid.rect_clearance(np.asarray(f["xy"]) + _rot(yaw) @ off, yaw, cfp)
+        cl[f"floor:{prim}"] = round(c, 4)
+        ok &= c >= rules.ROBOT_START_CLEARANCE_M
+        if not f.get("held"):                       # robot at start vs a parked cart
+            rc = _rect_rect_dist(fp, L.robot_xy, math.radians(L.robot_yaw_deg), cfp, np.asarray(f["xy"]) + _rot(yaw) @ off, yaw)
+            cl[f"robot_vs:{prim}"] = round(rc, 4)
+            ok &= rc >= rules.ROBOT_START_CLEARANCE_M - 1e-6
+    from shapely.geometry import Point
+    moved = set(P.get("moved_scene_objects", []))
+    surf_fp = []
+    for p in L.placements:
+        if not p.support or p.support.startswith("/"):
+            continue
+        a = w.asset(p.asset_id)
+        try:
+            s = w.surface(p.support, task.bindings.get("surface_hints"))
+        except KeyError:
+            cl[f"place:{p.prim}"] = "unknown support"
+            ok = False
+            continue
+        region = w.free_region(s, moved)
+        poly = rect_poly(p.xyz[:2], math.radians(p.yaw_deg), a.lo, a.hi) if a.handle is not None or a.size[0] > 0.2 else _pt(p.xyz[:2]).buffer(a.radius)
+        inside = region.buffer(1e-6).contains(poly.buffer(rules.PLACE_EDGE_MARGIN_M if a.radius < 0.15 else 0.01))
+        cl[f"place:{p.prim}"] = bool(inside)
+        ok &= inside
+        surf_fp.append((p.prim, poly))
+    gaps = []
+    for i in range(len(surf_fp)):
+        for j in range(i + 1, len(surf_fp)):
+            d = surf_fp[i][1].distance(surf_fp[j][1])
+            gaps.append(d)
+            ok &= d >= rules.OBJECT_GAP_M - 1e-6
+    cl["min_object_gap"] = round(min(gaps), 4) if gaps else None
+    if "door" in P and L.placements:
+        mw = L.placements[0]
+        a = w.asset(mw.asset_id)
+        sweep = _door_sweep(mw, a, P["door"])
+        hit = [pr for pr, po in surf_fp if pr != mw.prim and po.intersects(sweep)]
+        for prim, o in w.extra.get("objects", {}).items():
+            if prim in moved or prim == mw.prim:
+                continue
+            from shapely.geometry import box
+            if o["bbox_hi"][2] > mw.xyz[2] - 0.15 and box(o["bbox_lo"][0], o["bbox_lo"][1], o["bbox_hi"][0], o["bbox_hi"][1]).intersects(sweep):
+                hit.append(prim)
+        cl["door_sweep_blocked_by"] = hit
+        ok &= not hit
+    out["clearance"] = {"ok": bool(ok), "detail": cl}
+
+    # ---------------- judge at t=0
+    out["judge_t0"] = judge_t0(w, task, L)
+
+    # ---------------- robust
+    fails, n = [], 0
+    d, dy = rules.ROBUST_PERTURB_M, rules.ROBUST_PERTURB_DEG
+    perts = [(d, 0, 0), (-d, 0, 0), (0, d, 0), (0, -d, 0), (0, 0, dy), (0, 0, -dy)]
+    for prim in list(plc) + [k for k, f in floor.items() if not f.get("held")]:
+        for (px, py, pyaw) in perts:
+            for si, s in enumerate(sites):
+                st = (s["stance"][0], s["stance"][1], math.radians(s["stance"][2]))
+                for tg in s["targets"]:
+                    if tg.get("obj") != prim:
+                        continue
+                    n += 1
+                    p = _target_xyz(tg, plc, floor, (prim, np.array([px, py]), pyaw), stance=st)
+                    r = reach(w.card, _to_base(st, p, w.base_z), _approach(tg, plc, floor, st, (prim, None, pyaw)), 0.0)
+                    if not r["ok"]:
+                        fails.append({"obj": prim, "perturb": [px, py, pyaw], "kind": tg["kind"]})
+            if prim in floor:
+                f = floor[prim]
+                cfp, off = rect_fp(f["lo"], f["hi"])
+                yaw = math.radians(f["yaw_deg"] + pyaw)
+                c = w.grid.rect_clearance(np.asarray(f["xy"]) + [px, py] + _rot(yaw) @ off, yaw, cfp)
+                n += 1
+                if c < 0:
+                    fails.append({"obj": prim, "perturb": [px, py, pyaw], "kind": "floor_clear", "clear": round(c, 3)})
+    out["robust"] = {"ok": not fails, "detail": {"tests": n, "failures": fails[:20]}}
+    return out
+
+
+def _sweep(g, path, fp, skip_end=1.0, step=0.10, look=0.6, skip_start=0.3,
+           yaw_off=(0, -3, 3, -6, 6, -10, 10), lat_off=(0, -0.03, 0.03, -0.06, 0.06)):
+    """min footprint clearance along a path. Heading = direction to the path point `look` m ahead (a pushed cart
+    turns smoothly); at every sample the pusher may steer +-10 deg / shift +-6 cm off the grid path (A* paths are not
+    centred to the cm), so the value is min over samples of the best steering. The first / last metres are the start
+    pose (checked exactly) and the final park manoeuvre."""
+    P = np.asarray(path, float)
+    seg = np.linalg.norm(np.diff(P, axis=0), axis=1)
+    cum = np.concatenate([[0], np.cumsum(seg)])
+    total = cum[-1]
+    if total < 1e-6:
+        return 9.0
+    ss = np.arange(0, total, step)
+    X = np.stack([np.interp(ss, cum, P[:, 0]), np.interp(ss, cum, P[:, 1])], 1)
+    m = max(1, int(round(look / step)))
+    worst = 9.0
+    for k in range(len(ss)):
+        if ss[k] < skip_start or ss[k] > total - skip_end:
+            continue
+        j = min(k + m, len(ss) - 1)
+        if j == k:
+            continue
+        yaw = math.atan2(X[j, 1] - X[k, 1], X[j, 0] - X[k, 0])
+        nrm = np.array([-math.sin(yaw), math.cos(yaw)])
+        best = -9.0
+        for dy in yaw_off:
+            for dl in lat_off:
+                best = max(best, g.rect_clearance(X[k] + nrm * dl, yaw + math.radians(dy), fp))
+                if best >= 0.02:
+                    break
+            if best >= 0.02:
+                break
+        worst = min(worst, best)
+    return worst
+
+
+def _rect_rect_dist(f1, xy1, y1, f2, xy2, y2):
+    from shapely.geometry import Polygon
+    return Polygon(f1.corners(xy1, y1)).distance(Polygon(f2.corners(xy2, y2)))
+
+
+def _door_sweep(mw: Placement, a: AssetInfo, door: dict):
+    """quarter disc (+20 deg) swept by the door in front of the hinge, world xy"""
+    from shapely.geometry import Polygon
+    f = np.asarray(door.get("front_local", (0, -1)), float)
+    lat = np.array([-f[1], f[0]])
+    hs = float(door.get("hinge_side", -1))
+    half = (a.hi - a.lo)[:2] / 2
+    cen = (a.hi + a.lo)[:2] / 2
+    hinge = cen + f * abs(np.dot(f, half)) + lat * hs * abs(np.dot(lat, half))
+    R = 2 * abs(np.dot(lat, half)) * 0.95
+    pts = [hinge]
+    closed = -lat * hs
+    for t in np.radians(np.linspace(0, 110, 12)):
+        # rotate the closed door direction towards the front
+        sgn = 1.0 if np.cross(np.append(closed, 0), np.append(f, 0))[2] > 0 else -1.0
+        c, s = math.cos(sgn * t), math.sin(sgn * t)
+        dvec = np.array([c * closed[0] - s * closed[1], s * closed[0] + c * closed[1]])
+        pts.append(hinge + dvec * R)
+    yaw = math.radians(mw.yaw_deg)
+    W = [tuple(_rot(yaw) @ p + mw.xyz[:2]) for p in pts]
+    return Polygon(W).buffer(0)
+
+
+# ----------------------------------------------------------------------------- judge t0
+DIST_LEAVES = ("near_point", "near_polygon", "footprint_near", "on_polygon", "in_local_box")
+
+
+def judge_t0(w: World, task: TaskSpec, L: Layout) -> dict:
+    """evaluates the card's checkpoints + goal on the t=0 state. Fails when (a) any checkpoint / the goal holds, or
+    (b) any distance leaf in positive position is met with thresholds inflated by JUDGE_T0_MARGIN."""
+    env = _judge_env(w, task, L)
+    M = rules.JUDGE_T0_MARGIN
+    leaves, unknown = [], set()
+
+    def ev(e, pos=True, margin=1.0):
+        if not isinstance(e, dict) or not e:
+            return False
+        (op, arg), = list(e.items())[:1]
+        if op == "all":
+            return all([ev(x, pos, margin) for x in arg])
+        if op == "any":
+            return any([ev(x, pos, margin) for x in arg])
+        if op == "not":
+            return not ev(arg, not pos, margin)
+        if op in ("holding", "lifted", "displaced", "tilted", "step_ok", "step_done", "step_lost", "ever", "event"):
+            return False
+        if op == "released":
+            return True
+        if op == "joint_ge":
+            return 0.0 >= float(arg.get("deg", 0)) / margin
+        if op in DIST_LEAVES:
+            v, info = _leaf(env, op, arg, margin)
+            if pos and margin > 1.0:
+                leaves.append({"op": op, "obj": arg.get("obj"), "met_with_margin": bool(v), **info})
+            return v
+        unknown.add(op)
+        return False
+
+    held = []
+    for cp in task.checkpoints or []:
+        if ev(cp.get("expr", {})):
+            held.append(cp.get("id"))
+    if task.success and ev(task.success):
+        held.append("goal")
+    for cp in task.checkpoints or []:
+        ev(cp.get("expr", {}), True, M)
+    if task.success:
+        ev(task.success, True, M)
+    viol = [x for x in leaves if x["met_with_margin"]]
+    return {"ok": not held and not viol, "detail": {"checkpoints_met_at_t0": held, "leaves": leaves, "margin": M,
+                                                    "violations": viol, "unknown_ops": sorted(unknown)}}
+
+
+def _judge_env(w, task, L):
+    b = task.bindings
+    by_asset = {}
+    for p in L.placements:
+        by_asset.setdefault(p.asset_id, []).append({"xy": np.asarray(p.xyz[:2], float), "z": float(p.xyz[2]),
+                                                     "yaw": math.radians(p.yaw_deg), "asset": p.asset_id})
+    for prim, f in L.params.get("floor_objects", {}).items():
+        by_asset.setdefault(f["asset_id"], []).append({"xy": np.asarray(f["xy"], float), "z": float(f.get("z", 0)),
+                                                        "yaw": math.radians(f["yaw_deg"]), "asset": f["asset_id"]})
+    objs = {}
+    for k in ("obj", "cart", "container", "art"):
+        if k in b and b[k] in by_asset:
+            objs[k] = by_asset[b[k]][0]
+    for i, a in enumerate(b.get("objs", []), 1):
+        if a in by_asset:
+            objs[f"d{i}"] = by_asset[a][0]
+    return {"objs": objs, "geo": L.params.get("geo", {}), "w": w}
+
+
+def _res(env, v):
+    if isinstance(v, str) and v.startswith("$geo."):
+        return env["geo"].get(v[5:])
+    if isinstance(v, str) and v.startswith("$"):
+        return env["objs"].get(v[1:].split(".")[0])
+    return v
+
+
+def _leaf(env, op, arg, m):
+    from shapely.geometry import Polygon
+    o = _res(env, arg.get("obj"))
+    if o is None:
+        return False, {"note": "object not in layout"}
+    w = env["w"]
+    a = w.asset(o["asset"])
+    pt = _pt(o["xy"])
+    if op == "near_point":
+        xy = _res(env, arg.get("xy"))
+        if xy is None:
+            return False, {"note": "xy missing"}
+        d = float(np.linalg.norm(o["xy"] - np.asarray(xy, float)))
+        thr = float(arg["dist_m"]) * m
+        return d <= thr, {"dist": round(d, 3), "threshold": round(thr, 3)}
+    if op == "near_polygon":
+        poly = _res(env, arg.get("polygon"))
+        if not poly:
+            return False, {"note": "polygon missing"}
+        d = Polygon(poly).distance(pt)
+        thr = float(arg.get("dist_m", 0)) * m
+        return (d <= thr) if thr > 0 else Polygon(poly).contains(pt), {"dist": round(d, 3), "threshold": round(thr, 3)}
+    if op == "on_polygon":
+        poly = _res(env, arg.get("polygon"))
+        tz = _res(env, arg.get("top_z"))
+        if not poly or tz is None:
+            return False, {"note": "polygon missing"}
+        bottom = o["z"] + a.lo[2]
+        gap = float(arg.get("gap_cm", 2.0)) / 100 * m
+        v = Polygon(poly).contains(pt) and abs(bottom - float(tz)) <= gap
+        return v, {"bottom_z": round(bottom, 3), "top_z": tz, "inside": Polygon(poly).contains(pt)}
+    if op == "footprint_near":
+        poly = _res(env, arg.get("polygon"))
+        lo, hi = _res(env, arg.get("lo")), _res(env, arg.get("hi"))
+        if not poly or lo is None:
+            return False, {"note": "geometry missing"}
+        d = rect_poly(o["xy"], o["yaw"], lo, hi).distance(Polygon(poly))
+        thr = float(arg.get("max_cm", 30)) / 100 * m
+        return d <= thr, {"dist": round(d, 3), "threshold": round(thr, 3)}
+    if op == "in_local_box":
+        fr = _res(env, arg.get("frame"))
+        lo, hi = _res(env, arg.get("lo")), _res(env, arg.get("hi"))
+        if fr is None or lo is None:
+            return False, {"note": "frame missing"}
+        c, s = math.cos(-fr["yaw"]), math.sin(-fr["yaw"])
+        dxy = o["xy"] - fr["xy"]
+        loc = np.array([c * dxy[0] - s * dxy[1], s * dxy[0] + c * dxy[1], o["z"] - fr["z"]])
+        lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+        cen, half = (lo + hi) / 2, (hi - lo) / 2 * m
+        v = bool(np.all(np.abs(loc - cen) <= half))
+        return v, {"local": [round(x, 3) for x in loc]}
+    return False, {}
+
+
+# ============================================================================= stage api
 def provided(ctx) -> bool:
-    """True when the project already delivers this stage's output (the stage is then skipped)"""
     return False
 
 
+def load_tasks(ctx) -> Tuple[List[TaskSpec], str]:
+    p = ctx.art / "s4_tasks" / "tasks.json"
+    src = str(p)
+    if not p.exists():
+        p, src = FIXTURE, f"fixture {FIXTURE}"
+    return [TaskSpec.from_dict(d) for d in json.loads(p.read_text())], src
+
+
 def run(ctx) -> dict:
-    """compute the stage output under ctx.art / "s5_layout"; return {"ok": bool, ...summary}"""
-    raise NotImplementedError("s5_layout")
+    for k in [k for k in ctx.review.items if k.startswith("s5.")]:   # stale items of earlier runs
+        ctx.review.items.pop(k)
+    w = World(ctx)
+    tasks, src = load_tasks(ctx)
+    ctx.log(f"[s5] {len(tasks)} tasks from {src}; reach model: {w.reach_model}; footprint {w.fp}")
+    out = ctx.art / "s5_layout"
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    summary = {"tasks_source": src, "reach_model": w.reach_model, "tasks": {}}
+    first_ok = {}
+    for ti, t in enumerate(tasks):
+        rng = np.random.default_rng(1000 + ti)
+        acc, rej, tries = [], {}, 0
+        tdir = out / t.task_id
+        while len(acc) < rules.LAYOUTS_PER_TASK and tries < N_TRY:
+            tries += 1
+            seed = int(rng.integers(1 << 30))
+            try:
+                L = Sampler(w, t, np.random.default_rng(seed)).sample()
+            except SampleError as e:
+                k = "sample: " + str(e).split(" on ")[0].split(" for ")[0]
+                rej[k] = rej.get(k, 0) + 1
+                continue
+            except KeyError as e:
+                rej[f"binding: {e}"] = rej.get(f"binding: {e}", 0) + 1
+                break
+            L.seed = seed
+            checks = check_layout(w, t, L)
+            L.checks = checks
+            bad = [c for c in CHECK_ORDER if not checks[c]["ok"]]
+            if bad:
+                rej[bad[0]] = rej.get(bad[0], 0) + 1
+                for c in bad:
+                    rej[f"any:{c}"] = rej.get(f"any:{c}", 0) + 1
+                continue
+            if any(_similar(L, a) for a in acc):
+                rej["duplicate"] = rej.get("duplicate", 0) + 1
+                continue
+            L.name = f"L{len(acc)}"
+            acc.append(L)
+            L.save(tdir / f"{L.name}.json")
+        summary["tasks"][t.task_id] = {"template": t.template, "mobile": t.requires_mobile, "accepted": len(acc),
+                                       "tries": tries, "rejected": rej,
+                                       "first_leg_m": [a.checks["nav"]["detail"]["first_leg_m"] for a in acc]}
+        ctx.log(f"[s5] {t.task_id}: {len(acc)}/{rules.LAYOUTS_PER_TASK} layouts in {tries} tries; rejected {rej}")
+        if acc:
+            first_ok[t.task_id] = (t, acc[0])
+        if len(acc) < rules.LAYOUTS_PER_TASK:
+            ctx.review.add(f"s5.short.{t.task_id}", "s5_layout", f"only {len(acc)} layouts for {t.task_id}",
+                           proposed=rej, source="code", blocking=False)
+    summary["negative_controls"] = negative_controls(w, first_ok)
+    (out / "summary.json").write_text(json.dumps(summary, indent=1, ensure_ascii=False))
+    (out / "negative_controls.json").write_text(json.dumps(summary["negative_controls"], indent=1))
+    ok = all(v["accepted"] >= rules.LAYOUTS_PER_TASK for v in summary["tasks"].values()) and \
+        all(v["rejected_as_expected"] for v in summary["negative_controls"])
+    return {"ok": bool(ok), "accepted": {k: v["accepted"] for k, v in summary["tasks"].items()},
+            "negative_controls": [(n["name"], n["failed_checks"]) for n in summary["negative_controls"]]}
+
+
+def _similar(a: Layout, b: Layout) -> bool:
+    pa, pb = a.params.get("primary_xy"), b.params.get("primary_xy")
+    d1 = math.dist(pa, pb) if pa and pb else 9
+    d2 = math.dist(a.stance_xy, b.stance_xy)
+    d3 = math.dist(a.robot_xy, b.robot_xy)
+    return d1 < DIVERSE_M and d2 < DIVERSE_M and d3 < 0.3
+
+
+# ----------------------------------------------------------------------------- negative controls
+def booth_backrest_point(w: World, near_xy, hmin=0.85, hmax=1.05) -> Optional[Tuple[float, float]]:
+    """the point of the backrest-height furniture (booth backrests ~0.95 m) closest to near_xy, on its outline"""
+    from shapely.geometry import Polygon
+    from shapely.ops import nearest_points
+    best, bd = None, 9e9
+    for f in w.meta.furniture:
+        if not (hmin <= f.height <= hmax) or len(f.footprint) < 3:
+            continue
+        P = Polygon(f.footprint).buffer(0)
+        d = P.distance(_pt(near_xy))
+        if d < bd:
+            q = nearest_points(P.exterior, _pt(near_xy))[0]
+            best, bd = (q.x, q.y), d
+    return best
+
+
+def negative_controls(w: World, first_ok: dict) -> List[dict]:
+    """deliberately bad copies of accepted layouts; each must be rejected by the named check"""
+    import copy
+    res = []
+    for tid, (t, L) in first_ok.items():
+        if t.template in ("pick_place", "fetch_from_shelf"):
+            st = L.params["sites"][-1]["stance"]                 # stance at the goal table (booth)
+            p = booth_backrest_point(w, st[:2])
+            if p:
+                B = copy.deepcopy(L)
+                B.robot_xy = (round(p[0], 4), round(p[1], 4))
+                ch = check_layout(w, t, B)
+                bad = [k for k in CHECK_ORDER if not ch[k]["ok"]]
+                res.append({"name": "robot_start_in_booth_backrest", "task": tid, "robot_xy": B.robot_xy, "expect": "clearance",
+                            "failed_checks": bad, "clearance": ch["clearance"]["detail"].get("robot_start"),
+                            "rejected_as_expected": "clearance" in bad})
+        if t.template == "push_then_load":
+            B = copy.deepcopy(L)
+            items = np.asarray(B.params["geo"]["items_xy"])
+            (prim, f), = [(k, v) for k, v in B.params["floor_objects"].items() if v.get("held")]
+            # cart 0.8 m from the drinks, robot behind its handle (same heading as the layout)
+            yaw = math.radians(f["yaw_deg"])
+            v = np.asarray(f["xy"]) - items
+            v = v / (np.linalg.norm(v) + 1e-9)
+            cxy = items + v * 0.8
+            f["xy"] = [round(cxy[0], 4), round(cxy[1], 4)]
+            rxy = cxy - _rot(yaw) @ [f.get("hold_m", 0.78), 0.0]
+            B.robot_xy = (round(rxy[0], 4), round(rxy[1], 4))
+            ch = check_layout(w, t, B)
+            bad = [k for k in CHECK_ORDER if not ch[k]["ok"]]
+            res.append({"name": "cart_within_0.9m_of_items_at_t0", "task": tid, "cart_xy": f["xy"], "expect": "judge_t0",
+                        "failed_checks": bad, "judge_violations": ch["judge_t0"]["detail"]["violations"],
+                        "rejected_as_expected": "judge_t0" in bad})
+    return res
