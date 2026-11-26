@@ -59,13 +59,48 @@ footer { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line)
 <section class="summary prose card">
   <h2>已确认的决定（2026-11-26）</h2>
   <ul>
-    <li><b>大模型</b>：用本机的 Claude Code（<code>claude -p</code>，结构化输出 + 联网检索），也保留 API 和关闭两种后端。</li>
+    <li><b>大模型</b>：<s>用本机的 Claude Code</s> → <b>改用 Google Gemini</b>（2026-11-26 晚更新：Claude Code 令牌太贵，不再用于工作站和 P110 上的实验）。走 Vertex AI，用工作站的应用默认凭据；默认 gemini-4-argon，备用 gemini-4-hydrogen；支持结构化输出和联网检索。Claude Code、API、关闭三种后端仍保留可选。</li>
     <li><b>机器人</b>：第一版只支持智元 G2（crsB 90d 移动版），任务在 genie_sim 里生成和运行，产物格式与现有 G2 移动版手工任务一致。</li>
     <li><b>移动 + 操作是必备</b>：模板默认组合导航和操作（取货架物品、跨台面搬运、开柜取物、推车装货），至少 60% 的任务包含移动；layout 检验增加路径可达和最短行驶距离。</li>
     <li><b>判定和运行器</b>：判定卡用 maxinsights_sim_self 的 bmk 规格格式，并调用它的校验（validate/compile）、在线判定 hook 和运行器（bmk_bench.sh）。</li>
     <li><b>铰接物体</b>：第一版只支持柜子和微波炉（带把手的转动门）。</li>
     <li><b>验收</b>：在茶水间场景从原始资产自动生成不少于 10 个 BMK，参考解和判定自检全部通过。</li>
-    <li><b>运行方式</b>：流水线在工作站本机跑（仓库自带 .venv + Claude Code），物理检查、参考解、判定自检、变体这几步自动切到 geniesim4 容器；路径用 path_map 在本机和容器间换算。</li>
+    <li><b>运行方式</b>：流水线在工作站本机跑（仓库自带 .venv），需要仿真的阶段自动切到 Isaac：工作站的 geniesim4 容器，或 <b>P110</b>（<code>tools/p110_run.sh</code>，工作站 GPU 常被占时使用；按需同步、自动选空闲 GPU、结果回传）。路径用 path_map 在本机和容器之间换算。</li>
+    <li><b>物理参数</b>（2026-11-26 新增）：资产常常不带物理参数，新增 s1b 阶段，先用代码和大模型估计，再在仿真里验证、自动调参。</li>
+  </ul>
+</section>
+
+<section>
+  <h2>实现进度（2026-11-26 晚）</h2>
+  <div class="tbl"><table>
+    <thead><tr><th>阶段</th><th>代码</th><th>茶水间实测</th></tr></thead>
+    <tbody>
+      <tr><td>s0 接入 / s1 标注</td><td>完成</td><td>7 个资产全部通过；类别由大模型确认</td></tr>
+      <tr><td>s1b 物理参数</td><td>完成</td><td>7 个资产第一轮全部通过；用事故数值（铰链 0.654、购物车 25.7 kg）验证了自动调参</td></tr>
+      <tr><td>s2 场景</td><td>完成</td><td>18 个台面，高度误差 ≤ 1 cm，可行走区连通</td></tr>
+      <tr><td>s3 机器人</td><td>完成</td><td>正运动学与 genie_sim 一致，可达图、官方规格表（待人工确认）</td></tr>
+      <tr><td>s4 任务</td><td>完成</td><td>589 个可行组合 → 80 个任务（79 个含移动）；判定卡通过 bmk 校验</td></tr>
+      <tr><td>s5 layout</td><td>完成</td><td>只保留参考解能执行的布局（与 genie 逆解一致 36/36）；15 个任务各 5 个合格 layout，全是拿放</td></tr>
+      <tr><td>s6 genie 任务</td><td>完成</td><td>75 个 genie 任务，规划全部成功</td></tr>
+      <tr><td>s7 物理检查</td><td>完成</td><td>还没在 P110 上跑过</td></tr>
+      <tr><td>s8 参考解</td><td>完成，在修</td><td>拿橘子成功（1717 步）；真实生成的拿可乐（放置时撞桌）、拿葡萄汁（行驶中掉落）失败，正在修通用原语</td></tr>
+      <tr><td>s9 判定自检</td><td>完成</td><td>原地不动对照都正确判为“没抓到”</td></tr>
+      <tr><td>s10 变体</td><td>完成</td><td>每个任务 120 个训练变体 + 20 个评测变体；layout 改过后待重跑</td></tr>
+      <tr><td>s11 冻结与报告</td><td>完成</td><td>待最终运行</td></tr>
+    </tbody>
+  </table></div>
+  <p class="prose muted">未通过的任务类型：推车装货（夹爪没夹住车筐、饮料抓取规划不出来，暂时搁置）、开微波炉（5 个 layout 里只有 1 个能把门拉到 64°）、货架取货（茶水间的货架前没有站位）。第一版验收在数量上已有 15 个候选，但全是拿放，而且要等参考解在仿真里通过。</p>
+</section>
+
+<section class="prose">
+  <h2>实现中新增的机制</h2>
+  <ul>
+    <li><b>失败修复循环</b>（<code>repair.py</code>）：物理检查或逆解不通过的 layout 被拒，由 s5 重新采样；参考解回合失败时，大模型根据证据提出有边界的参数修改，代码限幅后重跑；判定自检不一致只进人工审核。最多 3 轮，全程记录。</li>
+    <li><b>开跑前运行清单</b>：仿真阶段开跑前列出任务数、layout 数、回合数、预计 GPU 小时，确认（<code>--yes</code>）后才跑。</li>
+    <li><b>一键回归</b>（<code>bmkgen.cli regress</code>）：只重跑改动影响的阶段，和保存的基线比较，变差即报失败。</li>
+    <li><b>layout 与参考解一致</b>：s5 在宿主机上复刻参考解的规划过程（同样的手臂、躯干姿态、关节余量、2 cm 步进），可选再到容器里用 genie 逆解复核，只接受真能执行的布局。</li>
+    <li><b>经验规则补充</b>：带轮容器（购物车）没有轮子关节时用低摩擦近似、质量按真实值；判定卡 id 从 K10 起编（bmk 规格要求两位数字）。</li>
+    <li><b>流水线顺序</b>：s3 机器人能力卡排在 s1 标注之前，抓取候选按夹爪开口过滤；s5 找不到 5 个合格 layout 的任务自动丢弃并记录原因，不再让整个阶段失败。</li>
   </ul>
 </section>
 
