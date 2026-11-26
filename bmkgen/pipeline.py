@@ -67,7 +67,7 @@ class Project:
         except ImportError:
             d = json.loads(text)
         base = Path(path).resolve().parent
-        d.setdefault("out", str(base / "out" / d["name"]))
+        d.setdefault("out", str(base / "out" / d["name"]))   # project paths stay host paths; Ctx.local() maps them
         fields = {f.name for f in dc.fields(cls)}
         p = cls(**{k: v for k, v in d.items() if k in fields})
         p.raw = d
@@ -210,7 +210,11 @@ def _run_in_isaac(ctx: Ctx, name: str, project_path: str) -> dict:
     cmd = ctx.p.isaac.get("cmd")
     if not cmd:
         raise RuntimeError(f"{name} needs Isaac Sim: set isaac.cmd in the project (see tools/run_in_isaac.sh)")
-    full = f"{cmd} -m bmkgen.cli run {project_path} --only {name} --force {name}"
+    # the container sees neither the host repo path nor ~/: hand it a copy of the project inside the out dir
+    # (on the shared assets mount), addressed by its container path
+    pcopy = ctx.out / "project.used.json"
+    pcopy.write_text(json.dumps(ctx.p.raw, ensure_ascii=False, indent=1, default=str))
+    full = f"{cmd} -m bmkgen.cli run {ctx.ctr(str(pcopy))} --only {name} --force {name}"
     ctx.log(f"[{name}] -> isaac: {full}")
     r = subprocess.run(full, shell=True)
     if r.returncode != 0:
