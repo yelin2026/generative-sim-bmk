@@ -8,6 +8,7 @@
     python -m bmkgen.cli run P.yaml --yes                            # start simulator stages without the confirmation stop
     python -m bmkgen.cli regress P.yaml [--set-baseline]             # rerun what changed, compare with the saved baseline
     python -m bmkgen.cli tmax P.yaml                                 # apply s9's calibrated t_max to cards / manifest / genie
+    python -m bmkgen.cli batch run P.yaml --stages s7 s8 s9          # s7/s8/s9 on P110 slots as a queue (tools/p110_batch.py)
 """
 import argparse
 import json
@@ -16,6 +17,13 @@ from pathlib import Path
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["batch"]:                    # P110 batch driver (tools/p110_batch.py), its own arguments
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("p110_batch", Path(__file__).resolve().parents[1] / "tools" / "p110_batch.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        sys.exit(mod.main(argv[1:]))
     ap = argparse.ArgumentParser(prog="bmkgen")
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
