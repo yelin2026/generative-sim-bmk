@@ -43,7 +43,14 @@ ap.add_argument("--drive-yaw", type=float, default=90.0)
 ap.add_argument("--idle-chunk", type=int, default=30, help="control steps per inference for stand_still / after the plan")
 ap.add_argument("--log", default="")
 ap.add_argument("--scene", default="", help="scene USD: carry pose chosen by clearance to its static colliders")
+ap.add_argument("--idle-file", default="", help="created once the policy only holds still (plan done / aborted, "
+                "stand_still and declare_done from the start): the sim side may then stop early (bmkgen/sim_launch.py)")
+ap.add_argument("--abort-on-drop", action="store_true", help="oracle: the grasped object left the hand before the "
+                "release (not touching, > DROP_DIST_M from the gripper centre for DROP_CALLS inferences) -> skip the "
+                "rest of the plan and hold (the plan cannot re-grasp, so the episode can no longer succeed)")
 a = ap.parse_args()
+DROP_DIST_M = 0.08
+DROP_CALLS = 3
 
 import numpy as np  # noqa: E402
 
@@ -92,10 +99,22 @@ if a.policy == "oracle" or a.check:
 
 def new_state():
     return {"i": 0, "n": 0, "jhold": None, "q0": None, "grip": a.open, "grip_other": a.open, "base_goal": None, "calls": 0,
-            "claimed": False}
+            "claimed": False, "grasp_obj": None, "held_obj": None, "away": 0, "idle": False}
 
 
 st = new_state()
+
+
+def signal_idle(why: str):
+    """tell the sim side (sim_launch early stop) that nothing will move any more because of the policy"""
+    if st["idle"] or not a.idle_file:
+        return
+    st["idle"] = True
+    tmp = f"{a.idle_file}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
+        json.dump({"why": why, "policy": a.policy, "wall": time.time(), "calls": st["calls"]}, f)
+    os.replace(tmp, a.idle_file)
+    log(event="idle", why=why)
 
 
 def read_targets():
@@ -192,13 +211,44 @@ def null_step(q):
             st["claimed"] = True
             log(event="claim", key="task_done")
         arms(res, [q0], n)
+        signal_idle(a.policy)              # stand_still / declare_done never move anything
     zero_wheels(res, n)
     st["calls"] += 1
     return res
 
 
+def obj_hand_dist(tg, obj):
+    o, g = (tg.get("objects") or {}).get(obj), (tg.get("gripper_center") or {}).get(ARM)
+    if o is None or g is None:
+        return None
+    return float(np.linalg.norm(np.asarray(o, float) - np.asarray(g, float)))
+
+
+def check_drop(tg) -> bool:
+    """abort-on-drop: True once the grasped object has left the hand (between grip closed and grip open). Armed only
+    for a small object grasped near its centre (handles / carts are far from their AABB centre: never armed)"""
+    if not a.abort_on_drop or st["held_obj"] is None or not tg:
+        return False
+    obj = st["held_obj"]
+    touching = obj in ((tg.get("gripper_contacts") or {}).get(ARM) or [])
+    d = obj_hand_dist(tg, obj)
+    far = d is not None and d > DROP_DIST_M
+    st["away"] = st["away"] + 1 if (far and not touching) else 0
+    return st["away"] >= DROP_CALLS
+
+
 # ---------------------------------------------------------------- oracle
+EPISODE = [None]
+
+
 def step(req):
+    global st
+    ep = req.get("params", {}).get("episode_idx")
+    if ep is not None and ep != EPISODE[0]:     # genie --benchmark.num_episode > 1: same connection, next episode
+        if EPISODE[0] is not None:
+            st = new_state()
+            log(event="episode", idx=ep, policy=a.policy)
+        EPISODE[0] = ep
     S = req.get("params", {}).get("states", {})
     q = np.array(S.get("arm_joint_states") or [], float)
     if a.policy != "oracle":
@@ -207,10 +257,14 @@ def step(req):
         st["jhold"] = q.copy()
     tg = read_targets()
     res = {}
+    if st["i"] < len(STEPS) and check_drop(tg):
+        log(event="abort_dropped", i=st["i"], obj=st["held_obj"])
+        st["i"], st["n"] = len(STEPS), 0
     if st["i"] >= len(STEPS) or not tg or "base" not in tg:
         if st["i"] >= len(STEPS) and st["n"] == 0:
             log(event="plan_done")
             st["n"] = 1
+            signal_idle("plan_done")
         n = a.idle_chunk if st["i"] >= len(STEPS) else a.chunk
         if st["jhold"] is not None:
             arms(res, [st["jhold"]], n)
@@ -244,10 +298,18 @@ def step(req):
         adv = st["n"] >= w["n"]
         info.update(grip=st["grip"], grip_q=S.get("gripper_states"),
                     touching=(tg.get("gripper_contacts") or {}).get(ARM))
+        if w["grip"] != "closed":
+            st["held_obj"], st["away"] = None, 0            # releasing on purpose
+        elif adv and st["held_obj"] is None and st["grasp_obj"] in (info["touching"] or []):
+            d = obj_hand_dist(tg, st["grasp_obj"])
+            if d is not None and d < DROP_DIST_M:           # grasp confirmed: from here on a drop aborts the plan
+                st["held_obj"], st["away"] = st["grasp_obj"], 0
     else:
         if st["n"] == 1:
             st["k"], st["traj"] = 0, w["traj"]
             fx = w.get("fix")
+            if fx and fx.get("obj"):
+                st["grasp_obj"] = fx["obj"]                 # descend onto this object: the next grip closes on it
             if fx:
                 ow = obj_world(tg, fx.get("obj"), bp, Rb)
                 if ow is not None:

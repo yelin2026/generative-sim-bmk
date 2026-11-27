@@ -30,7 +30,7 @@ cd /home/yelin/codes/create_bmk
 | `robot` | `id, platform, robot_cfg, urdf, usd, mobile`；有 `card` 时跳过 s3 |
 | `tasks` | `templates`、`max_tasks`（建议多生成，s5 会丢掉找不到合格 layout 的任务）、`require_mobile_share`、`exclude`、`card_id_start` |
 | `llm` | `backend: gemini`（Vertex，工作站的 ADC 凭据）/ `claude_code` / `api` / `off`；`model`、`fallback_models` |
-| `oracle` | `runs`（每个 layout 的参考解次数）、`pick`（只跑部分 layout）、`gpu_free_mb`、`port_base` |
+| `oracle` | `runs`（每个 layout 的参考解次数）、`pick`（只跑部分 layout）、`gpu_free_mb`、`port_base`；仿真提速开关（默认全开，见 `bmkgen/sim_launch.py`）：`no_render`（不建相机渲染、不出图）、`early_stop`（策略不再动且场景静止后，判定器在末帧上快进到它自己的结束）、`abort_on_drop`（参考解抓的物体脱手后停止规划）、`overlap_plan`（逆解规划和 Isaac 启动并行）、`persistent`（同一 layout 的 `runs` 次在一个 Isaac 进程里连跑）、`offline_nulls`（s9 的站着不动 / 开局宣布结束用 s7 静置回合的录制状态离线判定） |
 | `variants` | `per_layout`、`build_eval`、`oracle_eval` |
 | `repair` | `enabled`、`max_rounds` |
 | `external` | `bmk_repo`、`bmk_mirror`、`genie_sim` |

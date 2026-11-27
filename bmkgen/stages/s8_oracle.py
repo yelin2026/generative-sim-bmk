@@ -9,8 +9,13 @@ Output: artifacts/s8_oracle/<task_id>/<layout>_plan.json   plan + expanded execu
   runner  : <external.bmk_mirror>/tools/bmk_bench.sh <task> with BMK_SPEC / BMK_BINDINGS / BMK_CONTRACT / BMK_CARD_END=1;
             one episode at a time (shared GPU: waits for GPU_FREE_MB), ports oracle.port_base (19400) + offset
   project : oracle: {runs: n (default rules.ORACLE_RUNS), layouts: [L0, ...] subset, port_base, timeout_s, gripper_force,
-            scene_clearance (default true: oracle_server --scene <scene.usd>, carry pose chosen by clearance along the drive)}
-run_episode() is shared with s7 (hold policy) and s9 (null policies).
+            scene_clearance (default true: oracle_server --scene <scene.usd>, carry pose chosen by clearance along the drive),
+            speed-ups (bmkgen/sim_launch.py, all default true): no_render (no camera render products / images),
+            overlap_plan (Isaac starts while the server plans), early_stop (judged episodes end once the policy idles in a static scene; the judge is fast-forwarded to
+            its own end), abort_on_drop (oracle stops its plan when the grasped object left the hand), persistent (the
+            `runs` repeats of a layout run back to back in one Isaac process, scene reset in between)}
+run_episode() is shared with s7 (hold policy) and s9 (null policies). The sim runs through tools/bmkgen_bench.sh
+(maxinsights bmk_bench.sh with GENIESIM_PY_CMD = tools/bmkgen_python -> bmkgen/sim_launch.py).
 """
 from __future__ import annotations
 
@@ -30,7 +35,7 @@ from ..schema import *  # noqa: F401,F403
 
 needs_isaac = True
 PROJECT_KEYS: list = ["oracle", "external"]
-CODE_DEPS: list = ["primitives.py", "oracle_server.py", "genie_task.py"]
+CODE_DEPS: list = ["primitives.py", "oracle_server.py", "genie_task.py", "sim_launch.py", "judge_replay.py"]
 GPU_FREE_MB = 20000
 PKG = Path(__file__).resolve().parents[1]
 
@@ -77,6 +82,21 @@ def pick_port(ctx, offset: int = 0) -> int:
 from ..gpu import gpu_wait  # noqa: E402,F401  (moved; kept importable from here)
 
 
+def _kill_group(p: subprocess.Popen):
+    """stop a sim started with start_new_session (bash -> timeout -> geniesim -> Kit): its whole process group"""
+    import signal
+    for sig, wait in ((signal.SIGTERM, 20), (signal.SIGKILL, 10)):
+        try:
+            os.killpg(p.pid, sig)
+        except ProcessLookupError:
+            return
+        try:
+            p.wait(wait)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+
+
 def _summ(res_path: Optional[Path]) -> dict:
     if not res_path or not res_path.exists():
         return {"result_json": None, "success": False, "end_reason": "no_result"}
@@ -87,17 +107,31 @@ def _summ(res_path: Optional[Path]) -> dict:
             "failure_tags": j.get("failure_tags") or [], "step_failure_tags": j.get("step_failure_tags") or [],
             "checkpoints": {c["id"]: c.get("achieved_t") for c in j.get("checkpoints") or []},
             "violations": j.get("violations") or [], "goal_first_t": j.get("goal_first_t"),
-            "hook_errors": (r.get("errors") or [])[:5], "control_steps": (r.get("diag") or {}).get("control_steps")}
+            "hook_errors": (r.get("errors") or [])[:5], "control_steps": (r.get("diag") or {}).get("control_steps"),
+            "early_stop": r.get("bmkgen_early_stop"), "physics_ticks": (r.get("diag") or {}).get("ticks"),
+            "sim_s": round(((r.get("diag") or {}).get("sim_time_last") or 0) - ((r.get("diag") or {}).get("sim_time_first") or 0), 2),
+            "episode_wall_s": round(((r.get("diag") or {}).get("wall_end") or 0) - ((r.get("diag") or {}).get("wall_start") or 0), 1)}
 
 
 def run_episode(ctx, e: dict, policy: str = "oracle", tag: str = "", judge: bool = True, extra_env: Optional[dict] = None,
                 timeout_s: Optional[float] = None, offset: int = 0) -> dict:
     """one genie_sim episode of manifest entry e with a policy of bmkgen/oracle_server.py; returns the run summary"""
+    return run_episodes(ctx, e, policy, [tag], judge, extra_env, timeout_s, offset)[0]
+
+
+def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = None, judge: bool = True,
+                 extra_env: Optional[dict] = None, timeout_s: Optional[float] = None, offset: int = 0) -> list:
+    """len(tags) episodes of manifest entry e in ONE Isaac process (genie --benchmark.num_episode; the scene is reset
+    between episodes, the policy server resets on the payload's episode_idx); one summary per episode, all sharing the
+    run dir (hook/<stamp>_<task>/ per episode, summaries.json)"""
+    tags = list(tags or [""])
+    n_ep = len(tags)
+    tag = tags[0]
     cfg = ocfg(ctx)
     ext = ctx.p.external
     mss = ctx.local(ext["bmk_mirror"])
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    W = ctx.out / "runs" / e["task"] / f"{stamp}_{tag or policy}"
+    W = ctx.out / "runs" / e["task"] / (f"{stamp}_{tag or policy}" + (f"_x{n_ep}" if n_ep > 1 else ""))
     W.mkdir(parents=True, exist_ok=True)
     os.chmod(W, 0o777)
     port = pick_port(ctx, offset)
@@ -108,20 +142,40 @@ def run_episode(ctx, e: dict, policy: str = "oracle", tag: str = "", judge: bool
     scene_usd = (ctx.p.raw.get("scene") or {}).get("usd")
     if policy == "oracle" and scene_usd and cfg.get("scene_clearance", True):     # carry pose vs static scene colliders
         srv_cmd += ["--scene", ctx.local(scene_usd)]
+    early = bool(judge and cfg.get("early_stop", True))
+    if early:
+        srv_cmd += ["--idle-file", str(W / "idle")]
+    if policy == "oracle" and cfg.get("abort_on_drop", True):
+        srv_cmd += ["--abort-on-drop"]
     t0 = time.time()
     srv = subprocess.Popen(srv_cmd, stdout=open(W / "server.log", "w"), stderr=subprocess.STDOUT)
-    while True:                                     # IK planning happens before the server listens
+    overlap = bool(cfg.get("overlap_plan", True))   # Isaac starts (~20 s) while the server plans; genie retries the
+    plan_s = None                                   # connection with backoff until the server listens
+
+    def plan_state():
+        """'ok' once the server listens, else None; a dict = the episode result when planning failed"""
+        nonlocal plan_s
+        if plan_s is not None:
+            return "ok"
         txt = (W / "server.log").read_text() if (W / "server.log").exists() else ""
         if "listening on" in txt:
-            break
+            plan_s = round(time.time() - t0, 1)
+            return "ok"
         if srv.poll() is not None:
             return {"run_dir": str(W), "policy": policy, "success": False, "end_reason": "plan_error",
                     "error": txt[-1500:], "port": port}
         if time.time() - t0 > 1800:
             srv.kill()
             return {"run_dir": str(W), "policy": policy, "success": False, "end_reason": "plan_timeout", "port": port}
+        return None
+
+    while not overlap:                              # IK planning happens before the server listens
+        ps = plan_state()
+        if ps == "ok":
+            break
+        if ps is not None:
+            return ps
         time.sleep(3)
-    plan_s = round(time.time() - t0, 1)
     # clean login environment: this process imported isaacsim (pipeline._in_isaac), which puts Kit's pip_prebundle
     # (old `coverage`) on the inherited PYTHONPATH; genie then dies importing numba (2026-11-26)
     env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "TERM") if k in os.environ}
@@ -129,33 +183,66 @@ def run_episode(ctx, e: dict, policy: str = "oracle", tag: str = "", judge: bool
     env.update({"BMK_OUT": str(W / "hook"), "BMK_TARGET_FILE": str(tf), "BMK_CONTRACT": ctx.local(e["contract"])})
     if judge:
         env.update({"BMK_SPEC": ctx.local(e["spec"]), "BMK_BINDINGS": json.dumps(e["bindings"]), "BMK_CARD_END": "1"})
+    env["BMKGEN_BMK_ROOT"] = mss
+    if early:
+        env["BMKGEN_IDLE_FILE"] = str(W / "idle")
+    if n_ep > 1:
+        env["BMKGEN_FRESH_FILES"] = os.pathsep.join([str(tf), str(W / "idle")])
+    no_render = bool(cfg.get("no_render", True))
+    if no_render:
+        env["BMKGEN_NO_RENDER"] = "1"
     env.update(extra_env or {})
     gf = str(cfg.get("gripper_force", rules.GRIPPER_FORCE_DEFAULT))
-    cmd = [f"{mss}/tools/bmk_bench.sh", e["task"], "--infer-host", f"localhost:{port}", "--",
+    cmd = [str(PKG.parent / "tools" / "bmkgen_bench.sh"), e["task"], "--infer-host", f"localhost:{port}", "--",
            "--benchmark.instance_ids=0", f"--benchmark.gripper_drive_max_force={gf}", "--benchmark.record=false",
            f"--benchmark.output_dir={W / 'geniesim'}", "--benchmark.pause_physics_during_inference=true", "--app.headless=true"]
-    tmo = float(timeout_s or cfg.get("timeout_s", 7200))
+    if n_ep > 1:
+        cmd.append(f"--benchmark.num_episode={n_ep}")
+    tmo = float(timeout_s or cfg.get("timeout_s", 7200)) * n_ep
     gpu_wait(ctx, int(cfg.get("gpu_free_mb", GPU_FREE_MB)))
+    ps = plan_state()
+    if isinstance(ps, dict):                        # failed while waiting for the GPU: no Isaac start
+        return ps
     ctx.log(f"[run] {e['task']} {policy} port {port} -> {W}")
     t1 = time.time()
+    plan_fail = None
+    sim = subprocess.Popen(["bash", "-lc", "cd /workspace && exec timeout %d %s" % (int(tmo), " ".join(shlex.quote(c) for c in cmd))],
+                           env=env, cwd="/workspace", stdout=open(W / "sim.log", "w"), stderr=subprocess.STDOUT,
+                           start_new_session=True)
     try:
-        rc = subprocess.run(["bash", "-lc", "cd /workspace && exec timeout %d %s" % (int(tmo), " ".join(shlex.quote(c) for c in cmd))],
-                            env=env, cwd="/workspace",
-                            stdout=open(W / "sim.log", "w"), stderr=subprocess.STDOUT).returncode
+        while sim.poll() is None:
+            ps = plan_state()
+            if isinstance(ps, dict):                # planning failed while Isaac started: stop the sim (own group)
+                plan_fail = ps
+                _kill_group(sim)
+                break
+            time.sleep(2)
+        rc = sim.wait()
     finally:
+        if sim.poll() is None:
+            _kill_group(sim)
         srv.terminate()
         try:
             srv.wait(10)
         except subprocess.TimeoutExpired:
             srv.kill()
-    res = sorted(glob.glob(str(W / "hook" / "*" / "result.json")))
-    s = _summ(Path(res[-1]) if res else None)
-    s.update(run_dir=str(W), policy=policy, port=port, sim_exit=rc, plan_s=plan_s, wall_s=round(time.time() - t1, 1),
-             task=e["task"], layout=e["layout"])
-    (W / "summary.json").write_text(json.dumps(s, indent=1, ensure_ascii=False))
-    ctx.log(f"[run] {e['task']} {policy}: success={s['success']} end={s['end_reason']} steps={s.get('steps_used')} "
-            f"tags={s.get('failure_tags')} ({s['wall_s']} s)")
-    return s
+    if plan_fail is not None:
+        plan_fail.update(wall_s=round(time.time() - t1, 1), total_s=round(time.time() - t0, 1))
+        (W / "summary.json").write_text(json.dumps(plan_fail, indent=1, ensure_ascii=False))
+        return [dict(plan_fail, tag=t) for t in tags]
+    res = sorted(glob.glob(str(W / "hook" / "*" / "result.json")))      # one hook dir per episode, time-stamped
+    wall, total = round(time.time() - t1, 1), round(time.time() - t0, 1)
+    out = []
+    for k, t in enumerate(tags):
+        s = _summ(Path(res[k]) if k < len(res) else None) if n_ep > 1 else _summ(Path(res[-1]) if res else None)
+        s.update(run_dir=str(W), policy=policy, port=port, sim_exit=rc, plan_s=plan_s, wall_s=wall, total_s=total,
+                 task=e["task"], layout=e["layout"], tag=t, episode=k, episodes=n_ep,
+                 speed={"no_render": no_render, "early_stop": early, "overlap_plan": overlap})
+        out.append(s)
+        ctx.log(f"[run] {e['task']} {policy} {t}: success={s['success']} end={s['end_reason']} steps={s.get('steps_used')} "
+                f"tags={s.get('failure_tags')} ({s.get('episode_wall_s')} s episode, {wall} s process)")
+    (W / "summary.json").write_text(json.dumps(out[0] if n_ep == 1 else out, indent=1, ensure_ascii=False))
+    return out
 
 
 # ----------------------------------------------------------------------------- stage
@@ -217,10 +304,15 @@ def run(ctx) -> dict:
     for k, e in enumerate(man):
         d = ctx.path("s8_oracle", e["task_id"], "x").parent
         runs = []
-        for r in range(n_runs):
-            runs.append(run_episode(ctx, e, "oracle", tag=f"oracle_r{r + 1}", offset=10 * k + r))
-            if runs[-1]["end_reason"] in ("plan_error", "plan_timeout"):
-                break
+        if ocfg(ctx).get("persistent", True) and n_runs > 1:     # all repeats in one Isaac process (scene reset between)
+            runs = run_episodes(ctx, e, "oracle", [f"oracle_r{r + 1}" for r in range(n_runs)], offset=10 * k)
+            if runs[0]["end_reason"] in ("plan_error", "plan_timeout"):
+                runs = runs[:1]
+        else:
+            for r in range(n_runs):
+                runs.append(run_episode(ctx, e, "oracle", tag=f"oracle_r{r + 1}", offset=10 * k + r))
+                if runs[-1]["end_reason"] in ("plan_error", "plan_timeout"):
+                    break
         steps_f = Path(runs[0]["run_dir"]) / "steps.json"
         plan = json.loads(Path(ctx.local(e["plan"])).read_text())
         if steps_f.exists():

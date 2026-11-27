@@ -1,0 +1,227 @@
+"""bmkgen launcher for genie_sim's app.py: the maxinsights_sim_self judge hook (bmk/adapters/geniesim_launch.py, unchanged)
+plus bmkgen's speed-ups, all opt-in by environment variable. genie_sim and maxinsights_sim_self files are not modified.
+
+tools/bmkgen_python is the GENIESIM_PY_CMD (like maxinsights tools/bmk_python):
+  bmkgen_python <.../app/app.py> [args]  -> geniesim_launch patches + the ones below, then app.py
+  bmkgen_python <anything else>          -> python3.12 unchanged (genie_sim subprocesses inherit GENIESIM_PY_CMD)
+
+BMKGEN_NO_RENDER=1
+  s7 / s8 / s9 never use camera images (the oracle and null policies read ground truth from BMK_TARGET_FILE):
+  the robot cameras get no render products (no RTX rendering of 3 cameras per Kit update), the viewport stops
+  updating, observations carry 8x8 black placeholder images to the policy server. Kit's loop is otherwise unchanged.
+
+BMKGEN_IDLE_FILE=<path>  (early stop; needs BMK_SPEC + BMK_CARD_END)
+  The policy server creates this file once it only holds still (oracle: plan done or aborted; stand_still /
+  declare_done: from the start). From then on, once the hook's frames show a static scene for
+  judge_replay.STATIC_WINDOW_S and the judge is not inside a success hold, the judge is fast-forwarded on copies of the
+  last frame (judge_replay.static_extend: sim time at the judge rate, control steps at the measured rate) to its own
+  end (timeout / t_hold) - the verdict a full run of the idle remainder gives - and the episode ends through
+  BMK_CARD_END. result.json gets "bmkgen_early_stop" {t, step, frames_extended, idle_t}.
+  BMKGEN_IDLE_GRACE_S (default 1.0): sim seconds after the idle signal before the scene may count as static.
+
+BMKGEN_FRESH_FILES=<path>:<path>...  (several episodes per Isaac process, --benchmark.num_episode)
+  removed at every episode's hook start (BMK_TARGET_FILE, the idle signal): nothing stale reaches the next episode.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from collections import deque
+
+PKG_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BMK_ROOT = os.environ.get("BMKGEN_BMK_ROOT") or "/workspace/output/maxinsights_sim_self"
+BLACK = None
+
+
+def log(msg: str) -> None:
+    print(f"[bmkgen] {msg}", flush=True)
+
+
+# ----------------------------------------------------------------------------- no rendering
+def _black():
+    global BLACK
+    if BLACK is None:
+        import numpy as np
+        BLACK = np.zeros((8, 8, 3), dtype=np.uint8)
+    return BLACK
+
+
+def patch_no_render() -> None:
+    """no camera render products (genie's RobotInterface.register_camera keeps only the camera parameters), no viewport
+    updates, observations without images. Kit keeps stepping exactly as before (world.step(render=True) every loop):
+    genie's own on_demand_render mode steps PhysX outside app.update() and raced the benchmark thread on this robot
+    (PhysX 'Concurrent API write ... setDriveVelocity ... call will be ignored', 2026-11-27 test), so it is not used."""
+    from geniesim_benchmark.app.ros_publisher import robot_interface as ri
+    from geniesim_benchmark.benchmark.envs import pi_env
+
+    R = ri.RobotInterface if hasattr(ri, "RobotInterface") else next(
+        v for v in vars(ri).values() if isinstance(v, type) and hasattr(v, "register_camera"))
+
+    def register_camera(self, camera_prim, resolution, every_n_frame):
+        camera_id = camera_prim.split("/")[-1].lower()
+        self.parameters[camera_id] = {"path": camera_prim, "every_n_frame": every_n_frame,
+                                      "resolution": {"width": resolution[0], "height": resolution[1]},
+                                      "topic_name": {"rgb": f"genie_sim/{camera_id}_rgb", "depth": f"genie_sim/{camera_id}_depth"},
+                                      "bmkgen_no_render": True}
+        log(f"camera {camera_prim}: no render product (BMKGEN_NO_RENDER)")
+        _viewport_off()
+
+    R.register_camera = register_camera
+
+    g0 = pi_env.PiEnv.get_observation
+
+    def get_observation(self, fetch_images=True):
+        obs = g0(self, fetch_images=False)
+        ims = obs.get("images") or {}
+        for k in ("head", "left_hand", "right_hand"):
+            if ims.get(k) is None:
+                ims[k] = _black()
+        obs["images"] = ims
+        return obs
+
+    pi_env.PiEnv.get_observation = get_observation
+    _viewport_off()
+    log("no rendering: no camera render products, viewport updates off, observations without images")
+
+
+_VP = []
+
+
+def _viewport_off() -> None:
+    if _VP:
+        return
+    try:
+        from omni.kit.viewport.utility import get_active_viewport
+        vp = get_active_viewport()
+        if vp is None:
+            return
+        vp.updates_enabled = False
+        _VP.append(vp)
+        log("viewport updates disabled")
+    except Exception as e:  # noqa: BLE001 - headless builds may have no viewport at all
+        _VP.append(None)
+        log(f"viewport not changed ({type(e).__name__}: {e})")
+
+
+# ----------------------------------------------------------------------------- early stop
+def patch_early_stop(idle_file: str) -> None:
+    sys.path.insert(0, PKG_ROOT)
+    from bmkgen import judge_replay as JR
+    from bmk.adapters import geniesim_hook as gh
+    from bmk.state import state_to_dict
+
+    grace = float(os.environ.get("BMKGEN_IDLE_GRACE_S") or 1.0)
+    H = gh.BmkJudgeHook
+    start0, end0 = H.start_callback, H.end_callback
+
+    def in_hold(j) -> bool:
+        if hasattr(j, "goal_seg"):                     # CompositeJudge
+            return j.goal_seg is not None
+        return getattr(j, "seg_start", None) is not None
+
+    def start_callback(self, env, x):
+        start0(self, env, x)
+        self._bmkgen_es = None
+        j = self.judge
+        if j is None or not os.environ.get("BMK_CARD_END"):
+            return
+        frames = deque(maxlen=int(40 * float((self.spec or {}).get("judge_hz", 20))))   # ~40 s of frames
+        st = {"idle_t": None, "stopped": None}
+        step0 = j.step
+
+        def step(s):
+            done = step0(s)
+            if done or st["stopped"]:
+                return done
+            frames.append(state_to_dict(s))
+            if st["idle_t"] is None:
+                if os.path.exists(idle_file):
+                    st["idle_t"] = s.t
+                    log(f"policy idle from t={s.t:.2f} (step {s.step})")
+                return done
+            if s.t < st["idle_t"] + grace or in_hold(j):
+                return done
+            fl = list(frames)
+            if not JR.is_static(fl):
+                return done
+            rate = JR.steps_per_s(fl, default=float(getattr(j, "control_hz", None) or 30.0))
+            t0 = time.time()
+            n = JR.static_extend(j, fl[-1], rate, float(self.spec.get("judge_hz", 20)), step=step0)
+            st["stopped"] = {"t": round(s.t, 3), "step": s.step, "idle_t": round(st["idle_t"], 3),
+                             "frames_extended": n, "steps_per_s": round(rate, 2), "end_reason": j.end_reason,
+                             "extend_wall_s": round(time.time() - t0, 2)}
+            log(f"early stop at t={s.t:.2f} step {s.step}: static scene, judge fast-forwarded {n} frames -> "
+                f"{j.end_reason}")
+            return True
+
+        j.step = step
+        self._bmkgen_es = st
+
+    def end_callback(self, env, x, reason=None):
+        first = not getattr(self, "ended", True)
+        end0(self, env, x, reason=reason)
+        st = getattr(self, "_bmkgen_es", None)
+        if first and st is not None:
+            try:
+                p = self.out_dir / "result.json"
+                r = json.loads(p.read_text(encoding="utf-8"))
+                r["bmkgen_early_stop"] = st["stopped"] or {"idle_t": st["idle_t"], "stopped": False}
+                p.write_text(json.dumps(r, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception as e:  # noqa: BLE001 - never lose the episode over the note
+                log(f"early-stop note not written: {type(e).__name__}: {e}")
+
+    H.start_callback, H.end_callback = start_callback, end_callback
+    log(f"early stop: idle signal {idle_file}, grace {grace} s, static window {JR.STATIC_WINDOW_S} s")
+
+
+# ----------------------------------------------------------------------------- several episodes per process
+def patch_fresh_files(paths) -> None:
+    """--benchmark.num_episode > 1 (persistent Isaac, s8 repeats): files the previous episode left behind (targets,
+    idle signal) are removed when the next episode's hook starts, so the policy server never acts on stale ground
+    truth and early stop never sees the previous episode's idle signal"""
+    from bmk.adapters import geniesim_hook as gh
+    H = gh.BmkJudgeHook
+    start0 = H.start_callback
+
+    def start_callback(self, env, x):
+        for p in paths:
+            try:
+                os.remove(p)
+            except FileNotFoundError:
+                pass
+        return start0(self, env, x)
+
+    H.start_callback = start_callback
+    log(f"per-episode fresh files: {paths}")
+
+
+# ----------------------------------------------------------------------------- launcher
+def bmkgen_patches(mod) -> None:
+    if os.environ.get("BMKGEN_FRESH_FILES"):
+        patch_fresh_files([p for p in os.environ["BMKGEN_FRESH_FILES"].split(os.pathsep) if p])
+    if os.environ.get("BMKGEN_NO_RENDER") == "1":
+        patch_no_render()
+    if os.environ.get("BMKGEN_IDLE_FILE") and os.environ.get("BMK_SPEC"):
+        patch_early_stop(os.environ["BMKGEN_IDLE_FILE"])
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or not args[0].endswith(os.path.join("app", "app.py")):
+        os.execv(sys.executable, [sys.executable] + args)
+    sys.path.insert(0, BMK_ROOT)
+    from bmk.adapters import geniesim_launch as gl
+    patch0 = gl._patch
+
+    def _patch(mod):
+        patch0(mod)
+        bmkgen_patches(mod)
+
+    gl._patch = _patch                 # _Loader.exec_module looks the name up at import time of task_benchmark
+    gl.main()
+
+
+if __name__ == "__main__":
+    main()

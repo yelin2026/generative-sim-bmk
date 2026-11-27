@@ -7,6 +7,11 @@ Output: artifacts/s9_judge/tasks/<task_id>.json (per task) and report.json (merg
   null policies (project oracle.null_policies, default rules.NULL_POLICIES) through the same runner on the first selected
   layout: must not succeed and must carry the expected failure tag (pick family never_grasped, containers not_all_in /
   never_grasped, doors never_touched)
+  offline null policies (oracle.offline_nulls, default true): stand_still and declare_done never move anything, so they
+  are judged from the s7 hold run of the same layout (stand_still policy, recorded states.jsonl) through the same judge
+  (bmkgen/judge_replay.py): the recorded frames, then the last frame held static to the judge's end; declare_done = the
+  same frames with the task_done claim from frame 0. Used only when the s7 run passed and its last second is static;
+  otherwise (and always for flail) the episode runs in the simulator. Result "source": "offline_s7" | "sim".
   t_max calibration (11-26 batch: oracles 45-96 s of control steps vs a flat 120 s s4 guess): t_max = max successful
   oracle duration (steps_used / control_hz, every s8 run of the task) x T_MAX_FACTOR, rounded up to T_MAX_ROUND_S,
   >= T_MAX_MIN_S; no successful oracle -> the card's s4 guess stays. s9 writes the calibrated card copy
@@ -27,7 +32,8 @@ from .s8_oracle import _write_shared, ocfg, run_episode, selected
 
 needs_isaac = True
 PROJECT_KEYS: list = ["oracle", "external"]
-CODE_DEPS: list = ["genie_task.py", "oracle_server.py", "stages/s8_oracle.py"]
+CODE_DEPS: list = ["genie_task.py", "oracle_server.py", "stages/s8_oracle.py", "sim_launch.py", "judge_replay.py"]
+OFFLINE_NULLS = ("stand_still", "declare_done")
 
 EXPECTED = {
     "pick_place": ["never_grasped"], "fetch_from_shelf": ["never_grasped"], "open_then_pick": ["door_not_opened", "never_grasped"],
@@ -144,6 +150,30 @@ def null_ok(template: str, r: dict) -> bool:
         any(t in tags for t in EXPECTED.get(template, ["never_grasped"]))
 
 
+def offline_null(ctx, e: dict, policy: str):
+    """judge a null policy from the layout's s7 hold-run frames (judge_replay.null_from_states); None when the s7 run
+    is missing (another machine), failed or not static at its end -> run the episode instead"""
+    import glob
+    from .. import judge_replay as JR
+    f = ctx.art / "s7_physics" / e["task_id"] / f"{e['layout']}.json"
+    if policy not in OFFLINE_NULLS or not f.exists():
+        return None
+    rep = json.loads(f.read_text())
+    st = sorted(glob.glob(str(Path(ctx.local(rep.get("run_dir") or "/nonexistent")) / "hook" / "*" / "states.jsonl")))
+    if not rep.get("ok") or not st:
+        return None
+    frames = JR.load_states(st[-1])
+    if not JR.is_static(frames):
+        return None
+    meta = Path(st[-1]).with_name("meta.json")
+    hz = (json.loads(meta.read_text()).get("control_hz") if meta.exists() else None) or float(e.get("control_hz", 30.0))
+    JR.bmk_path(ctx.local(ctx.p.external["bmk_mirror"]))
+    r = JR.null_from_states(frames, policy, ctx.local(e["spec"]), e["bindings"], ctx.local(e["contract"]), hz)
+    return {"success": bool(r.get("success")), "end_reason": r.get("end_reason"), "failure_tags": r.get("failure_tags") or [],
+            "steps_used": r.get("steps_used"), "run_dir": rep.get("run_dir"), "source": "offline_s7",
+            "frames": r.get("_offline")}
+
+
 def run(ctx) -> dict:
     man = genie_task.load_manifest(ctx)
     sel = selected(ctx, man)
@@ -172,9 +202,16 @@ def run(ctx) -> dict:
         target = next((e for e in es if e in sel), None)
         if target is not None:
             for k, pol in enumerate(nulls):
-                r = run_episode(ctx, target, pol, tag=f"null_{pol}", offset=50 + k)
+                r = None
+                if cfg.get("offline_nulls", True):
+                    try:
+                        r = offline_null(ctx, target, pol)
+                    except Exception as ex:  # noqa: BLE001 - fall back to the simulator
+                        ctx.log(f"[s9] offline {pol} failed ({type(ex).__name__}: {ex}), running the episode")
+                if r is None:
+                    r = {**run_episode(ctx, target, pol, tag=f"null_{pol}", offset=50 + k), "source": "sim"}
                 nres[pol] = {"ok": null_ok(e0["template"], r), "expected_any": EXPECTED.get(e0["template"]),
-                             **{x: r.get(x) for x in ("success", "end_reason", "failure_tags", "steps_used", "run_dir")}}
+                             **{x: r.get(x) for x in ("success", "end_reason", "failure_tags", "steps_used", "run_dir", "source")}}
         rep["null_policies"] = nres
         hz = float(e0.get("control_hz", 30.0))
         t_card = round(e0["t_max_steps"] / hz, 1)

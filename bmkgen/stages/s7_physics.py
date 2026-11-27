@@ -21,7 +21,7 @@ from .s8_oracle import run_episode, selected
 
 needs_isaac = True
 PROJECT_KEYS: list = ["oracle"]
-CODE_DEPS: list = ["genie_task.py", "oracle_server.py", "stages/s8_oracle.py"]
+CODE_DEPS: list = ["genie_task.py", "oracle_server.py", "stages/s8_oracle.py", "sim_launch.py"]
 FIRST_STEPOUT = 900          # genie_task.genie_acts: first ActionSetWaitAny StepOut
 
 

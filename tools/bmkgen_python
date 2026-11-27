@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# GENIESIM_PY_CMD for bmkgen episodes (like maxinsights tools/bmk_python): app.py runs through bmkgen/sim_launch.py,
+# which mounts the maxinsights judge hook unchanged plus bmkgen's opt-in speed-ups (no rendering, early stop).
+exec /usr/bin/python3.12 "$(dirname "$(readlink -f "$0")")/../bmkgen/sim_launch.py" "$@"
