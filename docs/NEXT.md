@@ -1,0 +1,26 @@
+# 下一步（2026-11-27 16:00 交接）
+
+## 正在无人值守运行
+- `tools/accept_unattended.sh projects/kosmo_teahouse.yaml`（SLOTS=3），15:52 启动，代码 daa1d23。
+- 日志和汇总：`<out>/accept_unattended/20261127_155228/{run.log,summary.txt}`，out = `/home/yelin/codes/genie_sim_assets/bmkgen_out/kosmo_teahouse_g2m`。
+- P110 进度：`.venv/bin/python tools/p110_batch.py status <out>/p110_accept.yaml`；停止：`... stop <同一个 yaml>`。
+- 规模：43 个任务、215 个 layout 的参考解，加每个任务的判定自检（原地不动、开局宣布完成、乱挥）。预计 P110 部分 2–4 小时。
+- 看结果先读 summary.txt：参考解成功数 / layout 数、≥1 成功的任务数、5/5 的任务数、各任务判定自检。和上一轮（11-26）33/50 比。
+
+## 结果出来后要做
+1. 看失败类别（`artifacts/s8_oracle/*/L*_summary.json` 的 failure_tags），留意跌倒比例（不渲染后有一次开局跌倒，未定论）。
+2. `bmkgen.cli status` 的 s7–s9 行只反映最后一个批量单元（p110_batch 已知限制）；逐 layout 结果和 s9 report.json 是完整的。
+3. 更新 docs/design.html 的进度表并重新发布（artifact EJ7BTfX2gXwqzqmWyujmk7）。
+
+## 未完成的开发
+- 轨迹复用 + 训练变体分层抽检（第 3 步，未开始）。
+- 右臂横过身体去够左侧物体时卡住（never_grasped，3 例）：s5 限制抓取点不过身体中线或加双臂间隙检查。
+- push_then_load、open_articulated 没接 IRM；货架取货在茶水间没有站位（s4 预筛 48/48 筛掉）。
+- 按 layout 复用（BMKGEN_REUSE）默认关闭，未端到端验证；打开后 p110_batch 的 `--consolidate` 才能补全 state.json，s9 还缺逐任务复用键。
+- review.json 并发写会丢条目（原有问题）。
+- mm-dev4（4 卡，工作站 `ssh mm-dev4` 可达，proot rootfs）接成 p110_batch 的第二个后端。
+- 一个进程同时跑多个环境（第 4 步），做商超场景之前。
+
+## 环境
+- 工作站→P110 用工作站自己的密钥（限源 IP 58.210.181.235）；Gemini 令牌由工作站每 45 分钟推到 P110，cron 看门狗守护。工作站 ADC 过期需手动 `gcloud auth application-default login --no-launch-browser`。
+- P110 只用 GPU 0/2/3/6/7。
