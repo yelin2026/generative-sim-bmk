@@ -249,6 +249,14 @@ def _run_stages(ctx, project_path, start, only, forced, until, yes):
                     res = _run_in_isaac(ctx, name, project_path)
                 else:
                     res = mod.run(ctx) or {}
+                if hasattr(mod, "post_host") and not _in_isaac():
+                    # host-side follow-up of a stage whose results came back from Isaac (s9: calibrated t_max ->
+                    # cards / manifest / genie StepOut; the isaac side may be another machine whose files do not sync back)
+                    try:
+                        res["post_host"] = mod.post_host(ctx)
+                    except Exception as e:  # noqa: BLE001 - the stage result stands; the follow-up is reported
+                        res["post_host_error"] = f"{type(e).__name__}: {e}"[:300]
+                        ctx.log(f"[{name}] post_host failed: {res['post_host_error']}")
                 status = "ok" if res.get("ok", True) else "failed"
                 st = {"status": status, "result": res}
             st.update(in_hash=in_hash, out_hash=_hash_outputs(ctx, name), status=status if status != "cached" else st["status"],

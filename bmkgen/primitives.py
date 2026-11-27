@@ -656,6 +656,27 @@ def sweep_clearance(pts_b, rad, poses, scene=None, cap=None):
     return float(d[k].min()), k
 
 
+def finger_tip_depth(width: float) -> float:
+    """G2 90d: fingertip depth below gripper_*_center_link along the approach axis when the jaws are `width` apart.
+    FINGER_TIP_BELOW_CENTER_M at FINGER_TIP_REF_WIDTH_M, shifted by the linkage (parallelogram finger on a 55 mm link:
+    a wider object stops the fingers earlier in their arc, the tips stay higher: 7.2 cm orange ~5 mm higher than a
+    5.5 cm bottle, fully open ~13 mm)"""
+    lx, lz = rules.G2_FINGER_LINK_M
+    L, a0 = math.hypot(lx, lz), math.atan2(lz, lx)
+
+    def z(w):                        # finger pivot depth for jaw width w (pad face at half the width)
+        c = (w / 2.0 - rules.G2_FINGER_PIVOT_X_M + rules.G2_FINGER_PAD_INSET_M) / L
+        a = math.acos(max(-1.0, min(math.cos(a0), c)))           # a0 = fully open, larger = closing
+        return rules.G2_FINGER_PIVOT_Z_M + L * math.sin(a)
+    return FINGER_TIP_M - (z(rules.FINGER_TIP_REF_WIDTH_M) - z(max(0.0, float(width))))
+
+
+def sphere_like(step) -> bool:
+    """round in plan view and not taller than ROUND_SPHERE_MAX_ASPECT x its width (fruit, not a can or bottle)"""
+    sz = step.get("size") or [0.05, 0.05, 0.1]
+    return bool(step.get("round")) and sz[2] <= rules.ROUND_SPHERE_MAX_ASPECT * max(sz[0], sz[1])
+
+
 def _grasp_candidates(step, stance):
     """(g, Rc, pre) in the base frame for an object grasp step; top-down for round objects / 'top' grasps"""
     import numpy as np
@@ -669,13 +690,23 @@ def _grasp_candidates(step, stance):
     out = []
     if gr.get("kind") == "top" or app[2] < -0.9:
         g = o + pos + ([TOP_GRASP_FWD_M, 0, 0] if step.get("round") else [0, 0, 0])
-        if sup is not None:          # fingertips (FINGER_TIP_M below the centre) stay GRASP_CLEAR_M above the support
+        size = step.get("size") or [0.05, 0.05, 0.1]
+        if sup is not None and sphere_like(step):
+            # sphere-like: pads close below the equator (rules.ROUND_GRASP_ABOVE_CENTER_M, K02 orange), fingertips at
+            # their real depth for this jaw width just above the support
+            cz = sup + size[2] / 2.0
+            w = float(gr.get("width_m") or min(size[0], size[1]))
+            g[2] = max(cz + rules.ROUND_GRASP_ABOVE_CENTER_M, sup + finger_tip_depth(w) + rules.ROUND_TIP_CLEAR_M)
+        elif sup is not None:        # fingertips (FINGER_TIP_M below the centre) stay GRASP_CLEAR_M above the support
             g[2] = max(g[2], sup + FINGER_TIP_M + GRASP_CLEAR_M)
+        # pre-grasp: the open fingertips clear the object top (tall bottles were knocked over at 0.12 m)
+        top = (sup + size[2]) if sup is not None else g[2]
+        pre_dz = max(PRE_GRASP_M, top - g[2] + FINGER_TIP_M + rules.PRE_GRASP_TOP_CLEAR_M)
         base_yaw = math.degrees(math.atan2(clo[1], clo[0])) - 90.0      # centre-frame x is normal to the closing axis
         yaws = TOP_YAWS if step.get("round") else (0.0, 180.0)
         for dy in yaws:
             c, s = math.cos(math.radians(base_yaw + dy)), math.sin(math.radians(base_yaw + dy))
-            out.append((g, frame([0, 0, -1.0], [c, s, 0.0]), g + [0, 0, PRE_GRASP_M]))
+            out.append((g, frame([0, 0, -1.0], [c, s, 0.0]), g + [0, 0, pre_dz]))
     else:
         g = o + pos
         if sup is not None:

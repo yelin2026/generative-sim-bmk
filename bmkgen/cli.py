@@ -7,6 +7,7 @@
     python -m bmkgen.cli review P.yaml                               # print the review queue
     python -m bmkgen.cli run P.yaml --yes                            # start simulator stages without the confirmation stop
     python -m bmkgen.cli regress P.yaml [--set-baseline]             # rerun what changed, compare with the saved baseline
+    python -m bmkgen.cli tmax P.yaml                                 # apply s9's calibrated t_max to cards / manifest / genie
 """
 import argparse
 import json
@@ -33,6 +34,8 @@ def main(argv=None):
     s.add_argument("project")
     v = sub.add_parser("review")
     v.add_argument("project")
+    t = sub.add_parser("tmax")
+    t.add_argument("project")
     a = ap.parse_args(argv)
 
     from .pipeline import STAGES, Project, run
@@ -42,6 +45,12 @@ def main(argv=None):
         sys.exit(0 if all(v in ("ok", "cached", "provided") for v in res.values()) else 1)
     if a.cmd == "regress":
         sys.exit(regress(a.project, a.set_baseline, a.yes, a.until))
+    if a.cmd == "tmax":
+        from .pipeline import Ctx
+        from .stages import s9_judge
+        done = s9_judge.apply_t_max(Ctx(Project.load(a.project), llm_enabled=False))
+        print(json.dumps(done, indent=1))
+        sys.exit(0)
     p = Project.load(a.project)
     out = Path(p.out)
     state = json.loads((out / "state.json").read_text()) if (out / "state.json").exists() else {}

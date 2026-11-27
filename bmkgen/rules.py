@@ -131,3 +131,35 @@ G2_BASE_BOX_M = ((-0.375, -0.318, 0.0), (0.382, 0.318, 0.35))   # wheeled base i
                                    # /genie/base_link: x -0.375..0.382, y +-0.318, z 0.038..0.39 above the floor)
 DRIVE_WIDE_PATH_EXTRA_M = 0.06     # s5 re-plan: A* with the nav radius + this when no yaw profile clears a leg
 DRIVE_REPLAN_MAX = 10              # s5 re-plan attempts (yaw profile / wider path per failing leg) per layout
+
+# ---------------------------------------------------------------- acceptance batch fixes (stage s8, 2026-11-27)
+# Round fruit slipped out in lift / carry (orange 5 of 10 layouts lost:grasp / never_grasped, 11-26 batch, e.g. run
+# 20261126-131354 orange center_north L0): the support clamp (fingertips FINGER_TIP_BELOW_CENTER_M + GRASP_SUPPORT_CLEAR_M
+# above the table) lifted the top grasp of the 6.4 cm orange to its top (gripper centre 3.2 cm above the centre, grip
+# stopped at -0.19, pads on the upper hemisphere). The hand-made K02 orange (6/6, force 4 and 8) grasped 1.5 cm above the
+# centre and 1 cm forward (pad -0.024 in a frame that used world z as base z, +0.0385 = +0.0145) with the fingertips
+# a few mm above the table: pads wrap below the equator.
+ROUND_SPHERE_MAX_ASPECT = 1.3      # "round" (|sx - sy| < 1 cm) object with height <= this x width = sphere-like (fruit)
+ROUND_GRASP_ABOVE_CENTER_M = 0.015 # sphere-like top grasp: gripper centre this far above the object centre
+ROUND_TIP_CLEAR_M = 0.003          # ... fingertips (width-dependent depth, finger_tip_depth) at least this above the support
+# G2 90d finger linkage (URDF G2_crsB_90D: outer_joint1 pivot x 0.030141 z 0.10415 in gripper_r_base_link, support joint
+# 0.040359 / 0.037365 further, 0.91 rad closing travel; max opening 89.6 mm): the fingertip moves along the approach
+# axis as the jaw width changes. FINGER_TIP_BELOW_CENTER_M was measured closed on 5-6 cm bottles -> reference width.
+G2_FINGER_PIVOT_X_M = 0.030141
+G2_FINGER_PIVOT_Z_M = 0.10415
+G2_FINGER_LINK_M = (0.040359, 0.037365)
+G2_FINGER_PAD_INSET_M = 0.025841   # pivot x + link x - pad face = half the max opening (0.0448)
+FINGER_TIP_REF_WIDTH_M = 0.055
+# Tall bottles knocked over before the grasp (grape / orange juice 16.7 cm, 4 of 50 layouts, e.g. run 20261126-141908
+# grape juice bar L0): the pre-grasp 0.12 m above a centre grasp left the open fingertips 4 mm above the bottle top,
+# the joint-space approach ended moving sideways at that height and pushed the bottle 10 cm (descend fix saturated at
+# +-3 cm, gripper closed on air). Top grasps: pre-grasp high enough that the fingertips clear the object top.
+PRE_GRASP_TOP_CLEAR_M = 0.03       # open fingertips (FINGER_TIP_BELOW_CENTER_M below the centre) above the object top
+# orange juice booth_west L0 (run 20261126-145053) fell 4 s into the first leg: one 2.4 m waypoint with a 50 deg turn,
+# the executor clamped translation to 1.0 m per inference but sent the whole 50 deg turn at once (yaw reached -111 vs
+# -88 planned, then tipped near the booth). s5's "blend" yaw profile assumes yaw proportional to path length.
+DRIVE_YAW_PROPORTIONAL = True      # per-inference yaw command = remaining turn x (translation step / remaining distance)
+# judge t_max from the measured oracle duration (11-26 batch: oracles used 45-96 s of control steps; the s4 guess was a
+# flat 120 s per template): t_max = max successful oracle duration (control steps / hz) x T_MAX_FACTOR, rounded up
+T_MAX_ROUND_S = 10.0
+T_MAX_MIN_S = 30.0

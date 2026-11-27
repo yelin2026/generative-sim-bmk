@@ -66,7 +66,10 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 # planner-consistent reachability (project `layout:` section overrides; env BMKGEN_S5_VERIFY=1 turns verify on):
 #   plan_check        host replica of primitives.expand (reach_check.HostPlanner) on every layout that passed the
 #                     static checks: the reference solution must be plannable (agreement with expand: 65/65 + 45/46, 11-26)
-#   verify_expand     also run the real expand (genie IK) in the container on the accepted layouts, resample on failure
+#   verify_expand     also run the real expand (genie IK, with the scene clearance like oracle_server --scene) in the
+#                     container on the accepted layouts, resample on failure. Default on since the 11-26 acceptance batch:
+#                     the host replica (kin DLS IK) accepted 3 layouts whose genie IK branches all hit the wrist (joint 6,
+#                     +-1.01 rad) limit -> plan_error in s8; s8's offline genie check flagged exactly those 3
 #   reject_unsupported reject layouts whose plan fails for a template reason the layout cannot fix (planner primitive
 #                     unsupported / handle data missing); default: keep them and flag "plan.unsupported"
 #   workers           sampling processes over tasks (0 = min(8, cpus))
@@ -74,7 +77,7 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #                     object at the carry pose the oracle picks) against the static scene colliders (primitives.SceneCloud
 #                     of the project scene USD, as oracle_server --scene) >= DRIVE_SCENE_CLEAR_M / CARRY_SCENE_CLEAR_M;
 #                     a failing leg is re-planned (yaw profile, wider A* path) before the layout is rejected
-PLAN_DEFAULTS = {"plan_check": True, "verify_expand": False, "reject_unsupported": False, "verify_rounds": 3, "workers": 0,
+PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported": False, "verify_rounds": 3, "workers": 0,
                  "drive_clearance": True}
 
 # FALLBACK reach model, used only while bmkgen/kin.py has no `reachable` (another stage writes it); same interface.
@@ -1466,10 +1469,14 @@ def _verify_rounds(ctx, w: World, states: Dict[str, dict]) -> List[dict]:
         if not plans:
             break
         try:
-            res = reach_check.verify(plans, ctx.out / "tmp_reach", ctx.p.path_map, log=ctx.log)
-        except Exception as e:  # noqa: BLE001 - the container is optional: keep the host decision
+            scene = ((getattr(ctx.p, "raw", None) or {}).get("scene") or {}).get("usd") if w.cfg.get("drive_clearance") else None
+            res = reach_check.verify(plans, ctx.out / "tmp_reach", ctx.p.path_map, log=ctx.log, scene=scene)
+        except Exception as e:  # noqa: BLE001 - the container is optional: keep the host decision, but say so
             ctx.log(f"[s5] verify_expand failed ({type(e).__name__}: {e}); host plan check stands")
             log.append({"round": rnd, "error": str(e)[:300]})
+            ctx.review.add("s5.verify_expand", "s5_layout", "genie IK recheck of the accepted layouts did not run "
+                           f"({type(e).__name__}: {str(e)[:200]}); s8 may hit plan errors the host replica missed",
+                           source="code", blocking=False)
             break
         refill = set()
         n_bad = 0

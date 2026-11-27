@@ -48,6 +48,8 @@ a = ap.parse_args()
 import numpy as np  # noqa: E402
 
 PLAN = json.load(open(a.plan))
+from bmkgen import rules as RULES  # noqa: E402
+PROP_YAW = bool(getattr(RULES, "DRIVE_YAW_PROPORTIONAL", False))
 ARM = PLAN.get("arm", "right")
 LOG = open(a.log, "a") if a.log else None
 
@@ -68,7 +70,7 @@ if (a.policy == "oracle" or a.check) and PLAN.get("error"):
 if a.policy == "oracle" or a.check:
     from bmkgen import primitives as PR
     t0 = time.time()
-    if a.scene and a.policy == "oracle" and not a.check:
+    if a.scene and (a.policy == "oracle" or a.check):        # --check with --scene = exactly what the episode plans
         try:
             PR.SCENE = PR.SceneCloud(a.scene)
             log(event="scene", usd=a.scene, triangles=PR.SCENE.n_tri, points=len(PR.SCENE.pts), sec=round(time.time() - t0, 1))
@@ -113,15 +115,20 @@ def base_pose(tg):
     return bp, Rb, math.atan2(Rb[1][0], Rb[0][0])
 
 
-def wheels_to(tg, goal, lim, lim_yaw_deg):
+def wheels_to(tg, goal, lim, lim_yaw_deg, prop_yaw=False):
+    """POSE_DELTA towards goal: translation clamped to lim (m), yaw to lim_yaw_deg. prop_yaw: the turn is spread over the
+    translation (yaw command x step / remaining distance), as s5's blend yaw profile assumes (rules.DRIVE_YAW_PROPORTIONAL)"""
     bp, Rb, yaw = base_pose(tg)
     ew = np.array([goal[0] - bp[0], goal[1] - bp[1]])
     c, s = math.cos(yaw), math.sin(yaw)
     eb = np.array([c * ew[0] + s * ew[1], -s * ew[0] + c * ew[1]])
     dyaw = wrap(math.radians(goal[2]) - yaw)
-    if np.linalg.norm(eb) > lim:
-        eb *= lim / np.linalg.norm(eb)
-    dy = float(np.clip(dyaw, -math.radians(lim_yaw_deg), math.radians(lim_yaw_deg)))
+    dist, ycmd = float(np.linalg.norm(eb)), dyaw
+    if dist > lim:
+        eb *= lim / dist
+        if prop_yaw:
+            ycmd = dyaw * lim / dist
+    dy = float(np.clip(ycmd, -math.radians(lim_yaw_deg), math.radians(lim_yaw_deg)))
     return [float(eb[0]), float(eb[1]), dy], float(np.linalg.norm(ew)), float(abs(dyaw))
 
 
@@ -215,7 +222,8 @@ def step(req):
     info = {}
     if w["kind"] == "drive":
         # cart push (primitives._plan_cart): smaller steps / chunks per inference while the hands hold the cart
-        cmd, dist, dyaw = wheels_to(tg, w["goal"], w.get("step", a.drive_step), w.get("yaw", a.drive_yaw))
+        cmd, dist, dyaw = wheels_to(tg, w["goal"], w.get("step", a.drive_step), w.get("yaw", a.drive_yaw),
+                                    prop_yaw=PROP_YAW)
         n = int(w.get("chunk", a.drive_chunk))
         arms(res, [st["jhold"]], n)
         res["wheels"] = {"values": [cmd] * n, "kind": "POSE_DELTA"}

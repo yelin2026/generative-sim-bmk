@@ -12,6 +12,7 @@ cd /home/yelin/codes/create_bmk
 .venv/bin/python -m bmkgen.cli status projects/kosmo_teahouse.yaml         # 各阶段状态 + 待审核数
 .venv/bin/python -m bmkgen.cli review projects/kosmo_teahouse.yaml         # 待审核清单
 .venv/bin/python -m bmkgen.cli regress projects/kosmo_teahouse.yaml        # 只重跑改动影响的阶段，并和基线比较
+.venv/bin/python -m bmkgen.cli tmax projects/kosmo_teahouse.yaml           # 把 s9 标定的 t_max 写进判定卡 / manifest / genie StepOut（s9 跑完会自动做）
 ```
 
 - 流水线在工作站本机跑（`.venv`）；需要仿真的阶段（s7 物理检查、s8 参考解、s9 判定自检）自动切到 Isaac：工作站的 geniesim4 容器（`isaac.cmd: tools/run_in_isaac.sh`），或 P110（`BMKGEN_ISAAC_CMD=tools/p110_run.sh`）。
@@ -45,11 +46,11 @@ cd /home/yelin/codes/create_bmk
 | s1 标注 | `artifacts/s1_annotate/<id>.json`：类别、质量、摩擦、抓取、稳定姿态、容器内腔、铰链 |
 | s2 场景 | `artifacts/s2_scene/scene_meta.json`：台面 / 货架层板、可放置区、可行走区、家具 |
 | s4 任务 | `artifacts/s4_tasks/tasks.json` + 判定卡 `cards/*.yaml`（bmk 规格，id K10 起） |
-| s5 layout | `artifacts/s5_layout/<task>/L*.json` + `kept_tasks.json`（可达、路径、间距、开局判定、扰动 5 项检查） |
+| s5 layout | `artifacts/s5_layout/<task>/L*.json` + `kept_tasks.json`（可达、路径、间距、开局判定、扰动 5 项检查）；默认再在 geniesim4 容器里用 genie 逆解（带场景间隙，和 s8 一样）复核留下的 layout，不通过的重采样（`layout.verify_expand`） |
 | s6 生成 | genie_sim 任务文件（`bmkgen_<项目>_*`）、`manifest_g2m.json`、`contract.yaml`、参考解规划 |
 | s7 物理 | 静置回合：漂移、倾斜、开局接触 |
 | s8 参考解 | 通用动作原语 + genie 逆解，回合结果 `*_summary.json` |
-| s9 判定自检 | 参考解必须判成功；站着不动 / 乱挥 / 开局宣布结束必须判对失败标签 |
+| s9 判定自检 | 参考解必须判成功；站着不动 / 乱挥 / 开局宣布结束必须判对失败标签；t_max = 参考解最长用时（控制步数 / 30 Hz）× `T_MAX_FACTOR`，取整到 10 s，校验后写回判定卡（`artifacts/s9_judge/t_max.json`），没有成功的参考解时保留 s4 的估计 |
 | s10 变体 | 每个 layout 的随机扰动，L4 留作评测集，评测集生成 genie 任务 |
 | s11 冻结 | `manifest.json`（sha256）、`report.html`、真机摆放卡 |
 

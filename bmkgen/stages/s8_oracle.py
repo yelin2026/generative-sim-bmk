@@ -193,8 +193,11 @@ def ik_check(ctx, man) -> dict:
     (two concurrent runs both rewrote ik_check.json and the later one failed with a permission error)."""
     import fcntl
     out = {}
+    scene_usd = (ctx.p.raw.get("scene") or {}).get("usd")
+    scene = ["--scene", ctx.local(scene_usd)] if scene_usd and ocfg(ctx).get("scene_clearance", True) else []
     for e in man:
-        r = subprocess.run(["python3", str(PKG / "oracle_server.py"), "--plan", ctx.local(e["plan"]), "--check"],
+        # same planner input as the episode (oracle_server --scene): the carry pose choice depends on the scene
+        r = subprocess.run(["python3", str(PKG / "oracle_server.py"), "--plan", ctx.local(e["plan"]), "--check"] + scene,
                            capture_output=True, text=True, timeout=900)
         last = [ln for ln in r.stdout.splitlines() if '"event": "plan' in ln]
         v = {"ok": r.returncode == 0, "msg": (last[-1] if last else r.stderr[-300:])[:400]}

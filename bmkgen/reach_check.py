@@ -48,9 +48,11 @@ def build_plans(task, layouts, scene, assets, rc: dict) -> Dict[str, dict]:
 
 
 def verify(plans: Dict[str, dict], work_dir: Path, path_map=None, procs: int = EXPAND_PROCS,
-           container: Optional[str] = None, log=print) -> Dict[str, dict]:
+           container: Optional[str] = None, log=print, scene: Optional[str] = None) -> Dict[str, dict]:
     """expand every plan inside the container; returns {key: {"ok": bool, "error": str, "sec": float}}.
-    work_dir must be visible from the container (inside a path_map host prefix)."""
+    work_dir must be visible from the container (inside a path_map host prefix). scene: the scene USD (host path):
+    expand then picks carry poses by their clearance like oracle_server --scene, i.e. exactly what s8 executes
+    (11-26 batch: 3 layouts the host replica accepted failed in s8 on genie IK joint 6)."""
     if not plans:
         return {}
     work_dir = Path(work_dir)
@@ -71,9 +73,9 @@ def verify(plans: Dict[str, dict], work_dir: Path, path_map=None, procs: int = E
     if container:
         env["BMKGEN_CONTAINER"] = container
     t0 = time.time()
-    r = subprocess.run([str(REPO / "tools" / "run_in_isaac.sh"), "-m", "bmkgen.reach_check", "--expand", ctr(fin),
-                        "--out", ctr(fout), "--procs", str(procs)], capture_output=True, text=True, env=env,
-                       timeout=VERIFY_TIMEOUT_S)
+    cmd = [str(REPO / "tools" / "run_in_isaac.sh"), "-m", "bmkgen.reach_check", "--expand", ctr(fin),
+           "--out", ctr(fout), "--procs", str(procs)] + (["--scene", ctr(scene)] if scene else [])
+    r = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=VERIFY_TIMEOUT_S)
     if not fout.exists():
         raise RuntimeError(f"container expand failed (exit {r.returncode}): {(r.stderr or r.stdout)[-800:]}")
     res = json.loads(fout.read_text())
@@ -545,7 +547,17 @@ def _expand_one(item) -> tuple:
         return key, {"ok": False, "error": f"{type(e).__name__}: {e}"[:300], "sec": round(time.time() - t0, 1)}
 
 
-def expand_batch(items: List[dict], procs: int = EXPAND_PROCS) -> Dict[str, dict]:
+def expand_batch(items: List[dict], procs: int = EXPAND_PROCS, scene: Optional[str] = None) -> Dict[str, dict]:
+    """expand in worker processes; scene: load primitives.SCENE (SceneCloud + distance field) once before forking"""
+    if scene:
+        from . import primitives as PR
+        import numpy as np
+        try:
+            PR.SCENE = PR.SceneCloud(scene)
+            PR.SCENE.dist_lb(np.zeros((1, 3)))
+        except Exception as e:  # noqa: BLE001 - as oracle_server: plan without the clearance check rather than not at all
+            print(f"[reach_check] scene {scene} not loaded ({type(e).__name__}: {e}); expanding without clearance")
+            PR.SCENE = None
     work = []
     for it in items:
         plan = it.get("plan") or json.loads(Path(it["plan_file"]).read_text())
@@ -562,8 +574,9 @@ def main(argv=None):
     ap.add_argument("--expand", required=True, help="json list of {key, plan | plan_file}")
     ap.add_argument("--out", required=True)
     ap.add_argument("--procs", type=int, default=EXPAND_PROCS)
+    ap.add_argument("--scene", default="", help="scene USD: carry poses by clearance (as oracle_server --scene)")
     a = ap.parse_args(argv)
-    res = expand_batch(json.loads(Path(a.expand).read_text()), a.procs)
+    res = expand_batch(json.loads(Path(a.expand).read_text()), a.procs, a.scene or None)
     Path(a.out).write_text(json.dumps(res, indent=1))
     print(f"[reach_check] {sum(v['ok'] for v in res.values())}/{len(res)} plannable")
 
