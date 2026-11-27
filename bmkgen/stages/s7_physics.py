@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .. import genie_task, rules
 from ..schema import *  # noqa: F401,F403
-from .s8_oracle import run_episode, selected
+from .s8_oracle import layout_key, reusable, run_episode, selected
 
 needs_isaac = True
 PROJECT_KEYS: list = ["oracle"]
@@ -67,12 +67,23 @@ def run(ctx) -> dict:
     want = (rules.PRESETTLE_S + rules.SETTLE_S) * rules.CONTROL_HZ * 1.5
     scale = round(want / FIRST_STEPOUT, 4)
     res = {}
-    for k, e in enumerate(man):
+    todo = []
+    for e in man:                      # unchanged layouts (same s6 build, same code): keep their result
+        key = layout_key(ctx, "s7_physics", e)
+        e["_key"] = key
+        r = reusable(ctx.art / "s7_physics" / e["task_id"] / f"{e['layout']}.json", key)
+        if r is not None:
+            res[f"{e['task_id']}/{e['layout']}"] = bool(r.get("ok"))
+        else:
+            todo.append(e)
+    if len(todo) < len(man):
+        ctx.log(f"[s7] reusing {len(man) - len(todo)}/{len(man)} unchanged layouts")
+    for k, e in enumerate(todo):
         r = run_episode(ctx, e, "stand_still", tag="hold", judge=False, offset=10 * k,
                         extra_env={"BMK_STEPOUT_SCALE": str(scale), "BMK_SNAPSHOT": "0"}, timeout_s=1800)
         st = sorted(glob.glob(str(Path(r["run_dir"]) / "hook" / "*" / "states.jsonl")))
         rep = analyze(Path(st[-1])) if st else {"ok": False, "error": "no states.jsonl", "end": r.get("end_reason")}
-        rep.update(run_dir=r["run_dir"], task=e["task"], layout=e["layout"])
+        rep.update(run_dir=r["run_dir"], task=e["task"], layout=e["layout"], reuse_key=e["_key"])
         ctx.path("s7_physics", e["task_id"], f"{e['layout']}.json").write_text(json.dumps(rep, indent=1, ensure_ascii=False))
         res[f"{e['task_id']}/{e['layout']}"] = rep["ok"]
         if not rep["ok"]:

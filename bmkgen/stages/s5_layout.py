@@ -31,6 +31,14 @@ hand-edited layout is checked the same way:
                the scene's static colliders; a failing leg is re-planned (yaw profile blend -> turn_first -> follow ->
                turn_last, then on a wider A* path; leg "yaw_mode" / path) before the layout is rejected (plan:drive /
                plan:carry); other stances / starts come from the next draws
+IRM stances (pick_place / fetch_from_shelf, default on with the plan check; layout.irm): object first, then the
+stance - the object is drawn anywhere on the free region of its support, bmkgen/irm.py (inverse reachability map of
+the planner's arm, cached per robot card in <out>/irm_cache) ranks stances that reach it (footprint clearance, main
+region, arm / carry clearance at the stance, joint-6 margin) and the sampler takes one of the best IRM_TOP at random;
+the goal spot likewise, its stance must reach the place with the grasp's base-frame hand class and is ranked by the
+geodesic distance from stance 1. reach / robust use the IRM lookup for grasp and place targets (handles / drops keep
+the card model). A task gets N_TRY_IRM draws and is given up after GIVE_UP_AFTER draws without an accepted layout
+(11-27 bench: 56 % of IRM draws pass the plan check vs 5 % of random stances).
 LLM (optional): semantic placement seeds - not used in v1; the sampler is code only.
 """
 from __future__ import annotations
@@ -50,7 +58,7 @@ from . import s1b_physics
 
 needs_isaac = False
 PROJECT_KEYS: list = ["assets", "robot"]
-CODE_DEPS: list = ["nav.py", "kin.py", "reach_check.py", "primitives.py", "genie_task.py"]
+CODE_DEPS: list = ["nav.py", "kin.py", "reach_check.py", "primitives.py", "genie_task.py", "irm.py"]
 
 PKG = Path(__file__).resolve().parents[1]
 FIXTURE = PKG / "tests" / "fixtures" / "kosmo_tasks.json"
@@ -78,7 +86,13 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #                     of the project scene USD, as oracle_server --scene) >= DRIVE_SCENE_CLEAR_M / CARRY_SCENE_CLEAR_M;
 #                     a failing leg is re-planned (yaw profile, wider A* path) before the layout is rejected
 PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported": False, "verify_rounds": 3, "workers": 0,
-                 "drive_clearance": True}
+                 "drive_clearance": True, "irm": True}
+IRM_TEMPLATES = ("pick_place", "fetch_from_shelf")
+IRM_TOP = 3                      # the sampler picks one of the best IRM_TOP stances at random (layout diversity)
+IRM_SCENE_TOP = 12               # stances ranked by the IRM that get the scene-clearance test per query
+IRM_SPOT_TRIES = 6               # object / goal spots drawn per layout until one has an IRM stance
+N_TRY_IRM = 30                   # draws per task with IRM stances (P(0 of 30) < 1e-3 at the 25 % worst kept-task rate)
+GIVE_UP_AFTER = 10               # ... and the task is given up after this many draws without an accepted layout
 
 # FALLBACK reach model, used only while bmkgen/kin.py has no `reachable` (another stage writes it); same interface.
 FALLBACK_R = (0.35, 0.75)        # horizontal distance from the base centre
@@ -215,6 +229,7 @@ class World:
         self._metas: Optional[Dict[str, AssetMeta]] = None
         self._planner = None
         self._scene = None
+        self._irm = None
         if self.reach_model == "kin":
             try:
                 from .. import genie_task
@@ -265,6 +280,27 @@ class World:
                 self.ctx.log(f"[s5] scene cloud of {usd} unavailable ({type(e).__name__}: {e}); drive clearance off")
                 self.cfg["drive_clearance"] = False
         return self._scene
+
+    def irm_map(self):
+        """bmkgen.irm.IRM of the planner's arm (built once per robot card, ~12 min CPU) or None (off / no planner)"""
+        if self._irm is None and self.cfg.get("irm") and self.cfg.get("plan_check") and self.rc is not None:
+            try:
+                from .. import irm
+                self._irm = irm.IRM.load_or_build(self.card, self.rc, self.ctx.out / "irm_cache", log=self.ctx.log)
+            except Exception as e:  # noqa: BLE001 - random stances as before
+                self.ctx.log(f"[s5] IRM unavailable ({type(e).__name__}: {e}); random stances")
+                self.cfg["irm"] = False
+        return self._irm if (self.cfg.get("irm") and self.cfg.get("plan_check")) else None
+
+    def grasp_step(self, aid: str, xyz, yaw_deg: float) -> dict:
+        """the planner's grasp step of an object (primitives.build_plan obj_step)"""
+        m = self.metas().get(aid)
+        a = self.asset(aid)
+        size = list(m.size_m) if m is not None and any(m.size_m) else [float(v) for v in a.size]
+        bot = m.bottom_offset_m if m is not None else size[2] / 2
+        return {"op": "grasp", "obj": _name(aid), "asset_id": aid, "xyz": [float(v) for v in xyz], "yaw": float(yaw_deg),
+                "size": size, "bottom_offset": bot, "grasps": [g.to_dict() for g in (m.grasps if m is not None else [])],
+                "round": abs(size[0] - size[1]) < 0.01}
 
     def grasp_approach(self, prim_asset: Optional[str]):
         """approach the planner uses for an object grasp: "top" when the asset's first grasp is a top grasp
@@ -610,6 +646,8 @@ class Sampler:
         return fn()
 
     def _pick_place(self):
+        if self.w.irm_map() is not None and self.t.template in IRM_TEMPLATES:
+            return self._pick_place_irm()
         src, dst = self.surf("src" if "src" in self.b else "shelf"), self.surf("dst")
         aid = self.b["obj"]
         a = self.w.asset(aid)
@@ -638,6 +676,78 @@ class Sampler:
         return self._layout(start, plc, sites, geo, removed=removed, primary=plc[0].xyz[:2])
 
     _fetch_from_shelf = _pick_place
+
+    def _irm_pick(self, cands):
+        c = cands[int(self.rng.integers(min(IRM_TOP, len(cands))))]
+        return c, (c["stance"][0], c["stance"][1], math.radians(c["stance"][2]))
+
+    def _pick_place_irm(self):
+        """object first, then IRM stances (see the module doc)"""
+        from .. import irm as I, primitives as PR
+        w, M = self.w, self.w.irm_map()
+        src, dst = self.surf("src" if "src" in self.b else "shelf"), self.surf("dst")
+        aid = self.b["obj"]
+        a = self.w.asset(aid)
+        removed = self.w.scene_prims_of(aid)
+        mobile = bool(self.t.requires_mobile)
+        q = dict(grid=w.grid, fp=w.fp, k=IRM_TOP, scene=w.scene(), walkable=w.on_main, scene_top=IRM_SCENE_TOP, robust=True)
+        reg_src = w.free_region(src, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M))
+        reg_dst = w.free_region(dst, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M))
+        st1 = st2 = None
+        for _ in range(IRM_SPOT_TRIES):
+            p = _sample_point(self.rng, reg_src)
+            if p is None:
+                raise SampleError(f"no free spot for {aid} on {src.name}")
+            yaw = float(self.rng.uniform(-180, 180))
+            z = w.plane_z(src, p) - a.lo[2] + 0.002
+            tg = I.Target.from_grasp_step(w.grasp_step(aid, (p[0], p[1], z), yaw))
+            hand_dz = tg.obj["bottom_offset"] + PR.RELEASE_DZ_M + tg.obj["off"][2]      # place: hand above the support
+            if mobile:
+                c1 = M.stances([tg], **q)
+                if not c1:
+                    continue
+                pick1, st1 = self._irm_pick(c1)
+                region = reg_dst.difference(_pt(p).buffer(0.30)) if dst.name == src.name else reg_dst
+                for _ in range(IRM_SPOT_TRIES):
+                    g = _sample_point(self.rng, region)
+                    if g is None:
+                        raise SampleError(f"no goal spot on {dst.name}")
+                    pt = I.Target(xyz=[g[0], g[1], dst.top_z + hand_dz], kind="place", classes_base=[pick1["classes"][0]])
+                    c2 = M.stances([pt], dfield=w.dfield(st1[:2], w.grid), **q)
+                    if c2:
+                        _, st2 = self._irm_pick(c2)
+                        break
+                if st2 is not None:
+                    break
+            else:                                  # one stance for both: the goal near the object
+                region = reg_dst.intersection(_pt(p).buffer(0.9))
+                if dst.name == src.name:
+                    region = region.difference(_pt(p).buffer(0.30))
+                g = _sample_point(self.rng, region)
+                if g is None:
+                    continue
+                pt = I.Target(xyz=[g[0], g[1], dst.top_z + hand_dz], kind="place", frames=tg.frames)
+                c1 = M.stances([tg, pt], **q)
+                if c1:
+                    _, st1 = self._irm_pick(c1)
+                    st2 = st1
+                    break
+        if st1 is None or st2 is None:
+            raise SampleError(f"no IRM stance for {aid} on {src.name}")
+        prim = f"/World/Objects/{_name(aid)}"
+        plc = [Placement(prim, aid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(yaw, 2), src.name)]
+        gz = w.plane_z(dst, g)
+        app = "side" if a.size[2] > 1.4 * max(a.size[:2]) else "top"
+        sites = [{"stance": _st(st1), "targets": [{"kind": "grasp", "obj": prim, "local": [0, 0, 0], "approach": app}]},
+                 {"stance": _st(st2), "targets": [{"kind": "place", "obj": None, "xyz": [g[0], g[1], gz - a.lo[2] + 0.01], "approach": "top"}]}]
+        if not mobile:
+            sites = [{"stance": _st(st1), "targets": sites[0]["targets"] + sites[1]["targets"]}]
+        start = self.start_for(st1[:2]) if mobile else st1
+        geo = {"goal_polygon": dst.polygon, "goal_top_z": dst.top_z, "goal_xy": [round(g[0], 4), round(g[1], 4)],
+               "furniture": [src.polygon] + ([dst.polygon] if dst.name != src.name else [])}
+        L = self._layout(start, plc, sites, geo, removed=removed, primary=plc[0].xyz[:2])
+        L.params["stance_source"] = "irm"
+        return L
 
     def _container_on_floor(self, st, side):
         """cart parked beside the stance, long axis pointing away from the robot"""
@@ -828,12 +938,47 @@ def _pt(xy):
 
 
 # ============================================================================= checks
-def _reach_tg(w: World, tg, plc, floor, st, p, perturb, margin) -> dict:
+def _irm_reach(w: World, tg, plc, floor, st, p, perturb, gcls) -> Optional[dict]:
+    """IRM lookup of a grasp (object frames from the asset's grasps, perturbed pose) or a place (the hand classes
+    the grasp reached, hand height from the grasp offset); None = not an IRM target (card model instead)"""
+    from .. import irm as I, primitives as PR
+    M = w.irm_map()
+    arm = (w.plan_arms or [None])[0]
+    stance = [st[0], st[1], math.degrees(st[2])]
+    if tg.get("kind") == "grasp":
+        prim = tg.get("obj")
+        if prim not in plc:
+            return None
+        pl = plc[prim]
+        yaw = pl.yaw_deg + (perturb[2] if perturb and perturb[0] == prim else 0.0)
+        t = I.Target.from_grasp_step(w.grasp_step(pl.asset_id, p, yaw))
+        cls = M.target_classes(t, stance)
+        if gcls is not None and perturb is None:
+            gcls.update(classes=sorted(set(gcls.get("classes", [])) | set(cls)),
+                        hand_dz=t.obj["bottom_offset"] + PR.RELEASE_DZ_M + t.obj["off"][2], lo_z=float(w.asset(pl.asset_id).lo[2]))
+        return {"ok": bool(cls), "arm": arm, "model": "irm", "classes": cls}
+    if tg.get("kind") == "place" and tg.get("obj") is None and gcls is not None:
+        if not gcls.get("classes"):
+            return {"ok": False, "arm": arm, "model": "irm", "classes": []}
+        z = p[2] + gcls["lo_z"] - 0.01 + gcls["hand_dz"]          # target xyz = object origin 1 cm above the support
+        t = I.Target(xyz=[p[0], p[1], z], kind="place", classes_base=gcls["classes"])
+        cls = M.target_classes(t, stance)
+        return {"ok": bool(cls), "arm": arm, "model": "irm", "classes": cls}
+    return None
+
+
+def _reach_tg(w: World, tg, plc, floor, st, p, perturb, margin, gcls=None) -> dict:
     """reach of one layout target (cheap prefilter; the plan check decides): the card model (waist searched), but
     only with the arm(s) the planner uses (rc["arm"]; primitives.build_plan / expand always plan with it) and, for
     object grasps, the planner's approach (top grasp when the asset's first grasp is top).
     Pinning the waist here (kin.reachable(..., fixed=body)) was too strict as a prefilter: with REACH_MARGIN_M and the
-    robust perturbations it rejected ~95 % of the samples on kosmo_teahouse, most of which expand can plan."""
+    robust perturbations it rejected ~95 % of the samples on kosmo_teahouse, most of which expand can plan.
+    With the IRM (World.irm_map) grasp and place targets use its lookup (pinned waist, hand classes; gcls carries
+    the grasp's classes to the place)."""
+    if w.irm_map() is not None:
+        r = _irm_reach(w, tg, plc, floor, st, p, perturb, gcls)
+        if r is not None:
+            return r
     ap = _approach(tg, plc, floor, st, perturb)
     if w.body_fixed is not None and tg.get("kind") == "grasp":
         prim = tg.get("obj")
@@ -932,11 +1077,12 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
 
     # ---------------- reach
     det, ok = [], True
+    gcls: dict = {}                       # IRM: hand classes the grasp reached (the place keeps them)
     for si, s in enumerate(sites):
         st = (s["stance"][0], s["stance"][1], math.radians(s["stance"][2]))
         for tg in s["targets"]:
             p = _target_xyz(tg, plc, floor, stance=st)
-            r = _reach_tg(w, tg, plc, floor, st, p, None, rules.REACH_MARGIN_M)
+            r = _reach_tg(w, tg, plc, floor, st, p, None, rules.REACH_MARGIN_M, gcls)
             det.append({"site": si, "kind": tg["kind"], "obj": tg.get("obj"), "xyz": [round(v, 3) for v in p], **r})
             ok &= r["ok"]
     out["reach"] = {"ok": bool(ok), "detail": {"model": w.reach_model, "targets": det}}
@@ -1047,7 +1193,7 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
                         continue
                     n += 1
                     p = _target_xyz(tg, plc, floor, (prim, np.array([px, py]), pyaw), stance=st)
-                    r = _reach_tg(w, tg, plc, floor, st, p, (prim, None, pyaw), 0.0)
+                    r = _reach_tg(w, tg, plc, floor, st, p, (prim, None, pyaw), 0.0, gcls)
                     if not r["ok"]:
                         fails.append({"obj": prim, "perturb": [px, py, pyaw], "kind": tg["kind"]})
             if prim in floor:
@@ -1278,10 +1424,13 @@ def run(ctx) -> dict:
     ctx.log(f"[s5] {len(tasks)} tasks from {src}; reach model: {w.reach_model}; footprint {w.fp}")
     out = ctx.art / "s5_layout"
     skip = rejected_seeds(ctx, out)          # layouts later stages rejected (repair loop): never drawn again
-    if out.exists():
+    key = _input_key(ctx)
+    prev = _previous(ctx, out, key)          # same inputs (repair round): keep every layout that was not rejected
+    if prev is None and out.exists():
         shutil.rmtree(out)
-    out.mkdir(parents=True)
-    summary = {"tasks_source": src, "reach_model": w.reach_model, "tasks": {},
+    out.mkdir(parents=True, exist_ok=True)
+    summary = {"tasks_source": src, "reach_model": w.reach_model, "tasks": {}, "input_key": key,
+               "incremental": prev is not None, "applied_rejections": _applied_now(ctx, out, prev),
                "plan_check": {k: w.cfg.get(k) for k in PLAN_DEFAULTS} if w.cfg.get("plan_check") else False}
     first_ok = {}
     states = {}
@@ -1290,8 +1439,22 @@ def run(ctx) -> dict:
     for ti, t in enumerate(tasks):
         states[t.task_id] = {"task": t, "rng": np.random.default_rng(1000 + ti), "acc": [], "rej": {}, "tries": 0,
                              "done": False, "skip": skip.get(t.task_id, {})}
+        if prev is not None:                 # continue the task's draw stream after the kept layouts
+            pv = prev["tasks"].get(t.task_id) or {}
+            stt = states[t.task_id]
+            stt["acc"] = pv.get("layouts", [])
+            stt["rej"] = dict(pv.get("rejected") or {})
+            stt["tries"] = int(pv.get("tries", 0))
+            for _ in range(stt["tries"]):
+                stt["rng"].integers(1 << 30)
+            stt["done"] = not pv.get("kept", False) or len(stt["acc"]) >= rules.LAYOUTS_PER_TASK
+            stt["tries_cap"] = stt["tries"] + int(w.cfg.get("n_try_repair", N_TRY_REPAIR))
+    if prev is not None:
+        ctx.log(f"[s5] incremental: kept {sum(len(v['acc']) for v in states.values())} layouts, resampling "
+                f"{sum(not v['done'] for v in states.values())} tasks ({prev['n_rejected']} rejected layouts)")
     if w.cfg.get("plan_check"):
         w.scene()                            # built once before the sampling workers fork
+        w.irm_map()
     _fill_all(w, states, list(states), int(w.cfg.get("workers") or min(8, os.cpu_count() or 1)), ctx.log)
     timing = {"sample_s": round(time.time() - t0, 1)}
     if w.cfg.get("plan_check") and w.cfg.get("verify_expand"):
@@ -1303,8 +1466,11 @@ def run(ctx) -> dict:
         st = states[t.task_id]
         acc, rej, tries = st["acc"], st["rej"], st["tries"]
         tdir = out / t.task_id
-        for k, L in enumerate(acc):
-            L.name = f"L{k}"
+        used = {L.name for L in acc if L.name}
+        free = (f"L{k}" for k in range(100) if f"L{k}" not in used)
+        for L in acc:                        # kept layouts keep their name (downstream reuses their results)
+            if not L.name:
+                L.name = next(free)
             L.save(tdir / f"{L.name}.json")
         unsup = sorted({L.checks["plan"]["detail"]["error"][:120] for L in acc
                         if (L.checks.get("plan") or {}).get("detail", {}).get("unsupported")})
@@ -1336,6 +1502,67 @@ def run(ctx) -> dict:
     ok = bool(kept) and all(v["rejected_as_expected"] for v in summary["negative_controls"])
     return {"ok": bool(ok), "kept": len(kept), "dropped": len(dropped), "accepted": {k: v["accepted"] for k, v in summary["tasks"].items()},
             "negative_controls": [(n["name"], n["failed_checks"]) for n in summary["negative_controls"]]}
+
+
+N_TRY_REPAIR = 30                # incremental run: extra draws per task that lost layouts
+
+
+def _input_key(ctx) -> Optional[str]:
+    """the stage's pipeline input hash (code, rules, project, upstream outputs); None outside the pipeline"""
+    try:
+        import sys
+        from ..pipeline import _hash_inputs
+        return _hash_inputs(ctx, sys.modules[__name__], "s5_layout")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _applied_now(ctx, out: Path, prev) -> List[str]:
+    """rejections that need no (further) replacement: on a full resample every current one (the sampler skips their
+    seeds anyway), incrementally the ones _previous applied"""
+    if prev is not None:
+        return prev["applied"]
+    try:
+        from .. import repair
+        rej = repair.rejected_layouts(ctx) or {}
+    except Exception:  # noqa: BLE001
+        rej = {}
+    return sorted(f"{tid}/{n}/{i.get('round')}/{i.get('stage')}/{i.get('kind')}" for tid, v in rej.items() for n, i in v.items())
+
+
+def _previous(ctx, out: Path, key: Optional[str]) -> Optional[dict]:
+    """the previous run's accepted layouts minus the ones later stages rejected (bmkgen.repair), when that run had the
+    same inputs (a repair round): {"tasks": {tid: {"layouts", "tries", "rejected", "kept"}}, "n_rejected"}; else None"""
+    sp = out / "summary.json"
+    if not key or not sp.exists():
+        return None
+    try:
+        summ = json.loads(sp.read_text())
+    except ValueError:
+        return None
+    if summ.get("input_key") != key:
+        return None
+    try:
+        from .. import repair
+        rej = repair.rejected_layouts(ctx) or {}
+    except Exception:  # noqa: BLE001
+        rej = {}
+    kept = set(json.loads((out / "kept_tasks.json").read_text()).get("kept", [])) if (out / "kept_tasks.json").exists() else set()
+    applied = set(summ.get("applied_rejections") or [])     # rejections of earlier rounds: already replaced
+    res, n_rej = {}, 0
+    for tid, v in (summ.get("tasks") or {}).items():
+        lays = []
+        for f in sorted((out / tid).glob("L*.json")):
+            info = (rej.get(tid) or {}).get(f.stem)
+            rk = f"{tid}/{f.stem}/{(info or {}).get('round')}/{(info or {}).get('stage')}/{(info or {}).get('kind')}"
+            if info is not None and rk not in applied:
+                n_rej += 1
+                applied.add(rk)
+                f.unlink()                   # replaced by a new draw under the same name
+                continue
+            lays.append(Layout.load(f))
+        res[tid] = {"layouts": lays, "tries": v.get("tries", 0), "rejected": v.get("rejected") or {}, "kept": tid in kept}
+    return {"tasks": res, "n_rejected": n_rej, "applied": sorted(applied)}
 
 
 REJECTED_SEEDS = "s5_rejected_seeds.json"     # artifacts/: seeds of layouts rejected downstream (survives s5 reruns)
@@ -1410,7 +1637,15 @@ def _fill(w: World, st: dict):
     def bump(k):
         rej[k] = rej.get(k, 0) + 1
 
-    while len(acc) < rules.LAYOUTS_PER_TASK and st["tries"] < N_TRY and not st["done"]:
+    irm_mode = w.irm_map() is not None and t.template in IRM_TEMPLATES
+    n_try = int(w.cfg.get("n_try_irm", N_TRY_IRM)) if irm_mode else N_TRY
+    give_up = int(w.cfg.get("give_up_after", GIVE_UP_AFTER)) if irm_mode else None
+    n_try = max(n_try, st.get("tries_cap", 0)) if st.get("tries_cap") else n_try
+    while len(acc) < rules.LAYOUTS_PER_TASK and st["tries"] < n_try and not st["done"]:
+        if give_up and st["tries"] >= give_up and not acc:
+            bump(f"gave_up_after_{give_up}")
+            st["done"] = True
+            break
         st["tries"] += 1
         seed = int(rng.integers(1 << 30))
         try:

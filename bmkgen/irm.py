@@ -454,6 +454,26 @@ class IRM:
         self._T = None
         self._idle = None
 
+    def robust(self, key: str) -> np.ndarray:
+        """key map eroded for s5's robust check (object moved ROBUST_PERTURB_M ~ one cell, or turned
+        ROBUST_PERTURB_DEG ~ one class bin): a cell / class stays only if its 4 xy neighbours (same class) and its
+        neighbouring hand classes (same cell: yaw ring for top, approach ring for side) are reachable too"""
+        if not hasattr(self, "_rob"):
+            self._rob = {}
+        if key not in self._rob:
+            ok = self.d[key]
+            xy = ok.copy()
+            xy[1:] &= ok[:-1]; xy[:-1] &= ok[1:]; xy[:, 1:] &= ok[:, :-1]; xy[:, :-1] &= ok[:, 1:]
+            xy[0] = xy[-1] = False
+            xy[:, 0] = xy[:, -1] = False
+            ring = ok.copy()
+            top = ok[..., :N_TOP]
+            ring[..., :N_TOP] = top & np.roll(top, 1, -1) & np.roll(top, -1, -1)
+            side = ok[..., N_TOP:].reshape(ok.shape[:3] + (SIDE_APPROACH_BINS, SIDE_ROLL_BINS))
+            ring[..., N_TOP:] = (side & np.roll(side, 1, 3) & np.roll(side, -1, 3)).reshape(ok.shape[:3] + (-1,))
+            self._rob[key] = xy & ring
+        return self._rob[key]
+
     # ---------------------------------------------------------------- cache
     @classmethod
     def load_or_build(cls, card, rc, cache_dir, procs: int = PROCS, log=print) -> "IRM":
@@ -510,10 +530,25 @@ class IRM:
             best_c = np.where(better, C[:, j], best_c)
         return best_ok, best_sc, best_c
 
+    def target_classes(self, tg: Target, stance) -> List[int]:
+        """hand classes of tg reachable (tg.kind) from one stance [x, y, yaw_deg]"""
+        th = math.radians(stance[2])
+        d = np.asarray(tg.xyz[:2], float) - np.asarray(stance[:2], float)
+        pb = np.array([[math.cos(th) * d[0] + math.sin(th) * d[1], -math.sin(th) * d[0] + math.cos(th) * d[1],
+                        float(tg.xyz[2]) - self.base_z]])
+        C = tg.classes_at(np.array([th]))[0]
+        if not len(C):
+            return []
+        ok = self.lookup(np.repeat(pb, len(C), 0), C, tg.kind)
+        return sorted({int(c) for c, o in zip(C, ok) if o})
+
     # ---------------------------------------------------------------- inversion
-    def candidates(self, tg: Target, yaw_step_deg: float = YAW_STEP_DEG) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """all stances (S, 3) [x, y, yaw_rad] whose cell + class reaches the first target, with cell score and class"""
+    def candidates(self, tg: Target, yaw_step_deg: float = YAW_STEP_DEG, robust: bool = False
+                   ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """all stances (S, 3) [x, y, yaw_rad] whose cell + class reaches the first target, with cell score and class
+        (robust: the eroded map, IRM.robust)"""
         key = {"grasp": "grasp_ok", "place": "place_ok", "ik": "reach"}[tg.kind]
+        okmap = self.robust(key) if robust else self.d[key]
         kz = int(round((float(tg.xyz[2]) - self.base_z - self.zs[0]) / STEP_M))
         if kz < 0 or kz >= len(self.zs):
             return np.zeros((0, 3)), np.zeros(0), np.zeros(0, int)
@@ -527,7 +562,7 @@ class IRM:
             for cl in set(C[yi].tolist()):
                 if cl < 0:
                     continue
-                ok = self.d[key][:, :, kz, cl]
+                ok = okmap[:, :, kz, cl]
                 sc = np.where(ok, self.score[:, :, kz, cl], -1.0)
                 bc = np.where(sc > best, cl, bc)
                 best = np.maximum(best, sc)
@@ -547,11 +582,13 @@ class IRM:
 
     def stances(self, targets: Sequence[Target], grid=None, fp=None, k: int = 20, scene=None, dfield=None,
                 walkable: Optional[Callable] = None, yaw_step_deg: float = YAW_STEP_DEG, min_clear=None,
-                scene_top: int = 60, log=None) -> List[dict]:
+                scene_top: int = 60, log=None, max_exact: Optional[int] = None, robust: bool = False) -> List[dict]:
         """ranked stances from which every target is reachable (see module doc). grid: nav.NavGrid (footprint
         clearance), fp: nav.Footprint, scene: primitives.SceneCloud (arm / carry clearance at the stance),
-        dfield: nav.distance_field from the previous stance (nav cost), walkable(xy) -> bool (e.g. World.on_main)"""
-        S, sc, cls0 = self.candidates(targets[0], yaw_step_deg)
+        dfield: nav.distance_field from the previous stance (nav cost), walkable(xy) -> bool (e.g. World.on_main),
+        max_exact: stop after this many exact footprint tests (quick feasibility probes, s4); robust: the first
+        (grasp) target in the eroded map (IRM.robust: survives s5's object perturbations)"""
+        S, sc, cls0 = self.candidates(targets[0], yaw_step_deg, robust=robust and targets[0].kind == "grasp")
         info = {"irm_cand": len(S)}
         if not len(S):
             return []
@@ -587,7 +624,7 @@ class IRM:
         want = scene_top if scene is not None else k
         picked, out, n_exact = [], [], 0
         for i in order:
-            if len(picked) >= want:
+            if len(picked) >= want or (max_exact is not None and n_exact >= max_exact):
                 break
             if not self._nms_ok(S, picked, i):
                 continue

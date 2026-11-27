@@ -51,6 +51,28 @@ def ocfg(ctx) -> dict:
     return c
 
 
+def layout_key(ctx, stage: str, e: dict, with_plan: bool = False) -> str:
+    """per-layout reuse key: the stage's pipeline reuse key + the layout's s6 build hash (+ plan file and the repair
+    loop's oracle overrides for s8)"""
+    from ..pipeline import content_hash, reuse_key
+    parts = [reuse_key(ctx, stage), e.get("build_hash") or f"nobuild-{time.time()}"]
+    if with_plan:
+        pf = Path(ctx.local(e["plan"]))
+        parts.append(pf.read_bytes() if pf.exists() else b"")
+        ov = ctx.art / "repair" / "oracle_overrides" / e["task_id"] / f"{e['layout']}.json"
+        parts.append(ov.read_bytes() if ov.exists() else b"")
+    return content_hash(*parts)
+
+
+def reusable(path: Path, key: str) -> Optional[dict]:
+    """the previous per-layout result at path when it carries the same reuse key"""
+    try:
+        r = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+    return r if r.get("reuse_key") == key else None
+
+
 def selected(ctx, man):
     """oracle.layouts: [L0, ...] and/or oracle.pick: [[task_id, layout], ...] restrict the Isaac stages"""
     c = ocfg(ctx)
@@ -298,9 +320,20 @@ def run(ctx) -> dict:
     man = selected(ctx, allm)
     if not man:
         return {"ok": False, "error": "no manifest_g2m.json entries (run s6_build)"}
-    ik = ik_check(ctx, man) if ocfg(ctx).get("ik_check", True) else {}
+    out, todo = {}, []
+    for e in man:                      # unchanged layouts (same build, plan, overrides, code): keep their summary
+        key = layout_key(ctx, "s8_oracle", e, with_plan=True)
+        e["_key"] = key
+        r = reusable(ctx.art / "s8_oracle" / e["task_id"] / f"{e['layout']}_summary.json", key)
+        if r is not None:
+            out[f"{e['task_id']}/{e['layout']}"] = bool(r.get("ok"))
+        else:
+            todo.append(e)
+    if len(todo) < len(man):
+        ctx.log(f"[s8] reusing {len(man) - len(todo)}/{len(man)} unchanged layouts")
+    man = todo
+    ik = ik_check(ctx, man) if ocfg(ctx).get("ik_check", True) and man else {}
     n_runs = int(ocfg(ctx).get("runs", rules.ORACLE_RUNS))
-    out = {}
     for k, e in enumerate(man):
         d = ctx.path("s8_oracle", e["task_id"], "x").parent
         runs = []
@@ -325,6 +358,7 @@ def run(ctx) -> dict:
         agree = ok and len({r["end_reason"] for r in runs}) == 1 and (max(steps) - min(steps) <= 0.1 * max(steps) if steps else True)
         hz = float(e.get("control_hz", 30.0))
         summ = {"ok": bool(ok and agree), "task": e["task"], "layout": e["layout"], "runs": runs, "agree": agree,
+                "reuse_key": e["_key"],
                 "duration_s": round(max(steps) / hz, 1) if steps else None, "steps_used": steps}
         _write_shared(d / f"{e['layout']}_summary.json", json.dumps(summ, indent=1, ensure_ascii=False))
         out[f"{e['task_id']}/{e['layout']}"] = summ["ok"]

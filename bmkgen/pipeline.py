@@ -201,6 +201,40 @@ def _hash_inputs(ctx: Ctx, mod, name: str) -> str:
     return h.hexdigest()[:16]
 
 
+PER_LAYOUT = ("s5_layout", "s6_build", "s7_physics", "s8_oracle")    # stages whose outputs are per layout
+
+
+def reuse_key(ctx, name: str) -> str:
+    """per-layout reuse key of a stage (s6 / s7 / s8 skip a layout whose previous result carries the same key plus the
+    same layout / plan content): the stage's code closure, rules values and project keys, and the outputs of the
+    upstream stages that are not per layout. A repair round that resamples one layout therefore rebuilds and reruns
+    that layout only; any code / rules / upstream change still recomputes everything.
+    OFF by default (2026-11-27: only unit-tested, not yet exercised by a repair round with s7 / s8): BMKGEN_REUSE=1
+    turns it on; off, every key is unique and s6 / s7 / s8 recompute every layout as before."""
+    if os.environ.get("BMKGEN_REUSE", "0") in ("0", ""):
+        return f"noreuse-{time.time()}"
+    mod = importlib.import_module(f"bmkgen.stages.{name}")
+    h = hashlib.sha256()
+    files = _code_closure(Path(mod.__file__), getattr(mod, "CODE_DEPS", []))
+    for f in files:
+        h.update(str(f.relative_to(PKG.resolve())).encode())
+        h.update(f.read_bytes())
+    h.update(_rules_digest(files).encode())
+    h.update(json.dumps({k: ctx.p.raw.get(k) for k in getattr(mod, "PROJECT_KEYS", [])}, sort_keys=True, default=str).encode())
+    for up in STAGES[:STAGES.index(name)]:
+        if up not in PER_LAYOUT:
+            h.update(ctx.state.get(up, {}).get("out_hash", "").encode())
+    return h.hexdigest()[:16]
+
+
+def content_hash(*parts) -> str:
+    h = hashlib.sha256()
+    for p in parts:
+        h.update(json.dumps(p, sort_keys=True, default=str).encode() if not isinstance(p, (bytes, str)) else
+                 (p if isinstance(p, bytes) else p.encode()))
+    return h.hexdigest()[:16]
+
+
 def _hash_outputs(ctx: Ctx, name: str) -> str:
     h = hashlib.sha256()
     d = ctx.art / name

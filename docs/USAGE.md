@@ -45,8 +45,8 @@ cd /home/yelin/codes/create_bmk
 | s3 机器人 | `artifacts/s3_robot/robot_card.json`、可达图、官方规格表（大模型联网 + 审核） |
 | s1 标注 | `artifacts/s1_annotate/<id>.json`：类别、质量、摩擦、抓取、稳定姿态、容器内腔、铰链 |
 | s2 场景 | `artifacts/s2_scene/scene_meta.json`：台面 / 货架层板、可放置区、可行走区、家具 |
-| s4 任务 | `artifacts/s4_tasks/tasks.json` + 判定卡 `cards/*.yaml`（bmk 规格，id K10 起） |
-| s5 layout | `artifacts/s5_layout/<task>/L*.json` + `kept_tasks.json`（可达、路径、间距、开局判定、扰动 5 项检查）；默认再在 geniesim4 容器里用 genie 逆解（带场景间隙，和 s8 一样）复核留下的 layout，不通过的重采样（`layout.verify_expand`） |
+| s4 任务 | `artifacts/s4_tasks/tasks.json` + 判定卡 `cards/*.yaml`（bmk 规格，id K10 起）；候选先过 IRM 预筛（源台面能抓、目标台面能放、单站任务有同时够得到的站位，否则丢弃，`tasks.irm_prefilter`；每模板丢弃数在阶段结果 `irm_dropped`） |
+| s5 layout | `artifacts/s5_layout/<task>/L*.json` + `kept_tasks.json`（可达、路径、间距、开局判定、扰动 5 项检查）；默认再在 geniesim4 容器里用 genie 逆解（带场景间隙，和 s8 一样）复核留下的 layout，不通过的重采样（`layout.verify_expand`）。pick_place / fetch_from_shelf 先摆物体再用 IRM（`bmkgen/irm.py`，缓存在 `<out>/irm_cache`）选站位（前 3 名随机取一个），reach / robust 用 IRM 查表；每任务最多 30 次抽样，前 10 次一个都没接受就放弃（`layout.irm`） |
 | s6 生成 | genie_sim 任务文件（`bmkgen_<项目>_*`）、`manifest_g2m.json`、`contract.yaml`、参考解规划 |
 | s7 物理 | 静置回合：漂移、倾斜、开局接触 |
 | s8 参考解 | 通用动作原语 + genie 逆解，回合结果 `*_summary.json` |
@@ -54,7 +54,7 @@ cd /home/yelin/codes/create_bmk
 | s10 变体 | 每个 layout 的随机扰动，L4 留作评测集，评测集生成 genie 任务 |
 | s11 冻结 | `manifest.json`（sha256）、`report.html`、真机摆放卡 |
 
-失败修复循环（`bmkgen/repair.py`）：物理检查或逆解不通过的 layout 被拒并由 s5 重新采样；参考解回合失败时，大模型根据证据提出有边界的参数修改（代码限幅），s8 重跑；判定自检不一致只进人工审核，不自动改。最多 3 轮，记录在 `artifacts/repair/history.json`。
+失败修复循环（`bmkgen/repair.py`）：物理检查或逆解不通过的 layout 被拒并由 s5 重新采样；参考解回合失败时，大模型根据证据提出有边界的参数修改（代码限幅），s8 重跑；判定自检不一致只进人工审核，不自动改。最多 3 轮，记录在 `artifacts/repair/history.json`。修复轮是局部的：s5 输入不变时只重采样被拒的 layout（同名替换，其余保留），s6/s7/s8 可按 layout 的复用键（阶段代码 + 规则值 + 非逐 layout 的上游产物 + layout/计划内容）跳过没变的 layout，尚未在真实修复轮验证，默认关闭，`BMKGEN_REUSE=1` 打开。
 
 ## 4. 扩展
 

@@ -144,7 +144,9 @@ def apply_t_max(ctx) -> dict:
 post_host = apply_t_max        # pipeline: run on the host after the stage (also after an isaac hop)
 
 
-def null_ok(template: str, r: dict) -> bool:
+def null_ok(template: str, r: dict, policy: str = "") -> bool:
+    if policy == "declare_done":                    # cards declare task_done (s4.CLAIM_ANSWER): a claim at t0 is false
+        return (not r.get("success")) and r.get("end_reason") == "false_claim"
     tags = set(r.get("failure_tags") or [])
     return (not r.get("success")) and r.get("end_reason") not in ("plan_error", "no_result") and \
         any(t in tags for t in EXPECTED.get(template, ["never_grasped"]))
@@ -210,7 +212,7 @@ def run(ctx) -> dict:
                         ctx.log(f"[s9] offline {pol} failed ({type(ex).__name__}: {ex}), running the episode")
                 if r is None:
                     r = {**run_episode(ctx, target, pol, tag=f"null_{pol}", offset=50 + k), "source": "sim"}
-                nres[pol] = {"ok": null_ok(e0["template"], r), "expected_any": EXPECTED.get(e0["template"]),
+                nres[pol] = {"ok": null_ok(e0["template"], r, pol), "expected_any": EXPECTED.get(e0["template"]),
                              **{x: r.get(x) for x in ("success", "end_reason", "failure_tags", "steps_used", "run_dir", "source")}}
         rep["null_policies"] = nres
         hz = float(e0.get("control_hz", 30.0))

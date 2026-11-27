@@ -530,6 +530,34 @@ class SceneCloud:
             out[near] = np.minimum(d, cap)          # inf (nothing within cap) -> cap
         return out
 
+    BB_CHUNK = 256
+
+    def clearance_values(self, P, rad, cap):
+        """dist(P, cap) - rad for every point that can attain the minimum, a lower bound strictly above the minimum
+        for the others (branch and bound in lower-bound order): min and argmin are those of the full computation"""
+        import numpy as np
+        P = np.asarray(P, float)
+        lb = self.dist_lb(P)
+        out = np.maximum(lb, cap) - rad                     # exact where lb >= cap (dist() returns max(lb, cap) there)
+        near = np.nonzero(lb < cap)[0]
+        if not near.size:
+            return out
+        far = lb >= cap
+        best = float(out[far].min()) if far.any() else float("inf")
+        lbv = lb[near] - rad[near]                          # dist >= lb below the cap
+        out[near] = lbv
+        order = np.argsort(lbv, kind="stable")
+        for a in range(0, order.size, self.BB_CHUNK):
+            idx = order[a:a + self.BB_CHUNK]
+            if lbv[idx[0]] > best:
+                break
+            g = near[idx]
+            d, _ = self.tree.query(P[g], k=1, distance_upper_bound=cap)
+            v = np.minimum(d, cap) - rad[g]
+            out[g] = v
+            best = min(best, float(v.min()))
+        return out
+
     def dist_lb(self, P):
         """lower bound of dist(P) from a FIELD_M voxel distance transform (nearest voxel minus two half diagonals);
         FIELD_PAD_M outside the cloud's box"""
@@ -643,15 +671,39 @@ def drive_poses(stance, block_rest, start=False):
     return out
 
 
+def _base_to_world_many(poses, P):
+    """(K, N, 3): _base_to_world for every pose at once (same arithmetic, cos / sin per pose from math as there)"""
+    import numpy as np
+    P = np.asarray(P, float)
+    pz = np.asarray(poses, float)
+    c = np.array([math.cos(math.radians(p[2])) for p in poses])[:, None]
+    s = np.array([math.sin(math.radians(p[2])) for p in poses])[:, None]
+    out = np.empty((len(poses), len(P), 3))
+    out[..., 0] = pz[:, :1] + c * P[None, :, 0] - s * P[None, :, 1]
+    out[..., 1] = pz[:, 1:2] + s * P[None, :, 0] + c * P[None, :, 1]
+    out[..., 2] = P[None, :, 2] + BASE_Z_M
+    return out
+
+
+SWEEP_BB = __import__("os").environ.get("BMKGEN_SWEEP_BB", "1") != "0"   # sweep_clearance: branch and bound on the distance-field lower bound (exact, 2026-11-27)
+
+
 def sweep_clearance(pts_b, rad, poses, scene=None, cap=None):
     """min over poses of (distance of the envelope to the static scene - capsule radius); (clearance, pose index).
-    scene: a SceneCloud (default: the module's SCENE); cap: exact only below cap (s5: decisions against a threshold)"""
+    scene: a SceneCloud (default: the module's SCENE); cap: exact only below cap (s5: decisions against a threshold).
+    With a cap the exact KD distances are computed only for the points whose distance-field lower bound can still
+    reach the minimum (SceneCloud.clearance_values): the returned value and pose index equal the full computation
+    (66 % of an s5 plan check was spent in those KD queries, 11-27 profile)."""
     import numpy as np
     scene = SCENE if scene is None else scene
     if scene is None or not poses:
         return float("inf"), -1
-    W = np.concatenate([_base_to_world(p, pts_b) for p in poses])
-    d = scene.dist(W, None if cap is None else cap + float(np.max(rad))).reshape(len(poses), len(pts_b)) - rad[None]
+    rad = np.asarray(rad, float)
+    W = _base_to_world_many(poses, pts_b).reshape(-1, 3)
+    if cap is not None and SWEEP_BB and hasattr(scene, "clearance_values"):
+        d = scene.clearance_values(W, np.tile(rad, len(poses)), cap + float(np.max(rad))).reshape(len(poses), len(pts_b))
+    else:
+        d = scene.dist(W, None if cap is None else cap + float(np.max(rad))).reshape(len(poses), len(pts_b)) - rad[None]
     k = int(np.argmin(d.min(1)))
     return float(d[k].min()), k
 

@@ -9,12 +9,18 @@ Output: artifacts/s4_tasks/tasks.json (list[TaskSpec]), cards/<task_id>.yaml (ju
   3. judge card (code): per template card builder; geometry enters through $geo.* bindings that s6 computes per
      layout (keys listed in TaskSpec.bindings["geo_keys"]); thresholds from rules
   4. freeze: tasks.json is hashed; every later stage depends on it (rules.FREEZE_TASK_BEFORE_LAYOUT)
+  IRM prefilter (code, between 1 and 2; project tasks.irm_prefilter, default on when s3 has a kin card): a candidate
+     is dropped when the inverse reachability map of the planner's arm (bmkgen/irm.py) finds no stance on the main
+     walkable region (footprint clearance) for its object on the source support (IRM_PROBE_SPOTS random spots) or for
+     the place on the destination, or - one-stance tasks - no single stance for both; counts per template in the result
+     and candidates.json ("irm": reason). s5 would otherwise spend its whole budget on such tasks (11-27: 120 tries each)
 """
 from __future__ import annotations
 
 import itertools
 import json
 import math
+import zlib
 from pathlib import Path
 
 from .. import rules
@@ -28,6 +34,8 @@ PROJECT_KEYS = ["tasks"]
 CODE_DEPS = ["templates.py", "schema.py"]
 
 MOBILE_DIST_M = 1.2          # sites further apart than this need the base to move (one stance cannot reach both)
+IRM_PROBE_SPOTS = 8          # random object spots per (object, surface) probed for an IRM stance
+IRM_PROBE_EXACT = 40         # exact footprint tests per probe (IRM.stances max_exact): a quick yes / no
 
 
 def provided(ctx) -> bool:
@@ -287,7 +295,18 @@ def _common_fail(exclude):
 VIOL = ["knock_over", {"push": {"push_cm": 2.0}}, "drop_outside", "fallen"]
 
 
+CLAIM_ANSWER = {"task_done": {"type": "bool",
+                              "desc": "认为任务已完成时提交 true；判定器当场按仿真真值核对，没做到就以 false_claim 结束"}}
+
+
 def build_card(spec: TaskSpec, assets) -> dict:
+    """judge card for one task (bmk spec, kind basic, checked by CompositeJudge) + the task_done claim answer"""
+    card = _build_card(spec, assets)
+    card["answers"] = {**CLAIM_ANSWER, **(card.get("answers") or {})}
+    return card
+
+
+def _build_card(spec: TaskSpec, assets) -> dict:
     t, b = spec.template, spec.bindings
     cat = lambda aid: [assets[aid].category] if aid in assets else ["object"]  # noqa: E731
     if t in ("pick_place", "fetch_from_shelf", "open_then_pick"):
@@ -400,6 +419,118 @@ def _yaml(card: dict) -> str:
 
 
 # ----------------------------------------------------------------------------- run
+class IRMProbe:
+    """is there an IRM stance for an object on a surface (grasp) / a place on it, or one stance for both?"""
+
+    def __init__(self, ctx):
+        from . import s5_layout as S5
+        from .. import irm as I
+        self.S5, self.I = S5, I
+        self.w = S5.World(ctx)
+        self.m = self.w.irm_map()
+        self._c = {}
+
+    def ok(self) -> bool:
+        return self.m is not None
+
+    def _spots(self, s, aid, key):
+        import numpy as np
+        a = self.w.asset(aid)
+        reg = self.w.free_region(s, self.w.scene_prims_of(aid)).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M))
+        rng = np.random.default_rng(zlib.crc32(f"{key}|{s.name}|{aid}".encode()))
+        out = []
+        for _ in range(IRM_PROBE_SPOTS):
+            p = self.S5._sample_point(rng, reg)
+            if p is None:
+                break
+            out.append((p, float(rng.uniform(-180, 180))))
+        return out, a
+
+    def _target(self, s, aid, p, yaw, kind):
+        from .. import primitives as PR
+        a = self.w.asset(aid)
+        z = self.w.plane_z(s, p) - a.lo[2] + 0.002
+        tg = self.I.Target.from_grasp_step(self.w.grasp_step(aid, (p[0], p[1], z), yaw))
+        if kind == "place":
+            tg = self.I.Target(xyz=[p[0], p[1], s.top_z + tg.obj["bottom_offset"] + PR.RELEASE_DZ_M + tg.obj["off"][2]],
+                               frames=tg.frames, kind="place")
+        return tg
+
+    def site(self, s, aid, kind) -> bool:
+        key = (s.name, aid, kind)
+        if key not in self._c:
+            spots, _ = self._spots(s, aid, kind)
+            self._c[key] = any(self.m.stances([self._target(s, aid, p, y, kind)], grid=self.w.grid, fp=self.w.fp, k=1,
+                                              walkable=self.w.on_main, max_exact=IRM_PROBE_EXACT, robust=True)
+                               for p, y in spots)       # robust: the grasp map s5 samples from
+        return self._c[key]
+
+    def both(self, s, d, aid) -> bool:
+        """one stance for the grasp on s and the place on d (the place spot within 0.9 m of the object)"""
+        import numpy as np
+        key = (s.name, d.name, aid, "both")
+        if key not in self._c:
+            spots, a = self._spots(s, aid, "both")
+            reg_d = self.w.free_region(d, self.w.scene_prims_of(aid)).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M))
+            rng = np.random.default_rng(zlib.crc32("|".join(key).encode()))
+            ok = False
+            for p, y in spots:
+                g = self.S5._sample_point(rng, reg_d.intersection(self.S5._pt(p).buffer(0.9)).difference(self.S5._pt(p).buffer(0.30)))
+                if g is None:
+                    continue
+                tg = self._target(s, aid, p, y, "grasp")
+                pt = self._target(d, aid, g, y, "place")
+                if self.m.stances([tg, pt], grid=self.w.grid, fp=self.w.fp, k=1, walkable=self.w.on_main,
+                                  max_exact=IRM_PROBE_EXACT, robust=True):
+                    ok = True
+                    break
+            self._c[key] = ok
+        return self._c[key]
+
+    def check(self, c, scene) -> str:
+        """'' = feasible, else the reason"""
+        b = c["bindings"]
+        surf = {s.name: s for s in scene.surfaces}
+        src = surf.get(b.get("src") or b.get("shelf") or "")
+        dst = surf.get(b.get("dst") or "")
+        objs = [b["obj"]] if b.get("obj") else list(b.get("objs") or [])
+        if c["template"] in ("open_articulated",) or not objs:
+            return ""
+        o = objs[0]
+        if c["template"] == "open_then_pick":
+            return "" if dst is None or self.site(dst, o, "place") else "no IRM stance to place on dst"
+        if src is not None and not self.site(src, o, "grasp"):
+            return "no IRM stance to grasp on src"
+        if c["template"] in ("pick_place", "fetch_from_shelf") and dst is not None:
+            if not self.site(dst, o, "place"):
+                return "no IRM stance to place on dst"
+            if not c["mobile"] and not self.both(src, dst, o):
+                return "no single IRM stance for grasp and place"
+        return ""
+
+
+def irm_prefilter(ctx, cands, scene) -> dict:
+    """mark / drop IRM-infeasible candidates; returns {template: dropped count}"""
+    import time
+    t0 = time.time()
+    try:
+        pr = IRMProbe(ctx)
+    except Exception as e:  # noqa: BLE001 - no IRM: every candidate stays (s5 decides)
+        ctx.log(f"[s4] IRM prefilter off ({type(e).__name__}: {e})")
+        return {}
+    if not pr.ok():
+        ctx.log("[s4] IRM prefilter off (no planner model / IRM)")
+        return {}
+    dropped = {}
+    for c in cands:
+        why = pr.check(c, scene)
+        if why:
+            c["irm"] = why
+            dropped[c["template"]] = dropped.get(c["template"], 0) + 1
+    ctx.log(f"[s4] IRM prefilter: dropped {sum(dropped.values())}/{len(cands)} candidates {dropped} ({time.time() - t0:.0f} s)")
+    return dropped
+
+
 def run(ctx) -> dict:
     assets, scene, card = _load_inputs(ctx)
     cfg = ctx.p.tasks or {}
@@ -411,9 +542,14 @@ def run(ctx) -> dict:
         if any(x in json.dumps(c["bindings"]) for x in cfg.get("exclude", [])):
             c["excluded"] = True
     cands = [c for c in cands if not c.get("excluded")]
+    n_enum = {}
+    for c in cands:
+        n_enum[c["template"]] = n_enum.get(c["template"], 0) + 1
+    irm_drop = irm_prefilter(ctx, cands, scene) if cfg.get("irm_prefilter", True) else {}
     out_dir = ctx.art / "s4_tasks"
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "candidates.json").write_text(json.dumps(cands, ensure_ascii=False, indent=1))
+    cands = [c for c in cands if not c.get("irm")]
     if not cands:
         ctx.review.add("s4.no_candidates", "s4_tasks", "no feasible task: check graspable assets / surfaces / robot card",
                        blocking=True)
@@ -475,7 +611,8 @@ def run(ctx) -> dict:
     for s in specs:
         by_t[s.template] = by_t.get(s.template, 0) + 1
     ctx.log(f"[s4] {len(cands)} candidates -> {len(specs)} tasks ({mob} mobile) {by_t}, language by {lang_src}")
-    return {"ok": True, "candidates": len(cands), "tasks": len(specs), "mobile": mob, "by_template": by_t, "language": lang_src}
+    return {"ok": True, "candidates": len(cands), "tasks": len(specs), "mobile": mob, "by_template": by_t, "language": lang_src,
+            "enumerated": n_enum, "irm_dropped": irm_drop}
 
 
 def load_tasks(ctx):

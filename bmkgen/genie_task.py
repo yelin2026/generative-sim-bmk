@@ -563,11 +563,26 @@ def build_all(ctx, tasks: List[TaskSpec], layouts: Dict[str, List[Layout]], scen
     rc = robot_cfg(p, card)
     gs = Path(ctx.local(str(gs_root(p))))
     man, objs_all = [], []
+    from .pipeline import content_hash, reuse_key
+    try:
+        rk = reuse_key(ctx, "s6_build")
+    except Exception:  # noqa: BLE001 - outside the pipeline (tests): always build
+        rk = None
+    prev = {(e["task_id"], e["layout"]): e for e in load_manifest(ctx)} if rk else {}
+    n_reused = 0
     for t in tasks:
         for L in layouts.get(t.task_id, []):
-            e = build_layout(ctx, t, L, scene, assets, card)
+            bh = content_hash(rk, t.to_dict(), L.to_dict()) if rk else None
+            e = prev.get((t.task_id, L.name))
+            if bh and e and e.get("build_hash") == bh and all(Path(ctx.local(f)).exists() for f in e["files"] + [e["plan"]]):
+                n_reused += 1          # same layout, task, code and upstream: the genie files on disk are current
+            else:
+                e = build_layout(ctx, t, L, scene, assets, card)
+                e["build_hash"] = bh
             man.append(e)
             objs_all += e["objects"]
+    if n_reused:
+        ctx.log(f"[s6] reused {n_reused}/{len(man)} unchanged layouts")
     ip = update_init_states(gs, p.name, [e["task"] for e in man], rc)
     contract = write_contract(ctx.out / "contract.yaml", objs_all, assets)
     for e in man:

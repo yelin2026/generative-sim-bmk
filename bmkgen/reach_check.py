@@ -27,6 +27,7 @@ from typing import Dict, List, Optional
 REPO = Path(__file__).resolve().parents[1]
 EXPAND_PROCS = 16                 # worker processes in the container (CPU only; genie IK is single threaded)
 VERIFY_TIMEOUT_S = 3600
+LAZY_CARRY = os.environ.get("BMKGEN_LAZY_CARRY", "1") != "0"   # HostPlanner: strict carry pass evaluated lazily in cost order (_block_lazy)
 
 
 # ----------------------------------------------------------------------------- host: plans
@@ -103,7 +104,7 @@ class HostPlanner:
     option whose object + arm envelope clears CARRY_SCENE_CLEAR_M along the drive) and the block is accepted only if
     the oracle's strict pass would find a branch (fewer than CARRY_STRICT_BRANCHES clearance failures before it)."""
 
-    def __init__(self, card, arm: str, body_state, init_arm, n_seeds: int = 240, scene=None):
+    def __init__(self, card, arm: str, body_state, init_arm, n_seeds: int = 240, scene=None, lazy_carry: bool = LAZY_CARRY):
         import numpy as np
         from . import kin, primitives as PR, rules
         self.np, self.PR = np, PR
@@ -117,6 +118,8 @@ class HostPlanner:
         # sweeps base box + both arms (+ the held object) along primitives.drive_poses: empty legs at the current
         # posture, carry legs at the carry pose primitives._try_block would pick (its strict pass, emulated per branch)
         self.scene = scene
+        self.lazy_carry = lazy_carry
+        self._drive_memo = {}
         self.drive_clear = rules.DRIVE_SCENE_CLEAR_M
         self.carry_clear = rules.CARRY_SCENE_CLEAR_M
         self.idle = "left" if side == "right" else "right"
@@ -357,13 +360,89 @@ class HostPlanner:
             qa = q0[None] + (Qpre[idx][:, T.arm_idx] - q0[None]) * (k / n)
             bad = np.any(T.keepout_values(T.full(qa)) < -0.05, axis=1)
             alive[idx[bad]] = False
+        carrying = any(x["op"] == "navigate" for x in block) and g0["op"] == "grasp"
+        self._drive_memo = {}
+        if self.scene is not None and carrying and self.lazy_carry:
+            return self._block_lazy(block, g0, gstep, Qg, alive, cost, G, R, stance0, idx)
+        r = self._rest(block, g0, gstep, Qg, alive, G, R, stance0, carrying)
+        if r.get("fail"):
+            return r["fail"]
+        alive, clear_fail, Q, stance, err, best_cl = r["alive"], r["clear_fail"], r["Q"], r["stance"], r["err"], r["best_cl"]
+        sites = [x.get("site") for x in block if x["op"] == "navigate"]
+        if self.scene is not None and carrying:
+            # primitives._plan_block strict pass: branches in cost order, the first that completes wins; it gives up
+            # (relaxed pass = best clearance, not accepted here) after CARRY_STRICT_BRANCHES scene-clearance failures
+            from . import rules
+            n_clear = 0
+            for r_ in np.argsort(cost, kind="stable"):
+                if not np.isfinite(cost[r_]):
+                    break
+                if alive[r_]:
+                    return {"ok": True, "error": "", "stance": stance, "q": Q[r_, T.arm_idx].copy()}
+                if clear_fail[r_]:
+                    n_clear += 1
+                    if n_clear >= rules.CARRY_STRICT_BRANCHES:
+                        break
+            if clear_fail.any():
+                return {"ok": False, "kind": "carry", "sites": sites, "drives": self.drives, "error": f"carry: no grasp branch within the "
+                        f"oracle's strict budget clears the scene along the drive (best {best_cl:.3f} m < "
+                        f"{self.carry_clear}; {int(clear_fail.sum())} branches failed on clearance)"}
+        if not alive.any():
+            return {"ok": False, "error": f"{len(idx)} grasp branches, none completes the block ({err})", "kind": "ik"}
+        b = int(np.argmin(np.where(alive, cost, np.inf)))
+        return {"ok": True, "error": "", "stance": stance, "q": Q[b, T.arm_idx].copy()}
+
+    LAZY_CHUNK = 8                 # branches per batch of the lazy strict pass
+
+    def _block_lazy(self, block, g0, gstep, Qg, alive, cost, G, R, stance0, idx) -> dict:
+        """the strict pass of a carrying block, evaluated LAZY_CHUNK branches at a time in cost order: the lift / carry
+        clearance sweeps and the later keyframes run only for branches the oracle would actually try. The decision
+        rule is the same as block(); only the IK batches differ (march step count and retry perturbations depend on
+        the rows in a batch), see tools/bench_reach.py --sweep-agree"""
+        from . import rules
+        np, T = self.np, self.T
+        order = [r for r in np.argsort(cost, kind="stable") if np.isfinite(cost[r])]
+        sites = [x.get("site") for x in block if x["op"] == "navigate"]
+        n_clear, n_fail_clear, best_cl, err, stance = 0, 0, -np.inf, "approach: elbow", list(stance0)
+        stop = False
+        for a in range(0, len(order), self.LAZY_CHUNK):
+            rows = np.array(order[a:a + self.LAZY_CHUNK])
+            mask = np.zeros(len(alive), bool)
+            mask[rows] = alive[rows]
+            if not mask.any():
+                continue
+            r = self._rest(block, g0, gstep, Qg, mask, G, R, stance0, True)
+            if r.get("fail"):
+                return r["fail"]
+            best_cl, err, stance = max(best_cl, r["best_cl"]), r["err"], r["stance"]
+            for row in rows:
+                if r["alive"][row]:
+                    return {"ok": True, "error": "", "stance": r["stance"], "q": r["Q"][row, T.arm_idx].copy()}
+                if r["clear_fail"][row]:
+                    n_clear += 1
+                    n_fail_clear += 1
+                    if n_clear >= rules.CARRY_STRICT_BRANCHES:
+                        stop = True
+                        break
+            if stop:
+                break
+        if n_fail_clear:
+            return {"ok": False, "kind": "carry", "sites": sites, "drives": self.drives, "error": f"carry: no grasp branch within the "
+                    f"oracle's strict budget clears the scene along the drive (best {best_cl:.3f} m < "
+                    f"{self.carry_clear}; {n_fail_clear} branches failed on clearance)"}
+        return {"ok": False, "error": f"{len(idx)} grasp branches, none completes the block ({err})", "kind": "ik"}
+
+    def _rest(self, block, g0, gstep, Qg, alive, G, R, stance0, carrying) -> dict:
+        """keyframes after the grasp (lift / carry selection, retreat, navigate, transit, place, door arc, release) for
+        the rows in `alive`; {"alive", "clear_fail", "Q", "stance", "err", "best_cl"} or {"fail": block failure}"""
+        np, PR, T = self.np, self.PR, self.T
+        alive = alive.copy()
         err = "approach: elbow"
         Q = Qg
         hand = G.copy()
         o = np.array(PR._yaw_to_base(stance0, gstep["xyz"]))
         off = G - o[None]
         stance = list(stance0)
-        carrying = any(x["op"] == "navigate" for x in block) and g0["op"] == "grasp"
         clear_fail = np.zeros(len(Q), bool)       # rows whose lift found IK-feasible carry poses, none clear
         best_cl = -np.inf
         for bi, s in enumerate(block[1:], 1):
@@ -408,9 +487,11 @@ class HostPlanner:
                 err = "retreat: IK / limits"
             elif op in ("navigate", "push_to"):
                 if op == "navigate":
-                    bad = self.drive_check(stance, s, holding=True)
+                    if bi not in self._drive_memo:
+                        self._drive_memo[bi] = self.drive_check(stance, s, holding=True)
+                    bad = self._drive_memo[bi]
                     if bad:
-                        return bad
+                        return {"fail": bad}
                 if s.get("path"):
                     stance = list(s["path"][-1])
             elif op == "transit":
@@ -440,30 +521,8 @@ class HostPlanner:
                 hand = hand + [0, 0, s["retreat"]]
                 err = "release retreat: IK / limits"
             else:
-                return {"ok": False, "error": f"primitive {op} not supported inside a block", "kind": "unsupported"}
-        sites = [x.get("site") for x in block if x["op"] == "navigate"]
-        if self.scene is not None and carrying:
-            # primitives._plan_block strict pass: branches in cost order, the first that completes wins; it gives up
-            # (relaxed pass = best clearance, not accepted here) after CARRY_STRICT_BRANCHES scene-clearance failures
-            from . import rules
-            n_clear = 0
-            for r in np.argsort(cost, kind="stable"):
-                if not np.isfinite(cost[r]):
-                    break
-                if alive[r]:
-                    return {"ok": True, "error": "", "stance": stance, "q": Q[r, T.arm_idx].copy()}
-                if clear_fail[r]:
-                    n_clear += 1
-                    if n_clear >= rules.CARRY_STRICT_BRANCHES:
-                        break
-            if clear_fail.any():
-                return {"ok": False, "kind": "carry", "sites": sites, "drives": self.drives, "error": f"carry: no grasp branch within the "
-                        f"oracle's strict budget clears the scene along the drive (best {best_cl:.3f} m < "
-                        f"{self.carry_clear}; {int(clear_fail.sum())} branches failed on clearance)"}
-        if not alive.any():
-            return {"ok": False, "error": f"{len(idx)} grasp branches, none completes the block ({err})", "kind": "ik"}
-        b = int(np.argmin(np.where(alive, cost, np.inf)))
-        return {"ok": True, "error": "", "stance": stance, "q": Q[b, T.arm_idx].copy()}
+                return {"fail": {"ok": False, "error": f"primitive {op} not supported inside a block", "kind": "unsupported"}}
+        return {"alive": alive, "clear_fail": clear_fail, "Q": Q, "stance": stance, "err": err, "best_cl": best_cl}
 
     def arc(self, Q, alive, hand, Rc, s, gstep, stance):
         np, T = self.np, self.T
