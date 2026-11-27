@@ -442,7 +442,7 @@ def _run_isaac(ctx, entries: dict, rig: dict, cfg: dict) -> dict:
         isaac = os.environ.get("BMKGEN_ISAAC_CMD") or ctx.p.isaac.get("cmd")
         if not isaac:
             raise RuntimeError("s1b_physics needs Isaac Sim for the tests: set isaac.cmd (or physics.sim: false)")
-        from .s8_oracle import gpu_wait
+        from ..gpu import gpu_wait
         free = gpu_wait(ctx, int(cfg.get("gpu_free_mb", rules.PHYS_GPU_FREE_MB)), float(cfg.get("gpu_wait_s", 3 * 3600)))
         ctx.log(f"[s1b] GPU free {free} MB")
         cmd = f"{isaac} -m bmkgen.physics_tests {ctx.ctr(str(jp))}"

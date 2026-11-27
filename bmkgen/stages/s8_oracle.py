@@ -74,21 +74,7 @@ def pick_port(ctx, offset: int = 0) -> int:
     raise RuntimeError("no free port in the oracle range")
 
 
-def gpu_wait(ctx, need_mb: int = GPU_FREE_MB, max_wait_s: float = 4 * 3600):
-    """the workstation GPU is shared: wait until enough memory is free"""
-    t0 = time.time()
-    while True:
-        try:
-            free = int(subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
-                                      capture_output=True, text=True, timeout=30).stdout.split()[0])
-        except Exception:
-            return None
-        if free >= need_mb:
-            return free
-        if time.time() - t0 > max_wait_s:
-            raise RuntimeError(f"GPU busy: {free} MB free after {max_wait_s:.0f} s (need {need_mb})")
-        ctx.log(f"[gpu] {free} MB free < {need_mb}, waiting")
-        time.sleep(120)
+from ..gpu import gpu_wait  # noqa: E402,F401  (moved; kept importable from here)
 
 
 def _summ(res_path: Optional[Path]) -> dict:

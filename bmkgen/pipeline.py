@@ -3,7 +3,7 @@
 A project file (YAML or JSON) names the inputs; every stage reads artifacts of earlier stages from
 <out>/artifacts and writes its own. A stage is skipped when
   (a) the project already provides its output (`provided(ctx)` -> True: e.g. a delivered scene_meta.json), or
-  (b) the hash of its inputs (upstream artifacts + its own code + rules.py + project section) is unchanged.
+  (b) the hash of its inputs (upstream artifacts + its own code and the package modules it imports + the values of the rules constants they reference + project section) is unchanged.
 So changing one thing reruns exactly what depends on it (report: "one change -> downstream reruns automatically").
 
 Stages that need Isaac Sim declare `needs_isaac = True`; the pipeline runs them through `isaac_cmd`
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import dataclasses as dc
 import hashlib
+import re
 import importlib
 import json
 import os
@@ -129,12 +130,68 @@ class Ctx:
         self.state_path.write_text(json.dumps(self.state, indent=1))
 
 
+_NOT_INPUTS = {"pipeline.py", "cli.py", "llm.py", "review.py"}   # orchestration / LLM transport (answers are cached by prompt), not stage logic
+_RULES_REF = re.compile(r"\b(?:rules|RULES)\.([A-Z][A-Z0-9_]*)")
+_REL_IMPORT = re.compile(r"^\s*from\s+(\.+)([\w.]*)\s+import\s+([\w, ()]+)", re.M)
+_ABS_IMPORT = re.compile(r"^\s*from\s+bmkgen(?:\.([\w.]+))?\s+import\s+([\w, ()]+)", re.M)
+
+
+def _resolve(base: Path, mod: str) -> Optional[Path]:
+    q = base.joinpath(*mod.split(".")) if mod else base
+    for c in (q.with_suffix(".py"), q / "__init__.py"):
+        if c.is_file():
+            return c
+    return None
+
+
+def _code_closure(stage_file: Path, extra: List[str]) -> List[Path]:
+    """the stage file + package modules it imports (relative or bmkgen.*), transitively, plus CODE_DEPS.
+    rules.py itself is excluded: the constants a stage references are hashed by value (_rules_digest), so editing
+    an unrelated rule no longer invalidates every stage (it used to rerun s0..s11 incl. the Isaac stage s1b)."""
+    root = PKG.resolve()
+    rules_py = (root / "rules.py")
+    todo = [stage_file] + [PKG / d for d in extra]
+    seen: Dict[Path, None] = {}
+    while todo:
+        f = Path(todo.pop()).resolve()
+        if f in seen or not f.is_file() or f == rules_py or root not in f.parents or (
+                f.parent == root and f.name in _NOT_INPUTS):
+            continue
+        seen[f] = None
+        src = f.read_text(errors="ignore")
+        for dots, mod, names in _REL_IMPORT.findall(src):
+            base = f.parent
+            for _ in range(len(dots) - 1):
+                base = base.parent
+            cands = [mod] if mod else []
+            cands += [(mod + "." + n) if mod else n for n in re.split(r"[,()\s]+", names) if n and n != "*"]
+            for c in cands:
+                r = _resolve(base, c.split(" as ")[0])
+                if r:
+                    todo.append(r)
+        for mod, names in _ABS_IMPORT.findall(src):
+            cands = [mod] if mod else []
+            cands += [(mod + "." + n) if mod else n for n in re.split(r"[,()\s]+", names) if n and n not in ("*", "as")]
+            for c in cands:
+                r = _resolve(root, c)
+                if r:
+                    todo.append(r)
+    return sorted(seen, key=str)
+
+
+def _rules_digest(files: List[Path]) -> str:
+    from . import rules
+    used = sorted({n for f in files for n in _RULES_REF.findall(f.read_text(errors="ignore"))})
+    return json.dumps({n: repr(getattr(rules, n, "<missing>")) for n in used}, sort_keys=True)
+
+
 def _hash_inputs(ctx: Ctx, mod, name: str) -> str:
     h = hashlib.sha256()
-    h.update(Path(mod.__file__).read_bytes())
-    h.update((PKG / "rules.py").read_bytes())
-    for dep in getattr(mod, "CODE_DEPS", []):            # helper modules the stage imports
-        h.update((PKG / dep).read_bytes())
+    files = _code_closure(Path(mod.__file__), getattr(mod, "CODE_DEPS", []))
+    for f in files:                                       # the stage + every package module it imports (transitively)
+        h.update(str(f.relative_to(PKG.resolve())).encode())
+        h.update(f.read_bytes())
+    h.update(_rules_digest(files).encode())                # only the rules constants these files reference, by value
     section = getattr(mod, "PROJECT_KEYS", [])
     h.update(json.dumps({k: ctx.p.raw.get(k) for k in section}, sort_keys=True, default=str).encode())
     if getattr(mod, "USES_LLM", False):            # an answer with the LLM on differs from the code fallback
