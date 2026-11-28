@@ -313,6 +313,27 @@ if (oc.get("pick") or oc.get("layouts")) and os.environ.get("BMKGEN_P110_FULL_SY
                     r = o[len(root) + 1:]
                     usd = r.rsplit(".", 1)[-1].startswith("usd")      # a USD may reference siblings: take its dir
                     rel.add(r.rsplit("/", 1)[0] + "/" if usd and "/" in r else r)
+                    if usd:
+                        usd_deps(os.path.join(out, r))
+    seen_usd = set()
+    def usd_deps(f):
+        # the out-dir layers a USD pulls in through relative / absolute asset paths (s1b physics.usda references
+        # ../../s1_annotate/<id>/asset.usda): without them a fresh host loads an object with no geometry, which falls
+        # through the table (mm-dev4, 11-28)
+        f = os.path.normpath(f)
+        if f in seen_usd or not os.path.isfile(f) or not f.rsplit(".", 1)[-1].startswith("usda"):
+            return
+        seen_usd.add(f)
+        for x in re.findall(r"@([^@]+)@", open(f, errors="ignore").read()):
+            q = x if x.startswith("/") else os.path.join(os.path.dirname(f), x)
+            for root in (out, octr):
+                if q.startswith(root + "/"):
+                    q = out + q[len(root):]
+            q = os.path.normpath(q)
+            if q.startswith(out + "/") and os.path.exists(q):
+                r2 = q[len(out) + 1:]
+                rel.add(r2.rsplit("/", 1)[0] + "/" if "/" in r2 else r2)
+                usd_deps(q)
     keep = set()
     for e in ents:
         refs(e)
