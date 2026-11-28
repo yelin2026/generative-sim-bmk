@@ -927,6 +927,11 @@ class Batch:
                                                                "code_snapshot": getattr(self, "snap", None)}, indent=1))
             return 2
         self.plan()
+        if not self.units:
+            self.log("nothing to run (no manifest entry matches the picks / tasks)")
+            (self.dir / "summary.json").write_text(json.dumps({"batch": str(self.dir), "units": 0,
+                                                               "sim_version": getattr(self, "simv", None)}, indent=1))
+            return 0
         prog = self.resume()
         if self.mode == "worker":
             return self.run_workers(prog)
