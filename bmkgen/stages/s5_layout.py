@@ -30,7 +30,9 @@ hand-edited layout is checked the same way:
                drives with (empty: current posture; holding: the carry pose it would pick, incl. the object) against
                the scene's static colliders; a failing leg is re-planned (yaw profile blend -> turn_first -> follow ->
                turn_last, then on a wider A* path; leg "yaw_mode" / path) before the layout is rejected (plan:drive /
-               plan:carry); other stances / starts come from the next draws
+               plan:carry); other stances / starts come from the next draws. Grasp branches whose joint-space
+               approach sweeps the wrist / gripper within APPROACH_AXIS_SCENE_CLEAR_M of the scene are skipped (as
+               primitives.expand does; plan:approach when none is left)
 IRM stances (pick_place / fetch_from_shelf, default on with the plan check; layout.irm): object first, then the
 stance - the object is drawn anywhere on the free region of its support, bmkgen/irm.py (inverse reachability map of
 the planner's arm, cached per robot card in <out>/irm_cache) ranks stances that reach it (footprint clearance, main
@@ -80,13 +82,19 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #                     +-1.01 rad) limit -> plan_error in s8; s8's offline genie check flagged exactly those 3
 #   reject_unsupported reject layouts whose plan fails for a template reason the layout cannot fix (planner primitive
 #                     unsupported / handle data missing); default: keep them and flag "plan.unsupported"
-#   workers           sampling processes over tasks (0 = min(8, cpus))
+#   workers           sampling processes (0 = cpus - 2). Draws of all tasks run speculatively in parallel and are folded
+#                     per task in seed order (_fill_parallel): the same layouts for any worker count
+#   host              local | an ssh host (bmkgen/s5_remote.py, e.g. mm-dev4): sampling runs there, results come back
+#   verify_host       where verify_expand runs (default: host; local = the geniesim4 container here); verify_procs
+#                     expand processes (0 = reach_check.EXPAND_PROCS locally, the host's default remotely)
+#   scene_cache       SceneCloud cache dir (default $BMKGEN_SCENE_CACHE or ~/.cache/bmkgen/scene_cloud), content-keyed
+#   irm_midline_w     IRM stance penalty for grasp targets towards the body midline (default rules.IRM_MIDLINE_W)
 #   drive_clearance   arm-aware nav inside the plan check: every drive leg sweeps base box + both arms (+ the held
 #                     object at the carry pose the oracle picks) against the static scene colliders (primitives.SceneCloud
 #                     of the project scene USD, as oracle_server --scene) >= DRIVE_SCENE_CLEAR_M / CARRY_SCENE_CLEAR_M;
 #                     a failing leg is re-planned (yaw profile, wider A* path) before the layout is rejected
 PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported": False, "verify_rounds": 3, "workers": 0,
-                 "drive_clearance": True, "irm": True}
+                 "drive_clearance": True, "irm": True, "host": "local", "verify_host": None, "verify_procs": 0}
 IRM_TEMPLATES = ("pick_place", "fetch_from_shelf")
 IRM_TOP = 3                      # the sampler picks one of the best IRM_TOP stances at random (layout diversity)
 IRM_SCENE_TOP = 12               # stances ranked by the IRM that get the scene-clearance test per query
@@ -272,8 +280,7 @@ class World:
                 import time
                 from .. import primitives
                 t0 = time.time()
-                sc = primitives.SceneCloud(usd)
-                sc.dist_lb(np.zeros((1, 3)))
+                sc = primitives.SceneCloud.cached(usd, self.cfg.get("scene_cache"), log=self.ctx.log)
                 self._scene = sc
                 self.ctx.log(f"[s5] scene cloud {len(sc.pts)} points ({time.time() - t0:.0f} s): arm-aware drive check on")
             except Exception as e:  # noqa: BLE001 - no scene: the old nav check only
@@ -287,6 +294,7 @@ class World:
             try:
                 from .. import irm
                 self._irm = irm.IRM.load_or_build(self.card, self.rc, self.ctx.out / "irm_cache", log=self.ctx.log)
+                self._irm.midline_w = float(self.cfg.get("irm_midline_w", rules.IRM_MIDLINE_W))
             except Exception as e:  # noqa: BLE001 - random stances as before
                 self.ctx.log(f"[s5] IRM unavailable ({type(e).__name__}: {e}); random stances")
                 self.cfg["irm"] = False
@@ -1455,7 +1463,7 @@ def run(ctx) -> dict:
     if w.cfg.get("plan_check"):
         w.scene()                            # built once before the sampling workers fork
         w.irm_map()
-    _fill_all(w, states, list(states), int(w.cfg.get("workers") or min(8, os.cpu_count() or 1)), ctx.log)
+    _fill_all(w, states, list(states), n_workers(w), ctx.log, ctx=ctx)
     timing = {"sample_s": round(time.time() - t0, 1)}
     if w.cfg.get("plan_check") and w.cfg.get("verify_expand"):
         t1 = time.time()
@@ -1602,85 +1610,188 @@ def rejected_seeds(ctx, out: Path) -> Dict[str, Dict[str, str]]:
 
 
 _POOL_W: Optional["World"] = None
+_POOL_T: Dict[str, "TaskSpec"] = {}
 
 
-def _fill_one(st: dict) -> dict:
-    _fill(_POOL_W, st)
-    return st
+def n_workers(w: "World") -> int:
+    """sampling processes: project layout.workers, 0 = every CPU but two (at least 1)"""
+    return int(w.cfg.get("workers") or max(1, (os.cpu_count() or 1) - 2))
 
 
-def _fill_all(w: World, states: Dict[str, dict], ids: List[str], workers: int, log=print):
-    """_fill for the given tasks; tasks are independent (own rng), so they run in forked worker processes"""
-    global _POOL_W
-    if workers <= 1 or len(ids) <= 1:
-        for tid in ids:
-            _fill(w, states[tid])
+def _fill_all(w: World, states: Dict[str, dict], ids: List[str], workers: int, log=print, ctx=None):
+    """_fill for the given tasks. Every draw is a pure function of (task, seed) (_draw) and the seeds of a task come
+    from its own rng in order, so draws of all tasks run speculatively in parallel worker processes and their results
+    are folded per task in seed order (_fold): the accepted layouts, tries and rejection counts are the same for any
+    number of workers (layout.workers). With project layout.host the whole pass runs on that machine
+    (bmkgen/s5_remote.py) and the states come back."""
+    ids = [t for t in ids if not states[t]["done"]]
+    if not ids:
         return
-    import multiprocessing as mp
-    _POOL_W = w
-    try:
-        with mp.get_context("fork").Pool(min(workers, len(ids))) as pool:
-            for st in pool.imap(_fill_one, [states[t] for t in ids]):
-                states[st["task"].task_id] = st
-    except Exception as e:  # noqa: BLE001 - fall back to serial sampling
-        log(f"[s5] parallel sampling failed ({type(e).__name__}: {e}); serial")
-        for tid in ids:
-            _fill(w, states[tid])
-    finally:
-        _POOL_W = None
+    if ctx is not None and (w.cfg.get("host") or "local") != "local":
+        from .. import s5_remote
+        try:
+            s5_remote.fill(ctx, w, states, ids, log=log)
+            return
+        except Exception as e:  # noqa: BLE001 - the remote host is an accelerator: sample here instead
+            log(f"[s5] remote sampling on {w.cfg.get('host')} failed ({type(e).__name__}: {str(e)[:300]}); local")
+    _fill_parallel(w, states, ids, workers, log)
 
 
-def _fill(w: World, st: dict):
-    """sample layouts of one task until LAYOUTS_PER_TASK are accepted or N_TRY attempts are used (continues st)"""
-    t, rng, acc, rej = st["task"], st["rng"], st["acc"], st["rej"]
-
-    def bump(k):
-        rej[k] = rej.get(k, 0) + 1
-
+def _task_limits(w: World, st: dict) -> Tuple[int, Optional[int]]:
+    """(max draws, give-up count) of a task (_fill semantics)"""
+    t = st["task"]
     irm_mode = w.irm_map() is not None and t.template in IRM_TEMPLATES
     n_try = int(w.cfg.get("n_try_irm", N_TRY_IRM)) if irm_mode else N_TRY
     give_up = int(w.cfg.get("give_up_after", GIVE_UP_AFTER)) if irm_mode else None
     n_try = max(n_try, st.get("tries_cap", 0)) if st.get("tries_cap") else n_try
-    while len(acc) < rules.LAYOUTS_PER_TASK and st["tries"] < n_try and not st["done"]:
-        if give_up and st["tries"] >= give_up and not acc:
-            bump(f"gave_up_after_{give_up}")
-            st["done"] = True
-            break
-        st["tries"] += 1
-        seed = int(rng.integers(1 << 30))
-        try:
-            L = Sampler(w, t, np.random.default_rng(seed)).sample()
-        except SampleError as e:
-            bump("sample: " + str(e).split(" on ")[0].split(" for ")[0])
-            continue
-        except KeyError as e:
-            bump(f"binding: {e}")
-            st["done"] = True
-            break
-        L.seed = seed
-        if str(seed) in st.get("skip", {}):
-            bump("repair_rejected")
-            continue
-        checks = check_layout(w, t, L)
-        L.checks = checks
-        bad = [c for c in CHECK_ORDER if not checks[c]["ok"]]
-        if bad:
-            bump(bad[0])
-            for c in bad:
-                bump(f"any:{c}")
-            continue
+    return n_try, give_up
+
+
+def _seed(st: dict, k: int) -> int:
+    """seed of the task's k-th draw from now (k = 0: the next one): drawn from the task rng in order and buffered,
+    so speculative draws that were not used stay the next draws of a later pass (verify refill)"""
+    buf = st.setdefault("seed_buf", [])
+    while len(buf) <= k:
+        buf.append(int(st["rng"].integers(1 << 30)))
+    return buf[k]
+
+
+def _settled(w: World, st: dict) -> bool:
+    """no further draw is folded into this task (and mark it done when it gives up); _fill's loop condition"""
+    n_try, give_up = _task_limits(w, st)
+    if st["done"] or len(st["acc"]) >= rules.LAYOUTS_PER_TASK or st["tries"] >= n_try:
+        return True
+    if give_up and st["tries"] >= give_up and not st["acc"]:
+        st["rej"][f"gave_up_after_{give_up}"] = st["rej"].get(f"gave_up_after_{give_up}", 0) + 1
+        st["done"] = True
+        return True
+    return False
+
+
+def _draw(w: World, t: TaskSpec, seed: int, skip) -> dict:
+    """one draw of a task: sample, static checks, plan check - a pure function of (task, seed, World)"""
+    try:
+        L = Sampler(w, t, np.random.default_rng(seed)).sample()
+    except SampleError as e:
+        return {"kind": "sample", "key": "sample: " + str(e).split(" on ")[0].split(" for ")[0]}
+    except KeyError as e:
+        return {"kind": "binding", "key": f"binding: {e}"}
+    L.seed = seed
+    if str(seed) in (skip or {}):
+        return {"kind": "skip"}
+    checks = check_layout(w, t, L)
+    L.checks = checks
+    bad = [c for c in CHECK_ORDER if not checks[c]["ok"]]
+    if bad:
+        return {"kind": "bad", "bad": bad}
+    if w.cfg.get("plan_check"):          # computed even if the fold finds a duplicate (then unused)
+        checks["plan"] = plan_check(w, t, L)
+    return {"kind": "ok", "L": L}
+
+
+def _fold(w: World, st: dict, d: dict):
+    """apply the next draw's result to the task state exactly as the serial loop did"""
+    acc, rej = st["acc"], st["rej"]
+
+    def bump(k):
+        rej[k] = rej.get(k, 0) + 1
+
+    st["tries"] += 1
+    st["seed_buf"].pop(0)
+    kind = d["kind"]
+    if kind == "sample":
+        bump(d["key"])
+    elif kind == "binding":
+        bump(d["key"])
+        st["done"] = True
+    elif kind == "skip":
+        bump("repair_rejected")
+    elif kind == "bad":
+        bump(d["bad"][0])
+        for c in d["bad"]:
+            bump(f"any:{c}")
+    else:
+        L = d["L"]
         if any(_similar(L, a) for a in acc):
             bump("duplicate")
-            continue
+            return
         if w.cfg.get("plan_check"):
-            checks["plan"] = plan_check(w, t, L)
-            if not checks["plan"]["ok"]:
+            if not L.checks["plan"]["ok"]:
                 bump("plan")
-                bump(f"plan:{checks['plan']['detail'].get('kind') or 'other'}")
-                continue
-            if checks["plan"]["detail"].get("replans"):
+                bump(f"plan:{L.checks['plan']['detail'].get('kind') or 'other'}")
+                return
+            if L.checks["plan"]["detail"].get("replans"):
                 bump("replanned")
         acc.append(L)
+
+
+def _draw_job(job):
+    tid, seed, skip = job
+    return _draw(_POOL_W, _POOL_T[tid], seed, skip)
+
+
+def _fill_parallel(w: World, states: Dict[str, dict], ids: List[str], workers: int, log=print):
+    """speculative draw scheduler: keeps up to ~2 x workers draws in flight, spread over the unsettled tasks (a task
+    gets a deeper window once few tasks are left), folds each task's results in seed order"""
+    global _POOL_W, _POOL_T
+    import time
+    t0 = time.time()
+    if workers <= 1:
+        for tid in ids:
+            st = states[tid]
+            while not _settled(w, st):
+                _fold(w, st, _draw(w, st["task"], _seed(st, 0), st.get("skip")))
+        return
+    from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+    import multiprocessing as mp
+    _POOL_W, _POOL_T = w, {tid: states[tid]["task"] for tid in ids}
+    active = [tid for tid in ids if not _settled(w, states[tid])]
+    issued = {tid: 0 for tid in active}       # draws in flight or done but not folded (k = 0 .. issued-1 from now)
+    done: Dict[str, Dict[int, dict]] = {tid: {} for tid in active}
+    fut_of = {}
+    n_draws = n_spec = 0
+    try:
+        with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("fork")) as ex:
+            while active:
+                cap = 2 * workers
+                per = max(2, -(-cap // max(1, len(active))))
+                for tid in sorted(active, key=lambda x: issued[x]):
+                    st = states[tid]
+                    n_try, _ = _task_limits(w, st)
+                    while len(fut_of) < cap and issued[tid] < per and st["tries"] + issued[tid] < n_try:
+                        k = issued[tid]
+                        f = ex.submit(_draw_job, (tid, _seed(st, k), st.get("skip")))
+                        fut_of[f] = (tid, k)
+                        issued[tid] += 1
+                if not fut_of:
+                    break
+                fin, _ = wait(list(fut_of), return_when=FIRST_COMPLETED)
+                for f in fin:
+                    tid, k = fut_of.pop(f)
+                    n_draws += 1
+                    if tid in done:
+                        done[tid][k] = f.result()
+                for tid in list(active):         # fold every task's results that are next in order
+                    st, res = states[tid], done[tid]
+                    while 0 in res and not _settled(w, st):
+                        _fold(w, st, res.pop(0))
+                        issued[tid] -= 1
+                        done[tid] = res = {k - 1: v for k, v in res.items()}
+                        for f2, (t2, k2) in list(fut_of.items()):
+                            if t2 == tid:
+                                fut_of[f2] = (t2, k2 - 1)
+                    if _settled(w, st):
+                        active.remove(tid)
+                        n_spec += len(res) + sum(1 for t2, _ in fut_of.values() if t2 == tid)
+                        for f2, (t2, _) in list(fut_of.items()):
+                            if t2 == tid:
+                                f2.cancel()
+                                del fut_of[f2]
+                        del done[tid]
+    finally:
+        _POOL_W, _POOL_T = None, {}
+    log(f"[s5] sampled {len(ids)} tasks with {workers} workers: {n_draws} draws ({n_spec} speculative unused) "
+        f"in {time.time() - t0:.0f} s")
 
 
 def _verify_rounds(ctx, w: World, states: Dict[str, dict]) -> List[dict]:
@@ -1705,7 +1816,17 @@ def _verify_rounds(ctx, w: World, states: Dict[str, dict]) -> List[dict]:
             break
         try:
             scene = ((getattr(ctx.p, "raw", None) or {}).get("scene") or {}).get("usd") if w.cfg.get("drive_clearance") else None
-            res = reach_check.verify(plans, ctx.out / "tmp_reach", ctx.p.path_map, log=ctx.log, scene=scene)
+            vh = w.cfg.get("verify_host") or w.cfg.get("host") or "local"
+            res = None
+            if vh != "local":
+                from .. import s5_remote
+                try:
+                    res = s5_remote.verify(ctx, w, plans, scene, log=ctx.log)
+                except Exception as e:  # noqa: BLE001 - the remote host is an accelerator: the local container instead
+                    ctx.log(f"[s5] remote verify on {vh} failed ({type(e).__name__}: {str(e)[:300]}); local container")
+            if res is None:
+                res = reach_check.verify(plans, ctx.out / "tmp_reach", ctx.p.path_map, log=ctx.log, scene=scene,
+                                         procs=int(w.cfg.get("verify_procs") or reach_check.EXPAND_PROCS))
         except Exception as e:  # noqa: BLE001 - the container is optional: keep the host decision, but say so
             ctx.log(f"[s5] verify_expand failed ({type(e).__name__}: {e}); host plan check stands")
             log.append({"round": rnd, "error": str(e)[:300]})
@@ -1728,7 +1849,7 @@ def _verify_rounds(ctx, w: World, states: Dict[str, dict]) -> List[dict]:
         ctx.log(f"[s5] verify round {rnd}: {len(where) - n_bad}/{len(where)} plannable in genie; resampling {len(refill)} tasks")
         if not refill:
             break
-        _fill_all(w, states, sorted(refill), int(w.cfg.get("workers") or min(8, os.cpu_count() or 1)), ctx.log)
+        _fill_all(w, states, sorted(refill), n_workers(w), ctx.log, ctx=ctx)
     return log
 
 

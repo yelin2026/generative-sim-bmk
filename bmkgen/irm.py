@@ -619,7 +619,8 @@ class IRM:
         info["bounded"] = len(S)
         circ = (fp or _g2()).circumradius
         clear_ub = np.minimum(np.clip(cc - r_in, 0, None), CLEAR_CAP_M) if grid is not None else np.full(len(S), CLEAR_CAP_M)
-        total_ub = W_IRM * sc + W_CLEAR * clear_ub / CLEAR_CAP_M - W_NAV * nav_m / NAV_SCALE_M
+        mid = self.midline_penalty(targets[0], S)
+        total_ub = W_IRM * sc + W_CLEAR * clear_ub / CLEAR_CAP_M - W_NAV * nav_m / NAV_SCALE_M - mid
         order = np.argsort(-total_ub, kind="stable")
         want = scene_top if scene is not None else k
         picked, out, n_exact = [], [], 0
@@ -639,7 +640,7 @@ class IRM:
                     continue
             if walkable is not None and not walkable((S[i, 0], S[i, 1])):
                 continue
-            total = W_IRM * sc[i] + W_CLEAR * clear / CLEAR_CAP_M - W_NAV * nav_m[i] / NAV_SCALE_M
+            total = W_IRM * sc[i] + W_CLEAR * clear / CLEAR_CAP_M - W_NAV * nav_m[i] / NAV_SCALE_M - mid[i]
             picked.append(i)
             out.append({"stance": [round(float(S[i, 0]), 4), round(float(S[i, 1]), 4), round(math.degrees(S[i, 2]), 2)],
                         "score": round(float(total), 4), "irm": round(float(sc[i]), 4),
@@ -653,6 +654,19 @@ class IRM:
         if log:
             log(f"[irm] {info} -> {len(out)} stances")
         return out
+
+    def midline_penalty(self, tg: Target, S) -> np.ndarray:
+        """soft penalty of stances S (N, 3) [x, y, yaw_rad] whose grasp target lies towards / across the body midline
+        for the planning arm (rules.IRM_MIDLINE_*: the right hand swings across the chest and stalls, never_grasped
+        midline class 2026-11-28); 0 for place targets"""
+        if tg.kind != "grasp" or not len(S):
+            return np.zeros(len(S))
+        c, s = np.cos(S[:, 2]), np.sin(S[:, 2])
+        dx, dy = float(tg.xyz[0]) - S[:, 0], float(tg.xyz[1]) - S[:, 1]
+        yb = -s * dx + c * dy
+        y_side = yb if self.side == "right" else -yb
+        w = getattr(self, "midline_w", rules.IRM_MIDLINE_W)      # s5: project layout.irm_midline_w
+        return w * np.clip((y_side - rules.IRM_MIDLINE_Y_M) / rules.IRM_MIDLINE_RAMP_M, 0.0, 1.0)
 
     @staticmethod
     def _nms_ok(S, picked, i) -> bool:

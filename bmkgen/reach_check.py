@@ -27,6 +27,9 @@ from typing import Dict, List, Optional
 REPO = Path(__file__).resolve().parents[1]
 EXPAND_PROCS = 16                 # worker processes in the container (CPU only; genie IK is single threaded)
 VERIFY_TIMEOUT_S = 3600
+PLAN_TIMEOUT_S = 300               # one plan's genie expand: longer = not plannable (s5 resamples the layout). 11-28 s5
+                                   # recheck: median 8 s, max 143 s over 211 plans, one plan ran > 8 min (a layout the
+                                   # oracle would also spend that long planning in s8); 0 = no limit
 LAZY_CARRY = os.environ.get("BMKGEN_LAZY_CARRY", "1") != "0"   # HostPlanner: strict carry pass evaluated lazily in cost order (_block_lazy)
 
 
@@ -356,10 +359,24 @@ class HostPlanner:
         cost[idx] = np.abs(Qpre[idx][:, T.arm_idx] - q0[None]).max(axis=1)
         # ---- joint-space approach q0 -> pre: elbow slack 5 cm (Arm.interp, max_dq 0.06)
         n = max(1, int(np.ceil(cost[idx].max() / 0.06)))
+        appr = []
         for k in range(1, n + 1):
             qa = q0[None] + (Qpre[idx][:, T.arm_idx] - q0[None]) * (k / n)
             bad = np.any(T.keepout_values(T.full(qa)) < -0.05, axis=1)
             alive[idx[bad]] = False
+            appr.append(qa)
+        if self.scene is not None:      # approach sweep vs the static scene (primitives._try_block, side reach class)
+            from . import rules
+            thr = rules.APPROACH_AXIS_SCENE_CLEAR_M
+            live = np.nonzero(alive[idx])[0]
+            if live.size:
+                L = np.stack([self.link_points(self.side, qa[live]) for qa in appr], 1)     # (rows, n, 5, 3)
+                for j, r_ in enumerate(live):
+                    if self.PR.approach_clearance(L[j], stance0, scene=self.scene, cap=thr + 0.05) < thr:
+                        alive[idx[r_]] = False
+            if not alive.any():
+                return {"ok": False, "kind": "approach", "error": f"approach of {gstep.get('obj')}: every grasp branch "
+                        f"sweeps the wrist / gripper within {thr} m of the scene"}
         carrying = any(x["op"] == "navigate" for x in block) and g0["op"] == "grasp"
         self._drive_memo = {}
         if self.scene is not None and carrying and self.lazy_carry:
@@ -588,32 +605,48 @@ def host_check(card, plan: dict, planner: Optional[HostPlanner] = None) -> dict:
 
 
 # ----------------------------------------------------------------------------- container: expand
+class _PlanTimeout(BaseException):
+    """BaseException: the planner's own `except Exception` (per branch) must not swallow it"""
+
+
+def _alarm(signum, frame):
+    raise _PlanTimeout()
+
+
 def _expand_one(item) -> tuple:
     import contextlib
     import io
+    import signal
     key, plan = item
     t0 = time.time()
     if plan.get("error"):
         return key, {"ok": False, "error": plan["error"], "sec": 0.0}
     from . import primitives as PR
+    old = signal.signal(signal.SIGALRM, _alarm) if PLAN_TIMEOUT_S else None
+    if PLAN_TIMEOUT_S:
+        signal.alarm(int(PLAN_TIMEOUT_S))
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             steps = PR.expand(plan, log=lambda m: None)
         return key, {"ok": True, "error": "", "sec": round(time.time() - t0, 1), "n_steps": len(steps)}
+    except _PlanTimeout:
+        return key, {"ok": False, "error": f"expand timeout: no plan within {PLAN_TIMEOUT_S} s", "sec": round(time.time() - t0, 1)}
     except PR.PlanError as e:
         return key, {"ok": False, "error": str(e)[:300], "sec": round(time.time() - t0, 1)}
     except Exception as e:  # noqa: BLE001 - any planner crash = not plannable
         return key, {"ok": False, "error": f"{type(e).__name__}: {e}"[:300], "sec": round(time.time() - t0, 1)}
+    finally:
+        if PLAN_TIMEOUT_S:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, old)
 
 
 def expand_batch(items: List[dict], procs: int = EXPAND_PROCS, scene: Optional[str] = None) -> Dict[str, dict]:
     """expand in worker processes; scene: load primitives.SCENE (SceneCloud + distance field) once before forking"""
     if scene:
         from . import primitives as PR
-        import numpy as np
         try:
-            PR.SCENE = PR.SceneCloud(scene)
-            PR.SCENE.dist_lb(np.zeros((1, 3)))
+            PR.SCENE = PR.SceneCloud.cached(scene, log=print)      # content-keyed cache (BMKGEN_SCENE_CACHE)
         except Exception as e:  # noqa: BLE001 - as oracle_server: plan without the clearance check rather than not at all
             print(f"[reach_check] scene {scene} not loaded ({type(e).__name__}: {e}); expanding without clearance")
             PR.SCENE = None

@@ -29,7 +29,9 @@ segments that move and turn at once (wheels_to does both concurrently at unplann
 from __future__ import annotations
 
 import math
+import os
 import re
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from . import rules
@@ -510,6 +512,59 @@ class SceneCloud:
         self.tree = cKDTree(self.pts)
         self.n_tri = len(T)
 
+    @classmethod
+    def cached(cls, usd: str, cache_dir: Optional[str] = None, z_range=(0.05, 2.3), log=None) -> "SceneCloud":
+        """SceneCloud with its distance field, from <cache dir>/scene_<scene_key>.pkl when present (the KD tree and the
+        field pickled: ~1 s instead of building them, 38 s on the loaded workstation), else built and saved there.
+        The key is the content of the scene's layers, so every run / worker / machine with the same scene reuses it."""
+        import json as _json
+        import pickle
+        import time
+        t0 = time.time()
+        d = scene_cache_dir(cache_dir)
+        memo_f = d / "file_sha.json"
+        try:
+            memo = _json.loads(memo_f.read_text())
+        except (OSError, ValueError):
+            memo = {}
+        key = scene_key(usd, z_range, memo)
+        f = d / f"scene_{key}.pkl"
+        if f.exists():
+            try:
+                with open(f, "rb") as fh:
+                    blob = pickle.load(fh)
+                sc = cls.__new__(cls)
+                sc.tree, sc.n_tri = blob["tree"], blob["n_tri"]
+                sc.pts = sc.tree.data
+                sc._f0, sc._field = blob["f0"], blob["field"]
+                sc.key = key
+                if log:
+                    log(f"[scene] cloud {len(sc.pts)} points from cache {f.name} ({time.time() - t0:.1f} s)")
+                return sc
+            except Exception as e:  # noqa: BLE001 - a broken cache file is rebuilt
+                if log:
+                    log(f"[scene] cache {f} unreadable ({type(e).__name__}: {e}); rebuilding")
+        import numpy as np
+        sc = cls(usd, z_range)
+        sc.dist_lb(np.zeros((1, 3)))
+        sc.key = key
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            tmp = d / f".scene_{key}.{os.getpid()}.tmp"
+            with open(tmp, "wb") as fh:
+                pickle.dump({"tree": sc.tree, "n_tri": sc.n_tri, "f0": sc._f0, "field": sc._field, "usd": str(usd)}, fh,
+                            protocol=pickle.HIGHEST_PROTOCOL)
+            os.replace(tmp, f)       # atomic: parallel builders never leave a half file
+            tmpm = d / f".file_sha.{os.getpid()}.tmp"
+            tmpm.write_text(_json.dumps(memo))
+            os.replace(tmpm, memo_f)
+        except OSError as e:
+            if log:
+                log(f"[scene] cache not written to {d} ({e})")
+        if log:
+            log(f"[scene] cloud {len(sc.pts)} points built ({time.time() - t0:.0f} s), cached as {f}")
+        return sc
+
     FIELD_M = 0.04                # voxel size of the lower-bound distance field (dist with a cap)
     FIELD_PAD_M = 0.5
 
@@ -578,6 +633,80 @@ class SceneCloud:
         g = ijk[inside]
         out[inside] = self._field[g[:, 0], g[:, 1], g[:, 2]]
         return out
+
+
+def approach_axis_points(L):
+    """points along the wrist (link6) -> flange -> gripper centre axis of link points L (K>=5, 3), <= 3 cm apart"""
+    import numpy as np
+    return arm_capsules(np.asarray(L, float)[2:5])[0]
+
+
+def approach_clearance(link_seq, stance, scene=None, cap=None) -> float:
+    """min distance of the wrist..gripper axis to the static scene over the arm postures of a joint-space approach
+    (link_seq: link points per posture, Arm.link_points / HostPlanner.link_points) at base pose stance; inf without
+    a scene (rules.APPROACH_AXIS_SCENE_CLEAR_M, cola booth_middle L2 never_grasped 2026-11-28)"""
+    import numpy as np
+    scene = SCENE if scene is None else scene
+    if scene is None or not len(link_seq):
+        return float("inf")
+    pts = np.concatenate([approach_axis_points(L) for L in link_seq])
+    cl, _ = sweep_clearance(pts, np.zeros(len(pts)), [list(stance)], scene=scene, cap=cap)
+    return cl
+
+
+SCENE_CACHE_VERSION = 1
+
+
+def _file_sha(path: str, memo: Optional[dict] = None) -> str:
+    """sha256 of a file's content; memo {path: [size, mtime_ns, sha]} skips files that did not change"""
+    import hashlib
+    st = os.stat(path)
+    m = (memo or {}).get(path)
+    if m and m[0] == st.st_size and m[1] == st.st_mtime_ns:
+        return m[2]
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 22), b""):
+            h.update(chunk)
+    if memo is not None:
+        memo[path] = [st.st_size, st.st_mtime_ns, h.hexdigest()]
+    return h.hexdigest()
+
+
+def scene_cache_dir(cache_dir: Optional[str] = None) -> Path:
+    """SceneCloud cache: cache_dir, else $BMKGEN_SCENE_CACHE, else ~/.cache/bmkgen/scene_cloud"""
+    return Path(cache_dir or os.environ.get("BMKGEN_SCENE_CACHE") or Path.home() / ".cache" / "bmkgen" / "scene_cloud")
+
+
+def scene_key(usd: str, z_range=(0.05, 2.3), memo: Optional[dict] = None, cache_dir: Optional[str] = None) -> str:
+    """content key of a scene USD's collision cloud: sha256 of every layer of its composition (the scene file, its
+    sublayers / references / payloads, UsdUtils.ComputeAllDependencies) + the sampling constants; textures do not count.
+    memo None: the file-hash memo of the scene cache dir is used and updated (unchanged files are not re-read)"""
+    import hashlib
+    import json as _json
+    from pxr import UsdUtils
+    if memo is None:
+        mf = scene_cache_dir(cache_dir) / "file_sha.json"
+        try:
+            memo = _json.loads(mf.read_text())
+        except (OSError, ValueError):
+            memo = {}
+        key = scene_key(usd, z_range, memo)
+        try:
+            mf.parent.mkdir(parents=True, exist_ok=True)
+            tmp = mf.parent / f".file_sha.{os.getpid()}.tmp"
+            tmp.write_text(_json.dumps(memo))
+            os.replace(tmp, mf)
+        except OSError:
+            pass
+        return key
+    layers, _assets, _unres = UsdUtils.ComputeAllDependencies(str(usd))
+    files = sorted({l.realPath for l in layers if l.realPath})
+    h = hashlib.sha256(_json.dumps({"v": SCENE_CACHE_VERSION, "sample": SceneCloud.SAMPLE_M, "field": SceneCloud.FIELD_M,
+                                    "pad": SceneCloud.FIELD_PAD_M, "z": list(z_range)}).encode())
+    for f in files:                  # content only: the same scene under another root (devbox mirror) has the same key
+        h.update(_file_sha(f, memo).encode())
+    return h.hexdigest()[:20]
 
 
 ARM_LINK_RADIUS_M = 0.055     # arm / gripper links as capsules of this radius in the clearance envelope
@@ -866,6 +995,10 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
     import numpy as np
     out = []
     approach = arm.interp(q, path[0])
+    if SCENE is not None:              # the open gripper must not sweep through the table on the way (side reach class)
+        cl = approach_clearance([arm.link_points(x) for x in approach], stance, cap=rules.APPROACH_AXIS_SCENE_CLEAR_M + 0.05)
+        if cl < rules.APPROACH_AXIS_SCENE_CLEAR_M:
+            raise PlanError(f"approach: wrist / gripper {cl:.3f} m from the scene < {rules.APPROACH_AXIS_SCENE_CLEAR_M}")
     o_nom = np.array(_yaw_to_base(stance, [gstep["xyz"][0], gstep["xyz"][1], gstep.get("center_z", gstep["xyz"][2])]))
     out.append(_jt(approach, "approach"))
     out.append(_jt(path, "descend", slow=True, fix={"pre": list(pre), "g": list(g), "R": Rc.as_quat().tolist(),

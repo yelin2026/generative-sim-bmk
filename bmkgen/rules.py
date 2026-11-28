@@ -163,3 +163,27 @@ DRIVE_YAW_PROPORTIONAL = True      # per-inference yaw command = remaining turn 
 # flat 120 s per template): t_max = max successful oracle duration (control steps / hz) x T_MAX_FACTOR, rounded up
 T_MAX_ROUND_S = 10.0
 T_MAX_MIN_S = 30.0
+
+# ---------------------------------------------------------------- s5 approach / cross-body rules (stage s5 + oracle, 2026-11-28)
+# never_grasped, side class (5 of 11 never_grasped in the 11-26..28 batches, 4 with the target beside the robot, base
+# x 0.14-0.19 / y -0.65..-0.78, e.g. cola south_booth_middle L2 run 20261128-041039, cola bar_inner L4 run
+# 20261128-035844): the joint-space approach home -> pre-grasp swept the open gripper through the table edge (URDF
+# collision meshes of arm_r_link3..gripper 0.000-0.019 m from the static scene; the arm then stalled at joint error
+# 0.48-0.75 rad). Successful runs keep >= 0.020 m (mesh) / the wrist..gripper-centre axis >= 0.034 m. primitives.expand
+# skips approach branches below this, reach_check.HostPlanner (s5 plan check) the same, so s5 resamples such layouts.
+APPROACH_AXIS_SCENE_CLEAR_M = 0.03   # wrist (link6) .. flange .. gripper centre axis vs static scene along the approach
+# never_grasped, midline class (4 of 11: cola center_south L2 run 20261127-032448_oracle_r1, grape center_south L4,
+# grape booth_west L1, orange center_south L3): targets at base y -0.17..+0.03 (not on the left), the IK branch turns
+# arm joint 1 by ~2.4 rad and the right hand swings across the chest to y +0.15..+0.30 (the reported "left" position
+# is where the hand stalled, joint error 0.47-1.15 rad, against the tucked left gripper / torso). The commanded paths of
+# the successful runs in that region cross the same space (kinematic hull penetration of the left gripper 0-3.5 cm in
+# both groups), so no geometric clearance threshold separates them (approach scene clearance 0.116-0.151 m too).
+# Those layouts predate the IRM sampler (11-27): of the 215 pick_place layouts it kept on 11-27, 0 % have the grasp
+# target at base y > -0.2 and 7 % at y > -0.3 (94 are side reaches, see above), so the class no longer arises. The IRM
+# keeps an optional soft stance penalty for targets towards the midline, off by default: at weight 0.35 it pushed
+# borderline tasks into worse stances (full s5 11-28: 41 kept tasks at 0.35 vs 42 at 0, orange booth_east -> bar_inner
+# lost its 5 layouts) with no midline layouts left to remove. Penalty = w x clip((y_side - IRM_MIDLINE_Y_M) / IRM_MIDLINE_RAMP_M, 0, 1),
+# y_side = target base y mirrored for the left arm; project layout.irm_midline_w sets w.
+IRM_MIDLINE_Y_M = -0.30              # grasp target base y (mirrored for the left arm) above which the penalty starts
+IRM_MIDLINE_RAMP_M = 0.25            # ... full penalty at IRM_MIDLINE_Y_M + this (-0.05 m)
+IRM_MIDLINE_W = 0.0                  # default weight (units of the IRM cell score, W_IRM = 1): off

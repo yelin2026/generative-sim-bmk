@@ -19,7 +19,7 @@
 
 ## 未完成的开发
 - 轨迹复用 + 训练变体分层抽检（第 3 步，未开始）。
-- 右臂横过身体去够左侧物体时卡住（never_grasped，3 例）：s5 限制抓取点不过身体中线或加双臂间隙检查。
+- never_grasped 分析（11-28）：所谓“左侧目标”其实是右手卡住的位置，目标在基座 y -0.17..+0.03；这类（4 例）都是 IRM 之前的旧 layout，现在的 layout 里抓取点 y > -0.2 的占 0%，几何上也分不开，所以中线惩罚默认关（layout.irm_midline_w）。另一类（侧向够取，目标在机器人旁边）是接近段把夹爪扫过桌沿：primitives.expand 和 s5 计划检查现在都跳过手腕–夹爪轴离场景 < 3 cm 的分支（rules.APPROACH_AXIS_SCENE_CLEAR_M），按已执行轨迹算会换掉 4 个 never_grasped + 2 个其他失败的分支、成功的 0 个；新分支还没上仿真验证。
 - push_then_load、open_articulated 没接 IRM；货架取货在茶水间没有站位（s4 预筛 48/48 筛掉）。
 - 按 layout 复用（BMKGEN_REUSE）默认关闭，未端到端验证；打开后 p110_batch 的 `--consolidate` 才能补全 state.json，s9 还缺逐任务复用键。
 - review.json 并发写会丢条目（原有问题）。
