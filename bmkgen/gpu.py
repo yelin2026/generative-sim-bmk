@@ -2,6 +2,7 @@
 depend on, and get its cache invalidated by, the oracle code)"""
 from __future__ import annotations
 
+import os
 import subprocess
 import time
 
@@ -13,7 +14,8 @@ def gpu_wait(ctx, need_mb: int = GPU_FREE_MB, max_wait_s: float = 4 * 3600):
     t0 = time.time()
     while True:
         try:
-            free = int(subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+            sel = ["-i", os.environ["BMKGEN_GPU"]] if os.environ.get("BMKGEN_GPU", "").isdigit() else []   # devbox slot
+            free = int(subprocess.run(["nvidia-smi", *sel, "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
                                       capture_output=True, text=True, timeout=30).stdout.split()[0])
         except Exception:
             return None

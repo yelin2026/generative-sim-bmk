@@ -89,8 +89,12 @@ def run(ctx) -> dict:
     res = {"ok": True, "assets": {}, "failed": []}
     maxw, wsrc = gripper_width(ctx)
     from concurrent.futures import ThreadPoolExecutor
-    pool = ThreadPoolExecutor(max_workers=4)       # material votes of all assets run while the next asset is annotated
-    pending = []
+    # pass 1 of every asset in parallel (s1.workers threads; mostly the category LLM call, grasp sampling and renders,
+    # numpy / network bound) and every asset's material votes at once: before, assets ran one after the other and the
+    # 7 Kosmo assets took ~75 s of pass 1 alone (2026-11-28 16:25 cold run)
+    pool = ThreadPoolExecutor(max_workers=max(4, len(ctx.p.assets)))
+    workers = int((ctx.p.raw.get("s1") or {}).get("workers", 4))
+    todo = []
     for a in ctx.p.assets:
         aid = a["id"]
         mp = s0 / aid / "meta.json"
@@ -98,20 +102,33 @@ def run(ctx) -> dict:
             res["failed"].append(aid)
             ctx.review.add(f"s1.{aid}.no_s0", "s1_annotate", f"{aid}: no s0 meta (ingest failed)", source="code", blocking=True)
             continue
+        todo.append((aid, mp))
+
+    def first(item):
+        aid, mp = item
         try:
-            m, vis, fut = annotate_one(ctx, AssetMeta.load(mp), maxw, wsrc, pool)
-            pending.append((m, vis, fut))
-        except Exception as e:
-            ctx.log(f"[s1_annotate] {aid} FAILED: {type(e).__name__}: {e}")
-            ctx.review.add(f"s1.{aid}.annotate_failed", "s1_annotate", f"{aid}: annotation failed: {type(e).__name__}: {e}",
-                           evidence={"trace": traceback.format_exc()[-1500:]}, source="code", blocking=True)
-            res["failed"].append(aid)
+            return annotate_one(ctx, AssetMeta.load(mp), maxw, wsrc, pool), None
+        except Exception as e:  # noqa: BLE001 - reported below, in asset order
+            return None, (e, traceback.format_exc()[-1500:])
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+        outs = list(ex.map(first, todo))
+    pending = []
+    for (aid, _), (r, err) in zip(todo, outs):
+        if err is None:
+            pending.append(r)
+            continue
+        e, tb = err
+        ctx.log(f"[s1_annotate] {aid} FAILED: {type(e).__name__}: {e}")
+        ctx.review.add(f"s1.{aid}.annotate_failed", "s1_annotate", f"{aid}: annotation failed: {type(e).__name__}: {e}",
+                       evidence={"trace": tb}, source="code", blocking=True)
+        res["failed"].append(aid)
     for m, vis, fut in pending:                    # pass 2: votes -> physics values, USD layer, save
         aid = m.asset_id
         try:
             finish_one(ctx, m, vis, fut.result())
             res["assets"][aid] = {"category": m.category, "name_zh": m.name_zh, "mass_kg": round(m.mass_kg, 3),
-                                  "mass_range": [m.phys.get("mass_kg", {}).get(k) for k in ("lo", "hi")],
+                                  **used_ranges(m),
+                                  "mass_estimate": [m.phys.get("mass_kg", {}).get(k) for k in ("lo", "hi")],
                                   "material": m.phys.get("material"), "agreement": m.phys.get("material_agreement"),
                                   "grasps": len(m.grasps), "min_grasp_w": round(min([g.width_m for g in m.grasps], default=0), 4),
                                   "container": m.container_inner is not None}
@@ -389,6 +406,22 @@ def _physics(ctx, m: AssetMeta, vis, votes=None):
         m.restitution = float(m.phys["restitution"]["nominal"])
         s_ = "code" if m.phys["source"] == "llm_votes" else "default"
         m.source.update(static_friction=s_, dynamic_friction=s_, restitution="default")
+
+
+def used_ranges(m: AssetMeta) -> dict:
+    """{"mass_range", "mu_range"}: the [lo, hi] s1b will give the final values (phys_ranges.range_for: a provided value
+    keeps its own value as the nominal and gets the material's relative spread around it; lo <= value <= hi). The
+    material estimate's own range (m.phys) is not centred on a provided value and is logged as "mass_estimate"."""
+    from .. import phys_ranges as PR
+    out = {}
+    for key, k in (("mass_range", "mass_kg"), ("mu_range", "static_friction")):
+        if k == "mass_kg" and m.articulated:
+            continue
+        v = getattr(m, k)
+        if v is None or not m.phys:
+            continue
+        out[key] = PR.range_for(k, float(v), m.source.get(k, "code"), m.phys, _wheeled(m))
+    return out
 
 
 def _wheeled(m: AssetMeta) -> bool:

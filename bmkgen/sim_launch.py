@@ -25,6 +25,9 @@ BMKGEN_PHYS_EPISODES=<json file>  (s8 physics-extreme oracle episodes)
   thread that steps Kit), so right after the reset of episode k its values are set live on /Workspace/Objects/<name> (phys_ranges.live_override: mass of the
   rigid body, friction / restitution of the bound physics materials; attribute values only, no schema changes) and
   the previous episode's changes are restored. The log line "phys episode k" carries the mass PhysX reports.
+BMKGEN_GPU=<index>  (MaxMerlin devbox, tools/devbox_run.sh: several slots share one host with all GPUs visible)
+  SimulationApp gets active_gpu = physics_gpu = <index>, multi_gpu = False (genie_sim's AppLauncher passes no GPU
+  keys). CUDA_VISIBLE_DEVICES cannot do this: Isaac's RTX then matches no graphics device and renders nothing.
 
 BMKGEN_FRESH_FILES=<path>:<path>...  (several episodes per Isaac process, --benchmark.num_episode)
   removed at every episode's hook start (BMK_TARGET_FILE, the idle signal): nothing stale reaches the next episode.
@@ -247,6 +250,19 @@ def patch_phys_episodes(path: str) -> None:
     C._reset_env = _reset_env
     log(f"physics values per episode: {path} ({sorted(eps)})")
 
+def patch_gpu(gpu: int) -> None:
+    import isaacsim
+    cls = isaacsim.SimulationApp
+    init0 = cls.__init__
+
+    def __init__(self, launch_config=None, *a, **k):
+        cfg = dict(launch_config or {})
+        cfg.update(active_gpu=gpu, physics_gpu=gpu, multi_gpu=False)
+        log(f"SimulationApp pinned to GPU {gpu}")
+        init0(self, cfg, *a, **k)
+
+    cls.__init__ = __init__
+
 
 # ----------------------------------------------------------------------------- launcher
 def bmkgen_patches(mod) -> None:
@@ -264,6 +280,8 @@ def main():
     args = sys.argv[1:]
     if not args or not args[0].endswith(os.path.join("app", "app.py")):
         os.execv(sys.executable, [sys.executable] + args)
+    if os.environ.get("BMKGEN_GPU", "").isdigit():
+        patch_gpu(int(os.environ["BMKGEN_GPU"]))
     sys.path.insert(0, BMK_ROOT)
     from bmk.adapters import geniesim_launch as gl
     patch0 = gl._patch

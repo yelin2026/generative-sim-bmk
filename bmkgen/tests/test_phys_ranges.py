@@ -74,6 +74,41 @@ def test_range_for():
     assert PR.range_for("hinge.d.static_friction", 1.5, "code") == [1.5, 3.0]
 
 
+def test_provided_value_is_range_centre():
+    """acceptance 2026-11-28: grape_juice provided 0.255 kg, material estimate 0.319-0.427 kg (nominal ~0.37). The
+    range s1b / s8 / s10 use must stay around the provided value (relative spread), never the estimate's own range."""
+    import trimesh
+    from bmkgen.stages import s1_annotate as S1
+    est = PR.estimate([v("plastic", "filled_liquid", 0.9)] * 3, BOTTLE_V, BOTTLE_A)
+    e_lo, e_nom, e_hi = (est["mass_kg"][k] for k in ("lo", "nominal", "hi"))
+    assert e_lo > 0.255                                              # the provided value is outside the estimate
+    lo, hi = PR.range_for("mass_kg", 0.255, "provided", est)
+    assert lo <= 0.255 <= hi
+    assert lo == pytest.approx(0.255 * e_lo / e_nom, rel=1e-3) and hi == pytest.approx(0.255 * e_hi / e_nom, rel=1e-3)
+    for mu in (0.5, 0.2, 0.9):                                      # friction: same rule, inside the mu limits
+        flo, fhi = PR.range_for("static_friction", mu, "provided", est)
+        assert flo <= mu <= fhi
+        m_ = est["static_friction"]
+        if rules.PHYS_MU_RANGE[0] < mu * m_["lo"] / m_["nominal"] and mu * m_["hi"] / m_["nominal"] < rules.PHYS_MU_RANGE[1]:
+            assert flo == pytest.approx(mu * m_["lo"] / m_["nominal"], rel=1e-3)
+            assert fhi == pytest.approx(mu * m_["hi"] / m_["nominal"], rel=1e-3)
+    # the s1 summary logs the range s1b will use (centred), the estimate separately
+    ctx = _ctx_tmp()
+    mesh = trimesh.creation.cylinder(radius=0.035, height=0.11)
+    p = AssetMeta("grape_juice", "x", "y", category="bottle", size_m=(0.07, 0.07, 0.11), mass_kg=0.255,
+                  static_friction=0.5, dynamic_friction=0.3, source={"mass_kg": "provided", "static_friction": "provided"})
+    S1._physics(ctx, p, mesh, [v("plastic", "filled_liquid", 0.9)] * 3)
+    r = S1.used_ranges(p)
+    assert p.mass_kg == 0.255 and r["mass_range"][0] <= 0.255 <= r["mass_range"][1]
+    assert p.phys["mass_kg"]["lo"] > 0.255                          # estimate stays as it is (logged as mass_estimate)
+    assert r["mu_range"][0] <= 0.5 <= r["mu_range"][1]
+
+
+def _ctx_tmp():
+    import tempfile
+    return _ctx(Path(tempfile.mkdtemp()))
+
+
 def _params():
     return {"mass_kg": {"value": 0.25, "range": [0.2, 0.32]},
             "static_friction": {"value": 0.5, "range": [0.35, 0.6]},

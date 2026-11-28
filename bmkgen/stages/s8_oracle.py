@@ -215,8 +215,9 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
     # clean login environment: this process imported isaacsim (pipeline._in_isaac), which puts Kit's pip_prebundle
     # (old `coverage`) on the inherited PYTHONPATH; genie then dies importing numba (2026-11-26)
     # GENIESIM_ROOTFS: MaxMerlin devbox host mode (tools/devbox_isaac.sh); its login profile restores the image env.
-    # BMKGEN_GPU: the GPU the batch tool assigned to this slot (mm-dev4 per-GPU workers)
-    env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "TERM", "GENIESIM_ROOTFS", "BMKGEN_GPU") if k in os.environ}
+    # BMKGEN_GPU / ROS_DOMAIN_ID: the slot plan of tools/devbox_run.sh / p110_run.sh (one GPU and ROS domain per slot)
+    env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "TERM", "GENIESIM_ROOTFS", "BMKGEN_GPU", "ROS_DOMAIN_ID")
+           if k in os.environ}
     env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     env.update({"BMK_OUT": str(W / "hook"), "BMK_TARGET_FILE": str(tf), "BMK_CONTRACT": ctx.local(e["contract"])})
     if judge:
