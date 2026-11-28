@@ -61,7 +61,7 @@ def test_select_tests():
     mw = AssetMeta("microwave", "x", "y", category="appliance", size_m=(0.45, 0.4, 0.26), articulated=True,
                    joints=[Joint("door_hinge", "revolute", (0, 0, -1), 0, 1.85, friction=1.5, handle_prim="/m/h"),
                            Joint("tray", "revolute", (0, 0, 1), -3.1, 3.1)])
-    assert S.select_tests(mw, 0.0896)[0] == ["settle", "door_force"]
+    assert S.select_tests(mw, 0.0896)[0] == ["settle", "warmup_hold", "door_force"]
 
 
 def test_estimate_llm_off(tmp_path):

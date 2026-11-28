@@ -18,8 +18,22 @@ the tests to run; the gripper rig comes from the robot card. Every test is one i
               closed door does not drift by itself (> PHYS_DOOR_DRIFT_DEG in 2 s) with the support tilted 1 deg
   push        wheeled container: breakaway force at the handle < PHYS_PUSH_MAX_N (and >= PHYS_PUSH_MIN_N), reaches
               0.5 m/s with that force budget, tilt < PHYS_PUSH_TIP_DEG
+  warmup_hold articulated: free on a table, settle rules.PHYS_WARMUP_S + hold PHYS_WARMUP_HOLD_S: the handle joints
+              stay within PHYS_WARMUP_JOINT_DEG and the body does not twist (microwave 32.7 deg incident, 200 Hz)
 A failing test adjusts its responsible parameter inside its bounds (calibrate()) and is rerun together with every
 test that depends on a changed parameter, at most job["max_rounds"] times.
+Then (job["ranges"]) the tests in a["range_tests"] run at the lower and the upper corner of the parameter ranges
+(range_corners); a failing corner is pulled halfway to the nominal values, at most rules.PHYS_RANGE_NARROW_ROUNDS
+times, then fixed to the nominal values.
+Rate: job["physics_hz"] (the project's genie physics_step; s1b passes it) replaces rules.PHYSICS_HZ; the asset's
+solver settings (a["solver"], phys_ranges.author_solver) are authored in every test scene.
+
+Regression (microwave incident, needs Isaac):
+    tools/run_in_isaac.sh -m bmkgen.physics_tests --warmup <scene usd> --obj /World/Objects/Microwave --hz 200 \
+        --vel-iters 1                                    # PhysX default: reproduces the incident on the wall counter
+    tools/run_in_isaac.sh -m bmkgen.physics_tests --warmup <scene usd> --obj /World/Objects/Microwave --hz 200
+                                                         # articulated solver class (rules.SOLVER_BY_CLASS)
+    (--warmup <asset usd> without --obj: the asset alone on a flat table, like the s1b warmup_hold test)
 
 The parameter authoring (author_params) and the calibration rule are plain pxr / python and are shared with the host
 side (the physics.usda override layer) and the unit tests; everything Isaac is imported inside the functions.
@@ -38,11 +52,21 @@ from typing import Dict, List, Optional
 
 import numpy as np
 
+from . import phys_ranges as PR
 from . import rules
 
 PHYSICS_HZ = rules.PHYSICS_HZ
 DT = 1.0 / PHYSICS_HZ
-TESTS = ("settle", "incline", "grasp_hold", "carry", "place_roll", "door_force", "push")
+TESTS = ("settle", "incline", "grasp_hold", "carry", "place_roll", "door_force", "push", "warmup_hold")
+
+
+GPU_DYNAMICS = False                 # test scenes: CPU PhysX (deterministic); --gpu-dynamics for the regression
+
+
+def set_rate(hz: float):
+    """physics rate of every following test scene (the project's genie physics_step)"""
+    global PHYSICS_HZ, DT
+    PHYSICS_HZ, DT = float(hz), 1.0 / float(hz)
 # parameters each test depends on (a change reruns the test); "hinge." matches every hinge parameter
 TEST_PARAMS = {
     "settle": ("mass_kg", "restitution"),
@@ -52,6 +76,7 @@ TEST_PARAMS = {
     "place_roll": ("restitution", "angular_damping", "static_friction", "dynamic_friction"),
     "door_force": ("hinge.",),
     "push": ("static_friction", "dynamic_friction", "mass_kg"),
+    "warmup_hold": ("hinge.",),
 }
 DOOR_FORCES_N = (2, 3, 4, 5, 6, 8, 10, 13, 16, 20, 25, 30, 40)
 DOOR_OPEN_DEG = 60.0
@@ -232,8 +257,8 @@ class Scene:
         sc.CreateGravityDirectionAttr(Gf.Vec3f(0, 0, -1))
         sc.CreateGravityMagnitudeAttr(9.81)
         px = PhysxSchema.PhysxSceneAPI.Apply(sc.GetPrim())
-        px.CreateEnableGPUDynamicsAttr(False)
-        px.CreateBroadphaseTypeAttr("MBP")
+        px.CreateEnableGPUDynamicsAttr(bool(GPU_DYNAMICS))
+        px.CreateBroadphaseTypeAttr("GPU" if GPU_DYNAMICS else "MBP")
         px.CreateEnableCCDAttr(True)
         self.stage, self.sim, self.t = st, None, 0.0
 
@@ -420,6 +445,8 @@ def _object_scene(a, values, support="table", support_mu=None, drop=0.01, xy=(0.
         sc.box("/World/Support", (0, 0, top - 0.025), (w, w, 0.05), mu=support_mu)
     sc.add_asset(a["usd"], "/World/Obj", (xy[0], xy[1], 0.0))
     author_params(sc.stage, "/World/Obj", values, a.get("author"))
+    if a.get("solver"):
+        PR.author_solver(sc.stage, "/World/Obj", a["solver"])
     body = Body(sc.stage, "/World/Obj")
     pts = collision_points(sc.stage, "/World/Obj")
     zmin = float(pts[:, 2].min()) if len(pts) else -a.get("bottom_offset_m", 0.0)
@@ -656,6 +683,87 @@ def test_door_force(a, values):
     return out
 
 
+# ---------------------------------------------------------------------------- warmup_hold
+def test_warmup_hold(a, values):
+    """articulated asset free on a table at the project rate: settle + hold, the handle joints must not move (the
+    microwave door swung to 32.7 deg in genie's 0.5 s warm-up at 200 Hz with PhysX's default 1 velocity iteration)"""
+    sc, body, info = _object_scene(a, values, "table", drop=0.002)
+    return _warmup_measure(sc, body, a)
+
+
+def _warmup_measure(sc, body, a):
+    sc.start()
+    body.init()
+    if not body.art_path:
+        sc.stop()
+        return {"pass": True, "note": "not an articulation"}
+    art = body.v
+    names = list(art.dof_names)
+    watch = [j["name"] for j in a.get("joints") or [] if j.get("handle_prim") and j["name"] in names] or names
+    q0 = np.asarray(art.get_joint_positions(), float).reshape(-1)
+    _, quat0 = body.pose()
+    R0 = quat_mat(quat0)
+    dq = np.zeros_like(q0)
+    rot = 0.0
+    t_warm = None
+    n = int((rules.PHYS_WARMUP_S + rules.PHYS_WARMUP_HOLD_S) / DT)
+    for i in range(n):
+        sc.step(1)
+        q = np.asarray(art.get_joint_positions(), float).reshape(-1)
+        dq = np.maximum(dq, np.abs(q - q0))
+        _, qq = body.pose()
+        rot = max(rot, rot_deg(quat_mat(qq) @ R0.T))
+        if t_warm is None and (i + 1) * DT >= rules.PHYS_WARMUP_S:
+            t_warm = {nm: round(math.degrees(float(dq[k])), 3) for k, nm in enumerate(names)}
+    deg = {nm: round(math.degrees(float(dq[k])), 3) for k, nm in enumerate(names)}
+    r = {"hz": PHYSICS_HZ, "joints_max_deg": deg, "after_warmup_deg": t_warm, "watched": watch,
+         "body_rot_deg": round(rot, 2), "solver": a.get("solver")}
+    r["pass"] = bool(all(deg[w] <= rules.PHYS_WARMUP_JOINT_DEG for w in watch) and rot <= rules.TILT_DEG)
+    sc.stop()
+    return r
+
+
+def warmup_regression(usd: str, hz: float, solver: Optional[dict], joints: Optional[list] = None,
+                      obj: Optional[str] = None) -> dict:
+    """one warm-up hold of an articulated asset (no calibration): the microwave incident regression.
+    obj = None: the asset alone on a table. obj = prim path inside `usd`: `usd` is a whole scene (e.g. the genie
+    background, where the microwave stands free on the wall counter: the incident's condition); every other dynamic
+    object of the scene is deactivated, the solver settings go on obj, the scene's own physics scene is replaced."""
+    set_rate(hz)
+    a = {"asset_id": Path(usd).stem, "usd": usd, "size_m": [0.5, 0.5, 0.3], "joints": joints or [],
+         "author": {"articulated": True}, "solver": solver}
+    if not obj:
+        return test_warmup_hold(a, {})
+    from pxr import Sdf, Usd, UsdPhysics
+    sc = Scene()
+    st = sc.stage
+    bg = "/World/Bg"
+    sc.add_asset(usd, bg)
+    target = bg + obj[len("/World"):] if obj.startswith("/World/") else bg + obj
+    off = []
+    for p in list(Usd.PrimRange(st.GetPrimAtPath(bg))):
+        if not p.IsValid():
+            continue
+        if p.IsA(UsdPhysics.Scene):
+            p.SetActive(False)
+            off.append(str(p.GetPath()))
+        elif p.HasAPI(UsdPhysics.RigidBodyAPI) and not str(p.GetPath()).startswith(target):
+            q = p                                  # deactivate the whole object (its top prim below Objects)
+            while q.GetParent() and q.GetParent().GetName() != "Objects" and str(q.GetParent().GetPath()) != bg:
+                q = q.GetParent()
+            if q.IsActive():
+                q.SetActive(False)
+                off.append(str(q.GetPath()))
+    _update(2)
+    if solver:
+        PR.author_solver(st, target, solver)
+    body = Body(st, target)
+    body.no_sleep(st)
+    r = _warmup_measure(sc, body, a)
+    r["scene"], r["object"], r["deactivated"] = usd, target, off
+    return r
+
+
 # ---------------------------------------------------------------------------- push
 def test_push(a, values):
     sc, body, info = _object_scene(a, values, "floor", drop=0.003)
@@ -886,6 +994,8 @@ def grasp_trial(a, values, rig, g):
     # object (as delivered orientation) so the pad middle is at the grasp point; keep the palm off the object
     sc.add_asset(a["usd"], "/World/Obj", (0.0, 0.0, 0.0))
     author_params(sc.stage, "/World/Obj", values, a.get("author"))
+    if a.get("solver"):
+        PR.author_solver(sc.stage, "/World/Obj", a["solver"])
     body = Body(sc.stage, "/World/Obj")
     pts = collision_points(sc.stage, "/World/Obj")
     pos = np.asarray(g["pos"], float)
@@ -1004,7 +1114,7 @@ def run_tests(a, values, todo, rig) -> dict:
     return out
 
 
-def run_asset(a, rig, max_rounds) -> dict:
+def run_asset(a, rig, max_rounds, ranges: bool = True) -> dict:
     values = {k: float(v["value"]) for k, v in a["params"].items()}
     bounds = {k: list(v["bounds"]) for k, v in a["params"].items()}
     latest, rounds, todo = {}, [], list(a["tests"])
@@ -1026,22 +1136,75 @@ def run_asset(a, rig, max_rounds) -> dict:
         log(f"  {a['asset_id']} round {rnd + 1}: {changes}")
         values.update(changes)
         todo = [t for t in a["tests"] if t in failed or depends(t, changes)]
-    return {"asset_id": a["asset_id"], "values": values, "tests": {t: latest.get(t) for t in a["tests"]},
-            "rounds": rounds, "passed": all(latest.get(t, {}).get("pass") for t in a["tests"]),
-            "sec": round(time.time() - t0, 1)}
+    out = {"asset_id": a["asset_id"], "values": values, "tests": {t: latest.get(t) for t in a["tests"]},
+           "rounds": rounds, "passed": all(latest.get(t, {}).get("pass") for t in a["tests"]),
+           "sec_nominal": round(time.time() - t0, 1), "physics_hz": PHYSICS_HZ}
+    if ranges and a.get("range_tests"):
+        t1 = time.time()
+        ac = dict(a)
+        gl = (latest.get("grasp_hold") or {}).get("grasps") or []
+        if len(a.get("grasps") or []) > 1 and len(gl) == len(a["grasps"]):
+            # corners: only the grasp with the least margin at the nominal values (largest slip; a failed one first)
+            k = max(range(len(gl)), key=lambda i: (not gl[i].get("pass"), float(gl[i].get("slip_mm") or 0.0)))
+            ac["grasps"] = [a["grasps"][k]]
+        out["ranges"] = range_corners(ac, values, rig)
+        out["ranges"]["grasps"] = len(ac.get("grasps") or [])
+        out["ranges"]["sec"] = round(time.time() - t1, 1)
+    out["sec"] = round(time.time() - t0, 1)
+    return out
+
+
+def range_corners(a, values, rig) -> dict:
+    """robustness of the final values: a["range_tests"] at the lower and the upper corner of the ranges; a failing
+    corner is pulled halfway to the nominal values (PHYS_RANGE_NARROW_ROUNDS times), then fixed to them"""
+    params = {}
+    for k, v in values.items():
+        rg = (a["params"].get(k) or {}).get("range") or [v, v]
+        params[k] = {"value": float(v), "range": [min(float(rg[0]), float(v)), max(float(rg[1]), float(v))]}
+    sides = {}
+    for side in ("lo", "hi"):
+        ki = 0 if side == "lo" else 1
+        for rnd in range(rules.PHYS_RANGE_NARROW_ROUNDS + 1):
+            vals = PR.corner(params, side)
+            if all(abs(vals[k] - float(values[k])) < 1e-9 for k in vals):
+                sides[side] = {"pass": True, "narrowed": rnd, "note": "no range on this side", "values": vals}
+                break
+            res = run_tests(a, vals, list(a["range_tests"]), rig)
+            failed = [t for t in a["range_tests"] if not (res.get(t) or {}).get("pass")]
+            short = {t: {k2: v2 for k2, v2 in (r or {}).items() if k2 in ("pass", "slip_mm", "dropped", "error", "cases",
+                                                                         "breakaway_n", "v_max", "too_stiff", "too_easy")}
+                     for t, r in res.items()}
+            log(f"  {a['asset_id']} range {side} round {rnd}: {vals} -> failed {failed}")
+            if not failed:
+                sides[side] = {"pass": True, "narrowed": rnd, "values": vals, "tests_short": short}
+                break
+            if rnd == rules.PHYS_RANGE_NARROW_ROUNDS:
+                for k in rules.PHYS_RANGE_PARAMS:
+                    if k in params:
+                        params[k]["range"][ki] = params[k]["value"]
+                sides[side] = {"pass": False, "narrowed": rnd, "failed": failed, "values": vals, "tests_short": short}
+                break
+            for k in rules.PHYS_RANGE_PARAMS:
+                if k in params:
+                    params[k]["range"][ki] = round((params[k]["range"][ki] + params[k]["value"]) / 2, 5)
+    return {"sides": sides, "final": {k: params[k]["range"] for k in rules.PHYS_RANGE_PARAMS if k in params}}
 
 
 def main(job_path: str) -> int:
     job = json.loads(Path(job_path).read_text())
     out = Path(job["result"])
     t0 = time.time()
+    set_rate(float(job.get("physics_hz") or rules.PHYSICS_HZ))
     start_app()
-    res = {"assets": {}, "rig": None, "started": time.strftime("%Y-%m-%d %H:%M:%S")}
+    res = {"assets": {}, "rig": None, "started": time.strftime("%Y-%m-%d %H:%M:%S"), "physics_hz": PHYSICS_HZ,
+           "base_mode": job.get("base_mode")}
     rig = job["rig"]
+    log(f"physics {PHYSICS_HZ:g} Hz, base mode {job.get('base_mode')} (gripper rig pinned either way)")
     for a in job["assets"]:
-        log(f"=== {a['asset_id']}: tests {a['tests']}")
+        log(f"=== {a['asset_id']}: tests {a['tests']} range tests {a.get('range_tests')}")
         try:
-            res["assets"][a["asset_id"]] = run_asset(a, rig, int(job.get("max_rounds", 3)))
+            res["assets"][a["asset_id"]] = run_asset(a, rig, int(job.get("max_rounds", 3)), bool(job.get("ranges", True)))
+            res["assets"][a["asset_id"]].update(physics_hz=PHYSICS_HZ, base_mode=job.get("base_mode"))
         except Exception as e:  # noqa: BLE001
             res["assets"][a["asset_id"]] = {"asset_id": a["asset_id"], "error": f"{type(e).__name__}: {e}",
                                             "trace": traceback.format_exc()[-2000:]}
@@ -1053,5 +1216,44 @@ def main(job_path: str) -> int:
     return 0
 
 
+def main_warmup(argv) -> int:
+    """--warmup <usd> [--hz H] [--vel-iters N] [--out f.json]: warm-up hold of one articulated asset with the
+    articulated solver class (rules.SOLVER_BY_CLASS), optionally with another velocity iteration count"""
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--warmup", required=True)
+    ap.add_argument("--hz", type=float, default=rules.PHYS_INCIDENT_HZ)
+    ap.add_argument("--vel-iters", type=int, default=None)
+    ap.add_argument("--pos-iters", type=int, default=None)
+    ap.add_argument("--joint", action="append", default=[], help="handle joint name(s) to watch (default: all)")
+    ap.add_argument("--obj", help="prim path of the asset inside --warmup when that is a whole scene")
+    ap.add_argument("--gpu-dynamics", action="store_true", help="GPU PhysX (genie runs) instead of CPU")
+    ap.add_argument("--out")
+    a = ap.parse_args(argv)
+    global GPU_DYNAMICS
+    GPU_DYNAMICS = bool(a.gpu_dynamics)
+    s = PR.solver_settings("articulated")
+    if a.vel_iters is not None:
+        s["vel_iters"] = a.vel_iters
+    if a.pos_iters is not None:
+        s["pos_iters"] = a.pos_iters
+    start_app()
+    res = []
+    try:
+        r = warmup_regression(a.warmup, a.hz, s, [{"name": j, "handle_prim": "x", "kind": "revolute"} for j in a.joint],
+                              a.obj)
+        res = {"usd": a.warmup, "hz": a.hz, "solver": s, "gpu_dynamics": GPU_DYNAMICS, "result": r}
+    except Exception as e:  # noqa: BLE001
+        res = {"usd": a.warmup, "error": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()[-2000:]}
+    txt = json.dumps(res, indent=1, default=float)
+    print("WARMUP_RESULT " + json.dumps(res, default=float), flush=True)
+    if a.out:
+        Path(a.out).write_text(txt)
+    _APP.close()
+    return 0
+
+
 if __name__ == "__main__":
+    if "--warmup" in sys.argv:
+        sys.exit(main_warmup(sys.argv[1:]))
     sys.exit(main(sys.argv[1]))

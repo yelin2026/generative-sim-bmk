@@ -27,6 +27,22 @@ Per parameter: provided (asset physics) -> code estimate -> LLM estimate -> comb
                      hinge friction up for drift, floor friction / mass down for a cart that does not move) and
                      reruns the test; max rules.PHYS_CALIB_ROUNDS rounds; unresolved -> review item (blocking for
                      objects a task uses)
+Ranges + solver (2026-11-28, bmkgen/phys_ranges.py):
+  values  : the code estimate is s1's material-vote estimate (AssetMeta.phys: the LLM only classified material /
+            structure / fill, code computed mass and friction); the old direct numeric LLM question is off by default
+            (physics.llm_numeric: true brings it back as a second opinion)
+  ranges  : every parameter gets params[k]["range"] = [lo, hi] around its final value (phys_ranges.range_for: the
+            s1 estimate's spread; provided values: the material's relative spread; cart: rolling-approximation bounds).
+            In Isaac, the tests in rules.PHYS_RANGE_TESTS are rerun at the lower and the upper corner; a failing corner
+            is pulled halfway to the nominal value (rules.PHYS_RANGE_NARROW_ROUNDS), then fixed to the nominal value
+            with a review item. s8 (physics extremes) and s10 (variant sampling) read these ranges.
+  solver  : solver class (small_rigid / large_rigid / wheeled_container / articulated, phys_ranges.solver_class) ->
+            rules.SOLVER_BY_CLASS iterations, CCD, max depenetration velocity, contact / rest offset; written into the
+            card ("solver"), the physics.usda layer (hence every genie task scene that payloads it) and the test scenes
+  rate    : the Isaac tests run at the project's genie physics rate (genie_task.robot_cfg physics_step, 60 Hz for the
+            G2m tasks; was a fixed 120 Hz) and record the base mode (free_base for a mobile robot); articulated assets
+            get the warm-up hold test (joints must not move > rules.PHYS_WARMUP_JOINT_DEG while settling free on a
+            table: the microwave 32.7 deg incident)
 Notes: needs_isaac is False on purpose: estimation (LLM, Gemini on the host) runs here, then the stage hops into the
 Isaac container by itself for the tests (isaac.cmd -m bmkgen.physics_tests job.json, one Kit start for all assets;
 the calibration loop runs inside). Project section `physics`: {sim: true, gpu_free_mb, gpu_wait_s, gripper_force}.
@@ -45,13 +61,14 @@ from pathlib import Path
 from typing import Dict, Optional
 
 from .. import geom, rules
+from .. import phys_ranges as PR
 from .. import physics_tests as PT
 from ..schema import AssetMeta, RobotCard
 
 needs_isaac = False
 USES_LLM = True
 PROJECT_KEYS: list = ["physics", "robot", "assets"]
-CODE_DEPS: list = ["physics_tests.py", "geom.py"]
+CODE_DEPS: list = ["physics_tests.py", "geom.py", "phys_ranges.py"]
 
 TRUSTED = ("provided", "human")      # sources that are not re-estimated (bounds fixed: a failure goes to review)
 MAX_GRASP_TRIALS = 2                 # best top grasp + best side grasp
@@ -87,6 +104,7 @@ def run(ctx) -> dict:
     cfg = ctx.p.raw.get("physics") or {}
     card = _card(ctx)
     rig = _rig(ctx, card, cfg)
+    rig["solver"] = PR.solver_settings("robot")
     used = _task_assets(ctx)
     res = {"ok": True, "assets": {}, "failed": [], "review": []}
     entries, metas = {}, {}
@@ -108,9 +126,16 @@ def run(ctx) -> dict:
         r = results.get(aid)
         res["assets"][aid] = finalize(ctx, metas[aid], e, r, used is None or aid in used)
     res["sim_sec"] = results.get("_sec") if isinstance(results, dict) else None
+    res["physics_hz"], res["base_mode"] = sim_rate(ctx, card)
     res["review"] = sorted(k for k in ctx.review.items if k.startswith("s1b.") and not ctx.review.decided(k))
     res["ok"] = not res["failed"]
     return res
+
+
+def sim_rate(ctx, card=None):
+    """(physics Hz, base mode) the genie tasks of this project run with: genie_task.robot_cfg physics_step (the
+    app.physics_step written into every task yaml) and free_base for a mobile robot; physics.hz overrides"""
+    return PR.sim_rate(ctx.p, card)
 
 
 def _vals(e):
@@ -294,6 +319,8 @@ def select_tests(m: AssetMeta, gmax: float) -> tuple:
     round_ = s[0] / max(s[2], 1e-6) > 0.75
     if not m.articulated and not m.container_inner and (m.category == "fruit" or round_ or s[2] < 0.10):
         tests.append("place_roll")
+    if m.articulated:
+        tests.append("warmup_hold")
     if door:
         tests.append("door_force")
     if wheeled:
@@ -321,6 +348,9 @@ def estimate(ctx, m: AssetMeta, rig: dict) -> dict:
     else:
         if src.get("static_friction") in TRUSTED:
             prov["static_friction"], prov["dynamic_friction"] = float(m.static_friction), float(m.dynamic_friction)
+        elif m.phys.get("static_friction"):     # s1 material votes -> material table (phys_ranges.estimate)
+            code["static_friction"] = float(m.phys["static_friction"]["nominal"])
+            code["dynamic_friction"] = float(m.phys["dynamic_friction"]["nominal"])
         else:
             sf, df = rules.FRICTION_BY_MATERIAL.get(_material(m), rules.FRICTION_BY_MATERIAL["default"])
             code["static_friction"], code["dynamic_friction"] = float(sf), float(df)
@@ -341,7 +371,7 @@ def estimate(ctx, m: AssetMeta, rig: dict) -> dict:
         levers[j.name] = _lever(m, j)
     missing = [k for k in code if k not in prov]
     llm_raw, llm = None, {}
-    if missing:
+    if missing and (ctx.p.raw.get("physics") or {}).get("llm_numeric", False):
         llm_raw = _ask_llm(ctx, m, V, levers)
         if isinstance(llm_raw, dict):
             for k in ("mass_kg", "static_friction", "dynamic_friction", "restitution"):
@@ -386,10 +416,15 @@ def estimate(ctx, m: AssetMeta, rig: dict) -> dict:
             ctx.review.items.pop(rid)
         v = round(float(v), 5)
         params[k] = {"value": v, "source": s, "code": cv, "llm": lv, "provided": prov.get(k),
-                     "bounds": bounds_for(k, v, s, V, hollow, wheeled)}
+                     "bounds": bounds_for(k, v, s, V, hollow, wheeled),
+                     "range": PR.range_for(k, v, s, m.phys, wheeled)}
     if "place_roll" in tests:
         params["angular_damping"] = {"value": 0.05, "source": "default", "code": 0.05, "llm": None, "provided": None,
-                                     "bounds": bounds_for("angular_damping", 0.05, "default")}
+                                     "bounds": bounds_for("angular_damping", 0.05, "default"), "range": [0.05, 0.05]}
+    mass = params.get("mass_kg", {}).get("value", m.mass_kg or 0.0)
+    scls = PR.solver_class(m.articulated, wheeled, float(mass or 0.0))
+    solver = {"class": scls, **PR.solver_settings(scls)}
+    range_tests = [t for t in tests if t in rules.PHYS_RANGE_TESTS]
     density = (params["mass_kg"]["value"] / V) if V and "mass_kg" in params else None
     bbox_v = m.size_m[0] * m.size_m[1] * m.size_m[2]
     material = not wheeled and any(params.get(k, {}).get("source") not in (None,) + TRUSTED
@@ -397,7 +432,8 @@ def estimate(ctx, m: AssetMeta, rig: dict) -> dict:
     return {"asset_id": aid, "params": params, "tests": tests, "grasps": [g.to_dict() for g in grasps],
             "wheeled": wheeled, "volume_m3": V, "volume_how": vhow, "density_kg_m3": density,
             "mass_per_bbox_kg_m3": (params["mass_kg"]["value"] / bbox_v) if "mass_kg" in params and bbox_v else None,
-            "plausibility": plaus, "llm": llm_raw, "levers_m": levers, "notes": notes,
+            "plausibility": plaus, "llm": llm_raw, "levers_m": levers, "notes": notes, "solver": solver,
+            "range_tests": range_tests, "estimate_s1": m.phys,
             "author": {"articulated": m.articulated, "material": material or wheeled,
                        "combine": "min" if wheeled else None}}
 
@@ -427,35 +463,75 @@ def _run_isaac(ctx, entries: dict, rig: dict, cfg: dict) -> dict:
     if res_p.exists():
         res_p.unlink()
     metas = {aid: AssetMeta.load(ctx.art / "s1_annotate" / f"{aid}.json") for aid in entries}
+    hz, base_mode = sim_rate(ctx, _card(ctx))
     job = {"rig": rig, "max_rounds": int(cfg.get("max_rounds", rules.PHYS_CALIB_ROUNDS)), "result": ctx.ctr(str(res_p)),
+           "physics_hz": hz, "base_mode": base_mode, "ranges": bool(cfg.get("ranges", True)),
            "assets": [{"asset_id": aid, "usd": ctx.ctr(metas[aid].usd), "size_m": list(metas[aid].size_m),
                        "bottom_offset_m": metas[aid].bottom_offset_m, "joints": [j.to_dict() for j in metas[aid].joints],
                        "wheeled": e["wheeled"], "tests": e["tests"], "grasps": e["grasps"], "author": e["author"],
-                       "params": {k: {"value": v["value"], "bounds": v["bounds"]} for k, v in e["params"].items()}}
+                       "solver": e["solver"], "range_tests": e["range_tests"],
+                       "params": {k: {"value": v["value"], "bounds": v["bounds"], "range": v.get("range")}
+                                  for k, v in e["params"].items()}}
                       for aid, e in entries.items()]}
-    jp = d / "_job.json"
-    jp.write_text(json.dumps(job, indent=1))
     t0 = time.time()
-    if pipeline._in_isaac():
-        cmd = f"python3 -m bmkgen.physics_tests {jp}"
-    else:
+    isaac = None
+    if not pipeline._in_isaac():
         isaac = os.environ.get("BMKGEN_ISAAC_CMD") or ctx.p.isaac.get("cmd")
         if not isaac:
             raise RuntimeError("s1b_physics needs Isaac Sim for the tests: set isaac.cmd (or physics.sim: false)")
         from ..gpu import gpu_wait
         free = gpu_wait(ctx, int(cfg.get("gpu_free_mb", rules.PHYS_GPU_FREE_MB)), float(cfg.get("gpu_wait_s", 3 * 3600)))
         ctx.log(f"[s1b] GPU free {free} MB")
-        cmd = f"{isaac} -m bmkgen.physics_tests {ctx.ctr(str(jp))}"
-    ctx.log(f"[s1b] -> isaac: {cmd}")
-    r = subprocess.run(cmd, shell=True, cwd=str(Path(__file__).resolve().parents[2]))
-    if not res_p.exists():
-        raise RuntimeError(f"physics tests wrote no result (exit {r.returncode})")
-    out = json.loads(res_p.read_text())
-    ctx.log(f"[s1b] isaac tests done in {time.time() - t0:.0f} s (exit {r.returncode})")
-    o = dict(out.get("assets") or {})
+    # several Kit processes in parallel (CPU PhysX test scenes; each start costs ~25 s): assets split by test cost
+    chunks = split_jobs(job["assets"], int(cfg.get("workers", rules.PHYS_TEST_WORKERS)))
+    procs = []
+    for k, assets in enumerate(chunks):
+        rk = d / f"_results_{k}.json"
+        if rk.exists():
+            rk.unlink()
+        jk = d / f"_job_{k}.json"
+        jk.write_text(json.dumps({**job, "assets": assets, "result": ctx.ctr(str(rk))}, indent=1))
+        cmd = (f"python3 -m bmkgen.physics_tests {jk}" if isaac is None else
+               f"{isaac} -m bmkgen.physics_tests {ctx.ctr(str(jk))}")
+        ctx.log(f"[s1b] -> isaac [{k}] {[a['asset_id'] for a in assets]}: {cmd}")
+        procs.append((rk, subprocess.Popen(cmd, shell=True, cwd=str(Path(__file__).resolve().parents[2]),
+                                           stdout=open(d / f"_isaac_{k}.log", "w"), stderr=subprocess.STDOUT)))
+    o, rig_out, codes = {}, None, []
+    for rk, pr in procs:
+        codes.append(pr.wait())
+        if rk.exists():
+            out = json.loads(rk.read_text())
+            o.update(out.get("assets") or {})
+            rig_out = rig_out or out.get("rig")
+    if not o:
+        raise RuntimeError(f"physics tests wrote no result (exit {codes}; logs {d}/_isaac_*.log)")
+    res_p.write_text(json.dumps({"assets": o, "rig": rig_out, "sec": round(time.time() - t0, 1),
+                                 "physics_hz": job["physics_hz"], "workers": len(chunks)}, indent=1, default=float))
+    ctx.log(f"[s1b] isaac tests done in {time.time() - t0:.0f} s ({len(chunks)} processes, exit {codes})")
     o["_sec"] = round(time.time() - t0, 1)
-    o["_rig"] = out.get("rig")
+    o["_rig"] = rig_out
     return o
+
+
+def test_cost(a: dict) -> float:
+    """rough seconds of one asset's tests (grasp trials dominate), for splitting the job"""
+    c = 3.0 + sum(1.0 for t in a["tests"] if t not in ("grasp_hold", "carry"))
+    if "grasp_hold" in a["tests"]:
+        c += 6.0 * len(a.get("grasps") or [])
+    return c * (2.0 if a.get("range_tests") else 1.0)
+
+
+def split_jobs(assets: list, workers: int) -> list:
+    """greedy longest-first split into at most `workers` balanced chunks (job order kept inside a chunk)"""
+    n = max(1, min(int(workers), len(assets)))
+    bins = [[] for _ in range(n)]
+    load = [0.0] * n
+    for a in sorted(assets, key=test_cost, reverse=True):
+        i = load.index(min(load))
+        bins[i].append(a)
+        load[i] += test_cost(a)
+    order = {a["asset_id"]: k for k, a in enumerate(assets)}
+    return [sorted(b, key=lambda a: order[a["asset_id"]]) for b in bins if b]
 
 
 # ----------------------------------------------------------------------------- finalize
@@ -476,6 +552,19 @@ def finalize(ctx, m: AssetMeta, e: dict, r: Optional[dict], used: bool) -> dict:
         v["value"] = final[k]
         if k in changed:
             v["source"] = "calibrated"
+            v["range"] = PR.range_for(k, final[k], "calibrated", m.phys, e["wheeled"])
+    rr = (r or {}).get("ranges") or {}
+    for k, rg in (rr.get("final") or {}).items():          # corners narrowed in Isaac
+        if k in params:
+            params[k]["range"] = [round(float(rg[0]), 5), round(float(rg[1]), 5)]
+    for side, sr in (rr.get("sides") or {}).items():
+        rid = f"s1b.{aid}.range_{side}"
+        if not sr.get("pass"):
+            ctx.review.add(rid, "s1b_physics", f"{aid}: tests {sr.get('failed')} fail at the {side} corner of the parameter "
+                           f"ranges even after narrowing {sr.get('narrowed')} times; that side is fixed to the nominal value",
+                           proposed=None, source="code", evidence={"corner": sr.get("values"), "tests": sr.get("tests_short")})
+        elif rid in ctx.review.items and not ctx.review.decided(rid):
+            ctx.review.items.pop(rid)
     for t, tr in tests.items():
         rid = f"s1b.{aid}.{t}"
         if tr and not tr.get("pass"):
@@ -509,12 +598,18 @@ def finalize(ctx, m: AssetMeta, e: dict, r: Optional[dict], used: bool) -> dict:
                     + (f", calibrated {changed}" if changed else ""))
     mm.usd = str(layer)
     mm.save(ctx.path("s1b_physics", f"{aid}.meta.json"))
+    hz, base_mode = sim_rate(ctx, _card(ctx))
     out = {"asset_id": aid, "params": params, "tests": tests, "rounds": rounds, "calibrated": bool(passed),
+           "solver": e["solver"], "range_tests": rr, "physics_hz": (r or {}).get("physics_hz", hz),
+           "base_mode": (r or {}).get("base_mode", base_mode), "estimate_s1": e.get("estimate_s1"),
            "adjusted": changed, "usd": str(layer), "used_by_tasks": used,
            **{k: e[k] for k in ("volume_m3", "volume_how", "density_kg_m3", "mass_per_bbox_kg_m3", "plausibility",
                                 "llm", "levers_m", "notes", "wheeled")}}
     ctx.path("s1b_physics", f"{aid}.json").write_text(json.dumps(out, ensure_ascii=False, indent=1, default=float))
     summ = {"values": {k: round(v, 4) for k, v in final.items()},
+            "ranges": {k: v.get("range") for k, v in params.items() if v.get("range") and v["range"][0] != v["range"][1]},
+            "solver": e["solver"]["class"],
+            "range_pass": {sd: sr.get("pass") for sd, sr in (rr.get("sides") or {}).items()},
             "tests": {t: bool(tr and tr.get("pass")) for t, tr in tests.items()},
             "rounds": len(rounds), "adjusted": changed, "verified": passed}
     ctx.log(f"[s1b] {aid}: {summ}")
@@ -539,5 +634,7 @@ def write_layer(ctx, m: AssetMeta, values: dict, e: dict) -> Path:
     root.GetReferences().AddReference(rel if rel.startswith(".") else "./" + rel)
     st.SetDefaultPrim(root)
     PT.author_params(st, str(root.GetPath()), values, e["author"])
+    if e.get("solver"):
+        PR.author_solver(st, str(root.GetPath()), e["solver"])
     st.GetRootLayer().Save()
     return out

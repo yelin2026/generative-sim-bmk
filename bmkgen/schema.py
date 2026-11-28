@@ -118,6 +118,9 @@ class AssetMeta(Record):
     container_inner: Optional[dict] = None     # {"lo": [x,y,z], "hi": [x,y,z]} inner cavity in the object frame
     source: Dict[str, str] = dc.field(default_factory=dict)            # field -> provided|code|llm|human|default
     notes: List[str] = dc.field(default_factory=list)
+    # s1 physics estimate: LLM material votes -> mass / friction / restitution as {lo, nominal, hi} + uncertainty
+    # (bmkgen/phys_ranges.estimate); computed for every asset, used where the asset provides no value
+    phys: Dict[str, Any] = dc.field(default_factory=dict)
 
 
 # ----------------------------------------------------------------------------- scene

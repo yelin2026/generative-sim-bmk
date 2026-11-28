@@ -13,13 +13,19 @@ Output: artifacts/s8_oracle/<task_id>/<layout>_plan.json   plan + expanded execu
             speed-ups (bmkgen/sim_launch.py, all default true): no_render (no camera render products / images),
             overlap_plan (Isaac starts while the server plans), early_stop (judged episodes end once the policy idles in a static scene; the judge is fast-forwarded to
             its own end), abort_on_drop (oracle stops its plan when the grasped object left the hand), persistent (the
-            `runs` repeats of a layout run back to back in one Isaac process, scene reset in between)}
+            `runs` repeats of a layout run back to back in one Isaac process, scene reset in between),
+            physics_extremes (default true): on the first layout of each task (the probe layout, lowest L index of the
+            task in the manifest) two more oracle episodes run with every bound object's mass + friction at the lower
+            and at the upper end of its s1b range (sim_launch BMKGEN_PHYS_EPISODES, same Isaac process when
+            persistent); recorded as summary["physics_extremes"], a failure is a non-blocking review item and s10
+            samples that asset only on the passing side of its nominal values}
 run_episode() is shared with s7 (hold policy) and s9 (null policies). The sim runs through tools/bmkgen_bench.sh
 (maxinsights bmk_bench.sh with GENIESIM_PY_CMD = tools/bmkgen_python -> bmkgen/sim_launch.py).
 """
 from __future__ import annotations
 
 import glob
+import re
 import shlex
 import json
 import os
@@ -200,7 +206,9 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
         time.sleep(3)
     # clean login environment: this process imported isaacsim (pipeline._in_isaac), which puts Kit's pip_prebundle
     # (old `coverage`) on the inherited PYTHONPATH; genie then dies importing numba (2026-11-26)
-    env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "TERM") if k in os.environ}
+    # GENIESIM_ROOTFS: MaxMerlin devbox host mode (tools/devbox_isaac.sh); its login profile restores the image env.
+    # BMKGEN_GPU: the GPU the batch tool assigned to this slot (mm-dev4 per-GPU workers)
+    env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "TERM", "GENIESIM_ROOTFS", "BMKGEN_GPU") if k in os.environ}
     env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     env.update({"BMK_OUT": str(W / "hook"), "BMK_TARGET_FILE": str(tf), "BMK_CONTRACT": ctx.local(e["contract"])})
     if judge:
@@ -315,6 +323,39 @@ def ik_check(ctx, man) -> dict:
     return out
 
 
+def probe_layouts(allm) -> set:
+    """(task_id, layout) of the first layout of every task in the whole manifest (the probe layout)"""
+    first = {}
+    for e in allm:
+        m = re.match(r"L(\d+)", e["layout"])
+        k = (int(m.group(1)) if m else 10 ** 6, e["layout"])
+        if e["task_id"] not in first or k < first[e["task_id"]][0]:
+            first[e["task_id"]] = (k, e["layout"])
+    return {(t, v[1]) for t, v in first.items()}
+
+
+def extreme_values(ctx, e: dict) -> dict:
+    """{"lo": {object name: values}, "hi": {...}} for the movable objects of e with a mass / friction range in their
+    s1b card (articulated assets and objects without ranges are left at the task's values)"""
+    from .. import phys_ranges as PR
+    out = {"lo": {}, "hi": {}}
+    for ob in e.get("objects") or []:
+        f = ctx.art / "s1b_physics" / f"{ob['asset_id']}.json"
+        if not f.exists():
+            continue
+        card = json.loads(f.read_text())
+        P = card.get("params") or {}
+        if "mass_kg" not in P:                     # articulated (no body mass on the root)
+            continue
+        names = ("mass_kg", "static_friction", "dynamic_friction")
+        if not any(P.get(n, {}).get("range") and P[n]["range"][0] < P[n]["range"][1] for n in names):
+            continue
+        for side in ("lo", "hi"):
+            v = PR.corner(P, side, names)
+            out[side][ob["name"]] = {k: round(v[k], 5) for k in names + ("restitution",) if k in v}
+    return out
+
+
 def run(ctx) -> dict:
     allm = genie_task.load_manifest(ctx)
     man = selected(ctx, allm)
@@ -334,18 +375,37 @@ def run(ctx) -> dict:
     man = todo
     ik = ik_check(ctx, man) if ocfg(ctx).get("ik_check", True) and man else {}
     n_runs = int(ocfg(ctx).get("runs", rules.ORACLE_RUNS))
+    probes = probe_layouts(allm) if ocfg(ctx).get("physics_extremes", True) else set()
+    n_ext = 0
     for k, e in enumerate(man):
         d = ctx.path("s8_oracle", e["task_id"], "x").parent
-        runs = []
-        if ocfg(ctx).get("persistent", True) and n_runs > 1:     # all repeats in one Isaac process (scene reset between)
-            runs = run_episodes(ctx, e, "oracle", [f"oracle_r{r + 1}" for r in range(n_runs)], offset=10 * k)
+        runs, ext_runs = [], []
+        ext = extreme_values(ctx, e) if (e["task_id"], e["layout"]) in probes else {"lo": {}, "hi": {}}
+        sides = [s_ for s_ in ("lo", "hi") if ext[s_]]
+        if ocfg(ctx).get("persistent", True) and (n_runs > 1 or sides):  # all episodes in one Isaac process
+            tags = [f"oracle_r{r + 1}" for r in range(n_runs)] + [f"oracle_phys_{s_}" for s_ in sides]
+            env = None
+            if sides:
+                pf = ctx.out / "runs" / e["task"] / f"phys_episodes_{os.getpid()}_{k}.json"
+                pf.parent.mkdir(parents=True, exist_ok=True)
+                pf.write_text(json.dumps({str(n_runs + i): ext[s_] for i, s_ in enumerate(sides)}, indent=1))
+                env = {"BMKGEN_PHYS_EPISODES": str(pf)}
+            allr = run_episodes(ctx, e, "oracle", tags, offset=10 * k, extra_env=env)
+            runs, ext_runs = allr[:n_runs], allr[n_runs:]
             if runs[0]["end_reason"] in ("plan_error", "plan_timeout"):
-                runs = runs[:1]
+                runs, ext_runs = runs[:1], []
         else:
             for r in range(n_runs):
                 runs.append(run_episode(ctx, e, "oracle", tag=f"oracle_r{r + 1}", offset=10 * k + r))
                 if runs[-1]["end_reason"] in ("plan_error", "plan_timeout"):
                     break
+            if runs and runs[-1]["end_reason"] not in ("plan_error", "plan_timeout"):
+                for i, s_ in enumerate(sides):
+                    pf = ctx.out / "runs" / e["task"] / f"phys_episodes_{os.getpid()}_{k}_{s_}.json"
+                    pf.parent.mkdir(parents=True, exist_ok=True)
+                    pf.write_text(json.dumps({"0": ext[s_]}, indent=1))
+                    ext_runs.append(run_episode(ctx, e, "oracle", tag=f"oracle_phys_{s_}", offset=10 * k + n_runs + i,
+                                                extra_env={"BMKGEN_PHYS_EPISODES": str(pf)}))
         steps_f = Path(runs[0]["run_dir"]) / "steps.json"
         plan = json.loads(Path(ctx.local(e["plan"])).read_text())
         if steps_f.exists():
@@ -360,13 +420,27 @@ def run(ctx) -> dict:
         summ = {"ok": bool(ok and agree), "task": e["task"], "layout": e["layout"], "runs": runs, "agree": agree,
                 "reuse_key": e["_key"],
                 "duration_s": round(max(steps) / hz, 1) if steps else None, "steps_used": steps}
+        n_ext += len(ext_runs)
+        if ext_runs:
+            summ["physics_extremes"] = {s_: {"values": ext[s_], "success": r_["success"], "end_reason": r_["end_reason"],
+                                             "failure_tags": r_.get("failure_tags"), "steps_used": r_.get("steps_used"),
+                                             "episode_wall_s": r_.get("episode_wall_s")}
+                                        for s_, r_ in zip(sides, ext_runs)}
+            for s_, x in summ["physics_extremes"].items():
+                rid = f"s8.{e['task']}.phys_{s_}"
+                if not x["success"]:
+                    ctx.review.add(rid, "s8_oracle", f"oracle fails on {e['task']} with mass / friction at the {s_} end of "
+                                   f"the s1b ranges ({x['end_reason']}, {x['failure_tags']}); s10 keeps variants on the "
+                                   "other side of the nominal values", source="code", evidence={"values": x["values"]})
+                elif rid in ctx.review.items and not ctx.review.decided(rid):
+                    ctx.review.items.pop(rid)
         _write_shared(d / f"{e['layout']}_summary.json", json.dumps(summ, indent=1, ensure_ascii=False))
         out[f"{e['task_id']}/{e['layout']}"] = summ["ok"]
         if not summ["ok"]:
             ctx.review.add(f"s8.{e['task']}", "s8_oracle", f"oracle failed on {e['task']}: "
                            f"{[(r['end_reason'], r.get('failure_tags')) for r in runs]}", source="code",
                            evidence={"runs": [r["run_dir"] for r in runs]}, blocking=True)
-    return {"ok": all(out.values()), "layouts": out,
+    return {"ok": all(out.values()), "layouts": out, "physics_extreme_episodes": n_ext,
             "ik_plannable": f"{sum(v['ok'] for v in ik.values())}/{len(ik)}" if ik else None}
 
 

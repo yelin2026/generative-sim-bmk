@@ -356,7 +356,9 @@ def _copy_physics(src, dst, name: str):
 
 
 def write_scene(d: Path, objs: List[dict], overrides: Optional[str], note: str, scene_id: str) -> List[Path]:
-    """objs: [{name, usd (container path), xyz, yaw}] -> scene.usda + scene_info.json in d"""
+    """objs: [{name, usd (container path), xyz, yaw, physics?}] -> scene.usda + scene_info.json in d.
+    physics (s10 variants: values drawn inside the s1b ranges): mass / friction opinions on the object
+    (phys_ranges.sdf_override; the solver settings come with the s1b physics.usda the payload points to)"""
     from pxr import Gf, Sdf
     d.mkdir(parents=True, exist_ok=True)
     out = d / "scene.usda"
@@ -382,6 +384,9 @@ def write_scene(d: Path, objs: List[dict], overrides: Optional[str], note: str, 
         Sdf.AttributeSpec(spec, "xformOp:scale", Sdf.ValueTypeNames.Float3).default = Gf.Vec3f(1, 1, 1)
         Sdf.AttributeSpec(spec, "xformOpOrder", Sdf.ValueTypeNames.TokenArray, variability=Sdf.VariabilityUniform).default = \
             ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        if ob.get("physics"):
+            from . import phys_ranges
+            phys_ranges.sdf_override(layer, f"/World/Objects/{ob['name']}", ob["physics"])
     layer.Save()
     info = {"layout": {ob["name"]: {"description": {"semantic_name": [ob["name"]]}, "keywords": [], "tags": [],
                                     "usd": ob["usd"].rstrip("/").split("/")[-2], "xyz": list(ob["xyz"]),
@@ -526,6 +531,9 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
         usd = a.usd if a and a.usd else next((x["path"] for x in p.assets if x["id"] == pl.asset_id), "")
         objs.append({"name": obj_name(pl.prim), "asset_id": pl.asset_id, "usd": ctx.ctr(usd), "xyz": [float(v) for v in pl.xyz],
                      "yaw": float(pl.yaw_deg)})
+        phys = (layout.params.get("physics") or {}).get(obj_name(pl.prim))
+        if phys:                       # s10 variant: physics values drawn inside the s1b ranges
+            objs[-1]["physics"] = dict(phys)
     scene_dir = p.scene.get("genie_scene_dir", "")
     scene_usd = p.scene.get("genie_scene_usd") or (scene_dir.rstrip("/") + "/background.usda")
     moved = layout.params.get("moved_scene_objects") or []
