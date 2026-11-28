@@ -32,6 +32,7 @@ tasks:
   require_mobile_share: 0.6   # at least 60% of the generated tasks combine moving with manipulation
   max_tasks: 80               # over-generate: s5 drops tasks without 5 valid layouts (no stance etc.)
 layout: {host: mm-dev4}   # s5 sampling + genie verify on the 4-GPU devbox (falls back to local if its mirror is stale)
+physics: {host: mm-dev4}  # s1b Isaac tests on the devbox (the workstation GPU is shared with other sim windows; falls back to local)
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}   # Gemini on Vertex (ADC); Claude Code is not used for experiments here (user decision 2026-11-26)
 isaac:
   cmd: tools/run_in_isaac.sh  # per-stage hop into geniesim4 for s7..s10
