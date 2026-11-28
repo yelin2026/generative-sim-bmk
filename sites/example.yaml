@@ -1,0 +1,35 @@
+# Template for a new machine: copy to ~/.config/bmkgen/site.yaml (or point BMKGEN_SITE at it) and edit.
+# Only the keys you write here change; everything else comes from the built-in defaults (bmkgen/sitecfg.py), which
+# describe the MaxInsights workstation. Remove its remote hosts unless you can reach them.
+name: my_machine
+paths:
+  genie_sim: "{home}/codes/genie_sim"
+  assets_root: "{home}/codes/genie_sim_assets"
+  bmk_repo: "{home}/codes/maxinsights_sim_self"
+  bmk_mirror: "{genie_sim}/output/maxinsights_sim_self"
+  curobo_python: "{home}/venvs/curobo_bmk/bin/python"     # optional; missing = CPU fallback
+container:
+  name: geniesim4                                         # docker container running the genie_sim / Isaac Sim 6.2 image
+  path_map:                                               # this machine's dir -> mount point in the container
+    - ["{assets_root}", /geniesim_assets]
+    - ["{genie_sim}", /workspace]
+llm:
+  backend: gemini                                         # gemini | claude_code | api | off
+  gcp:
+    credentials: ~/.config/gcloud/application_default_credentials.json
+    project: null                                         # your Vertex project (null: ADC quota_project_id)
+hosts:
+  p110: null                                              # drop the workstation's remote hosts
+  mm-dev4: null
+  # my-gpu-box:                                           # a remote host for p110_batch-style runs (phase 2) / s5 / s1b
+  #   ssh: me@gpu-box
+  #   kind: hostenv                                       # ctr (containerd + rootfs) | hostenv (image rootfs on the host)
+  #   sim_root: /data/me/sim
+  #   bmkgen_python: "{sim_root}/venvs/bmkgen/bin/python"
+  #   isaac_python: "{sim_root}/bin/geniesim-host-env.sh python3"
+  #   host_env: "{sim_root}/bin/geniesim-host-env.sh"
+  #   tmp_root: "{sim_root}/tmp"
+  #   path_map: [["{assets_root}", "{sim_root}/genie_sim_assets"], ["{genie_sim}", "{sim_root}/codes/genie_sim"]]
+  #   isaac_path_map: [["{assets_root}", /geniesim_assets]]
+  #   gpus: [0, 1]
+  #   slots_per_gpu: 1

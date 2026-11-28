@@ -11,6 +11,7 @@
 # through (set per slot by tools/devbox_run.sh). Never CUDA_VISIBLE_DEVICES: Isaac then renders nothing.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+. "$HERE/tools/site_env.sh"   # site file values (bmkgen/sitecfg.py), when one is in use
 SIM=${BMKGEN_SIM:-/mnt/training/robot_learning/users/yelin/sim}
 ENVSH=$SIM/bin/geniesim-host-env.sh
 [ -x "$ENVSH" ] || { echo "[devbox_isaac] missing $ENVSH" >&2; exit 2; }

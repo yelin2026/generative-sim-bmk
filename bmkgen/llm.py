@@ -12,7 +12,8 @@ timeout by default and one material vote waited 4 min 19 s (s1 276.8 s instead o
 
 Backends (project `llm.backend`):
   gemini      - Google Gemini on Vertex AI through google-genai with the application default credentials
-                (~/.config/gcloud/application_default_credentials.json, project = its quota_project_id).
+                (site llm.gcp.credentials, default ~/.config/gcloud/application_default_credentials.json; project = site /
+                project llm.gcp.project, else the ADC file's quota_project_id).
                 Default model gemini-4-argon, fallback gemini-4-hydrogen. Structured output via
                 response_json_schema; web lookups via the Google Search tool. This is what experiments use
                 on the workstation / P110 (user decision 2026-11-26: Claude Code tokens are too expensive there).
@@ -100,7 +101,8 @@ class LLM:
             self.fallback_models = list(fallback_models or [])
             try:
                 from google import genai
-                g = dict(gcp or {})
+                from . import sitecfg
+                g = {**(sitecfg.get("llm.gcp") or {}), **{k: v for k, v in (gcp or {}).items() if v is not None}}   # project llm.gcp over the site
                 adc = Path(g.get("credentials", "~/.config/gcloud/application_default_credentials.json")).expanduser()
                 project = g.get("project") or json.loads(adc.read_text()).get("quota_project_id")
                 if adc.exists():

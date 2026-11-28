@@ -11,6 +11,7 @@
 # Env: P110_GPUS (default "0 1 2 3"), P110_SLOTS_PER_GPU (1..5), BMKGEN_DEVBOX_MIN_FREE_MB (14000), BMKGEN_ORACLE.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+. "$HERE/tools/site_env.sh"   # site file values (bmkgen/sitecfg.py), when one is in use
 GPUS=${P110_GPUS:-"0 1 2 3"}
 SLOTS=${P110_SLOTS_PER_GPU:-1}
 MIN_FREE=${BMKGEN_DEVBOX_MIN_FREE_MB:-14000}

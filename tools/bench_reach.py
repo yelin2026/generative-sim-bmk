@@ -14,7 +14,7 @@ plan_check (acceptance vs the random stances). Optional: genie expand (tools/run
 on the three joint-6 plan_error plans of the 11-26 batch and on IRM re-stanced versions of them.
 
 Run with the curobo venv (has numpy/scipy/shapely/usd-core + torch/cuRobo):
-  /home/yelin/codes/venvs/curobo_bmk/bin/python tools/bench_reach.py projects/kosmo_teahouse.yaml --seeds 24 --procs 8
+  <site paths.curobo_python> tools/bench_reach.py projects/kosmo_teahouse.yaml --seeds 24 --procs 8
 Writes <out>/bench_reach/results.json + summary.md (out = --out, default <project out>/bench_reach).
 """
 from __future__ import annotations

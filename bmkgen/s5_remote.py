@@ -3,7 +3,7 @@ _fill_parallel, CPU) and the genie IK recheck (reach_check expand, geniesim pyth
 at load 60-140; the MaxMerlin devbox mm-dev4 has 256 idle cores.
 
     layout:
-      host: mm-dev4             # local (default) | an ssh host with a REMOTE_DEFAULTS entry or a layout.remote entry
+      host: mm-dev4             # local (default) | an ssh host of the site file (bmkgen/sitecfg.py) or a layout.remote entry
       verify_host: mm-dev4      # where verify_expand runs (default: host)
       remote:                   # optional overrides per host
         mm-dev4: {workers: 64, verify_procs: 48}
@@ -34,22 +34,14 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 REPO = Path(__file__).resolve().parents[1]
-_SIM = "/mnt/training/robot_learning/users/yelin/sim"
-REMOTE_DEFAULTS = {
-    "mm-dev4": {
-        "python": f"{_SIM}/venvs/bmkgen/bin/python",              # host venv (numpy / scipy / shapely / trimesh / pxr)
-        "isaac_python": f"{_SIM}/bin/geniesim-host-env.sh python3",   # geniesim4 image python on the host (genie IK)
-        "root": f"{_SIM}/tmp",                                      # job dirs (created and removed per call)
-        "path_map": [["/home/yelin/codes/genie_sim_assets", f"{_SIM}/genie_sim_assets"],
-                     ["/home/yelin/codes/genie_sim", f"{_SIM}/codes/genie_sim"]],
-        "isaac_path_map": [["/home/yelin/codes/genie_sim_assets", "/geniesim_assets"]],   # geniesim-host-links.sh
-        # 80 tasks: 64 workers 107 s, 248 workers 159 s. Capped (2026-11-28): bursts of hundreds of processes plus
-        # Isaac starts hit the devbox pid limit set outside the container (pids.events max 7500; Kit then dies with
-        # std::system_error "Resource temporarily unavailable" creating a thread)
-        "workers": 64,
-        "verify_procs": 48,
-    },
-}
+from . import sitecfg  # noqa: E402
+
+# Per-host config from the site (bmkgen/sitecfg.py, hosts.<name>: bmkgen_python -> python, isaac_python, tmp_root ->
+# root, path_map, isaac_path_map, s5_workers -> workers, s5_verify_procs -> verify_procs). mm-dev4 (site defaults):
+# 80 tasks: 64 workers 107 s, 248 workers 159 s. Capped at 64 / 48 (2026-11-28): bursts of hundreds of processes plus
+# Isaac starts hit the devbox pid limit set outside the container (pids.events max 7500; Kit then dies with
+# std::system_error "Resource temporarily unavailable" creating a thread)
+REMOTE_DEFAULTS = sitecfg.remote_defaults()
 ART_DIRS = ("s0_ingest", "s1_annotate", "s1b_physics", "s2_scene", "s3_robot")
 TIMEOUT_S = 4 * 3600
 ONE_THREAD = ("OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMBA_NUM_THREADS=1 "
@@ -60,7 +52,7 @@ def remote_cfg(w, host: str) -> dict:
     c = dict(REMOTE_DEFAULTS.get(host, {}))
     c.update(((w.cfg.get("remote") or {}).get(host)) or {})
     if not c.get("python") or not c.get("root"):
-        raise RuntimeError(f"layout.host {host!r}: no remote config (python, root, path_map) in layout.remote or REMOTE_DEFAULTS")
+        raise RuntimeError(f"layout.host {host!r}: no remote config (python, root, path_map) in layout.remote or the site file (bmkgen/sitecfg.py hosts)")
     return c
 
 

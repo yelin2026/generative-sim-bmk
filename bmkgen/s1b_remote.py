@@ -3,7 +3,7 @@ geniesim4 container is often fully loaded; the MaxMerlin devbox has 4 mostly idl
 host mode (tools/devbox_isaac.sh: $SIM/bin/geniesim-host-env.sh, /geniesim_assets -> its CPFS assets mirror).
 
     physics:
-      host: mm-dev4          # local (default) | an ssh host with an s5_remote.REMOTE_DEFAULTS entry
+      host: mm-dev4          # local (default) | an ssh host of the site file (bmkgen/sitecfg.py hosts)
       remote: {mm-dev4: {...}}   # optional overrides of that entry (python, root, path_map, host_env)
 
 The s1b job files carry container paths (/geniesim_assets/...). The assets and the robot come from the host's mirror at
@@ -27,14 +27,15 @@ import time
 from pathlib import Path
 from typing import Dict, List
 
+from . import sitecfg
 from .s5_remote import REMOTE_DEFAULTS, _cleanup, _code_entries, _fetch, _remap, _ssh, _tar_job, _tree_sha
 
-ASSETS_HOST = "/home/yelin/codes/genie_sim_assets"     # the workstation assets root (= /geniesim_assets in the container)
+ASSETS_HOST = sitecfg.path("assets_root").rstrip("/")   # this machine's assets root (= /geniesim_assets in the container), site paths.assets_root
 ASSETS_CTR = "/geniesim_assets"
 TIMEOUT_S = 2 * 3600
 STAGGER_S = 10           # seconds between the Kit starts (three simultaneous starts aborted now and then)
 PROC_TIMEOUT_S = 1200     # one Kit process (7 Kosmo assets in 3 processes: 77-86 s each on mm-dev4)
-HOST_ENV = {"mm-dev4": "/mnt/training/robot_learning/users/yelin/sim/bin/geniesim-host-env.sh"}
+HOST_ENV = {n: h["host_env"] for n, h in sitecfg.get("hosts", {}).items() if h.get("host_env")}   # site hosts.<name>.host_env
 
 
 def remote_cfg(ctx, host: str) -> dict:

@@ -5,7 +5,7 @@
 ## 1. 运行
 
 ```bash
-cd /home/yelin/codes/create_bmk
+cd create_bmk     # 仓库根；安装和本机配置见 README.md
 .venv/bin/python -m bmkgen.cli run projects/kosmo_teahouse.yaml            # 全流程；已缓存 / 已提供的阶段自动跳过
 .venv/bin/python -m bmkgen.cli run projects/kosmo_teahouse.yaml --until s5_layout   # 只跑到 layout（不需要 GPU）
 .venv/bin/python -m bmkgen.cli run projects/kosmo_teahouse.yaml --yes      # 仿真阶段不停下来等确认

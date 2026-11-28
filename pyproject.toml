@@ -1,0 +1,22 @@
+# Metadata only. The dependencies live in requirements.txt (pinned; the single source of versions):
+#   tools/setup_venv.sh   or   pip install -r requirements.txt
+# The code runs from the repo root (python -m bmkgen.cli ...); `pip install -e .` is optional and reads the same file.
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bmkgen"
+version = "0.1.0"
+description = "Build and verify robot manipulation benchmarks (Agibot G2 mobile) from simulation assets in genie_sim / Isaac Sim 6.2"
+requires-python = ">=3.10"
+dynamic = ["dependencies"]
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+[tool.setuptools.packages.find]
+include = ["bmkgen*"]
+
+[tool.pytest.ini_options]
+testpaths = ["bmkgen/tests"]

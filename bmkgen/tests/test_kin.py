@@ -6,9 +6,10 @@ import numpy as np
 import pytest
 
 from bmkgen import kin
+from bmkgen import sitecfg
 
-G2_URDF = Path("/home/yelin/codes/genie_sim/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/"
-               "G2_crsB_90D/G2_crsB_90D.urdf")
+G2_URDF = Path(sitecfg.path("genie_sim")) / ("source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/"
+                                             "G2_crsB_90D/G2_crsB_90D.urdf")   # site paths.genie_sim
 needs_g2 = pytest.mark.skipif(not G2_URDF.exists(), reason="genie_sim G2 URDF not on this machine")
 
 PLANAR = """<robot name="planar">

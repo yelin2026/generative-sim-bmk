@@ -11,7 +11,7 @@ import pytest
 
 from bmkgen import phys_ranges as PR
 from bmkgen import physics_tests as PT
-from bmkgen import rules
+from bmkgen import rules, sitecfg
 from bmkgen.pipeline import Ctx, Project
 from bmkgen.schema import AssetMeta, Layout, Placement
 
@@ -352,7 +352,7 @@ def test_genie_scene_carries_variant_physics(tmp_path):
 
 # ----------------------------------------------------------------------------- Isaac regression (opt-in)
 KOSMO_SCENE = os.environ.get("BMKGEN_KOSMO_SCENE",
-                             "/home/yelin/codes/genie_sim_assets/background/kosmo_appliances/tasks/open_microwave/L0.usda")
+                             str(Path(sitecfg.path("assets_root")) / "background/kosmo_appliances/tasks/open_microwave/L0.usda"))
 
 
 @pytest.mark.skipif(not os.environ.get("BMKGEN_ISAAC_CMD"), reason="needs Isaac (BMKGEN_ISAAC_CMD)")

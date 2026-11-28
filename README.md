@@ -1,10 +1,124 @@
 # create_bmk
 
-从仿真资产自动建立并验证机器人操作评测集（BMK）的开发包 `bmkgen`。
+`bmkgen`：从仿真资产自动建立并验证机器人操作评测集（BMK）。目标机器人：智元 G2 移动版（crsB 90d）；仿真：genie_sim（Isaac Sim 6.2）；判定与运行器：maxinsights_sim_self 的 bmk 规格和 hook。
 
-- 设计（架构、阶段接口、数据结构、经验规则、待确认问题）：`docs/design.html`
-- 阶段：`bmkgen/stages/s0_ingest.py` … `s11_freeze.py`（每个文件的文档字符串即接口约定）
-- 经验规则：`bmkgen/rules.py`
-- 运行：`tools/run_in_isaac.sh -m bmkgen.cli run projects/kosmo_teahouse.yaml`
+输入一个项目文件（场景 USD + 物体资产 + 机器人），输出：任务和判定卡、每个任务 5 个经过检查的 layout、genie_sim 任务文件、每个 layout 的参考解回合和判定自检结果、训练 / 评测变体、带 sha256 的 manifest、HTML 报告和真机摆放卡。
 
-状态：骨架与接口（v0.1.0），各阶段待实现。
+- 功能、方法、环境概览：`docs/OVERVIEW.md`
+- 参考手册（全部命令、项目字段、各阶段产物）：`docs/USAGE.md`
+- 设计（架构、阶段接口、数据结构）：`docs/design.html`
+- 本机配置（主机、路径、容器、GPU）：`docs/SITE.md`
+- 开发约定：`CONTRIBUTING.md`
+
+## 1. 前提
+
+pip 装不了、需要事先准备的东西：
+
+| 依赖 | 用途 | 说明 |
+|---|---|---|
+| Linux + NVIDIA GPU（RTX 5090 / RTX PRO 6000 验证过；每个仿真回合约 7 GB 显存） | s1b / s7 / s8 / s9 仿真阶段 | s0–s5 主要是 CPU |
+| Python 3.10 | 流水线本身（`.venv`） | 工作站用的是 Ubuntu 自带的 3.10.12 |
+| genie_sim 源码 checkout | 机器人 URDF / 配置、genie 逆解、benchmark 运行器；s6 往里写 `bmkgen_*` 任务文件 | 站点键 `paths.genie_sim`，容器里是 `/workspace` |
+| genie_sim 资产目录（含 kosmo 场景、G2 机器人 USD、物体） | 场景和物体 | 站点键 `paths.assets_root`，容器里是 `/geniesim_assets`；输出目录也放在它下面，宿主机和容器都能看到 |
+| geniesim4 镜像（Isaac Sim 6.2 + genie_sim 运行环境） | 仿真阶段 | 工作站：一个正在运行的 docker 容器（默认名 `geniesim4`，用户 `isaac-sim`，挂载上面两个目录）；没有 docker 的机器（MaxMerlin devbox）：解开的 rootfs + `geniesim-host-env.sh`，见 `tools/devbox_isaac.sh` |
+| maxinsights_sim_self 仓库及其镜像副本 | bmk 规格格式、校验器、判定 hook、runner | `paths.bmk_repo`；容器里运行的副本 `paths.bmk_mirror`（默认 `<genie_sim>/output/maxinsights_sim_self`） |
+| Google Cloud ADC（Vertex AI 上的 Gemini） | s1 / s3 / s8 修复里的大模型提议 | `gcloud auth application-default login --no-launch-browser`；没有凭据时大模型自动关闭，相应条目进审核队列 |
+| 可选：P110 云 GPU 主机、mm-dev4 devbox 的 ssh 访问 | 批量跑 s7 / s8 / s9（`accept`）、s5 远程采样 | 只在 MaxInsights 内部可用；新机器可以全部在本机容器里跑 |
+| 可选：CUDA 12.x nvcc | cuRobo GPU 逆解（`requirements-curobo.txt`） | 目前只有 `tools/bench_reach.py` 和测试用到，没有它不影响流水线 |
+
+## 2. 安装
+
+```bash
+git clone <repo> create_bmk && cd create_bmk
+tools/setup_venv.sh --test            # 建 .venv，pip install -r requirements.txt，跑全部单元测试（约 1 分钟）
+cp sites/example.yaml ~/.config/bmkgen/site.yaml   # 新机器：写上本机的 genie_sim / 资产 / 容器（见 docs/SITE.md）
+.venv/bin/python -m bmkgen.sitecfg check           # 检查路径、容器、ADC 是否就绪
+```
+
+- 依赖版本都钉在 `requirements.txt`（取自工作站 `.venv`）；`make venv` / `make test` / `make site-check` 是同样的事。
+- MaxInsights 工作站不需要站点文件：内置默认值就是 `sites/maxinsights_ws.yaml`。
+- 没有 genie_sim / 资产的机器上，依赖它们的测试会自动跳过。
+
+## 3. 跑一个项目（3 条命令）
+
+```bash
+.venv/bin/python -m bmkgen.cli run projects/kosmo_teahouse.yaml --until s5_layout   # s0–s5：资产、标注、物理、场景、任务、layout
+.venv/bin/python -m bmkgen.cli run projects/kosmo_teahouse.yaml --yes               # 其余阶段：s6 生成 genie 任务，s7–s9 在 Isaac 里跑，s10 变体，s11 冻结
+.venv/bin/python -m bmkgen.cli status projects/kosmo_teahouse.yaml                  # 各阶段状态 + 待审核数（review 子命令列出审核项）
+```
+
+- s0–s5 在本机 `.venv` 里跑，但其中三处会进 geniesim4 容器：s1b 物理测试（`physics: {sim: false}` 可关）、s3 和 genie 正运动学对比、s5 的 genie 逆解复核（`layout.verify_expand`）。
+- 已完成且输入没变的阶段自动跳过（按代码 + 用到的规则值 + 项目配置 + 上游产物算哈希）。
+- 仿真阶段第一次会写出 `<out>/run_manifest.json`（回合数、预计 GPU 小时）并停下等确认，`--yes` 表示确认。
+- 默认仿真走本机容器（项目 `isaac.cmd: tools/run_in_isaac.sh`）。在 MaxInsights 有 P110 / mm-dev4 时，用一条无人值守命令代替第 2 条：`.venv/bin/python -m bmkgen.cli accept <项目> --detach`（`--resume --detach` 续跑；见 USAGE 1.1）。
+
+## 4. 输出在哪
+
+`<out>` = 项目文件里的 `out`（放在资产目录下，例如 `<assets_root>/bmkgen_out/<项目名>`）。
+
+| 路径 | 内容 |
+|---|---|
+| `<out>/report.html` | 总报告：每个任务的判定卡、layout 和检查结果、参考解 / 判定自检、变体统计、阶段表、待审核项 |
+| `<out>/manifest.json` | 冻结清单：所有依赖文件的 sha256、仿真器版本、代码提交号 |
+| `<out>/placement_cards/<任务>/<layout>.md` | 真机摆放卡 |
+| `<out>/artifacts/<阶段>/...` | 每个阶段的产物（s4 判定卡 `s4_tasks/cards/*.yaml`，s5 layout `s5_layout/<任务>/L*.json`，s8 回合结果 `s8_oracle/<任务>/L*_summary.json`，s9 `s9_judge/report.json`） |
+| `<out>/state.json`、`pipeline.log`、`review.json` | 阶段缓存状态、日志、人工审核队列 |
+| `<out>/accept/<时间>/summary.txt` | `accept` 的汇总（参考解成功数、≥1 成功的任务数、判定自检） |
+| `<genie_sim>/source/geniesim_benchmark/src/geniesim_benchmark/{config,benchmark/config}/…bmkgen_<项目>_*` | s6 写进 genie_sim 的任务文件（清单在 `<out>/genie_files.json`） |
+
+## 5. 给新场景 / 新资产写项目文件
+
+复制 `projects/kosmo_teahouse.yaml` 改下面几项（字段全表见 USAGE 第 2 节）：
+
+```yaml
+name: my_scene_g2m
+out: <assets_root>/bmkgen_out/my_scene_g2m        # 必须在 path_map 的某个宿主机前缀下面，容器才能看到
+path_map:                                         # 宿主机路径 -> 容器路径（和站点 container.path_map 一致）
+  - [<assets_root>, /geniesim_assets]
+  - [<genie_sim>, /workspace]
+scene:
+  usd: <assets_root>/background/my_scene/scene.usda
+  collision_usd: <assets_root>/background/my_scene/collision.usdc
+  genie_scene_dir: background/my_scene/genie_g2   # genie_sim 的 scene_info_dir（相对资产根）
+  # scene_meta: <已交付的 scene_meta.json>        # 有它就跳过 s2
+assets:                                           # USD 或 obj / glb / stl / ply；可带 meta 跳过 s1 的推断
+  - {id: mug, path: <assets_root>/objects/.../mug/Aligned.usda}
+robot:                                            # G2 移动版保持不变
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: <genie_sim>/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf
+  usd: <assets_root>/robot/G2_crsB_90d/robot_full_body_collision.usda
+  mobile: true
+tasks: {templates: [pick_place, put_in_container, open_articulated], max_tasks: 40, require_mobile_share: 0.6}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen]}   # 或 backend: off
+isaac: {cmd: tools/run_in_isaac.sh}
+external:
+  bmk_repo: <bmk_repo>
+  bmk_mirror: <genie_sim>/output/maxinsights_sim_self
+  genie_sim: <genie_sim>
+```
+
+- 项目文件里的路径目前要写绝对路径（还不展开 `<…>` / 站点变量，见 docs/SITE.md 第二阶段清单）。
+- 先 `--until s5_layout --llm off` 看场景解析（`artifacts/s2_scene/scene_meta.json`）和 layout 是否合理，再开大模型和仿真。
+- `layout.host` / `physics.host` 不写就是本机；`mm-dev4` 只在 MaxInsights 内部可用。
+- 新任务模板、新机器人：USAGE 第 5 节。
+
+## 6. 常见问题（来自 docs/NEXT.md 和 USAGE 里记录的事故）
+
+| 现象 | 原因 / 处理 |
+|---|---|
+| `[llm] Gemini unavailable ...; LLM off` | ADC 过期或没有：`gcloud auth application-default login --no-launch-browser`；站点 `llm.gcp` 指定凭据文件和项目 |
+| 仿真阶段停在 “needs confirmation” | 第一次跑或回合清单变了：看 `<out>/run_manifest.json`，加 `--yes` |
+| `state.json` 解析失败（磁盘满 / 同步中断截断过） | `python -m bmkgen.cli state rebuild <项目>`；`accept` 启动时会自动做 |
+| 改了缓存键方案 / 合并了只改搬运层的代码后整条流水线要重跑 | 产物没变时 `python -m bmkgen.cli state adopt <项目> <阶段...>`（会掩盖真实的代码变化，只在确认无关时用） |
+| 批量里没有我刚改的代码 | 批量只取 git HEAD（`git archive`）；未提交的改动用 `--patch-dir` 带上，见 USAGE 1.1 |
+| Isaac 启动崩溃：`Resource temporarily unavailable` / `can't start new thread` / `vkCreateDevice failed` | 机器的 pid / 线程上限被打满（mm-dev4 上同时有别的批量，load > 150）：减少槽位（`--slots`、`--host-slots`），s5 远程进程数已限到 64 / 48 |
+| Isaac 不出图 / 找不到图形设备 | 不要设 `CUDA_VISIBLE_DEVICES`；多卡机器用 `BMKGEN_GPU=<卡号>`（`sim_launch.patch_gpu`） |
+| devbox 重启后 `/isaac-sim missing` | `sudo $SIM/bin/geniesim-host-links.sh` |
+| s5 / s1b 远程跑完又在本机重跑 | 远程镜像（资产 / genie_sim 副本）和本机内容不一致，按设计退回本机；先同步镜像 |
+| 新机器上物体掉穿桌面 | 选择性同步漏了 USD 引用的 out 目录文件（s1b `physics.usda` → `asset.usda`），已修；仍出现时检查同步列表 |
+| `bmkgen.cli status` 的 s7–s9 行只反映最后一个批量单元 | 已知限制；逐 layout 结果和 `s9_judge/report.json` 是完整的 |
+| `review.json` 偶尔丢条目 | 并发写的已知问题，未修 |
+| P110 报 “GPU belongs to other people” | P110 只能用 GPU 0/2/3/6/7（站点 `hosts.p110.gpus` / `forbidden_gpus`） |
+| 开局或开车途中机器人翻倒 | 历史参考解约 2–3%，不是 bug 时重跑；`settle_stall_s` 不要再缩短（0.5 s 试过会翻） |

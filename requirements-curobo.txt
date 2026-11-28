@@ -1,0 +1,36 @@
+# Optional: cuRobo v0.7.8 GPU batched IK for s5 stance checks (bmkgen/gpu_reach.py). Without it every call falls back
+# to the CPU planner (same decisions, slower). A SEPARATE venv outside the repo (numpy 1.26 here vs 2.2 in .venv;
+# tools/run_in_isaac.sh / p110_run.sh copy the repo, so no big venv inside it). Pinned to the workstation's
+# /home/yelin/codes/venvs/curobo_bmk (2026-11-28, Python 3.10.12). Set site paths.curobo_python to its python.
+# Install with tools/setup_venv.sh --curobo <dir>, which does:
+#   python3.10 -m venv <dir> && <dir>/bin/pip install -r requirements-curobo.txt
+#   git clone --branch v0.7.8 https://github.com/NVlabs/curobo.git <dir>/src/curobo
+#   CUDA_HOME=/usr/local/cuda-12.6 TORCH_CUDA_ARCH_LIST="9.0+PTX" <dir>/bin/pip install --no-build-isolation -e <dir>/src/curobo
+# (kernels built for sm_90 + PTX with CUDA 12.6 nvcc, JIT-compiled by the driver on an RTX 5090 / sm_120).
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.8.0
+triton==3.4.0
+warp-lang==1.8.1
+numpy==1.26.4
+numpy-quaternion==2024.0.13
+scipy==1.15.3
+shapely==2.1.2
+trimesh==5.2.2
+rtree==1.4.1
+networkx==3.4.2
+pycollada==0.9.3
+embreex==4.4.0.post1
+manifold3d==3.5.5
+mapbox_earcut==2.1.0
+vhacdx==0.1.1
+svg.path==7.1
+lxml==6.1.3
+usd-core==26.8
+PyYAML==6.0.4
+pillow==12.3.0
+scikit-image==0.25.2
+yourdfpy==0.0.60
+setuptools-scm==10.3.4
+pybind11==3.1.0
+wheel==0.48.0
+pytest==9.2.0

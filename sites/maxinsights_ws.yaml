@@ -1,0 +1,55 @@
+# Site file of the MaxInsights GPU workstation (2026-11-28): the values bmkgen used before the site file existed.
+# bmkgen/sitecfg.py carries the same values as built-in defaults (bmkgen/tests/test_sitecfg.py keeps them equal).
+# Use: export BMKGEN_SITE=sites/maxinsights_ws.yaml   (or copy to ~/.config/bmkgen/site.yaml)
+# {home} {genie_sim} {assets_root} and, inside a host entry, {sim_root} are expanded; so is a leading ~.
+name: maxinsights_ws
+paths:
+  genie_sim: /home/yelin/codes/genie_sim                    # genie_sim checkout (= /workspace in the container)
+  assets_root: /home/yelin/codes/genie_sim_assets           # genie_sim assets (= /geniesim_assets in the container)
+  bmk_repo: /home/yelin/codes/maxinsights_sim_self          # maxinsights_sim_self (bmk spec, judge hook, runner)
+  bmk_mirror: "{genie_sim}/output/maxinsights_sim_self"     # the copy the container runs
+  curobo_python: /home/yelin/codes/venvs/curobo_bmk/bin/python   # optional cuRobo venv (requirements-curobo.txt)
+  scene_cache: ~/.cache/bmkgen/scene_cloud
+container:                                                  # local Isaac Sim 6.2 (tools/run_in_isaac.sh)
+  name: geniesim4
+  user: isaac-sim
+  path_map:
+    - ["{assets_root}", /geniesim_assets]
+    - ["{genie_sim}", /workspace]
+llm:
+  backend: gemini
+  gcp:
+    credentials: ~/.config/gcloud/application_default_credentials.json   # gcloud auth application-default login
+    project: null                                           # null: the ADC file's quota_project_id
+    location: global
+hosts:
+  p110:                                                     # cloud GPU host, ctr containers on a shared geniesim4 rootfs
+    ssh: root@47.85.126.110
+    kind: ctr
+    sim_root: /mnt/data/yelin/sim
+    rootfs: /mnt/data/yelin/geniesim4/rootfs
+    image_config: /mnt/data/yelin/geniesim4/config.json
+    host_python: /mnt/data/conda/bin/python3.10
+    chown: "1234:1234"
+    gpus: [0, 2, 3, 6, 7]
+    forbidden_gpus: [1, 4, 5]                               # other people's GPUs
+    slots_per_gpu: 1
+  mm-dev4:                                                  # MaxMerlin 4-GPU devbox, geniesim4 image in host mode
+    ssh: mm-dev4                                            # ~/.ssh/config alias
+    kind: hostenv
+    sim_root: /mnt/training/robot_learning/users/yelin/sim
+    host_python: python3
+    bmkgen_python: "{sim_root}/venvs/bmkgen/bin/python"
+    isaac_python: "{sim_root}/bin/geniesim-host-env.sh python3"
+    host_env: "{sim_root}/bin/geniesim-host-env.sh"
+    tmp_root: "{sim_root}/tmp"
+    path_map:
+      - ["{assets_root}", "{sim_root}/genie_sim_assets"]
+      - ["{genie_sim}", "{sim_root}/codes/genie_sim"]
+    isaac_path_map:
+      - ["{assets_root}", /geniesim_assets]
+    gpus: [0, 1, 2, 3]
+    forbidden_gpus: []
+    slots_per_gpu: 3
+    s5_workers: 64
+    s5_verify_procs: 48

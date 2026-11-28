@@ -7,8 +7,9 @@ from pathlib import Path
 import pytest
 
 from bmkgen import judge_replay as JR
+from bmkgen import sitecfg
 
-BMK_REPO = os.environ.get("BMKGEN_BMK_ROOT") or "/home/yelin/codes/maxinsights_sim_self"
+BMK_REPO = os.environ.get("BMKGEN_BMK_ROOT") or sitecfg.path("bmk_repo")   # site paths.bmk_repo
 
 
 def frame(t, step, obj=(0.0, 0.0, 0.8), base=(0.0, 0.0, 0.0), closed=False):

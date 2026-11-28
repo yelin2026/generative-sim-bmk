@@ -6,8 +6,9 @@ import os
 import pytest
 
 from bmkgen import sim_speed as SS
+from bmkgen import sitecfg
 
-BMK_MIRROR = os.environ.get("BMKGEN_BMK_ROOT") or "/home/yelin/codes/genie_sim/output/maxinsights_sim_self"
+BMK_MIRROR = os.environ.get("BMKGEN_BMK_ROOT") or sitecfg.path("bmk_mirror")   # site paths.bmk_mirror
 
 
 class X:
@@ -64,7 +65,7 @@ def test_contact_report_replica_matches_hook():
 
 
 def test_settle_replica_matches_genie():
-    root = os.environ.get("BMKGEN_GENIE_SIM") or "/home/yelin/codes/genie_sim"
+    root = os.environ.get("BMKGEN_GENIE_SIM") or sitecfg.path("genie_sim")
     path = os.path.join(root, "source/geniesim_benchmark/src/geniesim_benchmark/benchmark/envs/pi_env.py")
     if not os.path.exists(path):
         pytest.skip("genie_sim source not found")

@@ -1,0 +1,302 @@
+"""Machine-specific settings in one place ("site"): where genie_sim and its assets live, the Isaac container, the
+remote sim hosts (ssh target, remote roots, path maps, GPU allowlists, slots), the cuRobo venv and the LLM credentials.
+
+Lookup (first hit wins, later ones are not merged):
+  1. $BMKGEN_SITE                       a YAML file (absolute, or relative to the repo, e.g. sites/maxinsights_ws.yaml)
+  2. ~/.config/bmkgen/site.yaml
+  3. none: the built-in DEFAULTS below = today's MaxInsights workstation (sites/maxinsights_ws.yaml holds the same values,
+     bmkgen/tests/test_sitecfg.py keeps the two equal), so code that reads the site behaves exactly as before the site existed.
+A site file is deep-merged over DEFAULTS (dicts merge key by key, lists and scalars replace), so a file only needs the
+keys that differ. `hosts: {p110: null}` removes a host. Strings may use {home}, {genie_sim}, {assets_root} and, inside a
+host entry, {sim_root}; ~ is expanded.
+
+    python -m bmkgen.sitecfg show            # resolved site (which file, merged values)
+    python -m bmkgen.sitecfg check           # do the paths exist, is the container running, ADC present, ssh reachable (-s)
+    python -m bmkgen.sitecfg env             # shell exports for tools/*.sh (BMKGEN_CONTAINER, BMKGEN_SIM, ...)
+
+Not a stage input: the site says where things are, not how a stage computes (remote results equal local ones by design).
+Read-only at runtime: get() caches the merged dict per process; reload() for tests.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+REPO = Path(__file__).resolve().parents[1]
+USER_FILE = Path("~/.config/bmkgen/site.yaml")
+
+# Today's values (2026-11-28) of the constants that used to be spread over the code; see docs/SITE.md for which
+# file:line each key replaces.
+DEFAULTS: Dict[str, Any] = {
+    "name": "maxinsights_ws",
+    "paths": {
+        "genie_sim": "/home/yelin/codes/genie_sim",                     # genie_sim checkout (= /workspace in the container)
+        "assets_root": "/home/yelin/codes/genie_sim_assets",            # genie_sim assets (= /geniesim_assets in the container)
+        "bmk_repo": "/home/yelin/codes/maxinsights_sim_self",           # maxinsights_sim_self (bmk spec, judge hook, runner)
+        "bmk_mirror": "{genie_sim}/output/maxinsights_sim_self",       # the copy the container runs
+        "curobo_python": "/home/yelin/codes/venvs/curobo_bmk/bin/python",   # optional cuRobo venv (requirements-curobo.txt)
+        "scene_cache": "~/.cache/bmkgen/scene_cloud",
+    },
+    "container": {                                                      # local Isaac Sim (tools/run_in_isaac.sh)
+        "name": "geniesim4",
+        "user": "isaac-sim",
+        "path_map": [["{assets_root}", "/geniesim_assets"], ["{genie_sim}", "/workspace"]],
+    },
+    "llm": {
+        "backend": "gemini",
+        "gcp": {"credentials": "~/.config/gcloud/application_default_credentials.json",   # ADC file (gcloud auth application-default login)
+                "project": None,                                        # None: the ADC file's quota_project_id
+                "location": "global"},
+    },
+    "hosts": {                                                          # remote sim hosts by the name used in --host / layout.host
+        "p110": {                                                       # cloud GPU host, ctr containers on a shared geniesim4 rootfs
+            "ssh": "root@47.85.126.110",
+            "kind": "ctr",
+            "sim_root": "/mnt/data/yelin/sim",
+            "rootfs": "/mnt/data/yelin/geniesim4/rootfs",
+            "image_config": "/mnt/data/yelin/geniesim4/config.json",
+            "host_python": "/mnt/data/conda/bin/python3.10",            # python on the host itself (parses image_config)
+            "chown": "1234:1234",
+            "gpus": [0, 2, 3, 6, 7],                                    # GPUs we may use
+            "forbidden_gpus": [1, 4, 5],                                # other people's GPUs: refuse even when asked
+            "slots_per_gpu": 1,
+        },
+        "mm-dev4": {                                                    # MaxMerlin 4-GPU devbox, geniesim4 image in host mode
+            "ssh": "mm-dev4",                                           # ~/.ssh/config alias
+            "kind": "hostenv",
+            "sim_root": "/mnt/training/robot_learning/users/yelin/sim",
+            "host_python": "python3",
+            "bmkgen_python": "{sim_root}/venvs/bmkgen/bin/python",       # host venv for s5 sampling (numpy/scipy/shapely/trimesh/pxr)
+            "isaac_python": "{sim_root}/bin/geniesim-host-env.sh python3",
+            "host_env": "{sim_root}/bin/geniesim-host-env.sh",
+            "tmp_root": "{sim_root}/tmp",                               # s5 / s1b job dirs (created and removed per call)
+            "path_map": [["{assets_root}", "{sim_root}/genie_sim_assets"], ["{genie_sim}", "{sim_root}/codes/genie_sim"]],
+            "isaac_path_map": [["{assets_root}", "/geniesim_assets"]],
+            "gpus": [0, 1, 2, 3],
+            "forbidden_gpus": [],
+            "slots_per_gpu": 3,
+            "s5_workers": 64,                                           # devbox pid limit, see s5_remote
+            "s5_verify_procs": 48,
+        },
+    },
+}
+
+_cache: Optional[Dict[str, Any]] = None
+_source: Optional[str] = None
+
+
+def site_file() -> Optional[Path]:
+    """the site file in use, or None (built-in DEFAULTS)"""
+    env = os.environ.get("BMKGEN_SITE", "").strip()
+    if env:
+        p = Path(env).expanduser()
+        if not p.is_absolute() and not p.exists():
+            p = REPO / p
+        if not p.is_file():
+            raise FileNotFoundError(f"BMKGEN_SITE={env}: no such file")
+        return p
+    u = USER_FILE.expanduser()
+    return u if u.is_file() else None
+
+
+def _merge(base: Any, over: Any) -> Any:
+    if isinstance(base, dict) and isinstance(over, dict):
+        out = dict(base)
+        for k, v in over.items():
+            if v is None and isinstance(base.get(k), dict):
+                out.pop(k, None)                     # `hosts: {p110: null}` drops an inherited entry
+            else:
+                out[k] = _merge(base.get(k), v)
+        return out
+    return copy.deepcopy(over)
+
+
+_VAR = re.compile(r"\{(\w+)\}")
+
+
+def _expand(v: Any, vars_: Dict[str, str]) -> Any:
+    if isinstance(v, str):
+        s = _VAR.sub(lambda m: vars_.get(m.group(1), m.group(0)), v)
+        return os.path.expanduser(s) if s.startswith("~") else s
+    if isinstance(v, list):
+        return [_expand(x, vars_) for x in v]
+    if isinstance(v, dict):
+        return {k: _expand(x, vars_) for k, x in v.items()}
+    return v
+
+
+def resolve(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """expand {vars} and ~ of a merged site dict"""
+    home = str(Path.home())
+    paths0 = raw.get("paths") or {}
+    base = {"home": home}
+    base["genie_sim"] = _expand(paths0.get("genie_sim", ""), base)
+    base["assets_root"] = _expand(paths0.get("assets_root", ""), base)
+    out = {k: _expand(v, base) for k, v in raw.items() if k != "hosts"}
+    out["hosts"] = {}
+    for name, h in (raw.get("hosts") or {}).items():
+        if not h:
+            continue
+        hv = dict(base, sim_root=_expand(h.get("sim_root", ""), base))
+        out["hosts"][name] = _expand(h, hv)
+    return out
+
+
+def load_file(path: Path) -> Dict[str, Any]:
+    text = Path(path).read_text()
+    try:
+        import yaml
+        d = yaml.safe_load(text) or {}
+    except ImportError:
+        d = json.loads(text)
+    if not isinstance(d, dict):
+        raise ValueError(f"{path}: a site file is a mapping")
+    return d
+
+
+def get(key: Optional[str] = None, default: Any = None) -> Any:
+    """the resolved site, or one value by dotted key ("paths.assets_root", "hosts.p110.ssh")"""
+    global _cache, _source
+    if _cache is None:
+        f = site_file()
+        raw = _merge(DEFAULTS, load_file(f)) if f else copy.deepcopy(DEFAULTS)
+        _cache, _source = resolve(raw), (str(f) if f else "<built-in defaults>")
+    if key is None:
+        return _cache
+    cur: Any = _cache
+    for part in key.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return default
+        cur = cur[part]
+    return cur
+
+
+def source() -> str:
+    get()
+    return _source or ""
+
+
+def reload() -> Dict[str, Any]:
+    global _cache, _source
+    _cache, _source = None, None
+    return get()
+
+
+def host(name: str) -> Dict[str, Any]:
+    """one remote host entry ({} when the site does not know it)"""
+    return dict(get("hosts", {}).get(name) or {})
+
+
+def path(name: str) -> str:
+    return get(f"paths.{name}", "") or ""
+
+
+def container_path_map() -> List[List[str]]:
+    return [list(p) for p in get("container.path_map", [])]
+
+
+def remote_defaults() -> Dict[str, dict]:
+    """s5_remote / s1b_remote per-host config ({python, isaac_python, root, path_map, ...}) of every host that has a
+    bmkgen venv (the keys s5_remote.REMOTE_DEFAULTS had)"""
+    out = {}
+    for name, h in get("hosts", {}).items():
+        if not h.get("bmkgen_python"):
+            continue
+        c = {"python": h["bmkgen_python"], "isaac_python": h.get("isaac_python"), "root": h.get("tmp_root"),
+             "path_map": h.get("path_map") or [], "isaac_path_map": h.get("isaac_path_map") or []}
+        if h.get("host_env"):
+            c["host_env"] = h["host_env"]
+        if h.get("s5_workers") is not None:
+            c["workers"] = int(h["s5_workers"])
+        if h.get("s5_verify_procs") is not None:
+            c["verify_procs"] = int(h["s5_verify_procs"])
+        out[name] = {k: v for k, v in c.items() if v is not None}
+    return out
+
+
+def shell_env(devbox: str = "mm-dev4") -> Dict[str, str]:
+    """environment for the shell tools (the variables they already read; unset ones keep the script defaults)"""
+    e = {"BMKGEN_CONTAINER": get("container.name", ""), "BMKGEN_CONTAINER_USER": get("container.user", ""),
+         "BMKGEN_GENIE_SIM": path("genie_sim")}
+    # p110_run.sh: container mount point -> this machine's dir
+    e["BMKGEN_CTR_TO_WS"] = " ".join(f"{c}={h}" for h, c in sorted(container_path_map(), key=lambda p: p[1]))
+    d = host(devbox)
+    if d.get("sim_root"):
+        e["BMKGEN_SIM"] = d["sim_root"]
+    if host("p110").get("ssh"):
+        e["BMKGEN_P110"] = host("p110")["ssh"]
+    if d.get("ssh"):
+        e["BMKGEN_MMDEV4"] = d["ssh"]
+    return {k: str(v) for k, v in e.items() if v}
+
+
+# ----------------------------------------------------------------------------- CLI
+def check(ssh: bool = False) -> List[tuple]:
+    """[(ok, what, detail)] for the things a run needs on this machine"""
+    rows = []
+
+    def row(ok, what, detail=""):
+        rows.append((bool(ok), what, detail))
+
+    for k in ("genie_sim", "assets_root", "bmk_repo", "bmk_mirror"):
+        p = path(k)
+        row(p and Path(p).exists(), f"paths.{k}", p)
+    p = path("curobo_python")
+    row(True, "paths.curobo_python (optional)", f"{p} {'found' if p and Path(p).exists() else 'missing: CPU fallback'}")
+    adc = Path(os.path.expanduser(get("llm.gcp.credentials", "") or ""))
+    row(get("llm.backend") != "gemini" or adc.is_file(), "llm.gcp.credentials", str(adc))
+    c = get("container.name", "")
+    try:
+        r = subprocess.run(["docker", "ps", "--format", "{{.Names}}"], capture_output=True, text=True, timeout=20)
+        row(c in r.stdout.split(), f"container {c} running", "docker ps")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        row(False, f"container {c} running", f"docker: {e}")
+    for name, h in get("hosts", {}).items():
+        if not ssh:
+            row(True, f"hosts.{name}", f"{h.get('ssh')} (not contacted; -s to test ssh)")
+            continue
+        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", h.get("ssh", name), "true"],
+                           capture_output=True, text=True)
+        row(r.returncode == 0, f"hosts.{name} ssh", h.get("ssh", ""))
+    return rows
+
+
+def main(argv=None) -> int:
+    import argparse
+    ap = argparse.ArgumentParser(prog="python -m bmkgen.sitecfg")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("show")
+    c = sub.add_parser("check")
+    c.add_argument("-s", "--ssh", action="store_true", help="also test ssh to every host")
+    e = sub.add_parser("env")
+    e.add_argument("--devbox", default="mm-dev4")
+    g = sub.add_parser("get")
+    g.add_argument("key")
+    a = ap.parse_args(argv)
+    if a.cmd == "show":
+        print(f"# site: {source()}")
+        print(json.dumps(get(), indent=2))
+    elif a.cmd == "get":
+        v = get(a.key)
+        print(json.dumps(v) if isinstance(v, (dict, list)) else ("" if v is None else v))
+    elif a.cmd == "env":
+        for k, v in shell_env(a.devbox).items():
+            print(f"export {k}={shlex.quote(v)}")
+    else:
+        print(f"# site: {source()}")
+        rows = check(a.ssh)
+        for ok, what, detail in rows:
+            print(f"{'ok  ' if ok else 'FAIL'} {what:34s} {detail}")
+        return 0 if all(r[0] for r in rows) else 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

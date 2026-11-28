@@ -9,10 +9,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from bmkgen import nav, rules
+from bmkgen import nav, rules, sitecfg
 from bmkgen.stages import s2_scene as S2
 
-KOSMO = Path("/home/yelin/codes/genie_sim_assets/background/kosmo_appliances")
+KOSMO = Path(sitecfg.path("assets_root")) / "background/kosmo_appliances"   # site paths.assets_root
 GT = {"wall_counter": ((-3.70, -1.0), 0.836), "island": ((-5.8, 1.5), 1.094), "T07": ((-8.4, -2.3), 0.750),
       "T08": ((-8.4, 2.6), 0.757), "T09": ((-8.45, -7.3), 0.7385), "T10": ((-6.45, -7.3), 0.733), "T11": ((-4.3, -7.4), 0.723)}
 
@@ -115,7 +115,7 @@ def kosmo(tmp_path_factory):
     proj.out = str(out)
     proj.raw["out"] = str(out)
     ctx = Ctx(proj, llm_enabled=False)
-    card = Path(proj.raw.get("out_real", "/home/yelin/codes/genie_sim_assets/bmkgen_out/kosmo_teahouse_g2m")) / "artifacts" / "s3_robot"
+    card = Path(proj.raw.get("out_real", str(Path(sitecfg.path("assets_root")) / "bmkgen_out/kosmo_teahouse_g2m"))) / "artifacts" / "s3_robot"
     if card.exists():                                # use the real robot card (kin reach) when s3 has run
         import shutil
         shutil.copytree(card, ctx.art / "s3_robot")
