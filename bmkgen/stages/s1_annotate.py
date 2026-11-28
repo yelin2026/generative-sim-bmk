@@ -111,7 +111,8 @@ def run(ctx) -> dict:
         try:
             finish_one(ctx, m, vis, fut.result())
             res["assets"][aid] = {"category": m.category, "name_zh": m.name_zh, "mass_kg": round(m.mass_kg, 3),
-                                  "mass_range": [m.phys.get("mass_kg", {}).get(k) for k in ("lo", "hi")],
+                                  **used_ranges(m),
+                                  "mass_estimate": [m.phys.get("mass_kg", {}).get(k) for k in ("lo", "hi")],
                                   "material": m.phys.get("material"), "agreement": m.phys.get("material_agreement"),
                                   "grasps": len(m.grasps), "min_grasp_w": round(min([g.width_m for g in m.grasps], default=0), 4),
                                   "container": m.container_inner is not None}
@@ -389,6 +390,22 @@ def _physics(ctx, m: AssetMeta, vis, votes=None):
         m.restitution = float(m.phys["restitution"]["nominal"])
         s_ = "code" if m.phys["source"] == "llm_votes" else "default"
         m.source.update(static_friction=s_, dynamic_friction=s_, restitution="default")
+
+
+def used_ranges(m: AssetMeta) -> dict:
+    """{"mass_range", "mu_range"}: the [lo, hi] s1b will give the final values (phys_ranges.range_for: a provided value
+    keeps its own value as the nominal and gets the material's relative spread around it; lo <= value <= hi). The
+    material estimate's own range (m.phys) is not centred on a provided value and is logged as "mass_estimate"."""
+    from .. import phys_ranges as PR
+    out = {}
+    for key, k in (("mass_range", "mass_kg"), ("mu_range", "static_friction")):
+        if k == "mass_kg" and m.articulated:
+            continue
+        v = getattr(m, k)
+        if v is None or not m.phys:
+            continue
+        out[key] = PR.range_for(k, float(v), m.source.get(k, "code"), m.phys, _wheeled(m))
+    return out
 
 
 def _wheeled(m: AssetMeta) -> bool:
