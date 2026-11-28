@@ -89,7 +89,8 @@ bmkgen 明确记录并固定它用哪个 genie_sim / G2 控制版本仿真（`bm
   - mm-dev4（没有挂载）：`BMKGEN_GENIE_ROOT=<版本目录>`，`tools/bmkgen_bench.sh` 把版本目录的 4 个包放在 PYTHONPATH 最前面并在那里启动 genie，`pipeline.genie_path` 把 `/workspace/...` 换成版本目录（bmk 镜像、任务文件、`primitives` 的 genie 逆解）。机器人 USD 仍从共享的 `/geniesim_assets` 读，所以要求共享机器人目录和版本一致，不一致时 worker 不启动（`BMKGEN_GENIE_ALLOW_ASSET_DRIFT=1` 才放行，记录在 `genie_version.json`）。
   - 每个 worker 启动前在那台机器上重算哈希（`$SIM/bmkgen/runs/<worker>/genie_version.json`），不一致就以 rc 97 退出。批量目录里有 `sim_version.json` 和 `genie_sync_<host>.log`；续跑的批量沿用它开始时的版本。
   - `--genie-version shared` = 旧行为（各机器的共享副本，不导出、不校验，汇总里会写明）。
-  - 版本目录不会自动删除（每个约 400 MB），不用时手动删 `$SIM/genie_sim_versions/<id>`。
+  - 版本目录不会自动删除：代码约 230 MB（含机器人副本 37 MB、bmk 镜像 7 MB），genie 跑过后还有它的 Kit 运行时目录 `.kit`（P110 实测约 0.9 GB）；不用时手动删 `$SIM/genie_sim_versions/<id>`。
+  - 11-28 实测（P110，2 个 layout，GPU 3 / 6 槽 4）：首次建版本目录 39 s（本地做种子 + 只传差异 + 校验），已存在时 2 s；两个 worker 启动前校验通过，容器里 `/workspace` 和 `/geniesim_assets/robot/G2_crsB_90d` 确为版本目录（`/proc/<pid>/mountinfo`），s7 / s8 结果和 state.json 记录同一版本号 `da47934f31d7`，2/2 参考解成功。mm-dev4 只测了 `--genie-sync`（88 s，共享机器人目录一致），没在那里跑 worker。当时工作站、P110、mm-dev4 三份共享 genie_sim 的版本哈希一致。
 - **s5 远程复核**（`layout.host: mm-dev4`）：远端先找 `$SIM/genie_sim_versions/<id>`，没有就用共享 `/workspace`，二者都要和工作站的 genie 哈希一致，否则这一轮复核退回工作站本机容器（genie 逆解就是 s6 建任务用的那个版本）。
 - **控制更新后的回归检查**（`bmkgen.cli accept`）：验收开始时记下版本号，和上一次没有失败的验收记录的版本比较（`--regress auto`，默认）。版本变了：
   1. 每个保留任务取一个探测 layout（上次参考解成功的里面排名最前的；都没成功就取有上次结果的；都没有就取排名第一的），用新版本在仿真机上跑 s7 + s8，和上次结果比（跑之前把上次的结果复制到 `<accept>/regress/prev/`）。成功率只算可比的 layout（有上次结果、这次不是基础设施故障）；下降超过 `--regress-max-drop` / 项目 `accept: {regress: {max_drop: …}}`（默认 0.2）就停在这里：不跑整批、不跑 s10/s11，`summary.txt` / `summary.json` 写出逐 layout 对比。被回归检查拦下的验收不算“上一次”，下次还会再查。
