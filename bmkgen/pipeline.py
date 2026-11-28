@@ -110,7 +110,8 @@ class Ctx:
         self.llm = LLM(self.out / "llm_cache", enabled=en, model=project.llm.get("model", "claude-opus-5-5"),
                        effort=project.llm.get("effort", "high"), backend=project.llm.get("backend", "claude_code"),
                        oauth_token_file=project.llm.get("oauth_token_file", ""),
-                       fallback_models=project.llm.get("fallback_models"), gcp=project.llm.get("gcp"), log=self.log)
+                       fallback_models=project.llm.get("fallback_models"), gcp=project.llm.get("gcp"), log=self.log,
+                       **{k: project.llm[k] for k in ("max_concurrent", "call_timeout_s", "attempts", "hedge_s", "thinking") if k in project.llm})
         self.review = Review(self.out / "review.json")
         self.state_path = self.out / "state.json"
         self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
@@ -274,7 +275,7 @@ def run(project_path: str, only: Optional[List[str]] = None, force: Optional[Lis
         start = STAGES.index(frm)
         forced = set(STAGES[start:])      # rerun the affected stage and everything after it
     blocking = ctx.review.open_items(blocking_only=True)
-    ctx.log(f"=== done: {summary}; open review items {len(ctx.review.open_items())} (blocking {len(blocking)}); llm calls {ctx.llm.calls}")
+    ctx.log(f"=== done: {summary}; open review items {len(ctx.review.open_items())} (blocking {len(blocking)}); llm calls {ctx.llm.calls} {ctx.llm.stats}")
     return summary
 
 

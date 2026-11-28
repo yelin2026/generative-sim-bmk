@@ -1,7 +1,14 @@
 """Language-model access for the stages that code cannot fully cover.
 
 Design rule: the LLM only *proposes*; a code check accepts it or the item goes to the review queue.
-Every call is cached on disk by a hash of (model, prompt, schema, images) so reruns are free and reproducible.
+Every call is cached on disk by a hash of (model, prompt, schema, images) so reruns are free and reproducible; a cache
+hit returns before any limit or network work.
+Limits (project llm: max_concurrent, call_timeout_s, attempts): at most GEMINI_MAX_CONCURRENT model calls at a time
+(one semaphore per LLM, shared by the stage's thread pools); a Gemini call is cut after GEMINI_CALL_TIMEOUT_S, a timed
+out / failed call is tried again GEMINI_ATTEMPTS - 1 times (every GEMINI_HEDGE_S without an answer one more
+request (same prompt, another sampling seed) is sent in parallel, the first answer wins), then the fallback models get one try each; 429 / 5xx are
+retried inside the client with a short backoff. Before (acceptance 2026-11-28 15:37): the google-genai client has no
+timeout by default and one material vote waited 4 min 19 s (s1 276.8 s instead of ~70 s).
 
 Backends (project `llm.backend`):
   gemini      - Google Gemini on Vertex AI through google-genai with the application default credentials
@@ -23,22 +30,57 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
+from concurrent.futures import FIRST_COMPLETED, Future, wait
+from concurrent.futures import TimeoutError as FutureTimeout
 from pathlib import Path
 from typing import Any, List, Optional
 
 MODEL = "claude-opus-5-5"
 CLAUDE_BIN_CANDIDATES = ["claude", os.path.expanduser("~/.local/bin/claude")]
+GEMINI_MAX_CONCURRENT = 12     # Vertex quota is far above this; 21 parallel s1 votes ran fine (2026-11-28)
+GEMINI_CALL_TIMEOUT_S = 60.0   # wall clock per call; s1 calls took 2-54 s on 2026-11-28 (cold run 16:00), one hung 259 s
+
+
+def _spawn(fn) -> Future:
+    """run fn in a daemon thread (an abandoned request must not hold the process at exit, as pool threads do)"""
+    f = Future()
+
+    def run():
+        try:
+            f.set_result(fn())
+        except BaseException as e:  # noqa: BLE001 - handed to the caller
+            f.set_exception(e)
+    threading.Thread(target=run, daemon=True, name="bmkgen_llm").start()
+    return f
+
+
+GEMINI_HEDGE_S = 15.0          # every hedge_s without an answer: one more request (same prompt, another seed), the
+                               # first answer wins. Measured 2026-11-28: 24 parallel text calls 2-11 s, 8 parallel 4-6 s,
+                               # but single requests stall at random (> 200 s at 6 parallel), independent of load
+# Gemini thinking level per cache-tag prefix (project llm.thinking overrides / extends): the s1 material votes, 6 assets
+# x 3 votes with the Kosmo renders, took 41 s at the default level (tail 25 / 41 s) and 12 s at "low", all 18 answers
+# identical (2026-11-28, gemini-4-argon). Kept here (llm.py is not a stage input) so no stage cache is invalidated.
+THINKING_BY_TAG = {"s1_material_": "low"}
+GEMINI_ATTEMPTS = 2            # tries on the primary model (timeout / network / API error), then each fallback once
 
 
 class LLM:
     def __init__(self, cache_dir: Path, enabled: bool = True, model: str = MODEL, effort: str = "high",
                  backend: str = "claude_code", timeout_s: int = 900, oauth_token_file: str = "",
-                 fallback_models: Optional[List[str]] = None, gcp: Optional[dict] = None, log=print):
+                 fallback_models: Optional[List[str]] = None, gcp: Optional[dict] = None, log=print,
+                 max_concurrent: int = GEMINI_MAX_CONCURRENT, call_timeout_s: float = GEMINI_CALL_TIMEOUT_S,
+                 attempts: int = GEMINI_ATTEMPTS, hedge_s: float = GEMINI_HEDGE_S, thinking: Optional[dict] = None):
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.model, self.effort, self.timeout_s, self.log = model, effort, timeout_s, log
         self.backend = backend if enabled else "off"
         self.calls = 0
+        self.slots = threading.BoundedSemaphore(max(1, int(max_concurrent)))
+        self.thinking_by_tag = {**THINKING_BY_TAG, **(thinking or {})}
+        self.call_timeout_s, self.attempts, self.hedge_s = float(call_timeout_s), max(1, int(attempts)), float(hedge_s)
+        self.stats = {"timeouts": 0, "errors": 0, "retries": 0, "hedged": 0, "slowest_s": 0.0}
         self.claude = None
         self.client = None
         self.env = dict(os.environ)
@@ -63,7 +105,12 @@ class LLM:
                 project = g.get("project") or json.loads(adc.read_text()).get("quota_project_id")
                 if adc.exists():
                     os.environ.setdefault("GOOGLE_APPLICATION_CREDENTIALS", str(adc))
-                self.client = genai.Client(vertexai=True, project=project, location=g.get("location", "global"))
+                from google.genai import types
+                # the client timeout is per read (a slow trickle can exceed it): the wall-clock limit is in _ask_gemini
+                ho = types.HttpOptions(timeout=int(2 * self.call_timeout_s * 1000),
+                                       retry_options=types.HttpRetryOptions(attempts=3, initial_delay=1.0, max_delay=8.0))
+                self.client = genai.Client(vertexai=True, project=project, location=g.get("location", "global"),
+                                           http_options=ho)
             except Exception as e:
                 self.log(f"[llm] Gemini unavailable ({type(e).__name__}: {e}); LLM off")
                 self.backend = "off"
@@ -81,26 +128,38 @@ class LLM:
 
     # ------------------------------------------------------------------ core
     def ask(self, system: str, prompt: str, schema: Optional[dict] = None, images: Optional[List[Path]] = None,
-            web: bool = False, max_tokens: int = 16000, tag: str = "") -> Optional[Any]:
-        """returns parsed JSON (when schema is given) or text; None when unavailable / refused / invalid"""
-        key_src = json.dumps({"m": self.model, "s": system, "p": prompt, "schema": schema, "web": web,
-                              "img": [_file_hash(p) for p in (images or [])]}, sort_keys=True)
+            web: bool = False, max_tokens: int = 16000, tag: str = "", thinking: Optional[str] = None) -> Optional[Any]:
+        """returns parsed JSON (when schema is given) or text; None when unavailable / refused / invalid.
+        thinking: Gemini thinking level for this call ("minimal" / "low" / "medium" / "high"; None = model default),
+        part of the cache key when set"""
+        thinking = thinking or next((v for k, v in self.thinking_by_tag.items() if (tag or "").startswith(k)), None)
+        kd = {"m": self.model, "s": system, "p": prompt, "schema": schema, "web": web,
+              "img": [_file_hash(p) for p in (images or [])]}
+        if thinking:
+            kd["thinking"] = thinking
+        key_src = json.dumps(kd, sort_keys=True)
         key = hashlib.sha256(key_src.encode()).hexdigest()[:24]
         cpath = self.cache_dir / f"{tag or 'q'}_{key}.json"
         if cpath.exists():
             return json.loads(cpath.read_text())["answer"]
         if not self.enabled:
             return None
-        if self.backend == "claude_code":
-            answer = self._ask_cli(system, prompt, schema, images, web, tag)
-        elif self.backend == "gemini":
-            answer = None
-            for m in [self.model] + self.fallback_models:
-                answer = self._ask_gemini(m, system, prompt, schema, images, web, max_tokens, tag)
-                if answer is not None:
-                    break
-        else:
-            answer = self._ask_api(system, prompt, schema, images, web, max_tokens, tag)
+        with self.slots:
+            t0 = time.time()
+            if self.backend == "claude_code":
+                answer = self._ask_cli(system, prompt, schema, images, web, tag)
+            elif self.backend == "gemini":
+                answer = None
+                tries = [self.model] * self.attempts + list(self.fallback_models)
+                for i, m in enumerate(tries):
+                    if i:
+                        self.stats["retries"] += 1
+                    answer = self._ask_gemini(m, system, prompt, schema, images, web, max_tokens, tag, thinking)
+                    if answer is not None:
+                        break
+            else:
+                answer = self._ask_api(system, prompt, schema, images, web, max_tokens, tag)
+            self.stats["slowest_s"] = round(max(self.stats["slowest_s"], time.time() - t0), 1)
         if answer is None:
             return None
         if schema is not None and not _schema_ok(answer, schema):
@@ -146,11 +205,13 @@ class LLM:
             return out["structured_output"]
         return _first_json(out.get("result") or "")
 
-    def _ask_gemini(self, model, system, prompt, schema, images, web, max_tokens, tag):
+    def _ask_gemini(self, model, system, prompt, schema, images, web, max_tokens, tag, thinking=None):
         from google.genai import errors, types
         parts = [types.Part.from_bytes(data=Path(p).read_bytes(), mime_type=_mime(p)) for p in images or []]
         parts.append(types.Part.from_text(text=prompt))
         cfg = {"system_instruction": system, "max_output_tokens": max_tokens}
+        if thinking:
+            cfg["thinking_config"] = types.ThinkingConfig(thinking_level=thinking.upper())
         if web:   # search grounding cannot be combined with a response schema: ask for JSON in the prompt instead
             cfg["tools"] = [types.Tool(google_search=types.GoogleSearch())]
             if schema is not None:
@@ -159,14 +220,46 @@ class LLM:
         elif schema is not None:
             cfg["response_mime_type"] = "application/json"
             cfg["response_json_schema"] = schema
+        def call(k=0):    # hedge k > 0: another sampling seed, so the request is not routed like the stuck one
+            c = dict(cfg, seed=k) if k else cfg
+            return self.client.models.generate_content(model=model, contents=[types.Content(role="user", parts=parts)],
+                                                       config=types.GenerateContentConfig(**c))
+        pending, t_end, err = {_spawn(call)}, time.time() + self.call_timeout_s, None
         try:
-            r = self.client.models.generate_content(model=model, contents=[types.Content(role="user", parts=parts)],
-                                                    config=types.GenerateContentConfig(**cfg))
+            r = None
+            while r is None:  # every hedge_s without an answer one more identical request; the first answer wins
+                left = t_end - time.time()
+                if left <= 0:
+                    raise FutureTimeout()
+                done, pending = wait(pending, timeout=min(self.hedge_s, left), return_when=FIRST_COMPLETED)
+                for f in done:
+                    if f.exception() is None:
+                        r = f.result()
+                        break
+                    err = err or f.exception()
+                if r is not None:
+                    break
+                if not pending and err is not None:
+                    raise err                         # every request so far failed: the caller retries / falls back
+                if not done and self.hedge_s < self.call_timeout_s and t_end - time.time() > 0:
+                    self.stats["hedged"] += 1
+                    k = self.stats["hedged"]
+                    pending.add(_spawn(lambda: call(k)))
+        except FutureTimeout:
+            self.stats["timeouts"] += 1
+            self.log(f"[llm] Gemini {model} no answer within {self.call_timeout_s:g} s ({tag}); retrying")
+            return None
         except errors.APIError as e:
+            self.stats["errors"] += 1
             self.log(f"[llm] Gemini {model} error {getattr(e, 'code', '')} ({tag}): {str(e)[:200]}")
             return None
-        except Exception as e:   # network / auth
-            self.log(f"[llm] Gemini {model} failed ({tag}): {type(e).__name__}: {str(e)[:200]}")
+        except Exception as e:   # network / auth / timeout (httpx.TimeoutException after call_timeout_s)
+            if "timeout" in type(e).__name__.lower() or "timed out" in str(e).lower():
+                self.stats["timeouts"] += 1
+                self.log(f"[llm] Gemini {model} timed out after {self.call_timeout_s:g} s ({tag})")
+            else:
+                self.stats["errors"] += 1
+                self.log(f"[llm] Gemini {model} failed ({tag}): {type(e).__name__}: {str(e)[:200]}")
             return None
         text = (r.text or "").strip()
         if not text:

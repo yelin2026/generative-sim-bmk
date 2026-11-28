@@ -89,8 +89,12 @@ def run(ctx) -> dict:
     res = {"ok": True, "assets": {}, "failed": []}
     maxw, wsrc = gripper_width(ctx)
     from concurrent.futures import ThreadPoolExecutor
-    pool = ThreadPoolExecutor(max_workers=4)       # material votes of all assets run while the next asset is annotated
-    pending = []
+    # pass 1 of every asset in parallel (s1.workers threads; mostly the category LLM call, grasp sampling and renders,
+    # numpy / network bound) and every asset's material votes at once: before, assets ran one after the other and the
+    # 7 Kosmo assets took ~75 s of pass 1 alone (2026-11-28 16:25 cold run)
+    pool = ThreadPoolExecutor(max_workers=max(4, len(ctx.p.assets)))
+    workers = int((ctx.p.raw.get("s1") or {}).get("workers", 4))
+    todo = []
     for a in ctx.p.assets:
         aid = a["id"]
         mp = s0 / aid / "meta.json"
@@ -98,14 +102,26 @@ def run(ctx) -> dict:
             res["failed"].append(aid)
             ctx.review.add(f"s1.{aid}.no_s0", "s1_annotate", f"{aid}: no s0 meta (ingest failed)", source="code", blocking=True)
             continue
+        todo.append((aid, mp))
+
+    def first(item):
+        aid, mp = item
         try:
-            m, vis, fut = annotate_one(ctx, AssetMeta.load(mp), maxw, wsrc, pool)
-            pending.append((m, vis, fut))
-        except Exception as e:
-            ctx.log(f"[s1_annotate] {aid} FAILED: {type(e).__name__}: {e}")
-            ctx.review.add(f"s1.{aid}.annotate_failed", "s1_annotate", f"{aid}: annotation failed: {type(e).__name__}: {e}",
-                           evidence={"trace": traceback.format_exc()[-1500:]}, source="code", blocking=True)
-            res["failed"].append(aid)
+            return annotate_one(ctx, AssetMeta.load(mp), maxw, wsrc, pool), None
+        except Exception as e:  # noqa: BLE001 - reported below, in asset order
+            return None, (e, traceback.format_exc()[-1500:])
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+        outs = list(ex.map(first, todo))
+    pending = []
+    for (aid, _), (r, err) in zip(todo, outs):
+        if err is None:
+            pending.append(r)
+            continue
+        e, tb = err
+        ctx.log(f"[s1_annotate] {aid} FAILED: {type(e).__name__}: {e}")
+        ctx.review.add(f"s1.{aid}.annotate_failed", "s1_annotate", f"{aid}: annotation failed: {type(e).__name__}: {e}",
+                       evidence={"trace": tb}, source="code", blocking=True)
+        res["failed"].append(aid)
     for m, vis, fut in pending:                    # pass 2: votes -> physics values, USD layer, save
         aid = m.asset_id
         try:
