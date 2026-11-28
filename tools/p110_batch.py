@@ -928,7 +928,8 @@ class Batch:
         if len(self.hosts) == 1:
             quota = [(k, self.hosts[0]) for k in range(self.a.parallel)]
         else:                          # interleave the hosts so a short queue still uses both
-            quota.sort(key=lambda kh: (sum(1 for x in quota if x[1] == kh[1] and x[0] < kh[0]), self.hosts.index(kh[1])))
+            rank = {kh: sum(1 for x in quota if x[1] == kh[1] and x[0] < kh[0]) for kh in quota}   # (list.sort empties
+            quota.sort(key=lambda kh: (rank[kh], self.hosts.index(kh[1])))                          # the list meanwhile)
         for k, h in quota[:min(self.a.parallel, max(1, n_work))]:
             if k not in alive:
                 self.pools[h].start(k)
