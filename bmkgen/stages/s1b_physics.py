@@ -474,6 +474,32 @@ def _run_isaac(ctx, entries: dict, rig: dict, cfg: dict) -> dict:
                                   for k, v in e["params"].items()}}
                       for aid, e in entries.items()]}
     t0 = time.time()
+    # several Kit processes in parallel (CPU PhysX test scenes; each start costs ~25 s): assets split by test cost
+    chunks = split_jobs(job["assets"], int(cfg.get("workers", rules.PHYS_TEST_WORKERS)))
+    host = cfg.get("host") or "local"
+    if host != "local" and not pipeline._in_isaac():     # physics.host (bmkgen/s1b_remote.py), else / on failure here
+        from .. import s1b_remote
+        jobs = [{**job, "assets": a, "result": ctx.ctr(str(d / f"_results_{k}.json"))} for k, a in enumerate(chunks)]
+        try:
+            rr = s1b_remote.run(ctx, jobs, {"host": host, "gpu_free_mb": int(cfg.get("gpu_free_mb", rules.PHYS_GPU_FREE_MB))},
+                                ctx.log)
+        except Exception as e:  # noqa: BLE001 - the remote host is an accelerator: run the tests here instead
+            ctx.log(f"[s1b] remote tests on {host} failed ({type(e).__name__}: {str(e)[:300]}); running locally")
+            rr = None
+        if rr and all(r is not None for r in rr):
+            o, rig_out = {}, None
+            for r in rr:
+                o.update(r.get("assets") or {})
+                rig_out = rig_out or r.get("rig")
+            res_p.write_text(json.dumps({"assets": o, "rig": rig_out, "sec": round(time.time() - t0, 1), "host": host,
+                                         "physics_hz": job["physics_hz"], "workers": len(chunks)}, indent=1, default=float))
+            ctx.log(f"[s1b] isaac tests done on {host} in {time.time() - t0:.0f} s ({len(chunks)} processes)")
+            o["_sec"] = round(time.time() - t0, 1)
+            o["_rig"] = rig_out
+            return o
+        if rr:
+            ctx.log(f"[s1b] remote tests on {host}: {sum(r is None for r in rr)} of {len(rr)} chunks gave no result; "
+                    "running all locally")
     isaac = None
     if not pipeline._in_isaac():
         isaac = os.environ.get("BMKGEN_ISAAC_CMD") or ctx.p.isaac.get("cmd")
@@ -482,8 +508,6 @@ def _run_isaac(ctx, entries: dict, rig: dict, cfg: dict) -> dict:
         from ..gpu import gpu_wait
         free = gpu_wait(ctx, int(cfg.get("gpu_free_mb", rules.PHYS_GPU_FREE_MB)), float(cfg.get("gpu_wait_s", 3 * 3600)))
         ctx.log(f"[s1b] GPU free {free} MB")
-    # several Kit processes in parallel (CPU PhysX test scenes; each start costs ~25 s): assets split by test cost
-    chunks = split_jobs(job["assets"], int(cfg.get("workers", rules.PHYS_TEST_WORKERS)))
     procs = []
     for k, assets in enumerate(chunks):
         rk = d / f"_results_{k}.json"

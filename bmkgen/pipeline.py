@@ -131,7 +131,7 @@ class Ctx:
         self.state_path.write_text(json.dumps(self.state, indent=1))
 
 
-_NOT_INPUTS = {"pipeline.py", "cli.py", "llm.py", "review.py"}   # orchestration / LLM transport (answers are cached by prompt), not stage logic
+_NOT_INPUTS = {"pipeline.py", "cli.py", "llm.py", "review.py", "s1b_remote.py"}   # orchestration / LLM + remote-run transport (answers cached by prompt; remote results = local), not stage logic
 _RULES_REF = re.compile(r"\b(?:rules|RULES)\.([A-Z][A-Z0-9_]*)")
 _REL_IMPORT = re.compile(r"^\s*from\s+(\.+)([\w.]*)\s+import\s+([\w, ()]+)", re.M)
 _ABS_IMPORT = re.compile(r"^\s*from\s+bmkgen(?:\.([\w.]+))?\s+import\s+([\w, ()]+)", re.M)

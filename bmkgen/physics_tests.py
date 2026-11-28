@@ -247,9 +247,19 @@ class Scene:
         from isaacsim.core.api import SimulationContext
         from pxr import Gf, PhysxSchema, UsdGeom, UsdPhysics
         SimulationContext.clear_instance()
-        omni.usd.get_context().new_stage()
-        _update(3)
-        st = omni.usd.get_context().get_stage()
+        uc = omni.usd.get_context()
+        # a fresh, empty stage: on a loaded machine the previous stage may still be closing ("Stage opening or closing
+        # already in progress": new_stage() fails and the next test built on top of the old stage, mm-dev4 load 160,
+        # 2026-11-28), so retry until new_stage() succeeds and no /World is left
+        for _ in range(300):
+            if uc.new_stage() is not False:
+                _update(3)
+                if not uc.get_stage().GetPrimAtPath("/World").IsValid():
+                    break
+            _update(2)
+        else:
+            raise RuntimeError("could not open a fresh stage (previous stage still open / closing)")
+        st = uc.get_stage()
         UsdGeom.SetStageUpAxis(st, UsdGeom.Tokens.z)
         UsdGeom.SetStageMetersPerUnit(st, 1.0)
         st.SetDefaultPrim(UsdGeom.Xform.Define(st, "/World").GetPrim())
