@@ -692,7 +692,7 @@ class Batch:
         t0 = time.time()
         pool = self.pool_of(wid)
         rels = self.result_paths(u)
-        rc = pool.r.rsync_back(pool.p_out, rels, self.out, HEAVY)
+        rc = pool.r.rsync_back(pool.p_out, rels, self.out, HEAVY + ["-u"])
         for rel in rels:               # run dirs whose states.jsonl stayed remote: a note where they are
             d = self.out / rel
             if rel.startswith("runs/") and d.is_dir():
@@ -998,7 +998,9 @@ class Batch:
             shutil.copy(src, self.out / f".{f}.tmp_{tag}")
             os.replace(self.out / f".{f}.tmp_{tag}", self.out / f)
         rels = [f"artifacts/{s}" for s in self.stages] + ["runs"]
-        rc = r.rsync_back(pool.p_out, rels, self.out, HEAVY)
+        # -u: another host's copy of a layout it did not run is the stale one synced up at batch start; without -u it
+        # replaced the newer result of the host that ran the layout (two-host batch, 11-28)
+        rc = r.rsync_back(pool.p_out, rels, self.out, HEAVY + ["-u"])
         self.log(f"final sync back of {', '.join(rels)} from {pool.host}: rsync rc {rc}")
 
     def timing(self) -> dict:

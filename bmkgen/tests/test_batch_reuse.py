@@ -66,11 +66,10 @@ def test_blocks_and_record():
     assert TR._ranked([e3], 0, plan["steps"][1], stance) == []
 
 
-def test_obj_frame_round_vs_oriented():
-    s = {"xyz": [1.0, 0.0, 0.9], "yaw": 40.0, "round": True}
-    assert TR.obj_frame(s, [0, 0, 10.0])[1] == 0.0
-    s["round"] = False
-    assert math.isclose(math.degrees(TR.obj_frame(s, [0, 0, 10.0])[1]), 30.0)
+def test_obj_frame_follows_object_yaw():
+    for rnd in (True, False):           # round objects too: their candidates turn with the object yaw
+        s = {"xyz": [1.0, 0.0, 0.9], "yaw": 40.0, "round": rnd}
+        assert math.isclose(math.degrees(TR.obj_frame(s, [0, 0, 10.0])[1]), 30.0)
 
 
 def test_lib_files_and_reuse_self(tmp_path):

@@ -5,7 +5,7 @@ instead of searching every grasp branch again.
 What is stored (artifacts/s8_oracle/<task_id>/<layout>_traj.json, written by s8 after an episode that succeeded), per
 grasp..release block of the plan (primitives.expand's blocks; cart blocks are not covered):
   grasp     the grasp candidate (index into primitives._grasp_candidates and the gripper frame in the object frame:
-            object position + yaw, or position only for round objects), the pre-grasp and grasp joint configurations
+            object position + yaw), the pre-grasp and grasp joint configurations
             of the IK branch (arm joints, the seeds for the new layout)
   approach / lift   relative to the object: the candidate is the planner's own candidate for the new object pose, so
             approach, grasp and lift move with the object
@@ -77,10 +77,11 @@ def _gstep(g0: dict) -> dict:
 
 
 def obj_frame(g0: dict, stance) -> tuple:
-    """(origin (3,), yaw rad) of the block's object in the base frame of stance; round objects: yaw 0 (base axes)"""
+    """(origin (3,), yaw rad) of the block's object in the base frame of stance. Round objects too: the planner's
+    grasp candidates (annotated side grasps, top-grasp yaws) are all rotated with the object's yaw"""
     from .primitives import _yaw_to_base
     o = _yaw_to_base(stance, g0["xyz"])
-    yaw = 0.0 if g0.get("round") else math.radians(float(g0.get("yaw", 0.0)) - float(stance[2]))
+    yaw = math.radians(float(g0.get("yaw", 0.0)) - float(stance[2]))
     return o, yaw
 
 
