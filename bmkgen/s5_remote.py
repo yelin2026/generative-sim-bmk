@@ -78,6 +78,26 @@ def _tar_job(entries) -> bytes:
     return buf.getvalue()
 
 
+def _remote_out(out, rdir: str, path_map) -> tuple:
+    """(remote out dir, shell suffix making its links). s0 assets reference their source USDs relative to the out dir
+    (e.g. @../../../../../background/...@ from <assets_root>/bmkgen_out/<project>/artifacts/s0_ingest/<id>/): when
+    the workstation out dir sits under a path_map prefix (the assets root), the job keeps the same relative position
+    under <rdir>/root and links the other top-level entries of the remote mirror next to it, so those references
+    resolve (before 11-29 they pointed into the shared tmp dir: "Could not open asset" for the microwave)"""
+    out = str(out).rstrip("/")
+    for loc, rem in path_map:
+        loc = str(loc).rstrip("/")
+        if out.startswith(loc + "/"):
+            rel = out[len(loc) + 1:]
+            top = rel.split("/", 1)[0]
+            q = shlex.quote
+            root = f"{rdir}/root"
+            links = (f" && mkdir -p {q(root)} && for e in {q(str(rem).rstrip('/'))}/*; do n=$(basename \"$e\"); "
+                     f"[ \"$n\" = {q(top)} ] || ln -sfn \"$e\" {q(root)}/\"$n\"; done")
+            return f"{root}/{rel}", links
+    return f"{rdir}/out", ""
+
+
 def _code_entries() -> list:
     out = []
     for f in sorted((REPO / "bmkgen").rglob("*")):
@@ -235,7 +255,8 @@ def fill(ctx, w, states: Dict[str, dict], ids: List[str], log=print):
     job = {"project": raw, "ids": ids, "states": encode_states(states, ids), "workers": int(rc.get("workers") or 0),
            "digest": inputs_digest(raw, card_urdf)}
     rdir = _job_dir(rc)
-    pairs = [[str(ctx.out), f"{rdir}/out"]] + [list(p) for p in rc.get("path_map") or []]
+    rout, links = _remote_out(ctx.out, rdir, rc.get("path_map") or [])
+    pairs = [[str(ctx.out), rout]] + [list(p) for p in rc.get("path_map") or []]
     entries = _code_entries()
     for sub in ART_DIRS:
         for f in sorted((ctx.art / sub).rglob("*")) if (ctx.art / sub).exists() else []:
@@ -244,20 +265,20 @@ def fill(ctx, w, states: Dict[str, dict], ids: List[str], log=print):
             data = f.read_bytes()
             if f.suffix == ".json":
                 data = _remap(data.decode(), pairs).encode()
-            entries.append((f"out/artifacts/{f.relative_to(ctx.art)}", data))
+            entries.append((f"{rout[len(rdir) + 1:]}/artifacts/{f.relative_to(ctx.art)}", data))
     for f in sorted((ctx.out / "irm_cache").glob("*.npz")) if (ctx.out / "irm_cache").exists() else []:
-        entries.append((f"out/irm_cache/{f.name}", f.read_bytes()))
+        entries.append((f"{rout[len(rdir) + 1:]}/irm_cache/{f.name}", f.read_bytes()))
     entries.append(("job.json", _remap(json.dumps(job), pairs).encode()))
     blob = _tar_job(entries)
     q = shlex.quote
     try:
-        _ssh(host, f"mkdir -p {q(rdir)} && tar -C {q(rdir)} -xzf -", blob, timeout=900)
+        _ssh(host, f"mkdir -p {q(rdir)} && tar -C {q(rdir)} -xzf -" + links, blob, timeout=900)
         log(f"[s5] remote {host}: shipped {len(blob) / 1e6:.1f} MB to {rdir} ({time.time() - t0:.0f} s); sampling {len(ids)} tasks")
         _ssh(host, f"cd {q(rdir)}/code && {ONE_THREAD} BMKGEN_SCENE_CACHE={q(rc['root'])}/scene_cache {rc['python']} -u -m bmkgen.s5_remote "
                    f"--fill {q(rdir)}/job.json --out {q(rdir)}/result.json.xz", timeout=TIMEOUT_S, log=log)
         t1 = time.time()
         import lzma
-        res = json.loads(_remap(lzma.decompress(_fetch(host, f"{rdir}/result.json.xz", raw=True)).decode(), [[f"{rdir}/out", str(ctx.out)]]))
+        res = json.loads(_remap(lzma.decompress(_fetch(host, f"{rdir}/result.json.xz", raw=True)).decode(), [[rout, str(ctx.out)]]))
         log(f"[s5] remote {host}: result fetched ({time.time() - t1:.0f} s)")
     finally:
         _cleanup(host, rdir)

@@ -152,3 +152,12 @@ def test_round_forward_shift_only_along_the_pads():
             off = np.asarray(g[:2]) - np.array([1.0, 0.0])
             assert abs(off @ y[:2]) < 1e-9
             assert pre[0] == pytest.approx(g[0]) and pre[1] == pytest.approx(g[1])
+
+
+def test_s5_remote_out_keeps_relative_position_under_assets_root():
+    """s0 assets reference their sources relative to the out dir: the remote job dir mirrors that position"""
+    from bmkgen.s5_remote import _remote_out
+    rout, links = _remote_out("/a/assets/bmkgen_out/proj", "/sim/tmp/job", [["/a/assets", "/sim/assets"]])
+    assert rout == "/sim/tmp/job/root/bmkgen_out/proj"
+    assert "ln -sfn" in links and "/sim/assets/*" in links and "bmkgen_out" in links
+    assert _remote_out("/elsewhere/out", "/sim/tmp/job", [["/a/assets", "/sim/assets"]]) == ("/sim/tmp/job/out", "")
