@@ -31,6 +31,9 @@ BMKGEN_GPU=<index>  (MaxMerlin devbox, tools/devbox_run.sh: several slots share 
 
 BMKGEN_FRESH_FILES=<path>:<path>...  (several episodes per Isaac process, --benchmark.num_episode)
   removed at every episode's hook start (BMK_TARGET_FILE, the idle signal): nothing stale reaches the next episode.
+
+BMKGEN_FAST_HOOK=1|verify, BMKGEN_SETTLE=<json>  (per-process speed-ups: bmkgen/sim_speed.py)
+  judge hook reads objects only when their transforms change (frames unchanged); genie's free-base settle wait timeout.
 """
 from __future__ import annotations
 
@@ -274,6 +277,10 @@ def bmkgen_patches(mod) -> None:
         patch_no_render()
     if os.environ.get("BMKGEN_IDLE_FILE") and os.environ.get("BMK_SPEC"):
         patch_early_stop(os.environ["BMKGEN_IDLE_FILE"])
+    if any(os.environ.get(k) for k in ("BMKGEN_FAST_HOOK", "BMKGEN_SETTLE")):
+        sys.path.insert(0, PKG_ROOT)
+        from bmkgen import sim_speed       # BMKGEN_FAST_HOOK / BMKGEN_SETTLE (bmkgen/sim_speed.py)
+        sim_speed.install()
 
 
 def main():

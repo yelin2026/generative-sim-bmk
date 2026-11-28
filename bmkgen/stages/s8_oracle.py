@@ -23,7 +23,11 @@ Output: artifacts/s8_oracle/<task_id>/<layout>_plan.json   plan + expanded execu
             choice as artifacts/s8_oracle/<task_id>/<layout>_traj.json; later episodes and the offline IK check of
             the task's layouts try those first (object-centric transform + the planner's checks), the normal planner
             otherwise; recorded as summary["reuse"]; reuse_self (default true) false leaves out the layout's own entry,
-            variants (default false): also the s10 eval variants of manifest_variants.json}
+            variants (default false): also the s10 eval variants of manifest_variants.json,
+            fast_hook (default true: judge hook reads an object's pose / AABB only when its transforms changed, frames
+            unchanged; bmkgen/sim_speed.py BMKGEN_FAST_HOOK), settle_stall_s (default SETTLE_STALL_S sim seconds, null = off:
+            genie's free-base settle wait before each inference also ends once nothing has moved for that long,
+            sim_speed BMKGEN_SETTLE)
 run_episode() is shared with s7 (hold policy) and s9 (null policies). The sim runs through tools/bmkgen_bench.sh
 (maxinsights bmk_bench.sh with GENIESIM_PY_CMD = tools/bmkgen_python -> bmkgen/sim_launch.py).
 """
@@ -46,8 +50,12 @@ from ..schema import *  # noqa: F401,F403
 
 needs_isaac = True
 PROJECT_KEYS: list = ["oracle", "external"]
-CODE_DEPS: list = ["primitives.py", "oracle_server.py", "genie_task.py", "sim_launch.py", "judge_replay.py", "traj_reuse.py"]
+CODE_DEPS: list = ["primitives.py", "oracle_server.py", "genie_task.py", "sim_launch.py", "sim_speed.py", "judge_replay.py", "traj_reuse.py"]
 GPU_FREE_MB = 20000
+# genie's free-base settle wait (PiEnv._wait_robot_settled, before every inference): ~40 % of the waits on the G2 never
+# converge (arm held off target by contact, chassis parked 0.1-0.2 deg off) and run genie's full 2.0 sim-s timeout,
+# 50-60 % of an oracle episode's sim time; end them once nothing moves (bmkgen/sim_speed.py, docs/USAGE.md 1.2)
+SETTLE_STALL_S = 0.25
 PKG = Path(__file__).resolve().parents[1]
 
 
@@ -230,6 +238,12 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
     no_render = bool(cfg.get("no_render", True))
     if no_render:
         env["BMKGEN_NO_RENDER"] = "1"
+    fast_hook = bool(cfg.get("fast_hook", True))
+    if fast_hook:
+        env["BMKGEN_FAST_HOOK"] = "1"
+    settle = cfg.get("settle_stall_s", SETTLE_STALL_S)
+    if settle is not None:
+        env["BMKGEN_SETTLE"] = json.dumps({"stall_s": float(settle)})
     env.update(extra_env or {})
     gf = str(cfg.get("gripper_force", rules.GRIPPER_FORCE_DEFAULT))
     cmd = [str(PKG.parent / "tools" / "bmkgen_bench.sh"), e["task"], "--infer-host", f"localhost:{port}", "--",
@@ -276,7 +290,8 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
         s = _summ(Path(res[k]) if k < len(res) else None) if n_ep > 1 else _summ(Path(res[-1]) if res else None)
         s.update(run_dir=str(W), policy=policy, port=port, sim_exit=rc, plan_s=plan_s, wall_s=wall, total_s=total,
                  task=e["task"], layout=e["layout"], tag=t, episode=k, episodes=n_ep,
-                 speed={"no_render": no_render, "early_stop": early, "overlap_plan": overlap})
+                 speed={"no_render": no_render, "early_stop": early, "overlap_plan": overlap,
+                        "fast_hook": fast_hook, "settle_stall_s": settle})
         out.append(s)
         ctx.log(f"[run] {e['task']} {policy} {t}: success={s['success']} end={s['end_reason']} steps={s.get('steps_used')} "
                 f"tags={s.get('failure_tags')} ({s.get('episode_wall_s')} s episode, {wall} s process)")
