@@ -239,6 +239,29 @@ def check_drop(tg) -> bool:
 
 # ---------------------------------------------------------------- oracle
 EPISODE = [None]
+LIFT_NAMES = ("lift_carry", "retreat", "release_retreat")     # trajectories that start by moving the hand straight up
+
+
+def lift_start(traj, tg) -> int:
+    """leading points of a lift / retreat trajectory whose hand is below the measured gripper centre (a hand that
+    stalled above the planned grasp / place pose would first be pushed down into the object or the table: palm-jammed
+    bottles, rules in-hand drops 2026-11-28 cause 4); returns how many to skip (never the whole trajectory)"""
+    hb = (tg.get("gripper_center") or {}).get(ARM) if tg else None
+    if hb is None or ARM_IK is None or len(traj) < 2:
+        return 0
+    z_now = float(hb[2]) - float(getattr(RULES, "LIFT_START_TOL_M", 0.003))
+    k = 0
+    try:
+        p0 = ARM_IK.fk(traj[0])[0]
+        while k < len(traj) - 1:
+            p = ARM_IK.fk(traj[k])[0]
+            if p[2] >= z_now or abs(p[0] - p0[0]) + abs(p[1] - p0[1]) > 0.01:     # vertical start segment only
+                break
+            k += 1
+    except Exception as e:  # noqa: BLE001 - execute the planned trajectory unchanged
+        log(event="lift_start_fail", error=str(e)[:160])
+        return 0
+    return k
 
 
 def step(req):
@@ -326,6 +349,11 @@ def step(req):
                             info["fix_cm"] = delta * 100
                         except Exception as e:
                             log(event="fix_fail", error=str(e)[:160])
+            if w["name"] in LIFT_NAMES:
+                skip = lift_start(st["traj"], tg)
+                if skip:
+                    st["traj"] = st["traj"][skip:]
+                    info["lift_skip"] = skip
         traj = st["traj"]
         per = a.slow_pts if w["slow"] else a.pts_per_call
         nxt = traj[st["k"]:st["k"] + per]

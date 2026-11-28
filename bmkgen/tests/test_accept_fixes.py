@@ -49,15 +49,49 @@ def test_tall_bottle_pre_grasp_clears_top():
         top = st["xyz"][2] - rules.BASE_LINK_Z_M - 0.0852 + 0.1669
         assert pre[2] - rules.FINGER_TIP_BELOW_CENTER_M >= top + rules.PRE_GRASP_TOP_CLEAR_M - 1e-9
         assert pre[2] - g[2] > PR.PRE_GRASP_M
-        assert g[2] == pytest.approx(st["xyz"][2] - rules.BASE_LINK_Z_M)     # grasp height itself unchanged
+        # 2026-11-28 palm jam: the bottle top stays TOP_GRASP_PALM_CLEAR_M below the palm (was: grasp at the centre)
+        assert g[2] == pytest.approx(top - rules.G2_PALM_ABOVE_CENTER_M + rules.TOP_GRASP_PALM_CLEAR_M)
 
 
-def test_cola_grasp_unchanged():
-    """cylinder (not sphere-like): the support clamp as before"""
+def test_cola_grasp_palm_clear():
+    """cylinder (not sphere-like): above the support clamp, the 11.5 cm can's top stays below the palm (2026-11-28)"""
     st = _step([0.0647, 0.0647, 0.1151], 0.0576, 0.0646, z=0.81)
     g, _, _ = PR._grasp_candidates(st, [0.0, 0.0, 0.0])[0]
     sup = st["xyz"][2] - rules.BASE_LINK_Z_M - 0.0576
-    assert g[2] == pytest.approx(sup + rules.FINGER_TIP_BELOW_CENTER_M + rules.GRASP_SUPPORT_CLEAR_M)
+    assert g[2] > sup + rules.FINGER_TIP_BELOW_CENTER_M + rules.GRASP_SUPPORT_CLEAR_M
+    assert g[2] == pytest.approx(sup + 0.1151 - rules.G2_PALM_ABOVE_CENTER_M + rules.TOP_GRASP_PALM_CLEAR_M)
+
+
+def test_orange_grasp_not_raised_by_palm_rule():
+    """the 6.4 cm orange is far below the palm: the sphere-like rule decides as before"""
+    st = _step([0.0744, 0.0743, 0.0641], 0.0325, 0.072)
+    g, _, _ = PR._grasp_candidates(st, [0.0, 0.0, 0.0])[0]
+    centre = st["xyz"][2] - rules.BASE_LINK_Z_M
+    assert g[2] - centre == pytest.approx(rules.ROUND_GRASP_ABOVE_CENTER_M, abs=2e-3)
+
+
+def _links(c, axis=(0.0, 0.0, -1.0)):
+    """Arm.link_points rows (shoulder, elbow, wrist, flange, gripper centre) for a gripper centre c pointing along axis"""
+    import numpy as np
+    c, a = np.asarray(c, float), np.asarray(axis, float)
+    return np.array([c - 0.5 * a, c - 0.4 * a, c - 0.2 * a, c - 0.1 * a, c])
+
+
+def test_approach_object_intrusion():
+    """2026-11-28 approach sweep (cola bar_inner L1): open gripper beside the can at its height = intrusion; above the
+    top by the fingertip depth + margin, or far to the side = clear"""
+    st = _step([0.0647, 0.0647, 0.1151], 0.0576, 0.0646, z=0.81)
+    keep = PR.object_keepout(dict(st, center_z=0.81), [0.0, 0.0, 0.0])
+    (ox, oy), r, zb, zt = keep
+    assert (ox, oy) == pytest.approx((1.0, 0.0)) and r == pytest.approx(0.0647 / 2)
+    assert zt - zb == pytest.approx(0.1151)
+    beside = [_links([1.0, -0.09, zt - 0.01])]                       # fingers 9 cm beside the axis, below the top
+    assert PR.approach_object_intrusion(beside, keep) > 0
+    above = [_links([1.0, 0.0, zt + rules.FINGER_TIP_BELOW_CENTER_M + rules.APPROACH_OBJECT_CLEAR_M + 0.005])]
+    assert PR.approach_object_intrusion(above, keep) <= 0
+    far = [_links([1.0, -0.20, zt - 0.05])]
+    assert PR.approach_object_intrusion(far, keep) <= 0
+    assert PR.approach_object_intrusion(beside, None) <= 0           # handles: no resting object
 
 
 CARD = "id: K10\nversion: 0.1.0\nrelated: &id002\n- $obj\ninit: []\nt_max: 120.0\nt_hold: 2.0\nsteps:\n- id: grasp\n  t_max: 5\n"
