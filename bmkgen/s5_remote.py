@@ -6,7 +6,7 @@ at load 60-140; the MaxMerlin devbox mm-dev4 has 256 idle cores.
       host: mm-dev4             # local (default) | an ssh host with a REMOTE_DEFAULTS entry or a layout.remote entry
       verify_host: mm-dev4      # where verify_expand runs (default: host)
       remote:                   # optional overrides per host
-        mm-dev4: {workers: 200, verify_procs: 120}
+        mm-dev4: {workers: 64, verify_procs: 48}
 
 What is shipped (one tar stream through ssh into <root>/bmkgen_s5_<stamp>_<pid>, removed afterwards): the bmkgen
 package, the upstream artifacts s5 reads (s0_ingest metas, s1_annotate, s1b_physics, s2_scene, s3_robot), the IRM
@@ -43,13 +43,17 @@ REMOTE_DEFAULTS = {
         "path_map": [["/home/yelin/codes/genie_sim_assets", f"{_SIM}/genie_sim_assets"],
                      ["/home/yelin/codes/genie_sim", f"{_SIM}/codes/genie_sim"]],
         "isaac_path_map": [["/home/yelin/codes/genie_sim_assets", "/geniesim_assets"]],   # geniesim-host-links.sh
-        "workers": 96,            # 80 tasks: 64 workers 107 s, 248 workers 159 s (more speculation, all-core clocks)
-        "verify_procs": 96,
+        # 80 tasks: 64 workers 107 s, 248 workers 159 s. Capped (2026-11-28): bursts of hundreds of processes plus
+        # Isaac starts hit the devbox pid limit set outside the container (pids.events max 7500; Kit then dies with
+        # std::system_error "Resource temporarily unavailable" creating a thread)
+        "workers": 64,
+        "verify_procs": 48,
     },
 }
 ART_DIRS = ("s0_ingest", "s1_annotate", "s1b_physics", "s2_scene", "s3_robot")
 TIMEOUT_S = 4 * 3600
-ONE_THREAD = "OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1"   # one BLAS thread per worker process
+ONE_THREAD = ("OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMBA_NUM_THREADS=1 "
+              "NUMEXPR_NUM_THREADS=1")   # one math-library thread per worker / verify process (devbox pid limit)
 
 
 def remote_cfg(w, host: str) -> dict:
@@ -288,7 +292,7 @@ def verify(ctx, w, plans: Dict[str, dict], scene: Optional[str], log=print) -> D
     q = shlex.quote
     try:
         _ssh(host, f"mkdir -p {q(rdir)} && tar -C {q(rdir)} -xzf -", _tar_job(entries), timeout=900)
-        _ssh(host, f"cd {q(rdir)}/code && BMKGEN_SCENE_CACHE={q(rc['root'])}/scene_cache_isaac {rc['isaac_python']} -u -m "
+        _ssh(host, f"cd {q(rdir)}/code && {ONE_THREAD} BMKGEN_SCENE_CACHE={q(rc['root'])}/scene_cache_isaac {rc['isaac_python']} -u -m "
                    f"bmkgen.reach_check --expand {q(rdir)}/expand_in.json --out {q(rdir)}/expand_out.json --procs {procs} {sc}",
              timeout=TIMEOUT_S, log=lambda m: log(m) if ("] [" in m or "Error" in m or "Traceback" in m) else None)
         res = json.loads(_fetch(host, f"{rdir}/expand_out.json").decode())

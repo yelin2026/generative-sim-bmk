@@ -87,7 +87,10 @@ CM_PATH = "/tmp/bmkgen_cm_%u_%r@%h:%p"
 SSH_BASE = ["-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=8", "-o", "ConnectTimeout=20"]
 SSH_OPTS = [*SSH_BASE, "-o", "ControlMaster=no", "-o", f"ControlPath={CM_PATH}"]
 HEAVY = ["--exclude=states.jsonl", "--exclude=snapshots.jsonl"]
-DEFAULT_GPUS = {"p110": "0 2 3 6 7", "mm-dev4": "0 1 2 3"}     # as tools/p110_run.sh (P110 1/4/5 are other people's)
+DEFAULT_GPUS = {"p110": "0 2 3 6 7", "mm-dev4": "0 1 2 3"}
+# slots per GPU when --host-slots does not name the host. mm-dev4: 3, its pid limit (set outside the container,
+# pids.events max 7500 on 11-28) made concurrent Kit starts die creating threads; P110 uses --slots
+DEFAULT_HOST_SLOTS = {"mm-dev4": 3}     # as tools/p110_run.sh (P110 1/4/5 are other people's)
 
 
 def load_project(path: str) -> dict:
@@ -1127,7 +1130,7 @@ def add_run_args(r):
     r.add_argument("--runner", default="tools/p110_run.sh",
                    help="container mode: unit runner (repo-relative): tools/p110_run.sh (P110) or tools/devbox_run.sh (driver on the devbox)")
     r.add_argument("--parallel", type=int, help="units in flight / workers (default GPUs x slots)")
-    r.add_argument("--stagger", type=float, default=20.0, help="seconds between unit / worker starts")
+    r.add_argument("--stagger", type=float, default=30.0, help="seconds between unit / worker starts (Kit cold starts are thread bursts; 30 s keeps them apart on mm-dev4)")
     r.add_argument("--poll-s", type=float, default=5.0, help="worker mode: seconds between polls of the workers")
     r.add_argument("--probe-first", action=argparse.BooleanOptionalAction, default=True,
                    help="one layout per task first; the rest only after a probe's oracle succeeded (default on)")
@@ -1186,6 +1189,9 @@ def main(argv=None):
         if h not in hosts:
             sys.exit(f"--host-slots {x}: {h} is not in --host {a.host}")
         a.host_slots_map[h] = int(n)
+    for h in hosts:
+        if h in DEFAULT_HOST_SLOTS and h not in a.host_slots_map:
+            a.host_slots_map[h] = min(DEFAULT_HOST_SLOTS[h], a.slots)
     if "p110" in hosts and not (on_devbox and len(hosts) == 1) and \
             any(g in a.host_gpus_map["p110"].split() for g in ("1", "4", "5")):   # P110 only
         sys.exit("GPUs 1, 4, 5 of P110 belong to other people")
