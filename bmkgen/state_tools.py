@@ -4,11 +4,11 @@
     python -m bmkgen.cli state rebuild P.yaml [stages...]     # state.json does not parse: rebuild it from the artifacts
     python -m bmkgen.cli state adopt   P.yaml [stages...]     # cache-key scheme changed: keep the outputs, store new in_hash
 
-rebuild (was tools/rebuild_state.py; 11-27 a sync from a full P110 disk truncated state.json): for each named stage
+rebuild (formerly tools/rebuild_state.py, removed; 11-27 a sync from a full P110 disk truncated state.json): for each named stage
   (default s0..s6) in pipeline order whose artifacts exist: status ok, out_hash from the artifacts on disk, in_hash from
   the current code. Stages not named / without artifacts are left out (they will run). The broken file is kept as
   state.json.corrupt_<ts>. Nothing happens when state.json parses.
-adopt (was tools/rehash_stages.py; dfc5b10 changed the stage cache key from "whole rules.py" to "imported modules + the
+adopt (formerly tools/rehash_stages.py, removed; dfc5b10 changed the stage cache key from "whole rules.py" to "imported modules + the
   rules constants they use", which made every stored in_hash stale once): for each named stage that last finished
   ok / provided, store the in_hash of the current code, keeping its outputs. Adopting hides real code changes of those
   stages, so `accept` adopts only once per scheme: state.json records "_hash_scheme" (HASH_SCHEME); a state whose

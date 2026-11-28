@@ -1,5 +1,5 @@
 """GPU batched IK + scene clearance for s5 stance checks: NVIDIA cuRobo v0.7.8 (pinned tag, the last release of the
-v0.7 API; cuRobo's newer line is an API rewrite) in its own venv OUTSIDE the repo (/home/yelin/codes/venvs/curobo_bmk:
+v0.7 API; cuRobo's newer line is an API rewrite) in its own venv OUTSIDE the repo (site paths.curobo_python, requirements-curobo.txt:
 tools/run_in_isaac.sh tars and tools/p110_run.sh rsyncs the whole repo minus .venv; torch 2.8 cu128, kernels built
 for sm_90 + PTX with CUDA 12.6 nvcc, JIT-compiled by the driver on the RTX 5090 / sm_120). Without torch / cuRobo / a GPU every call falls back
 to the host model (kin.PoseTracker = reach_check.HostPlanner's IK), so the module imports in the main .venv too.
@@ -23,7 +23,7 @@ API
     r   = gr.grasp_block(step, stance)                  # grasp candidates -> pre-grasp, lift + carry (primitives) per
           branch -> {"ok", "n_branches", "j6", "error"}  (prefilter for HostPlanner / genie expand)
     cl  = gr.sweep(pts_b, rad, poses)                   # min clearance of a base-frame envelope along base poses
-CLI (from the main .venv): /home/yelin/codes/venvs/curobo_bmk/bin/python -m bmkgen.gpu_reach --solve in.json --out out.json
+CLI (from the main .venv): <site paths.curobo_python> -m bmkgen.gpu_reach --solve in.json --out out.json
     in.json = {"project": yaml, "P": [[x,y,z]...], "R": [[[...]]...]} (base_link)
 """
 from __future__ import annotations

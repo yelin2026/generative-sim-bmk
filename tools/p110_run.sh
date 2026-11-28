@@ -10,7 +10,7 @@
 #     spliced into P110's copy under a lock, never the whole file), the maxinsights bmk mirror (external.bmk_mirror, without out/)
 #  2. run the module detached on P110 (setsid; survives a dropped ssh) in the rootfs container through
 #     /usr/local/bin/geniesim-entrypoint (user isaac-sim) on a free SLOT: P110_SLOTS_PER_GPU slots per GPU of P110_GPUS
-#     (1/4/5 belong to other people), one lock per (GPU, slot); GPUs are tried by free memory, a slot is taken when
+#     (site forbidden_gpus: P110 1/4/5 belong to other people), one lock per (GPU, slot); GPUs are tried by free memory, a slot is taken when
 #     free memory >= MIN_FREE + EPISODE_MB x (our slots on that GPU started < 10 min ago, not yet allocated).
 #     Per slot s on GPU g: ROS_DOMAIN_ID 60+g+8s, oracle TCP ports 20000+100*(5g+s) .. +99 (ref servers use
 #     19100..19490, A2A 187xx, bridges 1990x, 8999 / 19800 / 244xx are taken; DDS is UDP); polls the log until it ends
@@ -22,7 +22,7 @@
 #     p110_logs/
 # Paths: the container sees the same /geniesim_assets and /workspace as the workstation container, so the project's
 # path_map is unchanged; host paths are translated as  workstation host --path_map--> container --CTR_TO_P110--> P110 host.
-# Env: BMKGEN_P110 (ssh target, default root@47.85.126.110), P110_GPUS ("0 2 3 6 7"), P110_SLOTS_PER_GPU (1 = measured safe default, max 5),
+# Env: BMKGEN_P110 (ssh target, default site hosts.p110.ssh), P110_GPUS (default site hosts.<host>.gpus), P110_SLOTS_PER_GPU (1 = measured safe default, max 5),
 #      BMKGEN_P110_MIN_FREE_MB (14000), BMKGEN_P110_EPISODE_MB (7000), BMKGEN_P110_MAX_UTIL (101 = off: skip a GPU
 #      where we hold no slot and utilization >= this), BMKGEN_ORACLE (passed through, port_base added),
 #      BMKGEN_P110_NO_SYNC=1 (skip step 1 except the code), BMKGEN_FULL_BOOTSTRAP=1 (run the image's
@@ -39,7 +39,7 @@
 #                           ($SIM/bmkgen/runs/w_<batch id>_<k>/inbox); stop with --stop like any run (PID namespace).
 #      tools/p110_run.sh --info   host settings for the driver (P, SIM, KIND, GPUS, SLOT_IDS)
 # genie_sim version (bmkgen/sim_version.py; tools/p110_batch.py sets it for every batch):
-#      tools/p110_run.sh --genie-sync <export dir>   $SIM/genie_sim_versions/<id> on the host from a sim_version.export()
+#      tools/p110_run.sh --genie-sync <export dir>   <genie_versions>/<id> (site, default $SIM/genie_sim_versions) on the host from a sim_version.export()
 #                           dir: seeded locally from the host's shared genie_sim / robot dir, then only the differences
 #                           cross the link (rsync -c --delete per exported tree; bmkgen_* task files are kept), digest
 #                           verified, moved into place atomically; an existing verified dir is reused. Prints GENIE_VERIFY=<json>.
@@ -53,27 +53,27 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 SIMHOST=${BMKGEN_SIMHOST:-p110}
+# Host settings from the site (bmkgen/sitecfg.py hosts.<SIMHOST>, `python -m bmkgen.sitecfg sim-host <name>`; the built-in
+# defaults are what this script had): P (ssh), SIM (sim_root), KIND (ctr = containerd on a shared geniesim4 rootfs,
+# runs as uid 1234 in there | hostenv = the image's rootfs on the host, e.g. the MaxMerlin devbox: no docker, symlinks
+# /geniesim_assets, /workspace exist there, all GPUs visible, a slot pins Isaac with BMKGEN_GPU, not
+# CUDA_VISIBLE_DEVICES), RPY (host python), CHOWN, DEF_GPUS, FORBIDDEN_GPUS (other people's), CTR_TO_P110 (container
+# mount point -> host dir, same mounts as maxinsights tools/p110/p110_gpu_run.sh on P110), ROOTFS, IMAGE_CONFIG,
+# GENIE_VERSIONS. BMKGEN_P110 / BMKGEN_MMDEV4 still override the ssh target of p110 / mm-dev4.
+_SPY=${BMKGEN_PY:-}
+[ -n "$_SPY" ] || { [ -x "$HERE/.venv/bin/python" ] && _SPY=$HERE/.venv/bin/python; } || _SPY=python3
+_SITE=$(cd "$HERE" && "$_SPY" -m bmkgen.sitecfg sim-host "$SIMHOST") || { echo "[p110] site settings for BMKGEN_SIMHOST=$SIMHOST failed" >&2; exit 2; }
+eval "$_SITE"; unset _SITE _SPY
 case $SIMHOST in
-  p110)                      # cloud host, ctr containers on one shared geniesim4 rootfs, runs as uid 1234 in there
-    P=${BMKGEN_P110:-root@47.85.126.110}; SIM=/mnt/data/yelin/sim; KIND=ctr; RPY=/mnt/data/conda/bin/python3.10
-    CHOWN=1234:1234; DEF_GPUS="0 2 3 6 7"
-    # container mount point -> P110 host dir (same mounts as maxinsights tools/p110/p110_gpu_run.sh)
-    CTR_TO_P110="/geniesim_assets=$SIM/genie_sim_assets /workspace=$SIM/genie_sim" ;;
-  mm-dev4)                   # MaxMerlin devbox: no docker, the image's rootfs on CPFS runs on the host (symlinks
-                             # /geniesim_assets, /workspace exist there: container paths work as they are); all GPUs
-                             # visible, a slot pins Isaac with BMKGEN_GPU (sim_launch), not CUDA_VISIBLE_DEVICES
-    P=${BMKGEN_MMDEV4:-mm-dev4}; SIM=/mnt/training/robot_learning/users/yelin/sim; KIND=hostenv; RPY=python3
-    CHOWN=""; DEF_GPUS="0 1 2 3"
-    CTR_TO_P110="/geniesim_assets=$SIM/genie_sim_assets /workspace=$SIM/codes/genie_sim" ;;
-  *) echo "[p110] unknown BMKGEN_SIMHOST=$SIMHOST (p110 | mm-dev4)" >&2; exit 2 ;;
+  p110) P=${BMKGEN_P110:-$P} ;;
+  mm-dev4) P=${BMKGEN_MMDEV4:-$P} ;;
 esac
-ROOTFS=/mnt/data/yelin/geniesim4/rootfs
 GENIE_SHARED=$(echo "$CTR_TO_P110" | tr ' ' '\n' | sed -n 's#^/workspace=##p')    # the copy other windows use
 ASSETS_SHARED=$(echo "$CTR_TO_P110" | tr ' ' '\n' | sed -n 's#^/geniesim_assets=##p')
 GV=${BMKGEN_GENIE_VERSION:-}; GV_DIR=""
 if [ -n "$GV" ]; then
   case $GV in *[!0-9a-f]*) echo "[p110] BMKGEN_GENIE_VERSION=$GV is not a version id" >&2; exit 2 ;; esac
-  GV_DIR=$SIM/genie_sim_versions/$GV
+  GV_DIR=$GENIE_VERSIONS/$GV
   CTR_TO_P110="/geniesim_assets=$ASSETS_SHARED /workspace=$GV_DIR"
 fi
 # digest check of the version dir on the host (python 3.10 stdlib, shipped inside the dir); mm-dev4 also checks the
@@ -87,13 +87,13 @@ WS_GENIE=$(echo "$CTR_TO_P110" | tr ' ' '\n' | sed -n 's#^/workspace=##p')
 MIN_FREE=${BMKGEN_P110_MIN_FREE_MB:-14000}
 EPISODE_MB=${BMKGEN_P110_EPISODE_MB:-7000}
 MAX_UTIL=${BMKGEN_P110_MAX_UTIL:-101}
-if [ "$SIMHOST" = p110 ]; then
-  for g in $GPUS; do case $g in 1|4|5) echo "[p110] GPU $g belongs to other people (P110_GPUS=$GPUS)" >&2; exit 2 ;; esac; done
-fi
+for g in $GPUS; do for f in $FORBIDDEN_GPUS; do
+  [ "$g" != "$f" ] || { echo "[p110] GPU $g belongs to other people (P110_GPUS=$GPUS)" >&2; exit 2; }
+done; done
 [ "$SLOTS" -ge 1 ] && [ "$SLOTS" -le 5 ] || { echo "[p110] P110_SLOTS_PER_GPU must be 1..5 (port / ROS domain plan)" >&2; exit 2; }
 for s in $SLOT_IDS; do [ "$s" -ge 0 ] && [ "$s" -le 4 ] || { echo "[p110] P110_SLOT_IDS must be within 0..4" >&2; exit 2; }; done
 # container mount point -> workstation host dir (geniesim4 docker container), only to find the project copy
-CTR_TO_WS=${BMKGEN_CTR_TO_WS:-"/geniesim_assets=/home/yelin/codes/genie_sim_assets /workspace=/home/yelin/codes/genie_sim"}
+CTR_TO_WS=${BMKGEN_CTR_TO_WS:-$CTR_TO_WS_SITE}     # site container.path_map
 # one shared ssh connection per host: a unit / a poll makes many short ssh calls over a slow link. The master is started
 # here with its stdio on /dev/null (an implicit ControlMaster=auto master keeps the caller's stdout / stderr pipe open,
 # and a captured $(ssh ...) then hangs until it exits); the calls only use it (ControlMaster=no: direct when it is gone)
@@ -161,13 +161,13 @@ case "${1:-}" in
     eval "$(python3 -c "import json, shlex, sys
 m = json.load(open(sys.argv[1]))
 print(f\"GVX={shlex.quote(m['id'])}; ROBOT={shlex.quote(m['assets'].get('robot') or '')}; TREES={shlex.quote(' '.join(m['trees']))}\")" "$EXP/BMKGEN_SIM_VERSION.json")"
-    V=$SIM/genie_sim_versions/$GVX
+    V=$GENIE_VERSIONS/$GVX
     VFY="$RPY $V/.bmkgen_tools/sim_version.py verify $V --expect $GVX $GV_LIVE"
     # no retry wrapper: "not there yet" is an answer, not a transfer failure
     if out=$("${SSH[@]:1}" "$P" "test -e $V/.bmkgen_ok && $VFY"); then
       echo "GENIE_VERIFY=$out"; log "genie version $GVX on $SIMHOST: $V exists, digest verified"; exit 0
     fi
-    STG=$SIM/genie_sim_versions/.staging_${GVX}_$ID
+    STG=$GENIE_VERSIONS/.staging_${GVX}_$ID
     t0=$(date +%s)
     # seed from the host's own copies (local copy, fast), so only the differences cross the link
     "${SSH[@]}" "$P" "set -e; mkdir -p $STG/source $STG/output
@@ -222,7 +222,7 @@ mkdir -p \$SIM/cache/kit \$SIM/cache/ov \$SIM/cache/nv
 chown 1234:1234 \$RUN \$RUN/inbox \$RUN/cur \$RUN/done \$RUN/logs
 echo "bmkgen_\$ID" > \$RUN/ctr_name
 C=(ctr -n default run --rm --net-host --rlimit-nofile 65535:65535 --runc-binary /usr/bin/nvidia-container-runtime --rootfs)
-while IFS= read -r e; do C+=(--env "\$e"); done < <($RPY -c "import json;[print(e) for e in json.load(open('/mnt/data/yelin/geniesim4/config.json'))['config']['Env']]")
+while IFS= read -r e; do C+=(--env "\$e"); done < <($RPY -c "import json;[print(e) for e in json.load(open('$IMAGE_CONFIG'))['config']['Env']]")
 C+=(--env NVIDIA_VISIBLE_DEVICES=\$G --env NVIDIA_DRIVER_CAPABILITIES=all --env P110_GPU=\$G --env ROS_DOMAIN_ID=\$DOMAIN --env PORT_BASE=\$PORT_BASE)
 C+=(--mount "type=bind,src=\$SIM/genie_sim_assets,dst=/geniesim_assets,options=rbind:rw")
 C+=(--mount "type=bind,src=$WS_GENIE,dst=/workspace,options=rbind:rw")
@@ -571,7 +571,7 @@ echo "[p110] run \$ID on GPU \$g slot \$s (ports from \$PORT_BASE, ROS domain \$
 echo \$g > \$RUN/gpu; echo "\$g \$s" > \$RUN/slot; echo "bmkgen_\$ID" > \$RUN/ctr_name
 ENVS=()
 while IFS= read -r e; do ENVS+=(--env "\$e"); done < <($RPY -c \\
-  "import json;[print(e) for e in json.load(open('/mnt/data/yelin/geniesim4/config.json'))['config']['Env']]")
+  "import json;[print(e) for e in json.load(open('$IMAGE_CONFIG'))['config']['Env']]")
 ctr -n default run --rm --net-host --rlimit-nofile 65535:65535 --runc-binary /usr/bin/nvidia-container-runtime --rootfs \\
   "\${ENVS[@]}" --env NVIDIA_VISIBLE_DEVICES=\$g --env NVIDIA_DRIVER_CAPABILITIES=all --env P110_GPU=\$g \\
   --env ROS_DOMAIN_ID=\$DOMAIN --env BMKGEN_ORACLE="\$ORC" \\

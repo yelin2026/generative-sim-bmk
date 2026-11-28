@@ -1,7 +1,7 @@
 # 下一步（2026-11-27 16:00 交接）
 
 ## 正在无人值守运行
-- `tools/accept_unattended.sh projects/kosmo_teahouse.yaml`（SLOTS=3），16:11 启动（代码 acfabf7；前两次启动因 s1b、s5 重跑被我停掉）。
+- 当时的 `tools/accept_unattended.sh projects/kosmo_teahouse.yaml`（SLOTS=3；该脚本已删除，现在用 `python -m bmkgen.cli accept projects/kosmo_teahouse.yaml --slots 3 --detach`），16:11 启动（代码 acfabf7；前两次启动因 s1b、s5 重跑被我停掉）。
 - 日志和汇总：`<out>/accept_unattended/20261127_161132/{run.log,summary.txt}`，out = `/home/yelin/codes/genie_sim_assets/bmkgen_out/kosmo_teahouse_g2m`。
 - P110 进度：`.venv/bin/python tools/p110_batch.py status <out>/p110_accept.yaml`；停止：`... stop <同一个 yaml>`。
 - 规模：43 个任务、215 个 layout 的参考解，加每个任务的判定自检（原地不动、开局宣布完成、乱挥）。先在工作站重跑 s5（约 1 小时，工作站负载高），再派到 P110（预计 2–4 小时），最后 s10/s11。
@@ -13,7 +13,7 @@
 3. 更新 docs/design.html 的进度表并重新发布（artifact EJ7BTfX2gXwqzqmWyujmk7）。
 
 ## 批量提速（11-28，常驻 worker + 先探后跑 + `bmkgen.cli accept`）
-- 新的无人值守验收：`.venv/bin/python -m bmkgen.cli accept projects/kosmo_teahouse.yaml --detach`（重启后 `--resume --detach`；`tools/accept_unattended.sh` 现在只是转调它）。详见 USAGE.md 1.1。
+- 新的无人值守验收：`.venv/bin/python -m bmkgen.cli accept projects/kosmo_teahouse.yaml --detach`（重启后 `--resume --detach`；原来转调它的 `tools/accept_unattended.sh` 已删除）。详见 USAGE.md 1.1。
 - 默认 `--probe-max 3`：11-28 批量里 12 个任务有 6 个 L0 参考解失败，其中 5 个别的 layout 成功；只探 1 个会丢掉这些任务。
 - mm-dev4 后端（`--host mm-dev4`）：worker 启停已验证，真跑单元还要 s8 把 `BMKGEN_GPU` 传进仿真环境（另一窗口的 devbox 改动）并先把 genie 文件同步到 devbox。
 

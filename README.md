@@ -50,7 +50,8 @@ cp sites/example.yaml ~/.config/bmkgen/site.yaml   # 新机器：写上本机的
 - s0–s5 在本机 `.venv` 里跑，但其中三处会进 geniesim4 容器：s1b 物理测试（`physics: {sim: false}` 可关）、s3 和 genie 正运动学对比、s5 的 genie 逆解复核（`layout.verify_expand`）。
 - 已完成且输入没变的阶段自动跳过（按代码 + 用到的规则值 + 项目配置 + 上游产物算哈希）。
 - 仿真阶段第一次会写出 `<out>/run_manifest.json`（回合数、预计 GPU 小时）并停下等确认，`--yes` 表示确认。
-- 默认仿真走本机容器（项目 `isaac.cmd: tools/run_in_isaac.sh`）。在 MaxInsights 有 P110 / mm-dev4 时，用一条无人值守命令代替第 2 条：`.venv/bin/python -m bmkgen.cli accept <项目> --detach`（`--resume --detach` 续跑；见 USAGE 1.1）。
+- 默认仿真走本机容器（项目 `isaac.cmd: tools/run_in_isaac.sh`）。
+- 无人值守验收（代替第 2 条）：`.venv/bin/python -m bmkgen.cli accept <项目> --detach`（`--resume --detach` 续跑；见 USAGE 1.1）。站点里有 P110 / mm-dev4 时走它们的批量（`--host p110|mm-dev4|p110,mm-dev4`，工作站默认 p110）；站点没有远程主机时默认 `--host local`，s7–s9 在本机容器里跑。
 
 ## 4. 输出在哪
 
@@ -72,34 +73,28 @@ cp sites/example.yaml ~/.config/bmkgen/site.yaml   # 新机器：写上本机的
 
 ```yaml
 name: my_scene_g2m
-out: <assets_root>/bmkgen_out/my_scene_g2m        # 必须在 path_map 的某个宿主机前缀下面，容器才能看到
-path_map:                                         # 宿主机路径 -> 容器路径（和站点 container.path_map 一致）
-  - [<assets_root>, /geniesim_assets]
-  - [<genie_sim>, /workspace]
+out: "{assets_root}/bmkgen_out/my_scene_g2m"      # 必须在 path_map 的某个宿主机前缀下面，容器才能看到
+# path_map / external 不写时取站点值（container.path_map、paths.bmk_repo / bmk_mirror / genie_sim）
 scene:
-  usd: <assets_root>/background/my_scene/scene.usda
-  collision_usd: <assets_root>/background/my_scene/collision.usdc
+  usd: "{assets_root}/background/my_scene/scene.usda"
+  collision_usd: "{assets_root}/background/my_scene/collision.usdc"
   genie_scene_dir: background/my_scene/genie_g2   # genie_sim 的 scene_info_dir（相对资产根）
   # scene_meta: <已交付的 scene_meta.json>        # 有它就跳过 s2
 assets:                                           # USD 或 obj / glb / stl / ply；可带 meta 跳过 s1 的推断
-  - {id: mug, path: <assets_root>/objects/.../mug/Aligned.usda}
+  - {id: mug, path: "{assets_root}/objects/.../mug/Aligned.usda"}
 robot:                                            # G2 移动版保持不变
   id: g2_crsb_90d
   platform: g2_crsb_90d
   robot_cfg: G2_crsB_90d_wbc.json
-  urdf: <genie_sim>/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf
-  usd: <assets_root>/robot/G2_crsB_90d/robot_full_body_collision.usda
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
   mobile: true
 tasks: {templates: [pick_place, put_in_container, open_articulated], max_tasks: 40, require_mobile_share: 0.6}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen]}   # 或 backend: off
 isaac: {cmd: tools/run_in_isaac.sh}
-external:
-  bmk_repo: <bmk_repo>
-  bmk_mirror: <genie_sim>/output/maxinsights_sim_self
-  genie_sim: <genie_sim>
 ```
 
-- 项目文件里的路径目前要写绝对路径（还不展开 `<…>` / 站点变量，见 docs/SITE.md 第二阶段清单）。
+- `{assets_root}`、`{genie_sim}`、`{bmk_repo}`、`{bmk_mirror}`、`{home}` 由 `Project.load` 换成本机站点值（docs/SITE.md）；以 `{` 开头的值要加引号。写绝对路径也可以。
 - 先 `--until s5_layout --llm off` 看场景解析（`artifacts/s2_scene/scene_meta.json`）和 layout 是否合理，再开大模型和仿真。
 - `layout.host` / `physics.host` 不写就是本机；`mm-dev4` 只在 MaxInsights 内部可用。
 - 新任务模板、新机器人：USAGE 第 5 节。

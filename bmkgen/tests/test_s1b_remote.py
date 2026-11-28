@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from bmkgen import s1b_remote as R
+from bmkgen import sitecfg
 
 
 def _ctx(tmp_path, out_name="proj"):
@@ -51,7 +52,7 @@ def test_run_maps_paths_and_checks_completeness(tmp_path, monkeypatch):
     res = R.run(ctx, _jobs(), {"host": "mm-dev4"}, log=lambda *_: None)
     rd = cmds[0].split("mkdir -p ")[1].split(" ")[0]
     # job dir: a sibling of the out dir at the same depth on the mirror (relative asset references keep working)
-    assert rd.startswith("/mnt/training/robot_learning/users/yelin/sim/genie_sim_assets/bmkgen_out/proj__s1b_")
+    assert rd.startswith(f"{sitecfg.host('mm-dev4')['sim_root']}/genie_sim_assets/bmkgen_out/proj__s1b_")   # site sim_root
     job = json.loads(sent["artifacts/s1b_physics/_job_0.json"])
     assert job["assets"][0]["usd"].startswith("/geniesim_assets/bmkgen_out/" + Path(rd).name + "/artifacts/")
     assert job["rig"]["usd"] == "/geniesim_assets/robot/r.usda"                      # mirrored asset: unchanged

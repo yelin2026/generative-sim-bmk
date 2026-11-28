@@ -2,7 +2,7 @@
 """bmkgen batch on P110 (or the mm-dev4 devbox): the simulator stages (s7_physics, s8_oracle, s9_judge) of one project,
 spread over free GPU slots as a queue. Runs on the workstation with its own ssh key (no agent needed), unattended:
 
-    cd /home/yelin/codes/create_bmk
+    cd <repo>
     setsid nohup .venv/bin/python tools/p110_batch.py run <project.yaml> --stages s7 s8 s9 > /tmp/bmkgen_batch.log 2>&1 < /dev/null &
     .venv/bin/python tools/p110_batch.py status <project.yaml>       # progress of the newest batch
     .venv/bin/python tools/p110_batch.py stop <project.yaml>         # stop the driver and our remote runs (by PID)
@@ -67,6 +67,9 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+from bmkgen import sitecfg  # noqa: E402
 STAGE = {"s7": "s7_physics", "s8": "s8_oracle", "s9": "s9_judge"}
 PER_LAYOUT = ("s7_physics", "s8_oracle")
 # seconds per oracle episode when no earlier s8 summary exists (no_render; P110 2026-11-27: ok ~216 s, failed ~468 s)
@@ -94,18 +97,21 @@ CM_PATH = "/tmp/bmkgen_cm_%u_%r@%h:%p"
 SSH_BASE = ["-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=8", "-o", "ConnectTimeout=20"]
 SSH_OPTS = [*SSH_BASE, "-o", "ControlMaster=no", "-o", f"ControlPath={CM_PATH}"]
 HEAVY = ["--exclude=states.jsonl", "--exclude=snapshots.jsonl"]
-DEFAULT_GPUS = {"p110": "0 2 3 6 7", "mm-dev4": "0 1 2 3"}
-# slots per GPU when --host-slots does not name the host. mm-dev4: 3, its pid limit (set outside the container,
-# pids.events max 7500 on 11-28) made concurrent Kit starts die creating threads; P110 uses --slots
-DEFAULT_HOST_SLOTS = {"mm-dev4": 3}     # as tools/p110_run.sh (P110 1/4/5 are other people's)
+# sim hosts and their GPUs from the site (bmkgen/sitecfg.py hosts.<name>.gpus; defaults P110 "0 2 3 6 7", its 1/4/5
+# are other people's = forbidden_gpus; mm-dev4 "0 1 2 3")
+DEFAULT_GPUS = sitecfg.batch_gpus()
+# slots per GPU when --host-slots does not name the host (site max_slots_per_gpu). mm-dev4: 3, its pid limit (set
+# outside the container, pids.events max 7500 on 11-28) made concurrent Kit starts die creating threads; P110 uses --slots
+DEFAULT_HOST_SLOTS = sitecfg.batch_max_slots()
 
 
 def load_project(path: str) -> dict:
+    """the project dict with the site variables expanded (as pipeline.Project.load)"""
     text = Path(path).read_text()
     if path.endswith((".yaml", ".yml")):
         import yaml
-        return yaml.safe_load(text)
-    return json.loads(text)
+        return sitecfg.expand_project(yaml.safe_load(text))
+    return sitecfg.expand_project(json.loads(text))
 
 
 def to_ctr(p: dict, path: str) -> str:
@@ -434,6 +440,7 @@ class Batch:
         e = dict(os.environ)
         e.update(P110_SLOTS_PER_GPU=str(self.host_slots.get(host, self.a.slots)),
                  P110_GPUS=self.host_gpus.get(host) or DEFAULT_GPUS.get(host, self.a.gpus), BMKGEN_SIMHOST=host)
+        e.setdefault("BMKGEN_PY", sys.executable)      # p110_run.sh reads the site with this python (the code snapshot has no .venv)
         if getattr(self.a, "slot_ids", None):
             e["P110_SLOT_IDS"] = self.a.slot_ids
         e.pop("BMKGEN_P110_ATTACH", None)
@@ -1252,9 +1259,11 @@ def main(argv=None):
     bad = [h for h in hosts if h not in DEFAULT_GPUS]
     if bad or not hosts or len(set(hosts)) != len(hosts):
         sys.exit(f"--host {a.host}: hosts are {', '.join(DEFAULT_GPUS)} (comma-separated, each once)")
-    on_devbox = hosts == ["mm-dev4"] or not a.runner.endswith("p110_run.sh")
+    kind = {h: sitecfg.host(h).get("kind") for h in hosts}
+    on_devbox = (len(hosts) == 1 and kind[hosts[0]] == "hostenv") or not a.runner.endswith("p110_run.sh")
+    devbox_gpus = DEFAULT_GPUS[hosts[0]] if kind[hosts[0]] == "hostenv" else DEFAULT_GPUS.get(sitecfg.devbox_host() or "", "0 1 2 3")
     a.gpus = a.gpus or (os.environ.get("P110_GPUS") if hosts[0] == "p110" else None) or \
-        ("0 1 2 3" if on_devbox else DEFAULT_GPUS[hosts[0]])
+        (devbox_gpus if on_devbox else DEFAULT_GPUS[hosts[0]])
     a.host_gpus_map = {hosts[0]: a.gpus}
     for x in a.host_gpus:
         h, _, g = x.partition("=")
@@ -1272,10 +1281,11 @@ def main(argv=None):
     for h in hosts:
         if h in DEFAULT_HOST_SLOTS and h not in a.host_slots_map:
             a.host_slots_map[h] = min(DEFAULT_HOST_SLOTS[h], a.slots)
-    if "p110" in hosts and not (on_devbox and len(hosts) == 1) and \
-            any(g in a.host_gpus_map["p110"].split() for g in ("1", "4", "5")):   # P110 only
-        sys.exit("GPUs 1, 4, 5 of P110 belong to other people")
-    if (hosts != ["p110"]) and a.mode != "worker":
+    for h in hosts:                            # site forbidden_gpus (P110: 1, 4, 5)
+        fb = sitecfg.forbidden_gpus(h)
+        if fb and not (on_devbox and len(hosts) == 1) and any(g in a.host_gpus_map[h].split() for g in fb):
+            sys.exit(f"GPUs {', '.join(fb)} of {h.upper()} belong to other people")
+    if (len(hosts) != 1 or kind[hosts[0]] != "ctr") and a.mode != "worker":
         sys.exit(f"--host {a.host} supports --mode worker only (no containers there)")
     n_ids = len(a.slot_ids.split()) if a.slot_ids else None
     a.parallel = a.parallel or sum(len(a.host_gpus_map[h].split()) * (n_ids or a.host_slots_map.get(h, a.slots)) for h in hosts)

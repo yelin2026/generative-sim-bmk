@@ -1,6 +1,8 @@
 """bmkgen/sitecfg.py: lookup order, deep merge, {var} expansion, the derived s5 / s1b remote config and the shell
 exports; the built-in defaults equal sites/maxinsights_ws.yaml and the constants the code had before the site file."""
+import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -11,6 +13,7 @@ import yaml
 from bmkgen import sitecfg
 
 REPO = Path(__file__).resolve().parents[2]
+LEFT = re.compile(r"\{(home|genie_sim|assets_root|bmk_repo|bmk_mirror)\}")   # unexpanded site variables
 SIM = "/mnt/training/robot_learning/users/yelin/sim"
 
 
@@ -50,6 +53,9 @@ def test_defaults_are_the_old_constants(site):
     assert sitecfg.container_path_map() == [["/home/yelin/codes/genie_sim_assets", "/geniesim_assets"],
                                             ["/home/yelin/codes/genie_sim", "/workspace"]]
     assert sitecfg.host("p110")["ssh"] == "root@47.85.126.110" and sitecfg.host("p110")["gpus"] == [0, 2, 3, 6, 7]
+    assert sitecfg.batch_gpus() == {"p110": "0 2 3 6 7", "mm-dev4": "0 1 2 3"}       # p110_batch DEFAULT_GPUS before
+    assert sitecfg.batch_max_slots() == {"mm-dev4": 3}                               # DEFAULT_HOST_SLOTS before
+    assert sitecfg.forbidden_gpus("p110") == ["1", "4", "5"] and sitecfg.accept_host() == "p110"
     assert sitecfg.get("llm.gcp.credentials") == str(site / ".config/gcloud/application_default_credentials.json")
 
 
@@ -114,3 +120,74 @@ def test_site_file_is_not_a_stage_input_change(site):
     from bmkgen import pipeline
     files = pipeline._code_closure(Path(pipeline.PKG / "stages" / "s5_layout.py"), [])
     assert all(f.suffix == ".py" for f in files)
+
+
+P110_RUN_BEFORE = {   # tools/p110_run.sh host block before the site (integ 507d43a)
+    "p110": {"P": "root@47.85.126.110", "SIM": "/mnt/data/yelin/sim", "KIND": "ctr", "RPY": "/mnt/data/conda/bin/python3.10",
+             "CHOWN": "1234:1234", "DEF_GPUS": "0 2 3 6 7", "FORBIDDEN_GPUS": "1 4 5",
+             "CTR_TO_P110": "/geniesim_assets=/mnt/data/yelin/sim/genie_sim_assets /workspace=/mnt/data/yelin/sim/genie_sim",
+             "ROOTFS": "/mnt/data/yelin/geniesim4/rootfs", "IMAGE_CONFIG": "/mnt/data/yelin/geniesim4/config.json",
+             "GENIE_VERSIONS": "/mnt/data/yelin/sim/genie_sim_versions"},
+    "mm-dev4": {"P": "mm-dev4", "SIM": SIM, "KIND": "hostenv", "RPY": "python3", "CHOWN": "", "DEF_GPUS": "0 1 2 3",
+                "FORBIDDEN_GPUS": "",
+                "CTR_TO_P110": f"/geniesim_assets={SIM}/genie_sim_assets /workspace={SIM}/codes/genie_sim",
+                "GENIE_VERSIONS": f"{SIM}/genie_sim_versions"},
+}
+
+
+def test_sim_host_shell_matches_p110_run(site):
+    for name, want in P110_RUN_BEFORE.items():
+        got = sitecfg.sim_host_shell(name)
+        assert {k: got[k] for k in want} == want, name
+        assert got["CTR_TO_WS_SITE"] == "/geniesim_assets=/home/yelin/codes/genie_sim_assets /workspace=/home/yelin/codes/genie_sim"
+    with pytest.raises(KeyError):
+        sitecfg.sim_host_shell("nope")
+    info = subprocess.run(["bash", str(REPO / "tools" / "p110_run.sh"), "--info"], capture_output=True, text=True,
+                          env={**os.environ, "HOME": str(site), "BMKGEN_SIMHOST": "mm-dev4", "BMKGEN_PY": sys.executable},
+                          check=True).stdout
+    assert f"SIM={SIM}" in info and "GPUS=0 1 2 3" in info and "P=mm-dev4" in info
+
+
+def test_expand_project(site):
+    d = {"name": "x", "out": "{assets_root}/bmkgen_out/x", "scene": {"usd": "{assets_root}/s.usda", "note": "{not_a_var}"},
+         "robot": {"urdf": "{genie_sim}/r.urdf"}, "assets": [{"id": "a", "path": "{home}/a.usd"}]}
+    e = sitecfg.expand_project(d)
+    assert e["out"] == "/home/yelin/codes/genie_sim_assets/bmkgen_out/x" and e["scene"]["note"] == "{not_a_var}"
+    assert e["robot"]["urdf"] == "/home/yelin/codes/genie_sim/r.urdf" and e["assets"][0]["path"] == f"{site}/a.usd"
+    assert e["path_map"] == sitecfg.container_path_map()
+    assert e["external"] == {"bmk_repo": "/home/yelin/codes/maxinsights_sim_self",
+                             "bmk_mirror": "/home/yelin/codes/genie_sim/output/maxinsights_sim_self",
+                             "genie_sim": "/home/yelin/codes/genie_sim"}
+    absolute = {"name": "y", "path_map": [["/a", "/b"]], "external": {"bmk_repo": "/r", "bmk_mirror": "/m", "genie_sim": "/g"}}
+    assert sitecfg.expand_project(absolute) == absolute                       # absolute projects come back unchanged
+
+
+def test_projects_expand_to_the_old_absolute_paths(site):
+    """projects/kosmo_teahouse.yaml and the g2m_orange fixture use site variables now; with the default site they load
+    exactly as the absolute-path files did (same stage hashes)"""
+    from bmkgen.pipeline import Project
+    k = Project.load(REPO / "projects" / "kosmo_teahouse.yaml").raw
+    assert k["out"] == "/home/yelin/codes/genie_sim_assets/bmkgen_out/kosmo_teahouse_g2m"
+    assert k["path_map"] == [["/home/yelin/codes/genie_sim_assets", "/geniesim_assets"], ["/home/yelin/codes/genie_sim", "/workspace"]]
+    assert k["robot"]["urdf"].startswith("/home/yelin/codes/genie_sim/source/geniesim_benchmark/")
+    assert k["external"] == {"bmk_repo": "/home/yelin/codes/maxinsights_sim_self",
+                             "bmk_mirror": "/home/yelin/codes/genie_sim/output/maxinsights_sim_self",
+                             "genie_sim": "/home/yelin/codes/genie_sim"}
+    assert not LEFT.search(json.dumps(k))
+    f = Project.load(REPO / "bmkgen" / "tests" / "fixtures" / "g2m_orange" / "project.yaml").raw
+    assert f["out"] == "/home/yelin/codes/genie_sim_assets/bmkgen_out/fx_g2m_orange" and not LEFT.search(json.dumps(f))
+
+
+def test_colleague_site_without_hosts(site, monkeypatch):
+    monkeypatch.setenv("BMKGEN_SITE", str(REPO / "sites" / "example.yaml"))
+    sitecfg.reload()
+    assert sitecfg.accept_host() == "local" and sitecfg.batch_gpus() == {} and sitecfg.remote_defaults() == {}
+    from bmkgen.pipeline import Project
+    k = Project.load(REPO / "projects" / "kosmo_teahouse.yaml").raw
+    assert k["out"] == f"{site}/codes/genie_sim_assets/bmkgen_out/kosmo_teahouse_g2m"
+    assert k["path_map"][1] == [f"{site}/codes/genie_sim", "/workspace"]
+
+
+def test_site_modules_are_not_stage_inputs():
+    from bmkgen import pipeline
+    assert {"s5_remote.py", "sitecfg.py"} <= pipeline._NOT_INPUTS

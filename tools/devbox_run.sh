@@ -8,11 +8,11 @@
 #   tools/devbox_run.sh -m bmkgen.cli run <project> --only s7_physics --force s7_physics
 #   tools/devbox_run.sh --stop <id>...     stop our runs (process group)
 #   tools/devbox_run.sh --list             our live runs: id gpu slot age_s
-# Env: P110_GPUS (default "0 1 2 3"), P110_SLOTS_PER_GPU (1..5), BMKGEN_DEVBOX_MIN_FREE_MB (14000), BMKGEN_ORACLE.
+# Env: P110_GPUS (default BMKGEN_DEVBOX_GPUS = site devbox gpus, else "0 1 2 3"), P110_SLOTS_PER_GPU (1..5), BMKGEN_DEVBOX_MIN_FREE_MB (14000), BMKGEN_ORACLE.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 . "$HERE/tools/site_env.sh"   # site file values (bmkgen/sitecfg.py), when one is in use
-GPUS=${P110_GPUS:-"0 1 2 3"}
+GPUS=${P110_GPUS:-${BMKGEN_DEVBOX_GPUS:-"0 1 2 3"}}   # batch, else site hosts.<devbox>.gpus (site_env.sh)
 SLOTS=${P110_SLOTS_PER_GPU:-1}
 MIN_FREE=${BMKGEN_DEVBOX_MIN_FREE_MB:-14000}
 ST=/tmp/bmkgen_devbox

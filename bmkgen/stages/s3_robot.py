@@ -332,7 +332,8 @@ def fk_check_genie(ctx, urdf: kin.URDF, arms: list, n: int = 50) -> dict:
     """FK of our chains vs genie's HardIKFKSolver (ik_solver SDK) + WaistChain inside the Isaac container"""
     if not shutil.which("docker"):
         return {"ok": None, "reason": "docker not available"}
-    container = ctx.p.isaac.get("container", "geniesim4")
+    from .. import sitecfg
+    container = ctx.p.isaac.get("container") or sitecfg.get("container.name") or "geniesim4"   # project, else site container.name
     robot_cfg = re.sub(r"_wbc$", "", Path(ctx.p.robot.get("robot_cfg", "G2_crsB_90d")).stem)
     d = ctx.out / "cache" / "fk_check"
     d.mkdir(parents=True, exist_ok=True)

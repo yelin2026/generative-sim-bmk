@@ -18,6 +18,7 @@ llm:
   gcp:
     credentials: ~/.config/gcloud/application_default_credentials.json
     project: null                                         # your Vertex project (null: ADC quota_project_id)
+# accept_host: local                                    # default here: no remote host -> s7-s9 in the local container
 hosts:
   p110: null                                              # drop the workstation's remote hosts
   mm-dev4: null
@@ -32,4 +33,5 @@ hosts:
   #   path_map: [["{assets_root}", "{sim_root}/genie_sim_assets"], ["{genie_sim}", "{sim_root}/codes/genie_sim"]]
   #   isaac_path_map: [["{assets_root}", /geniesim_assets]]
   #   gpus: [0, 1]
-  #   slots_per_gpu: 1
+  #   genie_versions: "{sim_root}/genie_sim_versions"
+  #   max_slots_per_gpu: 2                              # optional batch cap per GPU

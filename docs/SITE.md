@@ -15,9 +15,10 @@ python -m bmkgen.sitecfg show        # 用的是哪个文件、合并后的值
 python -m bmkgen.sitecfg check [-s]  # 路径是否存在、容器是否在跑、ADC 文件、(-s) 各主机 ssh 是否可达
 python -m bmkgen.sitecfg env         # 给 tools/*.sh 用的 export（tools/site_env.sh 会自动调用）
 python -m bmkgen.sitecfg get hosts.p110.gpus
+python -m bmkgen.sitecfg sim-host p110 # tools/p110_run.sh 用的主机变量
 ```
 
-shell 脚本（`tools/run_in_isaac.sh`、`devbox_isaac.sh`、`devbox_run.sh`）在开头 source `tools/site_env.sh`：有站点文件时把站点值导出成脚本原本就读的环境变量（`BMKGEN_CONTAINER`、`BMKGEN_CONTAINER_USER`、`BMKGEN_SIM`、`BMKGEN_P110`、`BMKGEN_MMDEV4`、`BMKGEN_CTR_TO_WS`、`BMKGEN_GENIE_SIM`），已经设置的环境变量优先；没有站点文件时什么都不做。
+shell 脚本（`tools/run_in_isaac.sh`、`devbox_isaac.sh`、`devbox_run.sh`）在开头 source `tools/site_env.sh`：有站点文件时把站点值导出成脚本原本就读的环境变量（`BMKGEN_CONTAINER`、`BMKGEN_CONTAINER_USER`、`BMKGEN_SIM`、`BMKGEN_P110`、`BMKGEN_MMDEV4`、`BMKGEN_DEVBOX_GPUS`、`BMKGEN_CTR_TO_WS`、`BMKGEN_GENIE_SIM`），已经设置的环境变量优先；没有站点文件时什么都不做。
 
 站点文件不是阶段输入：改站点 YAML 不会让任何阶段重跑（阶段哈希只算 `bmkgen/` 下的 `.py`）。
 
@@ -44,12 +45,14 @@ shell 脚本（`tools/run_in_isaac.sh`、`devbox_isaac.sh`、`devbox_run.sh`）�
 | `hosts.<名>.bmkgen_python` | 远程 bmkgen venv（有它的主机才能做 s5 / s1b 远程） | mm-dev4 `{sim_root}/venvs/bmkgen/bin/python` |
 | `hosts.<名>.isaac_python` / `host_env` | 远程镜像 python / 环境脚本 | `{sim_root}/bin/geniesim-host-env.sh [python3]` |
 | `hosts.<名>.tmp_root` | s5 / s1b 远程作业目录 | `{sim_root}/tmp` |
-| `hosts.<名>.path_map` / `isaac_path_map` | 本机路径 → 远程镜像目录 / 远程容器路径 | 见 `sites/maxinsights_ws.yaml` |
+| `hosts.<名>.path_map` / `isaac_path_map` | 本机路径 → 远程目录（和 `container.path_map` 一起推出容器挂载点 → 远程目录）/ 远程容器路径 | 见 `sites/maxinsights_ws.yaml` |
 | `hosts.<名>.gpus` / `forbidden_gpus` | 可用 GPU / 绝不能用的 GPU | p110 `[0,2,3,6,7]` / `[1,4,5]`，mm-dev4 `[0,1,2,3]` / `[]` |
-| `hosts.<名>.slots_per_gpu` | 每卡默认槽位 | p110 1，mm-dev4 3 |
+| `hosts.<名>.max_slots_per_gpu` | 批量里 `--host-slots` 没写时的每卡槽位上限 | mm-dev4 3（p110 用 `--slots`） |
+| `hosts.<名>.genie_versions` | genie_sim 版本目录（`p110_run.sh --genie-sync`、s5 远程复核） | `{sim_root}/genie_sim_versions` |
+| `accept_host` | `bmkgen.cli accept --host` 默认；站点里没有这台主机时为 `local`（本机容器） | `p110` |
 | `hosts.<名>.s5_workers` / `s5_verify_procs` | s5 远程采样进程数 / genie 复核进程数 | mm-dev4 64 / 48 |
 
-## 已替换（第一阶段，分支 handover）
+## 第一阶段已替换
 
 行号是 `integ` 上原来的位置。
 
@@ -68,32 +71,44 @@ shell 脚本（`tools/run_in_isaac.sh`、`devbox_isaac.sh`、`devbox_run.sh`）�
 | `bmkgen/tests/test_sim_speed.py:11` | maxinsights 仓库 | `paths.bmk_repo` |
 | `bmkgen/tests/test_sim_speed_hook.py:10, 67` | bmk 副本、genie_sim | `paths.bmk_mirror`、`paths.genie_sim` |
 
-注意：`s5_remote.py` 在 s5 的代码闭包里（`s5_layout` 里 `from .. import s5_remote`），改它会让 s5 及下游的阶段哈希变化。另一窗口对 `primitives.py`（也在 s5 闭包里）的抓取修复同样会让 s5 重跑，所以合并时一起处理；如果只想保留现有 s5 产物，见下面第 1 条。
+第二阶段把 `s5_remote.py`、`sitecfg.py` 放进了 `pipeline._NOT_INPUTS`，缓存影响见下面“合并后的缓存影响”。
 
-## 第二阶段清单（这些文件正被别的窗口修改，本阶段没动）
+## 项目文件里的站点变量
 
-1. `bmkgen/pipeline.py:134` `_NOT_INPUTS` 加上 `"s5_remote.py"`、`"sitecfg.py"`（和已在里面的 `s1b_remote.py` 一样是搬运层，远程结果按设计等于本地）。合并后对没有真实变化的阶段跑一次 `python -m bmkgen.cli state adopt <项目> s5_layout ...`。
-2. `bmkgen/pipeline.py:51-79` `Project.load`：项目文件里展开 `{genie_sim}`、`{assets_root}`、`{bmk_repo}`、`{bmk_mirror}`（取站点值），`path_map` 缺省用 `sitecfg.container_path_map()`，`external` 缺省用站点 `paths`。展开后的值和现在一样时阶段哈希不变（哈希用的是展开后的 `raw`）。之后把下面的项目 / 夹具文件改成变量。
-3. `projects/kosmo_teahouse.yaml:5-40`（20 处 `/home/yelin/...`）→ `{assets_root}` / `{genie_sim}` / `{bmk_repo}`；依赖第 2 条。
-4. `bmkgen/tests/fixtures/g2m_orange/project.yaml:7-33`、`fixtures/g2m_orange/make_fixture.py:27, 48, 50`、`fixtures/g2m_orange/artifacts/{s1_annotate/orange.json:3-4, s2_scene/scene_meta.json:3, s3_robot/robot_card.json:3}` → 同上（JSON 夹具由 make_fixture 重新生成）。
-5. `tools/p110_run.sh`：
-   - `:25, 46` `BMKGEN_P110` 默认 `root@47.85.126.110` → `hosts.p110.ssh`（`site_env.sh` 已导出 `BMKGEN_P110`，只差在开头 source 它）
-   - `:46` `SIM=/mnt/data/yelin/sim`、`RPY=/mnt/data/conda/bin/python3.10` → `hosts.p110.sim_root` / `host_python`
-   - `:47` `CHOWN=1234:1234`、`DEF_GPUS="0 2 3 6 7"` → `hosts.p110.chown` / `gpus`
-   - `:53-54` mm-dev4 的 `SIM`、`RPY`、`DEF_GPUS="0 1 2 3"` → `hosts.mm-dev4.*`
-   - `:49, 55` `CTR_TO_P110`（容器挂载点 → 远程目录）→ 由 `sim_root` + `path_map` 推出
-   - `:58` `ROOTFS=/mnt/data/yelin/geniesim4/rootfs` → `hosts.p110.rootfs`
-   - `:67` `case $g in 1|4|5`（别人的 GPU）→ `hosts.p110.forbidden_gpus`
-   - `:72` `CTR_TO_WS` 默认 → 已由 `site_env.sh` 导出 `BMKGEN_CTR_TO_WS`
-   - `:160, 493` `/mnt/data/yelin/geniesim4/config.json` → `hosts.p110.image_config`
-   - `:44-56` 主机列表 `p110 | mm-dev4` 写死 → 按 `hosts.<名>.kind` 分支，任意主机名
-6. `tools/p110_batch.py`：
-   - `:90` `DEFAULT_GPUS`、`:93` `DEFAULT_HOST_SLOTS` → `hosts.<名>.gpus` / `slots_per_gpu`
-   - `:1172-1177` 主机名校验和 `"0 1 2 3"` → 站点 `hosts`
-   - `:1197` “GPUs 1, 4, 5 of P110” → `hosts.p110.forbidden_gpus`
-   - `:5-8` 文档里的 `cd /home/yelin/codes/create_bmk`、`.venv/bin/python` → `<repo>`
-7. `bmkgen/accept.py:256` `--host` 默认 `p110` → 站点里第一个 `kind` 为 ctr 的主机，或新增站点键 `accept_host`；没有远程主机时 `accept` 应能走本机容器。
-8. `bmkgen/stages/s3_robot.py:335` 容器名默认 `"geniesim4"` → `sitecfg.get("container.name")`（项目 `isaac.container` 仍优先）。s3 是阶段文件，改它会让 s3 及全部下游重跑，建议和其他 s3 改动一起做，或改完 adopt。
-9. `bmkgen/gpu_reach.py:2, 26`（只是文档里的 cuRobo venv 路径）→ 写成 `site paths.curobo_python`；gpu_reach 在 s5 闭包里，同第 8 条的考虑。
-10. `tools/devbox_run.sh:14` `P110_GPUS` 默认 `"0 1 2 3"` → `hosts.mm-dev4.gpus`（和 p110_batch 一起改，避免两处默认不一致）。
-11. 文档：`docs/design.html:56`（已发布的设计页，重新发布时改）、`docs/NEXT.md:5, 31`（交接记录里的输出目录和工作站出口 IP）。`docs/USAGE.md:8`、`tools/accept_unattended.sh:4`、`tools/bench_reach.py:17` 第一阶段已改。
+`pipeline.Project.load`（以及 `tools/p110_batch.py`、`bmkgen.accept` 读项目的地方）先用 `sitecfg.expand_project` 展开：
+
+- 字符串里的 `{assets_root}`、`{genie_sim}`、`{bmk_repo}`、`{bmk_mirror}`、`{home}` 换成本机站点值；别的 `{...}` 原样保留。YAML 里以 `{` 开头的值要加引号：`out: "{assets_root}/bmkgen_out/x"`。
+- 没写 `path_map` 时用站点 `container.path_map`；`external.bmk_repo / bmk_mirror / genie_sim` 没写时用站点 `paths`。
+- 展开后的项目才进入阶段哈希和 `<out>/project.used.json`（容器 / 远程主机拿到的都是绝对路径，不需要那边有站点文件）。`projects/kosmo_teahouse.yaml` 和夹具 `g2m_orange/project.yaml` 已改成变量，用默认站点展开后和原来的绝对路径逐字相同（`test_sitecfg.py` 检查），所以阶段哈希不变。
+- 写绝对路径的项目文件照常可用。
+
+## 第二阶段（已完成）
+
+| 位置 | 原来 | 现在 |
+|---|---|---|
+| `bmkgen/pipeline.py` `_NOT_INPUTS` | 只有 `s1b_remote.py` 等编排模块 | 加 `s5_remote.py`、`sitecfg.py`（搬运层 / 站点，不是阶段逻辑） |
+| `bmkgen/pipeline.py` `Project.load` | 原样读 YAML | `sitecfg.expand_project`：变量展开，`path_map` / `external` 缺省取站点 |
+| `projects/kosmo_teahouse.yaml`（20 处）、`bmkgen/tests/fixtures/g2m_orange/project.yaml`、`make_fixture.py` | `/home/yelin/...` | `{assets_root}` / `{genie_sim}` / `{bmk_repo}` / `{bmk_mirror}`，`make_fixture.py` 用 `sitecfg.path` |
+| `tools/p110_run.sh` 主机块 | `case p110 / mm-dev4`：ssh、SIM、RPY、CHOWN、默认 GPU、挂载映射、`ROOTFS`、镜像 `config.json`、`1|4|5` 别人的 GPU、`CTR_TO_WS` 默认、`$SIM/genie_sim_versions` | `python -m bmkgen.sitecfg sim-host <名>` 输出这些变量（任意站点主机名，按 `kind` 分支）；`BMKGEN_P110` / `BMKGEN_MMDEV4` 仍可覆盖 ssh 目标；版本目录 = `hosts.<名>.genie_versions` |
+| `tools/p110_batch.py` | `DEFAULT_GPUS`、`DEFAULT_HOST_SLOTS`、主机名校验、`"0 1 2 3"`、`GPUs 1, 4, 5 of P110` | `sitecfg.batch_gpus()` / `batch_max_slots()` / `forbidden_gpus()` / `devbox_host()`；`load_project` 展开变量；子进程带 `BMKGEN_PY`（快照里没有 `.venv`，`p110_run.sh` 用它读站点） |
+| `bmkgen/s5_remote.py` | integ 新增的 `genie_versions` 写死 | `hosts.<名>.genie_versions` |
+| `bmkgen/accept.py` | `--host` 默认 `p110`，只能走批量 | 默认 `sitecfg.accept_host()`（站点 `accept_host`，工作站 `p110`；站点里没有这台主机时 = `local`）；`--host local`：s7–s9（和回归探针的 s7 / s8）用项目自己的 `isaac.cmd`（默认 `tools/run_in_isaac.sh`）在本机容器里跑，不经批量；写给远程的 `p110_accept.yaml` 是展开后的项目 |
+| `bmkgen/stages/s3_robot.py:335` | 容器名默认 `"geniesim4"` | 项目 `isaac.container`，否则站点 `container.name` |
+| `bmkgen/gpu_reach.py:2, 26` | 文档里的 cuRobo venv 路径 | `site paths.curobo_python` |
+| `tools/devbox_run.sh` | `P110_GPUS` 默认 `"0 1 2 3"` | 否则 `BMKGEN_DEVBOX_GPUS`（站点 devbox 的 `gpus`，经 `site_env.sh`），再否则 `"0 1 2 3"` |
+| `bmkgen/tests/test_s1b_remote.py:54` | mm-dev4 路径 | 站点 `sim_root` |
+| `tools/accept_unattended.sh`、`tools/rehash_stages.py`、`tools/rebuild_state.py` | 转调 cli 的旧包装 | 删除；用 `python -m bmkgen.cli accept ... --detach` / `state adopt` / `state rebuild` |
+
+站点键的变化：`hosts.p110` 增加 `path_map`（推出 P110 的挂载映射）和 `genie_versions`；`slots_per_gpu` 改名为 `max_slots_per_gpu`（批量里 `--host-slots` 没写时的每卡上限，只有 mm-dev4 = 3）；新增顶层 `accept_host`。
+
+### 合并后的缓存影响（和 integ 比，按阶段代码 + 规则值算）
+
+- 不变：s0、s1、s1b、s2、s6、s7、s8、s9、s11。
+- 变了：s3（容器名默认值那一行）、s4 / s5 / s10（`s5_remote.py` 移出代码闭包）。产物不受影响，合并后跑一次 `python -m bmkgen.cli state adopt projects/kosmo_teahouse.yaml s3_robot s4_tasks s5_layout s10_variants`；如果同时合入主 worktree 的抓取修复（`primitives.py`），s5 及下游本来就要重跑，就不要 adopt s5 之后的阶段。
+
+### 仍保留的写死值（有意的）
+
+- `tools/run_in_isaac.sh:9`、`tools/devbox_isaac.sh:15` 的 `BMKGEN_SIM` 默认值：devbox 上没有站点文件和 `.venv` 时的兜底，和内置默认一致；有站点文件时 `site_env.sh` 覆盖。
+- `bmkgen/tests/fixtures/g2m_orange/artifacts/*.json` 里的路径：夹具数据（由 `make_fixture.py generate` 生成），测试不按这些路径读文件。
+- `bmkgen/sim_version.py describe <项目>` 独立运行时不展开站点变量（它要能在没有 bmkgen 的仿真主机上用系统 python 跑，也在 s5–s9 的代码闭包里，改它会让这些阶段重跑）：对变量写法的项目用 `<out>/project.used.json`。
+- `docs/design.html:56`、`docs/NEXT.md` 里的路径和 IP：交接 / 设计记录，重新发布设计页时再改。

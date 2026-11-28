@@ -4,15 +4,15 @@
 #   .venv/bin/python -m bmkgen.cli run bmkgen/tests/fixtures/g2m_orange/project.yaml --only s6_build --force s6_build
 #   .venv/bin/python -m bmkgen.cli run bmkgen/tests/fixtures/g2m_orange/project.yaml --only s8_oracle --force s8_oracle
 name: fx_g2m_orange
-out: /home/yelin/codes/genie_sim_assets/bmkgen_out/fx_g2m_orange
+out: "{assets_root}/bmkgen_out/fx_g2m_orange"
 path_map:
-  - [/home/yelin/codes/genie_sim_assets, /geniesim_assets]
-  - [/home/yelin/codes/genie_sim, /workspace]
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
 scene:
-  usd: /home/yelin/codes/genie_sim_assets/background/kosmo_appliances/scene.usda
+  usd: "{assets_root}/background/kosmo_appliances/scene.usda"
   genie_scene_dir: background/kosmo_appliances/genie_g2
 assets:
-  - {id: orange, path: /home/yelin/codes/genie_sim_assets/background/kosmo_appliances/assets/fruit/orange/orange.usd}
+  - {id: orange, path: "{assets_root}/background/kosmo_appliances/assets/fruit/orange/orange.usd"}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
@@ -28,6 +28,6 @@ oracle:
   port_base: 19400
   gpu_free_mb: 9500   # a headless genie_sim G2 episode used 8.4 GB on this RTX 5090 (others hold ~27 GB for hours)
 external:
-  bmk_repo: /home/yelin/codes/maxinsights_sim_self
-  bmk_mirror: /home/yelin/codes/genie_sim/output/maxinsights_sim_self
-  genie_sim: /home/yelin/codes/genie_sim
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

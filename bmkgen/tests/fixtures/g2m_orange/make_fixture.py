@@ -24,7 +24,10 @@ ART = HERE / "artifacts"
 TASK_ID = "pick_place__orange__wall_counter__T11"
 WALL = [[-3.839, -3.584], [-3.236, -3.584], [-3.236, 1.863], [-3.839, 1.863]]
 WALL_Z = 0.836
-ORANGE_USD = "/home/yelin/codes/genie_sim_assets/background/kosmo_appliances/assets/fruit/orange/orange.usd"
+sys.path.insert(0, str(HERE.parents[3]))
+from bmkgen import sitecfg  # noqa: E402
+ASSETS = sitecfg.path("assets_root")     # site paths.assets_root
+ORANGE_USD = f"{ASSETS}/background/kosmo_appliances/assets/fruit/orange/orange.usd"
 
 
 def generate(manifest_path):
@@ -45,9 +48,9 @@ def generate(manifest_path):
     for e in man:
         g = e["bindings"]["geo"]
         surfs.append(Surface(g["goal_table"], g["goal_top_z"], g["goal_polygon"], g["goal_polygon"], "table", source="human"))
-    SceneMeta("kosmo_appliances", "/home/yelin/codes/genie_sim_assets/background/kosmo_appliances/scene.usda",
+    SceneMeta("kosmo_appliances", f"{ASSETS}/background/kosmo_appliances/scene.usda",
               surfaces=surfs, source={"*": "human"}).save(ART / "s2_scene" / "scene_meta.json")
-    RobotCard("g2_crsb_90d", "/home/yelin/codes/genie_sim_assets/robot/G2_crsB_90d/robot_full_body_collision.usda",
+    RobotCard("g2_crsb_90d", f"{ASSETS}/robot/G2_crsB_90d/robot_full_body_collision.usda",
               mobile=True, base="wheeled", control={"control_hz": 30.0, "action": "joint_pos", "arm": "right"},
               source={"*": "human"}).save(ART / "s3_robot" / "robot_card.json")
     tp = TEMPLATES["pick_place"]

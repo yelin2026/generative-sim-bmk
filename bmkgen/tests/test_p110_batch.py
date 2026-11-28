@@ -147,7 +147,7 @@ def test_worker_mode_result_paths(tmp_path, monkeypatch):
 
 
 def test_shell_syntax():
-    for f in ("sim_worker.sh", "sim_entry.sh", "accept_unattended.sh"):
+    for f in ("sim_worker.sh", "sim_entry.sh", "site_env.sh", "setup_venv.sh"):
         assert subprocess.run(["bash", "-n", str(TOOLS / f)]).returncode == 0, f
 
 

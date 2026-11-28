@@ -1,30 +1,31 @@
 # Kosmo tea room + Agibot G2 (crsB 90d, mobile). The pipeline runs on the workstation host
 # (.venv: numpy/trimesh/pxr, Claude Code CLI); Isaac / genie_sim stages hop into the geniesim4 container.
-# All paths are HOST paths; path_map translates them for the container.
+# All paths are HOST paths; path_map translates them for the container. {assets_root} {genie_sim} {bmk_repo} {bmk_mirror}
+# are this machine's site values (bmkgen/sitecfg.py, docs/SITE.md), expanded by pipeline.Project.load.
 name: kosmo_teahouse_g2m
-out: /home/yelin/codes/genie_sim_assets/bmkgen_out/kosmo_teahouse_g2m   # inside the assets mount (both sides see it)
+out: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m"   # inside the assets mount (both sides see it)
 path_map:
-  - [/home/yelin/codes/genie_sim_assets, /geniesim_assets]
-  - [/home/yelin/codes/genie_sim, /workspace]
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
 scene:
-  usd: /home/yelin/codes/genie_sim_assets/background/kosmo_appliances/scene.usda
-  collision_usd: /home/yelin/codes/genie_sim_assets/background/kosmo_appliances/collision.usdc
+  usd: "{assets_root}/background/kosmo_appliances/scene.usda"
+  collision_usd: "{assets_root}/background/kosmo_appliances/collision.usdc"
   genie_scene_dir: background/kosmo_appliances/genie_g2      # genie_sim scene_info_dir (relative to the assets root)
   # scene_meta: <path>        # a delivered scene_meta.json skips stage s2
 assets:
-  - {id: orange, path: /home/yelin/codes/genie_sim_assets/background/kosmo_appliances/assets/fruit/orange/orange.usd}
-  - {id: apple, path: /home/yelin/codes/genie_sim_assets/background/kosmo_appliances/assets/fruit/apple}
-  - {id: grape_juice, path: /home/yelin/codes/genie_sim_assets/objects/genie/beverage_bottle/genie_beverage_bottle_009/Aligned.usda}
-  - {id: orange_juice, path: /home/yelin/codes/genie_sim_assets/objects/genie/juice/Aligned.usda}
-  - {id: cola, path: /home/yelin/codes/genie_sim_assets/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda}
-  - {id: shopping_cart, path: /home/yelin/codes/genie_sim_assets/objects/benchmark/shopping_cart/benchmark_shopping_cart_000/Aligned.usda}
-  - {id: microwave, path: /home/yelin/codes/genie_sim_assets/background/kosmo_appliances/assets/microwave/asset.usda}
+  - {id: orange, path: "{assets_root}/background/kosmo_appliances/assets/fruit/orange/orange.usd"}
+  - {id: apple, path: "{assets_root}/background/kosmo_appliances/assets/fruit/apple"}
+  - {id: grape_juice, path: "{assets_root}/objects/genie/beverage_bottle/genie_beverage_bottle_009/Aligned.usda"}
+  - {id: orange_juice, path: "{assets_root}/objects/genie/juice/Aligned.usda"}
+  - {id: cola, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda"}
+  - {id: shopping_cart, path: "{assets_root}/objects/benchmark/shopping_cart/benchmark_shopping_cart_000/Aligned.usda"}
+  - {id: microwave, path: "{assets_root}/background/kosmo_appliances/assets/microwave/asset.usda"}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
   robot_cfg: G2_crsB_90d_wbc.json
-  urdf: /home/yelin/codes/genie_sim/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf
-  usd: /home/yelin/codes/genie_sim_assets/robot/G2_crsB_90d/robot_full_body_collision.usda
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
   mobile: true                # wheeled base, driven through `wheels` POSE_DELTA
 tasks:
   templates: [pick_place, fetch_from_shelf, put_in_container, open_articulated, open_then_pick, push_then_load]
@@ -35,6 +36,6 @@ llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [g
 isaac:
   cmd: tools/run_in_isaac.sh  # per-stage hop into geniesim4 for s7..s10
 external:
-  bmk_repo: /home/yelin/codes/maxinsights_sim_self                       # bmk spec format, validator, judge hook, runner
-  bmk_mirror: /home/yelin/codes/genie_sim/output/maxinsights_sim_self    # what the container runs (tools/_env.sh mss_sync)
-  genie_sim: /home/yelin/codes/genie_sim
+  bmk_repo: "{bmk_repo}"                       # bmk spec format, validator, judge hook, runner
+  bmk_mirror: "{bmk_mirror}"    # what the container runs (tools/_env.sh mss_sync)
+  genie_sim: "{genie_sim}"

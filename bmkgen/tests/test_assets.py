@@ -9,6 +9,7 @@ import trimesh
 import yaml
 
 from bmkgen import geom
+from bmkgen import sitecfg
 from bmkgen.pipeline import run
 from bmkgen.schema import AssetMeta
 
@@ -17,7 +18,7 @@ PROJECT = ROOT / "projects" / "kosmo_teahouse.yaml"
 
 
 def _project(tmp, assets=None):
-    d = yaml.safe_load(PROJECT.read_text())
+    d = sitecfg.expand_project(yaml.safe_load(PROJECT.read_text()))
     d["out"] = str(tmp / "out")
     d["llm"] = {"enabled": False}
     if assets is not None:
@@ -29,7 +30,7 @@ def _project(tmp, assets=None):
 
 @pytest.fixture(scope="module")
 def kosmo(tmp_path_factory):
-    d = yaml.safe_load(PROJECT.read_text())
+    d = sitecfg.expand_project(yaml.safe_load(PROJECT.read_text()))
     missing = [a["path"] for a in d["assets"] if not Path(a["path"]).exists()]
     if missing:
         pytest.skip(f"assets not on this machine: {missing}")

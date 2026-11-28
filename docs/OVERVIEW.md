@@ -60,7 +60,7 @@
 2. `tools/setup_venv.sh --test`；新机器写站点文件，`python -m bmkgen.sitecfg check` 全部 ok。
 3. 写项目文件（README 第 5 节；从 `projects/kosmo_teahouse.yaml` 改）。
 4. `python -m bmkgen.cli run <项目> --until s5_layout`：看任务数、layout、`status` 和 `review`。
-5. `python -m bmkgen.cli run <项目> --yes`（本机容器）或 `python -m bmkgen.cli accept <项目> --detach`（P110 / mm-dev4 批量）。
+5. `python -m bmkgen.cli run <项目> --yes`，或无人值守 `python -m bmkgen.cli accept <项目> --detach`（站点有 P110 / mm-dev4 时走批量，否则本机容器）。
 6. 看 `<out>/report.html`、`<out>/accept/<时间>/summary.txt`、`s8_oracle/*/L*_summary.json` 的失败标签；处理审核项后 `regress` 重跑受影响的阶段。
 7. 交付：`<out>/manifest.json` + genie_sim 任务文件（`<out>/genie_files.json` 列出）+ 判定卡 + 摆放卡。
 
@@ -68,4 +68,4 @@
 
 - 场景：Kosmo 茶水间；机器人：G2 移动版。11-26 一轮验收参考解 33/50 个 layout 成功；11-28 起 43 个任务 / 215 个 layout 的批量验收在跑（结果见 `<out>/accept/*/summary.txt`）。
 - 铰接物体只支持柜子和微波炉；购物车没有轮子关节（低摩擦近似）；可达图只算运动学；货架取货在茶水间找不到站位。
-- 远程批量（P110 / mm-dev4）的主机名、GPU 白名单还写在 `tools/p110_run.sh` / `p110_batch.py` 里，第二阶段接到站点文件（`docs/SITE.md`）。
+- 机器相关的设置（主机、GPU 白名单、远程目录、容器、版本目录）都在站点文件里（`docs/SITE.md`）；没有远程主机时 `accept` 走本机容器（`--host local`），但不支持先探后跑，所有 layout 都会跑。

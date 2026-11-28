@@ -22,6 +22,7 @@ llm:
     credentials: ~/.config/gcloud/application_default_credentials.json   # gcloud auth application-default login
     project: null                                           # null: the ADC file's quota_project_id
     location: global
+accept_host: p110                                           # bmkgen.cli accept --host default (local = local container)
 hosts:
   p110:                                                     # cloud GPU host, ctr containers on a shared geniesim4 rootfs
     ssh: root@47.85.126.110
@@ -31,9 +32,12 @@ hosts:
     image_config: /mnt/data/yelin/geniesim4/config.json
     host_python: /mnt/data/conda/bin/python3.10
     chown: "1234:1234"
+    path_map:
+      - ["{assets_root}", "{sim_root}/genie_sim_assets"]
+      - ["{genie_sim}", "{sim_root}/genie_sim"]
+    genie_versions: "{sim_root}/genie_sim_versions"
     gpus: [0, 2, 3, 6, 7]
     forbidden_gpus: [1, 4, 5]                               # other people's GPUs
-    slots_per_gpu: 1
   mm-dev4:                                                  # MaxMerlin 4-GPU devbox, geniesim4 image in host mode
     ssh: mm-dev4                                            # ~/.ssh/config alias
     kind: hostenv
@@ -51,6 +55,6 @@ hosts:
       - ["{assets_root}", /geniesim_assets]
     gpus: [0, 1, 2, 3]
     forbidden_gpus: []
-    slots_per_gpu: 3
+    max_slots_per_gpu: 3                                    # batch cap per GPU (devbox pid limit)
     s5_workers: 64
     s5_verify_procs: 48

@@ -55,6 +55,8 @@ DEFAULTS: Dict[str, Any] = {
                 "project": None,                                        # None: the ADC file's quota_project_id
                 "location": "global"},
     },
+    "accept_host": "p110",                                              # bmkgen.cli accept --host default; "local" (or a host
+                                                                        # missing from hosts) = s7-s9 in the local container
     "hosts": {                                                          # remote sim hosts by the name used in --host / layout.host
         "p110": {                                                       # cloud GPU host, ctr containers on a shared geniesim4 rootfs
             "ssh": "root@47.85.126.110",
@@ -64,9 +66,10 @@ DEFAULTS: Dict[str, Any] = {
             "image_config": "/mnt/data/yelin/geniesim4/config.json",
             "host_python": "/mnt/data/conda/bin/python3.10",            # python on the host itself (parses image_config)
             "chown": "1234:1234",
+            "path_map": [["{assets_root}", "{sim_root}/genie_sim_assets"], ["{genie_sim}", "{sim_root}/genie_sim"]],
+            "genie_versions": "{sim_root}/genie_sim_versions",
             "gpus": [0, 2, 3, 6, 7],                                    # GPUs we may use
             "forbidden_gpus": [1, 4, 5],                                # other people's GPUs: refuse even when asked
-            "slots_per_gpu": 1,
         },
         "mm-dev4": {                                                    # MaxMerlin 4-GPU devbox, geniesim4 image in host mode
             "ssh": "mm-dev4",                                           # ~/.ssh/config alias
@@ -82,7 +85,7 @@ DEFAULTS: Dict[str, Any] = {
             "isaac_path_map": [["{assets_root}", "/geniesim_assets"]],
             "gpus": [0, 1, 2, 3],
             "forbidden_gpus": [],
-            "slots_per_gpu": 3,
+            "max_slots_per_gpu": 3,                                     # batch cap when --host-slots does not name it (pid limit)
             "s5_workers": 64,                                           # devbox pid limit, see s5_remote
             "s5_verify_procs": 48,
         },
@@ -236,7 +239,82 @@ def shell_env(devbox: str = "mm-dev4") -> Dict[str, str]:
         e["BMKGEN_P110"] = host("p110")["ssh"]
     if d.get("ssh"):
         e["BMKGEN_MMDEV4"] = d["ssh"]
+    if d.get("gpus"):
+        e["BMKGEN_DEVBOX_GPUS"] = " ".join(str(g) for g in d["gpus"])
     return {k: str(v) for k, v in e.items() if v}
+
+
+PROJECT_VARS = ("home", "genie_sim", "assets_root", "bmk_repo", "bmk_mirror")
+
+
+def project_vars() -> Dict[str, str]:
+    v = {k: path(k) for k in PROJECT_VARS if k != "home"}
+    v["home"] = str(Path.home())
+    return v
+
+
+def expand_project(d: Dict[str, Any]) -> Dict[str, Any]:
+    """a project dict with {genie_sim} {assets_root} {bmk_repo} {bmk_mirror} {home} replaced by the site's values
+    (other {...} text is left alone), path_map defaulting to the site's container.path_map and external.{bmk_repo,
+    bmk_mirror, genie_sim} to the site paths. A project written with absolute paths comes back unchanged."""
+    v = project_vars()
+    out = _expand(d, v)
+    if "path_map" not in out:
+        out["path_map"] = container_path_map()
+    ext = dict(out.get("external") or {})
+    for k in ("bmk_repo", "bmk_mirror", "genie_sim"):
+        if not ext.get(k) and v.get(k):
+            ext[k] = v[k]
+    out["external"] = ext
+    return out
+
+
+def batch_gpus() -> Dict[str, str]:
+    """tools/p110_batch.py DEFAULT_GPUS: host -> "0 2 3 6 7" """
+    return {n: " ".join(str(g) for g in h.get("gpus") or []) for n, h in get("hosts", {}).items()}
+
+
+def batch_max_slots() -> Dict[str, int]:
+    """tools/p110_batch.py DEFAULT_HOST_SLOTS: per-host cap of slots per GPU"""
+    return {n: int(h["max_slots_per_gpu"]) for n, h in get("hosts", {}).items() if h.get("max_slots_per_gpu")}
+
+
+def forbidden_gpus(name: str) -> List[str]:
+    return [str(g) for g in host(name).get("forbidden_gpus") or []]
+
+
+def devbox_host() -> Optional[str]:
+    """the first host-mode (no containers) host: where tools/devbox_run.sh drives from"""
+    return next((n for n, h in get("hosts", {}).items() if h.get("kind") == "hostenv"), None)
+
+
+def accept_host() -> str:
+    h = get("accept_host") or "local"
+    hs = [x.strip() for x in str(h).split(",") if x.strip()]
+    return h if hs and all(x in get("hosts", {}) for x in hs) else "local"
+
+
+def ctr_to_host(name: str) -> List[List[str]]:
+    """container mount point -> that host's dir (p110_run.sh CTR_TO_P110), from container.path_map + the host's
+    path_map: [[/geniesim_assets, <sim_root>/genie_sim_assets], [/workspace, ...]]"""
+    hm = {a.rstrip("/"): b for a, b in host(name).get("path_map") or []}
+    return [[c, hm[h.rstrip("/")]] for h, c in container_path_map() if h.rstrip("/") in hm]
+
+
+def sim_host_shell(name: str) -> Dict[str, str]:
+    """the settings tools/p110_run.sh needs for BMKGEN_SIMHOST=name (shell variable -> value)"""
+    h = host(name)
+    if not h or h.get("kind") not in ("ctr", "hostenv"):
+        raise KeyError(f"unknown sim host {name!r} (site hosts: {', '.join(get('hosts', {})) or 'none'})")
+    ctr = ctr_to_host(name)
+    return {"P": h.get("ssh") or name, "SIM": h.get("sim_root", ""), "KIND": h["kind"],
+            "RPY": h.get("host_python") or "python3", "CHOWN": h.get("chown") or "",
+            "DEF_GPUS": " ".join(str(g) for g in h.get("gpus") or []),
+            "FORBIDDEN_GPUS": " ".join(forbidden_gpus(name)),
+            "CTR_TO_P110": " ".join(f"{c}={d}" for c, d in ctr),
+            "ROOTFS": h.get("rootfs") or "", "IMAGE_CONFIG": h.get("image_config") or "",
+            "GENIE_VERSIONS": h.get("genie_versions") or f"{h.get('sim_root', '')}/genie_sim_versions",
+            "CTR_TO_WS_SITE": " ".join(f"{c}={hp}" for hp, c in container_path_map())}
 
 
 # ----------------------------------------------------------------------------- CLI
@@ -281,6 +359,8 @@ def main(argv=None) -> int:
     e.add_argument("--devbox", default="mm-dev4")
     g = sub.add_parser("get")
     g.add_argument("key")
+    sh = sub.add_parser("sim-host", help="shell assignments for tools/p110_run.sh")
+    sh.add_argument("name")
     a = ap.parse_args(argv)
     if a.cmd == "show":
         print(f"# site: {source()}")
@@ -288,6 +368,14 @@ def main(argv=None) -> int:
     elif a.cmd == "get":
         v = get(a.key)
         print(json.dumps(v) if isinstance(v, (dict, list)) else ("" if v is None else v))
+    elif a.cmd == "sim-host":
+        try:
+            vals = sim_host_shell(a.name)
+        except KeyError as e:
+            print(f"echo {shlex.quote('[site] ' + str(e.args[0]))} >&2; exit 2")
+            return 2
+        for k, v in vals.items():
+            print(f"{k}={shlex.quote(v)}")
     elif a.cmd == "env":
         for k, v in shell_env(a.devbox).items():
             print(f"export {k}={shlex.quote(v)}")

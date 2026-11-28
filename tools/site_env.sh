@@ -1,6 +1,6 @@
 # Sourced by the tools/*.sh launchers: when a site file is in use (BMKGEN_SITE or ~/.config/bmkgen/site.yaml), export
 # its values as the environment variables the scripts already read (BMKGEN_CONTAINER[_USER], BMKGEN_SIM, BMKGEN_P110,
-# BMKGEN_MMDEV4, BMKGEN_CTR_TO_WS, BMKGEN_GENIE_SIM; see bmkgen/sitecfg.py shell_env). Variables already set win.
+# BMKGEN_MMDEV4, BMKGEN_DEVBOX_GPUS, BMKGEN_CTR_TO_WS, BMKGEN_GENIE_SIM; see bmkgen/sitecfg.py shell_env). Variables already set win.
 # Without a site file nothing happens: the scripts keep their built-in defaults (= sites/maxinsights_ws.yaml).
 #   . "$HERE/tools/site_env.sh"        (HERE = repo root)
 if [ -n "${BMKGEN_SITE:-}" ] || [ -f "$HOME/.config/bmkgen/site.yaml" ]; then

@@ -26,6 +26,17 @@ def test_sim_project_overrides(tmp_path):
     assert "accept" not in y
 
 
+def test_sim_project_local(tmp_path):
+    """--host local (no remote sim host in the site): the project's own isaac.cmd, the local container by default"""
+    f, out = _project(tmp_path)
+    out.mkdir()
+    assert yaml.safe_load(accept.sim_project(str(f), out, local=True).read_text())["isaac"]["cmd"] == "tools/run_in_isaac.sh"
+    (tmp_path / "b").mkdir()
+    f2, out2 = _project(tmp_path / "b", isaac={})
+    out2.mkdir()
+    assert yaml.safe_load(accept.sim_project(str(f2), out2, local=True).read_text())["isaac"]["cmd"] == "tools/run_in_isaac.sh"
+
+
 def test_summarize(tmp_path):
     out = tmp_path / "out"
     a = out / "artifacts"
