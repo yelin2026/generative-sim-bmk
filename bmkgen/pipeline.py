@@ -78,12 +78,23 @@ class Project:
 
 
 def to_local(path: str, path_map: List[List[str]]) -> str:
-    """project paths are written as host paths; inside the Isaac container translate them with path_map"""
+    """project paths are written as host paths; inside the Isaac container translate them with path_map.
+    BMKGEN_GENIE_ROOT (a sim host without containers, mm-dev4: the batch's genie_sim version dir, see
+    bmkgen/sim_version.py) replaces the /workspace prefix, which there is a symlink to the shared genie_sim copy."""
     if not path or not _in_isaac():
         return path
     for host, ctr in path_map:
         if str(path).startswith(host):
-            return ctr + str(path)[len(host):]
+            return genie_path(ctr + str(path)[len(host):])
+    return genie_path(path)
+
+
+def genie_path(path: str) -> str:
+    """/workspace/... -> $BMKGEN_GENIE_ROOT/... when set (the genie_sim version dir of a host-mode batch)"""
+    root = os.environ.get("BMKGEN_GENIE_ROOT", "").rstrip("/")
+    p = str(path)
+    if root and root != "/workspace" and (p == "/workspace" or p.startswith("/workspace/")):
+        return root + p[len("/workspace"):]
     return path
 
 
@@ -197,9 +208,16 @@ def _hash_inputs(ctx: Ctx, mod, name: str) -> str:
     h.update(json.dumps({k: ctx.p.raw.get(k) for k in section}, sort_keys=True, default=str).encode())
     if getattr(mod, "USES_LLM", False):            # an answer with the LLM on differs from the code fallback
         h.update(f"llm={ctx.llm.backend}".encode())
+    if getattr(mod, "SIM_VERSION", False):         # genie_sim / G2 control + robot files (bmkgen/sim_version.py)
+        h.update(f"sim={_sim_id(ctx)}".encode())
     for up in STAGES[:STAGES.index(name)]:
         h.update(ctx.state.get(up, {}).get("out_hash", "").encode())
     return h.hexdigest()[:16]
+
+
+def _sim_id(ctx) -> str:
+    from . import sim_version
+    return sim_version.stage_id(ctx)
 
 
 PER_LAYOUT = ("s5_layout", "s6_build", "s7_physics", "s8_oracle")    # stages whose outputs are per layout
@@ -222,6 +240,8 @@ def reuse_key(ctx, name: str) -> str:
         h.update(f.read_bytes())
     h.update(_rules_digest(files).encode())
     h.update(json.dumps({k: ctx.p.raw.get(k) for k in getattr(mod, "PROJECT_KEYS", [])}, sort_keys=True, default=str).encode())
+    if getattr(mod, "SIM_VERSION", False):
+        h.update(f"sim={_sim_id(ctx)}".encode())
     for up in STAGES[:STAGES.index(name)]:
         if up not in PER_LAYOUT:
             h.update(ctx.state.get(up, {}).get("out_hash", "").encode())
@@ -351,6 +371,8 @@ def _run_stages(ctx, project_path, start, only, forced, until, yes):
                         ctx.log(f"[{name}] post_host failed: {res['post_host_error']}")
                 status = "ok" if res.get("ok", True) else "failed"
                 st = {"status": status, "result": res}
+                if getattr(mod, "SIM_VERSION", False):
+                    st["sim_version"] = _sim_id(ctx)
             st.update(in_hash=in_hash, out_hash=_hash_outputs(ctx, name), status=status if status != "cached" else st["status"],
                       sec=round(time.time() - t0, 1))
         except Exception as e:  # a stage crash stops the pipeline; the state records why

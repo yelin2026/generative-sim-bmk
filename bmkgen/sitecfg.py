@@ -77,6 +77,7 @@ DEFAULTS: Dict[str, Any] = {
             "isaac_python": "{sim_root}/bin/geniesim-host-env.sh python3",
             "host_env": "{sim_root}/bin/geniesim-host-env.sh",
             "tmp_root": "{sim_root}/tmp",                               # s5 / s1b job dirs (created and removed per call)
+            "genie_versions": "{sim_root}/genie_sim_versions",          # genie_sim version dirs (sim_version, p110_run.sh --genie-sync)
             "path_map": [["{assets_root}", "{sim_root}/genie_sim_assets"], ["{genie_sim}", "{sim_root}/codes/genie_sim"]],
             "isaac_path_map": [["{assets_root}", "/geniesim_assets"]],
             "gpus": [0, 1, 2, 3],
@@ -210,7 +211,8 @@ def remote_defaults() -> Dict[str, dict]:
         if not h.get("bmkgen_python"):
             continue
         c = {"python": h["bmkgen_python"], "isaac_python": h.get("isaac_python"), "root": h.get("tmp_root"),
-             "path_map": h.get("path_map") or [], "isaac_path_map": h.get("isaac_path_map") or []}
+             "path_map": h.get("path_map") or [], "isaac_path_map": h.get("isaac_path_map") or [],
+             "genie_versions": h.get("genie_versions")}
         if h.get("host_env"):
             c["host_env"] = h["host_env"]
         if h.get("s5_workers") is not None:

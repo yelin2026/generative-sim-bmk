@@ -296,7 +296,8 @@ def _genie(ik_cfg: str):
     import contextlib
     import io
     import sys
-    sys.path.insert(0, "/workspace/source/geniesim_benchmark/src")
+    import os
+    sys.path.insert(0, (os.environ.get("BMKGEN_GENIE_ROOT") or "/workspace") + "/source/geniesim_benchmark/src")
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         from geniesim_benchmark.utils.hard_ik import HardIKFKSolver, IKConvergenceError
         from geniesim_benchmark.utils.waist_kinematics import WaistChain, _parse_chain

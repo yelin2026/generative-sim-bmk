@@ -20,11 +20,12 @@ import json
 import math
 from pathlib import Path
 
-from .. import genie_task, rules
+from .. import genie_task, rules, sim_version
 from ..schema import *  # noqa: F401,F403
 from .s8_oracle import layout_key, reusable, run_episode, selected
 
 needs_isaac = True
+SIM_VERSION = True                  # the input hash includes the genie_sim / G2 control version (bmkgen/sim_version.py)
 PROJECT_KEYS: list = ["oracle"]
 CODE_DEPS: list = ["genie_task.py", "oracle_server.py", "stages/s8_oracle.py", "sim_launch.py", "stages/s1b_physics.py"]
 FIRST_STEPOUT = 900          # genie_task.genie_acts: first ActionSetWaitAny StepOut
@@ -124,7 +125,8 @@ def run(ctx) -> dict:
         rep["rate"] = rate
         if rate["mismatch"]:
             rep["ok"] = False
-        rep.update(run_dir=r["run_dir"], task=e["task"], layout=e["layout"], reuse_key=e["_key"])
+        rep.update(run_dir=r["run_dir"], task=e["task"], layout=e["layout"], reuse_key=e["_key"],
+                   sim_version=sim_version.short(sim_version.describe(ctx.p.raw, ctx.local)))
         ctx.path("s7_physics", e["task_id"], f"{e['layout']}.json").write_text(json.dumps(rep, indent=1, ensure_ascii=False))
         res[f"{e['task_id']}/{e['layout']}"] = rep["ok"]
         if not rep["ok"]:

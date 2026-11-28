@@ -23,11 +23,12 @@ import json
 import subprocess
 from pathlib import Path
 
-from .. import genie_task, rules  # noqa: F401
+from .. import genie_task, rules, sim_version  # noqa: F401
 from ..schema import AssetMeta, Layout, RobotCard, SceneMeta, TaskSpec
 from . import s1b_physics
 
 needs_isaac = False
+SIM_VERSION = True                  # the input hash includes the genie_sim / G2 control version (bmkgen/sim_version.py)
 PROJECT_KEYS: list = ["robot", "scene", "external", "path_map"]
 CODE_DEPS: list = ["genie_task.py", "primitives.py", "schema.py"]
 
@@ -75,6 +76,9 @@ def run(ctx) -> dict:
                 errors[f"{t.task_id}/{L.name}"] = f"{type(e).__name__}: {e}"
         keep[t.task_id] = ok
     man = genie_task.build_all(ctx, tasks, keep, scene, assets, card)
+    # which genie_sim / G2 control version these tasks are built for (and s7..s9 must run with: p110_batch exports it)
+    sv = sim_version.short(sim_version.describe(ctx.p.raw, ctx.local, fresh=True))
+    (ctx.out / "sim_version.json").write_text(json.dumps(sv, indent=1))
     # the Isaac stages run as isaac-sim in the container and write into <out>; the runner uses the bmk mirror
     subprocess.run(["chmod", "-R", "a+rwX", str(ctx.out)], check=False)
     repo = ctx.p.external.get("bmk_repo")
@@ -85,4 +89,4 @@ def run(ctx) -> dict:
         ctx.review.add(f"s6.{k}", "s6_build", f"layout not built: {v}", source="code")
     ctx.log(f"[s6] {len(man)} genie tasks for {sum(1 for t in tasks if keep[t.task_id])} specs; {len(errors)} layouts failed")
     return {"ok": bool(man), "genie_tasks": len(man), "failed": errors,
-            "tasks": [m["task"] for m in man]}
+            "tasks": [m["task"] for m in man], "sim_version": sv}

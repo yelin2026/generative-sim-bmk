@@ -38,6 +38,18 @@
 #                           then one long-lived container (sim_entry.sh) runs tools/sim_worker.sh on its queue
 #                           ($SIM/bmkgen/runs/w_<batch id>_<k>/inbox); stop with --stop like any run (PID namespace).
 #      tools/p110_run.sh --info   host settings for the driver (P, SIM, KIND, GPUS, SLOT_IDS)
+# genie_sim version (bmkgen/sim_version.py; tools/p110_batch.py sets it for every batch):
+#      tools/p110_run.sh --genie-sync <export dir>   $SIM/genie_sim_versions/<id> on the host from a sim_version.export()
+#                           dir: seeded locally from the host's shared genie_sim / robot dir, then only the differences
+#                           cross the link (rsync -c --delete per exported tree; bmkgen_* task files are kept), digest
+#                           verified, moved into place atomically; an existing verified dir is reused. Prints GENIE_VERIFY=<json>.
+#      BMKGEN_GENIE_VERSION=<id>: /workspace of this call's syncs and sims is that version dir instead of the shared
+#                           copy (genie task files, the robot_init_states block and the bmk mirror go there); every
+#                           worker / run verifies its digest before it starts (rc 97 when it does not match). P110
+#                           bind-mounts the version dir at /workspace and its robot copy over /geniesim_assets/<robot>;
+#                           mm-dev4 (no mounts) gets BMKGEN_GENIE_ROOT=<version dir> (pipeline.genie_path,
+#                           tools/bmkgen_bench.sh) and the shared robot dir must match the version's digest
+#                           (BMKGEN_GENIE_ALLOW_ASSET_DRIFT=1 runs anyway, recorded in genie_version.json).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 SIMHOST=${BMKGEN_SIMHOST:-p110}
@@ -56,6 +68,18 @@ case $SIMHOST in
   *) echo "[p110] unknown BMKGEN_SIMHOST=$SIMHOST (p110 | mm-dev4)" >&2; exit 2 ;;
 esac
 ROOTFS=/mnt/data/yelin/geniesim4/rootfs
+GENIE_SHARED=$(echo "$CTR_TO_P110" | tr ' ' '\n' | sed -n 's#^/workspace=##p')    # the copy other windows use
+ASSETS_SHARED=$(echo "$CTR_TO_P110" | tr ' ' '\n' | sed -n 's#^/geniesim_assets=##p')
+GV=${BMKGEN_GENIE_VERSION:-}; GV_DIR=""
+if [ -n "$GV" ]; then
+  case $GV in *[!0-9a-f]*) echo "[p110] BMKGEN_GENIE_VERSION=$GV is not a version id" >&2; exit 2 ;; esac
+  GV_DIR=$SIM/genie_sim_versions/$GV
+  CTR_TO_P110="/geniesim_assets=$ASSETS_SHARED /workspace=$GV_DIR"
+fi
+# digest check of the version dir on the host (python 3.10 stdlib, shipped inside the dir); mm-dev4 also checks the
+# shared robot dir the sims load there (no bind mounts)
+GV_LIVE=""
+if [ "$KIND" = hostenv ]; then GV_LIVE="--live-assets $ASSETS_SHARED"; [ "${BMKGEN_GENIE_ALLOW_ASSET_DRIFT:-0}" = 1 ] || GV_LIVE="$GV_LIVE --require-live"; fi
 GPUS=${P110_GPUS:-$DEF_GPUS}
 SLOTS=${P110_SLOTS_PER_GPU:-1}
 SLOT_IDS=${P110_SLOT_IDS:-$(seq -s ' ' 0 $(( SLOTS - 1 )))}
@@ -131,6 +155,47 @@ $1
 EOF
 }
 case "${1:-}" in
+  --genie-sync)   # --genie-sync <export dir>: create / reuse $SIM/genie_sim_versions/<id>, digest-verified
+    EXP=${2%/}
+    [ -f "$EXP/BMKGEN_SIM_VERSION.json" ] || { log "no $EXP/BMKGEN_SIM_VERSION.json (sim_version.export)"; exit 2; }
+    eval "$(python3 -c "import json, shlex, sys
+m = json.load(open(sys.argv[1]))
+print(f\"GVX={shlex.quote(m['id'])}; ROBOT={shlex.quote(m['assets'].get('robot') or '')}; TREES={shlex.quote(' '.join(m['trees']))}\")" "$EXP/BMKGEN_SIM_VERSION.json")"
+    V=$SIM/genie_sim_versions/$GVX
+    VFY="$RPY $V/.bmkgen_tools/sim_version.py verify $V --expect $GVX $GV_LIVE"
+    # no retry wrapper: "not there yet" is an answer, not a transfer failure
+    if out=$("${SSH[@]:1}" "$P" "test -e $V/.bmkgen_ok && $VFY"); then
+      echo "GENIE_VERIFY=$out"; log "genie version $GVX on $SIMHOST: $V exists, digest verified"; exit 0
+    fi
+    STG=$SIM/genie_sim_versions/.staging_${GVX}_$ID
+    t0=$(date +%s)
+    # seed from the host's own copies (local copy, fast), so only the differences cross the link
+    "${SSH[@]}" "$P" "set -e; mkdir -p $STG/source $STG/output
+      for t in $TREES; do [ -e $GENIE_SHARED/\$t ] || continue
+        if [ -d $GENIE_SHARED/\$t ]; then mkdir -p $STG/\$t; rsync -a --exclude='bmkgen_*' --exclude=__pycache__ $GENIE_SHARED/\$t/ $STG/\$t/; else cp -a $GENIE_SHARED/\$t $STG/\$t; fi; done
+      M=$GENIE_SHARED/output/maxinsights_sim_self
+      if [ -d \$M ]; then mkdir -p $STG/output/maxinsights_sim_self; rsync -a --exclude=/out --exclude=/.git --exclude=__pycache__ \$M/ $STG/output/maxinsights_sim_self/; fi
+      if [ -n '$ROBOT' ] && [ -d $ASSETS_SHARED/$ROBOT ]; then mkdir -p $STG/.bmkgen_assets/$ROBOT; rsync -a $ASSETS_SHARED/$ROBOT/ $STG/.bmkgen_assets/$ROBOT/; fi" \
+      || { log "seeding $STG failed"; exit 2; }
+    for t in $TREES; do
+      if [ -d "$EXP/$t" ]; then
+        "${RSYNC[@]}" -rlptc --delete --exclude='bmkgen_*' --exclude=__pycache__ -e "$RSH" "$EXP/$t/" "$P:$STG/$t/"
+      else
+        "${RSYNC[@]}" -lptc -e "$RSH" "$EXP/$t" "$P:$STG/$t"
+      fi
+    done
+    if [ -d "$EXP/.bmkgen_assets" ]; then "${RSYNC[@]}" -rlptc --delete -e "$RSH" "$EXP/.bmkgen_assets/" "$P:$STG/.bmkgen_assets/"; fi
+    "${RSYNC[@]}" -rlptc -e "$RSH" "$EXP/.bmkgen_tools" "$EXP/BMKGEN_SIM_VERSION.json" "$P:$STG/"
+    # verify the staging copy, then move it into place (another batch may have finished the same version meanwhile)
+    out=$("${SSH[@]}" "$P" "set -e; $RPY $STG/.bmkgen_tools/sim_version.py verify $STG --expect $GVX >&2
+      ${CHOWN:+chown -R $CHOWN $STG;} date +%s > $STG/.bmkgen_ok
+      if [ -e $V ]; then
+        if $VFY > /dev/null 2>&1; then rm -rf $STG; else mv $V $V.bad_\$(date +%s); mv -T $STG $V; fi
+      else mv -T $STG $V; fi
+      $VFY") || { log "genie version $GVX: digest check on $SIMHOST failed (staging $STG kept): $out"; exit 3; }
+    echo "GENIE_VERIFY=$out"
+    log "genie version $GVX -> $SIMHOST:$V ($(( $(date +%s) - t0 )) s, digest verified)"
+    exit 0 ;;
   --probe)   # one line per GPU: gpu free_mb util held avail; last line: total <avail>
     remote_mode '
 tot=0
@@ -160,7 +225,8 @@ C=(ctr -n default run --rm --net-host --rlimit-nofile 65535:65535 --runc-binary 
 while IFS= read -r e; do C+=(--env "\$e"); done < <($RPY -c "import json;[print(e) for e in json.load(open('/mnt/data/yelin/geniesim4/config.json'))['config']['Env']]")
 C+=(--env NVIDIA_VISIBLE_DEVICES=\$G --env NVIDIA_DRIVER_CAPABILITIES=all --env P110_GPU=\$G --env ROS_DOMAIN_ID=\$DOMAIN --env PORT_BASE=\$PORT_BASE)
 C+=(--mount "type=bind,src=\$SIM/genie_sim_assets,dst=/geniesim_assets,options=rbind:rw")
-C+=(--mount "type=bind,src=\$SIM/genie_sim,dst=/workspace,options=rbind:rw")
+C+=(--mount "type=bind,src=$WS_GENIE,dst=/workspace,options=rbind:rw")
+[ -n "\$ROBOT" ] && C+=(--mount "type=bind,src=$GV_DIR/.bmkgen_assets/\$ROBOT,dst=/geniesim_assets/\$ROBOT,options=rbind:ro")
 C+=(--mount "type=bind,src=\$CODE,dst=/bmkgen,options=rbind:ro" --mount "type=bind,src=\$RUN,dst=/bmkrun,options=rbind:rw")
 C+=(--mount "type=bind,src=\$SIM/cache/kit,dst=/isaac-sim/kit/cache,options=rbind:rw")
 C+=(--mount "type=bind,src=\$SIM/cache/ov,dst=/home/isaac-sim/.cache/ov,options=rbind:rw")
@@ -172,7 +238,7 @@ XEOF
     else
       RUNCMD=$(cat <<XEOF
 touch \$RUN/hostenv
-BMKGEN_GPU=\$G ROS_DOMAIN_ID=\$DOMAIN PORT_BASE=\$PORT_BASE \$SIM/bin/geniesim-host-env.sh bash -c "exec bash \$CODE/tools/sim_worker.sh \$RUN \$CODE" < /dev/null
+${GV_DIR:+BMKGEN_GENIE_ROOT=$GV_DIR }BMKGEN_GPU=\$G ROS_DOMAIN_ID=\$DOMAIN PORT_BASE=\$PORT_BASE \$SIM/bin/geniesim-host-env.sh bash -c "exec bash \$CODE/tools/sim_worker.sh \$RUN \$CODE" < /dev/null
 XEOF
 )
     fi
@@ -185,6 +251,13 @@ GPUS="$GPUS"; SLOT_IDS="$SLOT_IDS"; MIN_FREE=$MIN_FREE; EPISODE_MB=$EPISODE_MB; 
 mkdir -p \$SIM/locks \$RUN/inbox \$RUN/cur \$RUN/done \$RUN/logs
 echo \$\$ > \$RUN/job.pid
 $P110_LIB
+GV_DIR="$GV_DIR"; GVID="$GV"; ROBOT=""
+if [ -n "\$GV_DIR" ]; then    # the genie_sim version of the batch: digest check before anything starts
+  if ! $RPY \$GV_DIR/.bmkgen_tools/sim_version.py verify \$GV_DIR --expect \$GVID $GV_LIVE > \$RUN/genie_version.json; then
+    echo "[p110] genie version \$GVID: digest check failed: \$(cat \$RUN/genie_version.json)"; echo 97 > \$RUN/rc; exit 0; fi
+  ROBOT=\$($RPY -c "import json;print(json.load(open('\$GV_DIR/BMKGEN_SIM_VERSION.json'))['assets'].get('robot') or '')")
+  echo "[p110] genie version \$GVID verified: \$(cat \$RUN/genie_version.json)"
+fi
 take_slot \$RUN || { echo "[p110] stop requested before start"; echo 143 > \$RUN/rc; exit 0; }
 PORT_BASE=\$((20000 + 100 * (5 * G + S))); DOMAIN=\$((60 + G + 8 * S))
 echo "[p110] worker \$ID on GPU \$G slot \$S (ports from \$PORT_BASE, ROS domain \$DOMAIN)"
@@ -482,8 +555,16 @@ GPUS="$GPUS"; SLOT_IDS="$SLOT_IDS"; MIN_FREE=$MIN_FREE; EPISODE_MB=$EPISODE_MB; 
 mkdir -p \$SIM/locks \$SIM/cache/kit \$SIM/cache/ov \$SIM/cache/nv
 echo \$\$ > \$RUN/job.pid
 $P110_LIB
+GV_DIR="$GV_DIR"; GVID="$GV"; ROBOT=""
+if [ -n "\$GV_DIR" ]; then    # the genie_sim version of the batch: digest check before anything starts
+  if ! $RPY \$GV_DIR/.bmkgen_tools/sim_version.py verify \$GV_DIR --expect \$GVID $GV_LIVE > \$RUN/genie_version.json; then
+    echo "[p110] genie version \$GVID: digest check failed: \$(cat \$RUN/genie_version.json)"; echo 97 > \$RUN/rc; exit 0; fi
+  ROBOT=\$($RPY -c "import json;print(json.load(open('\$GV_DIR/BMKGEN_SIM_VERSION.json'))['assets'].get('robot') or '')")
+  echo "[p110] genie version \$GVID verified: \$(cat \$RUN/genie_version.json)"
+fi
 take_slot \$RUN || { echo "[p110] stop requested before start"; echo 143 > \$RUN/rc; exit 0; }
 g=\$G; s=\$S
+GVM=(); [ -n "\$ROBOT" ] && GVM=(--mount "type=bind,src=\$GV_DIR/.bmkgen_assets/\$ROBOT,dst=/geniesim_assets/\$ROBOT,options=rbind:ro")
 PORT_BASE=\$((20000 + 100 * (5 * g + s))); DOMAIN=\$((60 + g + 8 * s))
 ORC=\$(BMKGEN_ORACLE=$(printf '%q' "${BMKGEN_ORACLE:-}") $RPY -c "import json,os;d=json.loads(os.environ['BMKGEN_ORACLE'] or '{}');d['port_base']=\$PORT_BASE;print(json.dumps(d))")
 echo "[p110] run \$ID on GPU \$g slot \$s (ports from \$PORT_BASE, ROS domain \$DOMAIN)"
@@ -495,7 +576,7 @@ ctr -n default run --rm --net-host --rlimit-nofile 65535:65535 --runc-binary /us
   "\${ENVS[@]}" --env NVIDIA_VISIBLE_DEVICES=\$g --env NVIDIA_DRIVER_CAPABILITIES=all --env P110_GPU=\$g \\
   --env ROS_DOMAIN_ID=\$DOMAIN --env BMKGEN_ORACLE="\$ORC" \\
   --mount "type=bind,src=\$SIM/genie_sim_assets,dst=/geniesim_assets,options=rbind:rw" \\
-  --mount "type=bind,src=\$SIM/genie_sim,dst=/workspace,options=rbind:rw" \\
+  --mount "type=bind,src=$WS_GENIE,dst=/workspace,options=rbind:rw" "\${GVM[@]}" \\
   --mount "type=bind,src=\$RUN/code,dst=/bmkgen,options=rbind:ro" \\
   --mount "type=bind,src=\$SIM/cache/kit,dst=/isaac-sim/kit/cache,options=rbind:rw" \\
   --mount "type=bind,src=\$SIM/cache/ov,dst=/home/isaac-sim/.cache/ov,options=rbind:rw" \\

@@ -45,10 +45,11 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from .. import genie_task, rules, traj_reuse
+from .. import genie_task, rules, sim_version, traj_reuse
 from ..schema import *  # noqa: F401,F403
 
 needs_isaac = True
+SIM_VERSION = True                  # the input hash includes the genie_sim / G2 control version (bmkgen/sim_version.py)
 PROJECT_KEYS: list = ["oracle", "external"]
 CODE_DEPS: list = ["primitives.py", "oracle_server.py", "genie_task.py", "sim_launch.py", "sim_speed.py", "judge_replay.py", "traj_reuse.py"]
 GPU_FREE_MB = 20000
@@ -224,8 +225,10 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
     # (old `coverage`) on the inherited PYTHONPATH; genie then dies importing numba (2026-11-26)
     # GENIESIM_ROOTFS: MaxMerlin devbox host mode (tools/devbox_isaac.sh); its login profile restores the image env.
     # BMKGEN_GPU / ROS_DOMAIN_ID: the slot plan of tools/devbox_run.sh / p110_run.sh (one GPU and ROS domain per slot)
-    env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "TERM", "GENIESIM_ROOTFS", "BMKGEN_GPU", "ROS_DOMAIN_ID")
-           if k in os.environ}
+    # BMKGEN_GENIE_ROOT: the batch's genie_sim version dir on a host without containers (tools/bmkgen_bench.sh puts its
+    # packages first on PYTHONPATH and runs there; P110 mounts it at /workspace instead)
+    env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "TERM", "GENIESIM_ROOTFS", "BMKGEN_GPU", "ROS_DOMAIN_ID",
+                                      "BMKGEN_GENIE_ROOT") if k in os.environ}
     env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     env.update({"BMK_OUT": str(W / "hook"), "BMK_TARGET_FILE": str(tf), "BMK_CONTRACT": ctx.local(e["contract"])})
     if judge:
@@ -259,8 +262,9 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
     ctx.log(f"[run] {e['task']} {policy} port {port} -> {W}")
     t1 = time.time()
     plan_fail = None
-    sim = subprocess.Popen(["bash", "-lc", "cd /workspace && exec timeout %d %s" % (int(tmo), " ".join(shlex.quote(c) for c in cmd))],
-                           env=env, cwd="/workspace", stdout=open(W / "sim.log", "w"), stderr=subprocess.STDOUT,
+    groot = os.environ.get("BMKGEN_GENIE_ROOT") or "/workspace"
+    sim = subprocess.Popen(["bash", "-lc", "cd %s && exec timeout %d %s" % (shlex.quote(groot), int(tmo), " ".join(shlex.quote(c) for c in cmd))],
+                           env=env, cwd=groot, stdout=open(W / "sim.log", "w"), stderr=subprocess.STDOUT,
                            start_new_session=True)
     try:
         while sim.poll() is None:
@@ -453,7 +457,7 @@ def run(ctx) -> dict:
         agree = ok and len({r["end_reason"] for r in runs}) == 1 and (max(steps) - min(steps) <= 0.1 * max(steps) if steps else True)
         hz = float(e.get("control_hz", 30.0))
         summ = {"ok": bool(ok and agree), "task": e["task"], "layout": e["layout"], "runs": runs, "agree": agree,
-                "reuse_key": e["_key"],
+                "reuse_key": e["_key"], "sim_version": sim_version.short(sim_version.describe(ctx.p.raw, ctx.local)),
                 "duration_s": round(max(steps) / hz, 1) if steps else None, "steps_used": steps}
         ru = traj_reuse.reuse_info(runs[0]["run_dir"]) if runs and runs[0].get("run_dir") else None
         summ["reuse"] = dict(ru or {}, enabled=traj_reuse.enabled(ocfg(ctx)), plan_s=runs[0].get("plan_s") if runs else None)

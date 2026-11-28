@@ -26,11 +26,12 @@ import math
 import subprocess
 from pathlib import Path
 
-from .. import genie_task, rules
+from .. import genie_task, rules, sim_version
 from ..schema import *  # noqa: F401,F403
 from .s8_oracle import _write_shared, ocfg, run_episode, selected
 
 needs_isaac = True
+SIM_VERSION = True                  # the input hash includes the genie_sim / G2 control version (bmkgen/sim_version.py)
 PROJECT_KEYS: list = ["oracle", "external"]
 CODE_DEPS: list = ["genie_task.py", "oracle_server.py", "stages/s8_oracle.py", "sim_launch.py", "judge_replay.py"]
 OFFLINE_NULLS = ("stand_still", "declare_done")
@@ -190,7 +191,8 @@ def run(ctx) -> dict:
     for tid, es in by_task.items():
         e0 = es[0]
         card = ctx.local(e0["spec"])
-        rep = {"card": e0["spec"], "card_id": e0.get("card_id")}
+        rep = {"card": e0["spec"], "card_id": e0.get("card_id"),
+               "sim_version": sim_version.short(sim_version.describe(ctx.p.raw, ctx.local))}
         rep["validate"] = bmk_cli(ctx, "validate", card)
         rep["compile"] = bmk_cli(ctx, "compile", card, "--contract", contract, "--out", str(ctx.path("s9_judge", "compile", tid, "x").parent), "--seeds", "0")
         orc = {}

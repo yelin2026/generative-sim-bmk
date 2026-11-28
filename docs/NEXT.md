@@ -27,6 +27,10 @@
 - mm-dev4 已接成 p110_batch 的第二个后端（`--host p110,mm-dev4`）；BMKGEN_GPU 绑卡仍是未提交的补丁，批量用 `--patch-dir` 带上，合进主线后可去掉。
 - 一个进程同时跑多个环境（第 4 步），做商超场景之前。
 
+## 仿真版本（11-28，`bmkgen/sim_version.py`，USAGE 1.3）
+- 版本号 = genie 控制相关文件 + G2 机器人文件的内容哈希；s5–s9 的缓存键含它；批量导出已提交的 genie 树到每台仿真机的 `$SIM/genie_sim_versions/<id>`，校验哈希后才跑；验收在版本变化时先跑探测 layout 做回归比较。
+- 未做 / 限制：mm-dev4 的机器人 USD 仍读共享目录（只校验，不能挂载替换）；s3（URDF FK 检查）不在版本键里；版本目录不自动清理；回归检查的探测 layout 在整批里会再跑一次；主机复刻一致性检查用的是工作站容器里的 genie 工作区，不是导出的版本目录。
+
 ## 环境
 - 工作站→P110 用工作站自己的密钥（限源 IP 58.210.181.235）；Gemini 令牌由工作站每 45 分钟推到 P110，cron 看门狗守护。工作站 ADC 过期需手动 `gcloud auth application-default login --no-launch-browser`。
 - P110 只用 GPU 0/2/3/6/7。

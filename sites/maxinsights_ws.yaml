@@ -43,6 +43,7 @@ hosts:
     isaac_python: "{sim_root}/bin/geniesim-host-env.sh python3"
     host_env: "{sim_root}/bin/geniesim-host-env.sh"
     tmp_root: "{sim_root}/tmp"
+    genie_versions: "{sim_root}/genie_sim_versions"
     path_map:
       - ["{assets_root}", "{sim_root}/genie_sim_assets"]
       - ["{genie_sim}", "{sim_root}/codes/genie_sim"]

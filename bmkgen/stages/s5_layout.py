@@ -54,11 +54,12 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from .. import nav, rules
+from .. import nav, rules, sim_version
 from ..schema import *  # noqa: F401,F403
 from . import s1b_physics
 
 needs_isaac = False
+SIM_VERSION = True                  # the input hash includes the genie_sim / G2 control version (bmkgen/sim_version.py)
 PROJECT_KEYS: list = ["assets", "robot"]
 CODE_DEPS: list = ["nav.py", "kin.py", "reach_check.py", "primitives.py", "genie_task.py", "irm.py"]
 
@@ -1500,6 +1501,7 @@ def run(ctx) -> dict:
             ctx.review.add(f"s5.short.{t.task_id}", "s5_layout", f"only {len(acc)} layouts for {t.task_id}",
                            proposed=rej, source="code", blocking=False)
     summary["negative_controls"] = negative_controls(w, first_ok)
+    summary["sim_version"] = sim_version.short(sim_version.describe(ctx.p.raw, ctx.local))
     (out / "summary.json").write_text(json.dumps(summary, indent=1, ensure_ascii=False))
     (out / "negative_controls.json").write_text(json.dumps(summary["negative_controls"], indent=1))
     # a task without enough valid layouts is dropped (recorded), not a stage failure: downstream stages only use

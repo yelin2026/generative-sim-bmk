@@ -94,6 +94,9 @@ def build_manifest(ctx) -> dict:
     man = {"schema": 1, "project": ctx.p.name, "created": dt.datetime.now().isoformat(timespec="seconds"),
            "code": {"create_bmk": _git(str(pkg)), "bmk_repo": _git(ctx.p.external.get("bmk_repo", "")) if ctx.p.external.get("bmk_repo") else ""},
            "files": entries}
+    # genie_sim / G2 control version the tasks were built (s6) and simulated (s8, per layout summaries) with
+    sims = sorted({((_jl(f) or {}).get("sim_version") or {}).get("id") for f in out.glob("artifacts/s8_oracle/*/L*_summary.json")} - {None})
+    man["sim_version"] = {"build": _jl(out / "sim_version.json") or None, "oracle_runs": sims}
     (out / "manifest.json").write_text(json.dumps(man, indent=1))
     return man
 

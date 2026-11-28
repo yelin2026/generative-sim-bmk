@@ -37,10 +37,12 @@ REPO = Path(__file__).resolve().parents[1]
 from . import sitecfg  # noqa: E402
 
 # Per-host config from the site (bmkgen/sitecfg.py, hosts.<name>: bmkgen_python -> python, isaac_python, tmp_root ->
-# root, path_map, isaac_path_map, s5_workers -> workers, s5_verify_procs -> verify_procs). mm-dev4 (site defaults):
+# root, path_map, isaac_path_map, genie_versions, s5_workers -> workers, s5_verify_procs -> verify_procs). mm-dev4 (site defaults):
 # 80 tasks: 64 workers 107 s, 248 workers 159 s. Capped at 64 / 48 (2026-11-28): bursts of hundreds of processes plus
 # Isaac starts hit the devbox pid limit set outside the container (pids.events max 7500; Kit then dies with
 # std::system_error "Resource temporarily unavailable" creating a thread)
+# genie_versions: genie_sim version dirs a batch left there (tools/p110_run.sh --genie-sync); used by verify when the
+# workstation version is among them, else the shared /workspace copy, if its digest matches
 REMOTE_DEFAULTS = sitecfg.remote_defaults()
 ART_DIRS = ("s0_ingest", "s1_annotate", "s1b_physics", "s2_scene", "s3_robot")
 TIMEOUT_S = 4 * 3600
@@ -282,9 +284,13 @@ def verify(ctx, w, plans: Dict[str, dict], scene: Optional[str], log=print) -> D
     if w.cfg.get("plan_timeout_s") is not None:
         sc += f" --plan-timeout {float(w.cfg['plan_timeout_s']):g}"
     q = shlex.quote
+    from . import sim_version
+    sv = sim_version.describe(ctx.p.raw)
+    entries.append(("sim_spec.json", json.dumps(sim_version.spec(ctx.p.raw)).encode()))
     try:
         _ssh(host, f"mkdir -p {q(rdir)} && tar -C {q(rdir)} -xzf -", _tar_job(entries), timeout=900)
-        _ssh(host, f"cd {q(rdir)}/code && {ONE_THREAD} BMKGEN_SCENE_CACHE={q(rc['root'])}/scene_cache_isaac {rc['isaac_python']} -u -m "
+        groot = _remote_genie(host, rc, rdir, sv, log)
+        _ssh(host, f"cd {q(rdir)}/code && {ONE_THREAD} BMKGEN_GENIE_ROOT={q(groot)} BMKGEN_SCENE_CACHE={q(rc['root'])}/scene_cache_isaac {rc['isaac_python']} -u -m "
                    f"bmkgen.reach_check --expand {q(rdir)}/expand_in.json --out {q(rdir)}/expand_out.json --procs {procs} {sc}",
              timeout=TIMEOUT_S, log=lambda m: log(m) if ("] [" in m or "Error" in m or "Traceback" in m) else None)
         res = json.loads(_fetch(host, f"{rdir}/expand_out.json").decode())
@@ -294,6 +300,26 @@ def verify(ctx, w, plans: Dict[str, dict], scene: Optional[str], log=print) -> D
     log(f"[reach_check] expand on {host}: {sum(v['ok'] for v in res.values())}/{len(res)} plannable "
         f"({time.time() - t0:.0f} s, {procs} procs, per plan median {secs[len(secs) // 2] if secs else 0} s, max {secs[-1] if secs else 0} s)")
     return res
+
+
+def _remote_genie(host: str, rc: dict, rdir: str, sv: dict, log=print) -> str:
+    """the genie_sim tree on host whose digest is the workstation's sim version (bmkgen/sim_version.py): the batch
+    version dir <genie_versions>/<id> when one exists, else the shared /workspace copy; raises when it differs (the
+    caller then verifies in the local container: genie's IK there is the version s6 built for)"""
+    q = shlex.quote
+    gv = f"{rc['genie_versions']}/{sv.get('id')}" if rc.get("genie_versions") and sv.get("id") else ""
+    out = _ssh(host, f"G=/workspace; V={q(gv)}; if [ -n \"$V\" ] && [ -e \"$V/.bmkgen_ok\" ]; then G=$V; fi; echo ROOT=$G; "
+                     f"python3 {q(rdir)}/code/bmkgen/sim_version.py digest --spec {q(rdir)}/sim_spec.json --genie \"$G\"",
+               timeout=300)
+    root = next((ln[5:] for ln in out.splitlines() if ln.startswith("ROOT=")), "/workspace")
+    js = next((ln for ln in reversed(out.splitlines()) if ln.startswith("{")), "{}")
+    got = (json.loads(js).get("genie") or {}).get("digest")
+    want = (sv.get("genie") or {}).get("digest")
+    if not want or got != want:
+        raise RuntimeError(f"genie_sim on {host} ({root}) is not sim version {sv.get('id')}: genie digest "
+                           f"{str(got)[:12]} vs workstation {str(want)[:12]}")
+    log(f"[s5] genie_sim on {host}: {root} matches sim version {sv.get('id')}")
+    return root
 
 
 # ----------------------------------------------------------------------------- remote side

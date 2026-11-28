@@ -40,6 +40,13 @@ The code is snapshotted at batch start (<batch>/code) from the repo's git HEAD (
 uncommitted edits of other windows in the working tree never reach a batch), plus the *.patch files of --patch-dir
 (env BMKGEN_SNAPSHOT_PATCHES; an explicit whitelist, e.g. the uncommitted mm-dev4 GPU pinning) applied with git apply;
 <batch>/code/SNAPSHOT.json and summary.json record the commit, whether the tree was dirty and the patches (sha256).
+genie_sim version (bmkgen/sim_version.py, --genie-version auto, the default): at batch start the genie_sim / G2 control
+version the project points at (external.genie_sim + the robot dir in genie_sim_assets) is exported from the committed
+tree (git archive HEAD; uncommitted changes in the version paths stop the batch unless --allow-dirty-genie, which ships
+and records them) to ~/.cache/bmkgen/genie_versions/<id>, synced to each sim host as $SIM/genie_sim_versions/<id>
+(tools/p110_run.sh --genie-sync, digest verified there) and every worker runs with /workspace = that dir (the shared
+genie_sim copies other windows use are not touched). <batch>/sim_version.json and summary.json record the id, commit,
+dirty state and each host's verification. --genie-version shared = the old behaviour (the host's shared copy, unverified).
 Files: <out>/p110_batch/<id>/ progress.json, progress.txt (done/total, ETA, per-GPU), units/<unit>.<attempt>.log,
 driver.log, summary.json at the end (skipped units with reasons, timing). Results land where the stages write them
 (artifacts/s7_physics, s8_oracle, s9_judge, runs/).
@@ -290,7 +297,9 @@ class WorkerPool:
         return f"{self.r.sim}/bmkgen/runs/{wid}"
 
     def sync(self, picks, stages):
-        """code + out dir + genie files + mirror, once per batch (p110_run.sh --sync, selective by the batch's picks)"""
+        """genie_sim version dir, then code + out dir + genie files + mirror, once per batch (p110_run.sh --sync,
+        selective by the batch's picks; genie files / mirror go into the version dir)"""
+        self.b.genie_sync(self.host)
         e = dict(self.b.base_env(self.host))
         o = json.loads(os.environ.get("BMKGEN_ORACLE") or "{}")
         o["pick"] = picks
@@ -428,7 +437,59 @@ class Batch:
         if getattr(self.a, "slot_ids", None):
             e["P110_SLOT_IDS"] = self.a.slot_ids
         e.pop("BMKGEN_P110_ATTACH", None)
+        e.pop("BMKGEN_GENIE_VERSION", None)
+        if (getattr(self, "simv", None) or {}).get("id"):
+            e["BMKGEN_GENIE_VERSION"] = self.simv["id"]
         return e
+
+    # ------------------------------------------------------------------ genie_sim version (bmkgen/sim_version.py)
+    def genie_version(self):
+        """export the batch's genie_sim version (once; a resumed batch keeps the one it started with)"""
+        f = self.dir / "sim_version.json"
+        if getattr(self.a, "genie_version", "auto") == "shared":
+            self.simv = {"mode": "shared", "id": None,
+                         "note": "--genie-version shared: the sim hosts' shared genie_sim copies, not exported / verified"}
+            f.write_text(json.dumps(self.simv, indent=1))
+            self.log("genie_sim version: shared host copies (not exported, not verified)")
+            return
+        sys.path.insert(0, str(REPO))
+        from bmkgen import sim_version
+        old = json.loads(f.read_text()) if f.exists() else None
+        if old and old.get("id") and Path(old.get("dir", "")).joinpath(sim_version.META).is_file():
+            self.simv = old
+            self.log(f"genie_sim version {old['id']} (resumed batch, export {old['dir']})")
+            return
+        m = sim_version.export(self.p, allow_dirty=bool(getattr(self.a, "allow_dirty_genie", False)), log=self.log)
+        if old and old.get("id") and old["id"] != m["id"]:
+            raise RuntimeError(f"resumed batch started with genie_sim version {old['id']}, the tree is now {m['id']}")
+        g = m["genie"]
+        self.simv = {"mode": "version", "id": m["id"], "dir": m["dir"], "commit": g.get("commit"), "dirty": g.get("dirty"),
+                     "dirty_hash": g.get("dirty_hash"), "dirty_files": [d["path"] for d in g.get("dirty_files") or []],
+                     "allow_dirty": m.get("allow_dirty"), "genie_digest": (g.get("digest") or "")[:16],
+                     "assets_digest": (m["assets"].get("digest") or "")[:16], "robot": m["assets"].get("robot"),
+                     "hosts": {}}
+        f.write_text(json.dumps(self.simv, indent=1))
+        self.log(f"genie_sim version {m['id']}: commit {str(g.get('commit'))[:12]}"
+                 f"{' DIRTY ' + str(g.get('dirty_hash')) + ' (allowed)' if g.get('dirty') else ''}, export {m['dir']}")
+
+    def genie_sync(self, host: str):
+        """the version dir on one sim host, digest verified there (tools/p110_run.sh --genie-sync)"""
+        if not (getattr(self, "simv", None) or {}).get("id"):
+            return
+        t0 = time.time()
+        r = subprocess.run([str(self.code / "tools" / "p110_run.sh"), "--genie-sync", self.simv["dir"]], cwd=self.code,
+                           env=self.base_env(host), capture_output=True, text=True, timeout=7200)
+        (self.dir / f"genie_sync_{host}.log").write_text(r.stdout + r.stderr)
+        m = re.search(r"^GENIE_VERIFY=(.+)$", r.stdout, re.M)
+        v = json.loads(m.group(1)) if m else None
+        if r.returncode != 0 or not v or not v.get("ok"):
+            raise RuntimeError(f"genie_sim version {self.simv['id']} on {host}: sync / digest check failed "
+                               f"(rc {r.returncode}), see {self.dir / f'genie_sync_{host}.log'}")
+        v["sync_s"] = round(time.time() - t0, 1)
+        self.simv.setdefault("hosts", {})[host] = v
+        (self.dir / "sim_version.json").write_text(json.dumps(self.simv, indent=1))
+        self.log(f"genie_sim version {self.simv['id']} on {host}: {v['dir']} digest ok "
+                 f"({v['genie_files']} genie + {v['assets_files']} robot files{', shared robot dir ' + ('matches' if v['live_assets']['ok'] else 'DIFFERS') if v.get('live_assets') else ''}, {v['sync_s']} s)")
 
     # ------------------------------------------------------------------ setup
     def snapshot(self):
@@ -858,10 +919,23 @@ class Batch:
         (self.dir / "driver.pid").write_text(str(os.getpid()))
         signal.signal(signal.SIGTERM, lambda *_: setattr(self, "stopping", True))
         self.snapshot()
+        try:
+            self.genie_version()
+        except Exception as e:  # noqa: BLE001 - dirty genie paths / no git: the batch does not start
+            self.log(f"genie_sim version: {type(e).__name__}: {e}")
+            (self.dir / "summary.json").write_text(json.dumps({"batch": str(self.dir), "failed": f"genie_sim version: {e}",
+                                                               "code_snapshot": getattr(self, "snap", None)}, indent=1))
+            return 2
         self.plan()
+        if not self.units:
+            self.log("nothing to run (no manifest entry matches the picks / tasks)")
+            (self.dir / "summary.json").write_text(json.dumps({"batch": str(self.dir), "units": 0,
+                                                               "sim_version": getattr(self, "simv", None)}, indent=1))
+            return 0
         prog = self.resume()
         if self.mode == "worker":
             return self.run_workers(prog)
+        self.genie_sync(self.hosts[0])
         last_start = 0.0
         for u in [u for u in self.units.values() if u.get("attach")]:
             self.start(u)
@@ -1069,6 +1143,7 @@ class Batch:
                 "s9_failed": [u["task"] for u in us if u["kind"] == "T" and u.get("outcome") == "failed"],
                 "probe_first": {"on": self.probe_first, "max_failed_probes": self.probe_max, "continue_on": self.probe_continue},
                 "code_snapshot": getattr(self, "snap", None),
+                "sim_version": getattr(self, "simv", None),
                 "skipped": [{"unit": u["name"], "reason": u.get("reason")} for u in us if u["state"] == "skipped"],
                 "timing": self.timing(),
                 "per_gpu": json.loads((self.dir / "progress.json").read_text())["per_gpu"]}
@@ -1144,6 +1219,11 @@ def add_run_args(r):
     r.add_argument("--no-tmax", action="store_true")
     r.add_argument("--patch-dir", default=os.environ.get("BMKGEN_SNAPSHOT_PATCHES"),
                    help="dir of *.patch files applied to the git-HEAD code snapshot (explicit whitelist of uncommitted changes)")
+    r.add_argument("--genie-version", choices=["auto", "shared"], default="auto",
+                   help="auto: export the genie_sim version (committed tree + robot dir) to a per-version dir on each sim "
+                   "host and verify its digest (default); shared: the hosts' shared copies, unverified (old behaviour)")
+    r.add_argument("--allow-dirty-genie", action="store_true",
+                   help="ship uncommitted changes in the genie_sim version paths (recorded as dirty) instead of refusing")
     r.add_argument("--dry-run", action="store_true")
 
 

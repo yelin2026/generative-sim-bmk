@@ -43,6 +43,7 @@ def test_defaults_are_the_old_constants(site):
     assert m["isaac_path_map"] == [["/home/yelin/codes/genie_sim_assets", "/geniesim_assets"]]
     assert (m["workers"], m["verify_procs"]) == (64, 48)
     assert m["host_env"] == f"{SIM}/bin/geniesim-host-env.sh"
+    assert m["genie_versions"] == f"{SIM}/genie_sim_versions"
     assert sitecfg.path("assets_root") == "/home/yelin/codes/genie_sim_assets"
     assert sitecfg.path("bmk_mirror") == "/home/yelin/codes/genie_sim/output/maxinsights_sim_self"
     assert sitecfg.get("container.name") == "geniesim4"
