@@ -148,3 +148,18 @@ def test_multi_host_args(monkeypatch, tmp_path):
         m.main(["run", "x.yaml", "--host", "p110,mm-dev4", "--host-gpus", "p110=0 1"])     # P110 GPU 1 is not ours
     with pytest.raises(SystemExit):
         m.main(["run", "x.yaml", "--host", "p110,mm-dev4", "--mode", "container"])
+
+
+def test_cand_order_round_in_base_frame():
+    from scipy.spatial.transform import Rotation as Rot
+    plan = _plan()
+    g0 = dict(plan["steps"][1], grasps=[{"pos": [0, 0, 0], "approach": [0, 0, -1], "closing": [0, 1, 0], "kind": "top"}])
+    stance = [0.4, 0.2, 0.0]
+    cands = PR._grasp_candidates(g0, stance)
+    # stored on another layout: the wrist 10 deg away (base frame) from candidate 2; the object yaw differs by 30 deg
+    x = {"R_base": (Rot.from_euler("z", 10, degrees=True) * cands[2][1]).as_quat().tolist(),
+         "R_obj": [0, 0, 0, 1]}
+    _, yaw = TR.obj_frame(g0, stance)
+    assert TR._cand_order(cands, g0, yaw, x)[0] == 2
+    g1 = dict(g0, round=False)                       # not round: object frame, R_obj identity matches nothing here
+    assert TR._cand_order(cands, g1, yaw, x) == [] or TR._cand_order(cands, g1, yaw, x)[0] != 2

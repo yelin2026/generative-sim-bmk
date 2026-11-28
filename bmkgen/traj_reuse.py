@@ -127,7 +127,8 @@ def record(plan: dict, steps: List[dict], log_lines: List[str], layout: str, tas
         best = min(range(len(cands)), key=lambda k: np.linalg.norm(np.subtract(cands[k][0], fx["g"])) * 100.0
                    + _rot_deg(cands[k][1], Rd))
         e = {"block": b, "op": g0["op"], "obj": g0.get("obj"), "supported": True, "cand": best, "n_cands": len(cands),
-             "R_obj": _to_obj(Rd, yaw).as_quat().tolist(), "obj_base": [float(x) for x in o], "yaw_base_deg": math.degrees(yaw),
+             "R_obj": _to_obj(Rd, yaw).as_quat().tolist(), "R_base": Rd.as_quat().tolist(),
+             "obj_base": [float(x) for x in o], "yaw_base_deg": math.degrees(yaw),
              "q_pre": [float(x) for x in d["traj"][0]], "q_grasp": [float(x) for x in d["traj"][-1]],
              "cand_err": [round(float(np.linalg.norm(np.subtract(cands[best][0], fx["g"]))), 4), round(_rot_deg(cands[best][1], Rd), 2)]}
         lift = next((s for s in blk if s["op"] == "lift"), None)
@@ -199,43 +200,35 @@ def _ranked(lib: List[dict], b: int, g0: dict, stance) -> list:
     return out[:MAX_SOURCES]
 
 
-def _reuse_block(PR, arm, block, stance0, q0, x: dict, log):
+def _cand_order(cands, g0, yaw, x) -> list:
+    """candidate indices to try for a stored block, closest gripper frame first (at most 2 within ROT_MATCH_DEG).
+    Round objects are compared in the base frame: the object is symmetric, the planner's top-grasp yaws turn with the
+    object's (arbitrary) yaw in 45 deg steps, so the stored wrist orientation is kept as closely as one of them allows;
+    other objects in the object frame (the grasp is defined on the object)."""
+    from scipy.spatial.transform import Rotation as Rot
+    if g0.get("round") and x.get("R_base"):
+        Rs = Rot.from_quat(x["R_base"])
+        d = [_rot_deg(c[1], Rs) for c in cands]
+    else:
+        Rs = Rot.from_quat(x["R_obj"])
+        d = [_rot_deg(_to_obj(c[1], yaw), Rs) for c in cands]
+    order = sorted(range(len(cands)), key=lambda i: d[i])
+    return [i for i in order if d[i] <= ROT_MATCH_DEG][:2]
+
+
+def _reuse_block(PR, arm, block, stance0, q0, x: dict, log, relaxed: bool = True):
     """one stored block on the new plan's block: (out, stance, q) or PlanError"""
     import copy
     import numpy as np
-    from scipy.spatial.transform import Rotation as Rot
     g0 = block[0]
     gst = _gstep(g0)
     if gst.get("xyz") is None:
         raise PR.PlanError("reuse: no grasp pose")
     cands = PR._grasp_candidates(gst, stance0)
     _, yaw = obj_frame(g0, stance0)
-    Rs = Rot.from_quat(x["R_obj"])
-    k = x["cand"] if x["cand"] < len(cands) and len(cands) == x["n_cands"] else -1
-    if k < 0 or _rot_deg(_to_obj(cands[k][1], yaw), Rs) > ROT_MATCH_DEG:
-        k = min(range(len(cands)), key=lambda i: _rot_deg(_to_obj(cands[i][1], yaw), Rs))
-        if _rot_deg(_to_obj(cands[k][1], yaw), Rs) > ROT_MATCH_DEG:
-            raise PR.PlanError("reuse: no grasp candidate matches the stored gripper frame")
-    g, Rc, pre = cands[k]
-    path, err = None, ""
-    for qs in (x["q_grasp"], x["q_pre"]):
-        seed = np.array(q0, float)
-        seed[arm.sl] = np.asarray(qs, float)[arm.sl]
-        try:
-            q = arm.solve(g, Rc, seed)
-        except arm.IKErr as e:
-            err = f"IK at the grasp: {e}"[:120]
-            continue
-        if not arm.ok(q) or np.abs(q[arm.sl] - np.asarray(x["q_grasp"])[arm.sl]).max() > 1.0:
-            err = "grasp IK left the stored branch (joint limits / elbow / > 1 rad away)"
-            continue
-        try:
-            path = ([q] + arm.chain(q, [g, pre], Rc))[::-1]
-            break
-        except PR.PlanError as e:
-            err = str(e)
-    if path is None:
-        raise PR.PlanError("reuse: " + err)
+    order = _cand_order(cands, g0, yaw, x)
+    if not order:
+        raise PR.PlanError("reuse: no grasp candidate matches the stored gripper frame")
     blk = copy.deepcopy(block)
     if x.get("carry") and x["carry"][0] == "rel":
         for s in blk:
@@ -243,7 +236,40 @@ def _reuse_block(PR, arm, block, stance0, q0, x: dict, log):
                 s["carry"] = list(x["carry"][1])         # carry_options tries s["carry"] first, then the fallbacks
     carrying = any(s["op"] == "navigate" for s in blk) and g0["op"] == "grasp"
     strict = PR.SCENE is not None and carrying
-    return PR._try_block(arm, blk, stance0, q0, g, Rc, pre, path, gst, strict=strict, log=log)
+    err = ""
+    for k in order:
+        g, Rc, pre = cands[k]
+        path = None
+        for qs in (x["q_grasp"], x["q_pre"]):
+            seed = np.array(q0, float)
+            seed[arm.sl] = np.asarray(qs, float)[arm.sl]
+            try:
+                q = arm.solve(g, Rc, seed)
+            except arm.IKErr as e:
+                err = f"IK at the grasp: {e}"[:120]
+                continue
+            if not arm.ok(q) or np.abs(q[arm.sl] - np.asarray(x["q_grasp"])[arm.sl]).max() > 1.0:
+                err = "grasp IK left the stored branch (joint limits / elbow / > 1 rad away)"
+                continue
+            try:
+                path = ([q] + arm.chain(q, [g, pre], Rc))[::-1]
+                break
+            except PR.PlanError as e:
+                err = str(e)
+        if path is None:
+            continue
+        try:
+            return PR._try_block(arm, blk, stance0, q0, g, Rc, pre, path, gst, strict=strict, log=log)
+        except PR.PlanError as e:
+            err = str(e)
+            # every carry option misses the strict scene clearance with this branch: the fresh planner then takes
+            # the relaxed pass as well (best clearance); the stored branch already carried this object successfully
+            if strict and relaxed and "scene clearance" in err:
+                try:
+                    return PR._try_block(arm, blk, stance0, q0, g, Rc, pre, path, gst, strict=False, log=log)
+                except PR.PlanError as e2:
+                    err = str(e2)
+    raise PR.PlanError("reuse: " + err)
 
 
 def expand(plan: dict, lib, log=print, event=None) -> List[dict]:
