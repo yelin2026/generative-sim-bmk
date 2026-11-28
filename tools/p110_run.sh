@@ -261,10 +261,10 @@ if [ "${BMKGEN_P110_NO_SYNC:-0}" != 1 ]; then
     log "selective sync (${SEL_INFO:-}): $(wc -l < "/tmp/bmkgen_sel_$ID.txt") out-dir entries"
     # -u: a newer file on P110 (written there by a concurrent run, e.g. an s8 summary) is not replaced by an older
     # workstation copy (it would come back with the next sync-back)
-    "${RSYNC[@]}" -a -r -u -e "$RSH" --files-from="/tmp/bmkgen_sel_$ID.txt" "$WS_OUT/" "$P:$P_OUT/"
+    "${RSYNC[@]}" -a -r -u --chown=1234:1234 -e "$RSH" --files-from="/tmp/bmkgen_sel_$ID.txt" "$WS_OUT/" "$P:$P_OUT/"
     rm -f "/tmp/bmkgen_sel_$ID.txt"
   else
-    "${RSYNC[@]}" -a -u -e "$RSH" "${LATER[@]}" --exclude=/runs --exclude=/llm_cache --exclude=/cache --exclude='/tmp_*' --exclude=/pipeline.log \
+    "${RSYNC[@]}" -a -u --chown=1234:1234 -e "$RSH" "${LATER[@]}" --exclude=/runs --exclude=/llm_cache --exclude=/cache --exclude='/tmp_*' --exclude=/pipeline.log \
       --exclude=/p110_logs "$WS_OUT/" "$P:$P_OUT/"
   fi
   if [ -n "$GENIE_PAIRS" ]; then
@@ -307,6 +307,8 @@ open(f, \"w\").write(txt)
       [ -n \"\$S\" ] && rsync -a --exclude=/out --exclude=/.git \$S/ \$M/ && echo seeded mirror from \$S >&2; true"
     "${RSYNC[@]}" -a --delete -e "$RSH" --exclude=/out --exclude=/.git --exclude=__pycache__ --exclude='._*' "$WS_MIRROR/" "$P:$P_MIRROR/"
   fi
+  # rsync --chown above already writes the out dir as uid 1234: concurrent slots re-syncing the same task dir used to
+  # reset it to the workstation uid (1002, mode 755) while another slot's container wrote into it (PermissionError, 11-27)
   # the container runs as isaac-sim (uid 1234); only touch what this sync wrote
   "${SSH[@]}" "$P" "chown -R 1234:1234 $(printf '%q' "$P_OUT") ${P_MIRROR:+$(printf '%q' "$P_MIRROR")}; find $SIM/genie_sim/source ! -user 1234 -exec chown 1234:1234 {} +"
 fi
