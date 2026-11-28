@@ -30,6 +30,7 @@ tasks:
   templates: [pick_place, fetch_from_shelf, put_in_container, open_articulated, open_then_pick, push_then_load]
   require_mobile_share: 0.6   # at least 60% of the generated tasks combine moving with manipulation
   max_tasks: 80               # over-generate: s5 drops tasks without 5 valid layouts (no stance etc.)
+layout: {host: mm-dev4}   # s5 sampling + genie verify on the 4-GPU devbox (falls back to local if its mirror is stale)
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}   # Gemini on Vertex (ADC); Claude Code is not used for experiments here (user decision 2026-11-26)
 isaac:
   cmd: tools/run_in_isaac.sh  # per-stage hop into geniesim4 for s7..s10
