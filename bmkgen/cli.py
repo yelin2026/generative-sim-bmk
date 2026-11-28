@@ -9,6 +9,9 @@
     python -m bmkgen.cli regress P.yaml [--set-baseline]             # rerun what changed, compare with the saved baseline
     python -m bmkgen.cli tmax P.yaml                                 # apply s9's calibrated t_max to cards / manifest / genie
     python -m bmkgen.cli batch run P.yaml --stages s7 s8 s9          # s7/s8/s9 on P110 slots as a queue (tools/p110_batch.py)
+    python -m bmkgen.cli accept P.yaml --detach                      # unattended acceptance: s0-s6, batch, s10/s11, summary
+    python -m bmkgen.cli accept P.yaml --resume --detach             # continue it after a reboot / kill
+    python -m bmkgen.cli state check|rebuild|adopt P.yaml [stages]   # state.json recovery (bmkgen/state_tools.py)
 """
 import argparse
 import json
@@ -24,6 +27,12 @@ def main(argv=None):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         sys.exit(mod.main(argv[1:]))
+    if argv[:1] == ["accept"]:                   # unattended acceptance (bmkgen/accept.py), its own arguments
+        from . import accept
+        sys.exit(accept.main(argv[1:]))
+    if argv[:1] == ["state"]:                    # state.json recovery (bmkgen/state_tools.py)
+        from . import state_tools
+        sys.exit(state_tools.main(argv[1:]))
     ap = argparse.ArgumentParser(prog="bmkgen")
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")

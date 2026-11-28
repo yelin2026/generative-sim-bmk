@@ -1,35 +1,52 @@
 #!/usr/bin/env python3
-"""bmkgen batch on P110: the simulator stages (s7_physics, s8_oracle, s9_judge) of one project, spread over the free
-P110 slots (tools/p110_run.sh: P110_SLOTS_PER_GPU slots on each GPU of P110_GPUS) as a queue. Runs on the workstation
-with its own ssh key (no agent needed), unattended:
+"""bmkgen batch on P110 (or the mm-dev4 devbox): the simulator stages (s7_physics, s8_oracle, s9_judge) of one project,
+spread over free GPU slots as a queue. Runs on the workstation with its own ssh key (no agent needed), unattended:
 
     cd /home/yelin/codes/create_bmk
     setsid nohup .venv/bin/python tools/p110_batch.py run <project.yaml> --stages s7 s8 s9 > /tmp/bmkgen_batch.log 2>&1 < /dev/null &
     .venv/bin/python tools/p110_batch.py status <project.yaml>       # progress of the newest batch
-    .venv/bin/python tools/p110_batch.py stop <project.yaml>         # stop the driver and our P110 runs (by PID)
+    .venv/bin/python tools/p110_batch.py stop <project.yaml>         # stop the driver and our remote runs (by PID)
+(also `python -m bmkgen.cli batch run|status|stop ...`; `bmkgen.cli accept` runs a whole acceptance around it)
 
 Work: the (task, layout) entries of <out>/manifest_g2m.json, restricted to artifacts/s5_layout/kept_tasks.json (when it
 exists), minus artifacts/repair/rejected_layouts.json, the project's oracle.pick / oracle.layouts and --tasks.
-  unit "L" per (task, layout): the per-layout stages (s7, s8) in one P110 run, BMKGEN_ORACLE pick = that layout
+  unit "L" per (task, layout): the per-layout stages (s7, s8) in one run, BMKGEN_ORACLE pick = that layout
            (inside, the pipeline stops after a failed s7, as a full run would: s8 is then skipped for that layout)
-  unit "T" per task (s9): pick = the task's layouts, started once all its L units ended
-Queue: longest expected first (previous s8 times, else a per-template guess); a unit whose P110 run broke (exit code
-other than 0/1, or its result file missing) is retried once; a failed episode / stage is only recorded.
+  unit "T" per task (s9): pick = the task's layouts that ran, once all its L units ended; only for tasks with >= 1
+           oracle success (otherwise skipped, reason in summary.json)
+Execution (--mode):
+  worker (default): one persistent worker per (GPU, slot) for the whole batch (tools/p110_run.sh --worker,
+           tools/sim_worker.sh): the code and the out dir are synced once (p110_run.sh --sync), the container starts
+           once, the geniesim bootstrap is skipped (tools/sim_entry.sh); a unit is a job file in the worker's queue,
+           its results (that layout's s7 / s8 files and run dirs) come back right after it ends while the worker already
+           runs the next one. --host mm-dev4 runs the workers on the devbox (host mode, no containers).
+  container: the earlier mode, one p110_run.sh run (sync, container, bootstrap, sync back) per unit; P110 only.
+Probe first (--probe-first, default on): per task one layout runs first (s5's rank / score when the layout file has one,
+else layout order); the task's other layouts are queued once a probe's oracle succeeded. A probe whose oracle failed
+for a task reason (episode ran, failed) is followed by the next layout until --probe-max such failures with no success:
+then the remaining layouts are skipped (recorded with the reason). A probe whose s7 failed (s8 not run) or that broke on
+infrastructure (no result, plan timeout, robot fell in the first EARLY_FALL_S s, unit broken) does not count: the next layout probes; with
+--probe-continue infra such a probe opens the task instead.
+Queue: probes first, then longest expected first (previous s8 times, else a per-template guess); a unit whose run
+broke (exit code other than 0/1, or its result file missing) is retried once; a failed episode / stage is only recorded.
 After the queue: `bmkgen.cli tmax` (s9's host-side follow-up). state.json's s7/s8/s9 entries are those of the last
-unit (each P110 run writes its subset); --consolidate adds one run over every finished layout so state.json covers the
+unit (each run writes its subset); --consolidate adds one run over every finished layout so state.json covers the
 batch, which is free only with per-layout reuse on (BMKGEN_REUSE=1, pipeline.reuse_key), else it reruns every episode.
 The code is snapshotted at batch start (<batch>/code): edits in the repo during the batch do not reach later units.
-Files: <out>/p110_batch/<id>/ progress.json, progress.txt (done/total, ETA, per-GPU), units/<unit>.log, driver.log,
-summary.json at the end. Results land where the stages write them (artifacts/s7_physics, s8_oracle, s9_judge, runs/).
+Files: <out>/p110_batch/<id>/ progress.json, progress.txt (done/total, ETA, per-GPU), units/<unit>.<attempt>.log,
+driver.log, summary.json at the end (skipped units with reasons, timing). Results land where the stages write them
+(artifacts/s7_physics, s8_oracle, s9_judge, runs/).
 """
 from __future__ import annotations
 
 import argparse
+import concurrent.futures as cf
 import json
 import os
 import re
 import shutil
 import signal
+import statistics
 import subprocess
 import sys
 import time
@@ -41,9 +58,28 @@ PER_LAYOUT = ("s7_physics", "s8_oracle")
 # seconds per oracle episode when no earlier s8 summary exists (no_render; P110 2026-11-27: ok ~216 s, failed ~468 s)
 TEMPLATE_S = {"pick_place": 330, "fetch_from_shelf": 330, "open_articulated": 250, "put_in_container": 420,
               "open_then_pick": 480, "push_then_load": 520}
-UNIT_OVERHEAD_S = 150          # sync + container start + planning
+UNIT_OVERHEAD_S = 150          # sync + container start + planning (container mode)
+WORKER_OVERHEAD_S = 45         # Isaac starts (s7, s8) + offline IK (worker mode)
 S7_S = 120
 S9_S = 400
+# end reasons of an oracle episode that say nothing about the task (the simulator / planner broke, not the policy)
+INFRA_END = {"no_result", "plan_timeout", None, ""}
+# the robot falling over within the first seconds (before the policy did anything; 11-28: L0 fell at 3.9 s, the same
+# layout succeeded in the two reruns) counts as infrastructure too, not as the task being hopeless
+EARLY_FALL_S = 10.0
+
+
+def infra_run(r: dict) -> bool:
+    if r.get("end_reason") in INFRA_END:
+        return True
+    t = r.get("sim_s") if r.get("sim_s") is not None else r.get("episode_wall_s")
+    return str(r.get("end_reason") or "").startswith("violation:fallen") and t is not None and float(t) < EARLY_FALL_S
+# shared ssh connection (as tools/p110_run.sh): the master is started explicitly with stdio on /dev/null (an implicit
+# ControlMaster=auto master inherits a captured stdout and the call hangs); calls only use it (ControlMaster=no)
+CM_PATH = "/tmp/bmkgen_cm_%u_%r@%h:%p"
+SSH_BASE = ["-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=8", "-o", "ConnectTimeout=20"]
+SSH_OPTS = [*SSH_BASE, "-o", "ControlMaster=no", "-o", f"ControlPath={CM_PATH}"]
+HEAVY = ["--exclude=states.jsonl", "--exclude=snapshots.jsonl"]
 
 
 def load_project(path: str) -> dict:
@@ -96,9 +132,9 @@ def work_items(p: dict, tasks=None) -> list:
     return items
 
 
-def expected_s(p: dict, t: str, lay: str, e: dict, stages) -> float:
+def expected_s(p: dict, t: str, lay: str, e: dict, stages, overhead: float = UNIT_OVERHEAD_S) -> float:
     out = Path(p["out"])
-    s = UNIT_OVERHEAD_S
+    s = overhead
     if "s7_physics" in stages:
         s += S7_S
     if "s8_oracle" in stages:
@@ -115,23 +151,252 @@ def expected_s(p: dict, t: str, lay: str, e: dict, stages) -> float:
     return float(s)
 
 
+def layout_rank(out: Path, t: str, lay: str):
+    """probe order of a layout: s5's rank / score when its layout file carries one (lower rank, higher score first),
+    else the layout index (L0 first)"""
+    m = re.search(r"(\d+)$", lay)
+    idx = int(m.group(1)) if m else 0
+    try:
+        d = json.loads((out / "artifacts" / "s5_layout" / t / f"{lay}.json").read_text())
+    except (OSError, ValueError):
+        d = {}
+    if isinstance(d.get("rank"), (int, float)):
+        return (0, float(d["rank"]), idx)
+    if isinstance(d.get("score"), (int, float)):
+        return (0, -float(d["score"]), idx)
+    return (1, 0.0, idx)
+
+
+def verdict(out: Path, u: dict) -> str:
+    """what a finished L unit says about its task: success | oracle_fail | infra | s7_fail | none"""
+    if u.get("state") == "failed":
+        return "infra"
+    a = out / "artifacts"
+    try:
+        s8 = json.loads((a / "s8_oracle" / u["task"] / f"{u['layout']}_summary.json").read_text())
+    except (OSError, ValueError):
+        s8 = None
+    if s8 is not None and "s8_oracle" in u["stages"]:
+        if s8.get("ok"):
+            return "success"
+        runs = s8.get("runs") or []
+        if runs and all(infra_run(r) for r in runs):
+            return "infra"
+        return "oracle_fail"
+    if "s7_physics" in u["stages"]:
+        try:
+            if not json.loads((a / "s7_physics" / u["task"] / f"{u['layout']}.json").read_text()).get("ok"):
+                return "s7_fail"
+        except (OSError, ValueError):
+            return "infra"
+    return "none"
+
+
+# ---------------------------------------------------------------------------------------------- remote sim host
+class Remote:
+    """ssh / rsync to the sim host (P110 or mm-dev4); where things are comes from `p110_run.sh --info`"""
+
+    def __init__(self, code: Path, host: str, env: dict):
+        self.code, self.host, self.env = code, host, env
+        r = subprocess.run([str(code / "tools" / "p110_run.sh"), "--info"], env=env, capture_output=True, text=True, timeout=120)
+        if r.returncode != 0:
+            raise RuntimeError(f"p110_run.sh --info failed: {r.stdout}{r.stderr}")
+        info = dict(ln.split("=", 1) for ln in r.stdout.splitlines() if "=" in ln)
+        self.target, self.sim, self.kind = info["P"], info["SIM"], info["KIND"]
+        self.master()
+
+    def master(self):
+        """(re)start the shared ssh connection when it is not up"""
+        if subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", f"ControlPath={CM_PATH}", "-O", "check", self.target],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+            subprocess.run(["ssh", *SSH_BASE, "-o", f"ControlPath={CM_PATH}", "-o", "ControlMaster=yes", "-o", "ControlPersist=600",
+                            "-fN", self.target], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=60)
+
+    def ssh(self, script: str, stdin: str = None, timeout: float = 120, tries: int = 3):
+        """(rc, stdout) of a bash script on the host; ssh failures (rc 255) are retried"""
+        for k in range(tries):
+            if k:
+                try:
+                    self.master()
+                except subprocess.TimeoutExpired:
+                    pass
+            cmd, inp = (["ssh", *SSH_OPTS, self.target, "bash -s"], script) if stdin is None else \
+                (["ssh", *SSH_OPTS, self.target, script], stdin)
+            try:
+                r = subprocess.run(cmd, input=inp, capture_output=True, text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                r = None
+            if r is not None and r.returncode != 255:
+                return r.returncode, r.stdout
+            time.sleep(5 + 10 * k)
+        return 255, ""
+
+    def rsync_back(self, src_root: str, rels: list, dst_root: Path, extra=()) -> int:
+        """rsync the relative paths (files or dirs) src_root/<rel> -> dst_root/<rel>; missing ones are fine"""
+        lst = dst_root / f".bmkgen_rsync_{os.getpid()}_{time.time_ns()}.txt"
+        dst_root.mkdir(parents=True, exist_ok=True)
+        lst.write_text("\n".join(rels) + "\n")
+        try:
+            for k in range(4):
+                r = subprocess.run(["rsync", "-rlt", "-z", "--timeout=120", "--partial", *extra, "-e", "ssh " + " ".join(SSH_OPTS),
+                                    f"--files-from={lst}", f"{self.target}:{src_root}/", f"{dst_root}/"],
+                                   capture_output=True, text=True, timeout=1800)
+                if r.returncode in (0, 23, 24):      # 23: some listed paths do not exist (yet): fine
+                    return 0
+                time.sleep(10 + 10 * k)
+            return r.returncode
+        finally:
+            lst.unlink(missing_ok=True)
+
+
+class WorkerPool:
+    """persistent workers w_<batch>_<k> on the sim host, each with a job queue (tools/sim_worker.sh)"""
+
+    def __init__(self, batch: "Batch", remote: Remote):
+        self.b, self.r = batch, remote
+        self.bid = batch.dir.name
+        self.workers = {}          # id -> {"k", "alive", "rc", "slot", "ready", "launch", "unit"}
+        self.restarts = {}         # k -> restarts so far
+        self.p_out = None
+
+    def run_dir(self, wid: str) -> str:
+        return f"{self.r.sim}/bmkgen/runs/{wid}"
+
+    def sync(self, picks, stages):
+        """code + out dir + genie files + mirror, once per batch (p110_run.sh --sync, selective by the batch's picks)"""
+        e = dict(self.b.base_env())
+        o = json.loads(os.environ.get("BMKGEN_ORACLE") or "{}")
+        o["pick"] = picks
+        e.update(BMKGEN_ORACLE=json.dumps(o), BMKGEN_BATCH_ID=self.bid)
+        t0 = time.time()
+        r = subprocess.run([str(self.b.code / "tools" / "p110_run.sh"), "--sync", "-m", "bmkgen.cli", "run",
+                            to_ctr(self.b.p, str(self.b.pcopy)), "--only", *stages, "--force", *stages],
+                           cwd=self.b.code, env=e, capture_output=True, text=True, timeout=7200)
+        (self.b.dir / "sync.log").write_text(r.stdout + r.stderr)
+        m = re.search(r"^P_OUT=(.+)$", r.stdout, re.M)
+        if r.returncode != 0 or not m:
+            raise RuntimeError(f"sync failed (rc {r.returncode}), see {self.b.dir / 'sync.log'}")
+        self.p_out = m.group(1).strip()
+        self.b.log(f"synced code + out dir to {self.r.target}:{self.p_out} ({time.time() - t0:.0f} s, {len(picks)} layouts)")
+
+    def start(self, k: int, wid: str = None):
+        n = self.restarts.get(k, 0)
+        wid = wid or f"w_{self.bid}_{k}" + (f"r{n}" if n else "")
+        r = subprocess.run([str(self.b.code / "tools" / "p110_run.sh"), "--worker", self.bid, wid[len(f"w_{self.bid}_"):]],
+                           cwd=self.b.code, env=self.b.base_env(), capture_output=True, text=True, timeout=600)
+        if r.returncode != 0:
+            self.b.log(f"worker {wid}: start failed rc {r.returncode}: {(r.stdout + r.stderr)[-300:]}")
+            return None
+        self.workers[wid] = {"k": k, "alive": True, "rc": None, "slot": None, "ready": None, "launch": None, "unit": None,
+                             "t_start": time.time()}
+        self.b.log(f"worker {wid} started (waits for a free slot)")
+        return wid
+
+    def poll(self):
+        """refresh the worker table; returns [(worker, job, rc, t_start, t_end)] of finished jobs"""
+        if not self.workers:
+            return []
+        ids = " ".join(self.workers)
+        rc, out = self.r.ssh(f"""cd {self.r.sim}/bmkgen/runs || exit 0
+for w in {ids}; do d=$w; [ -d $d ] || {{ echo "W $w gone"; continue; }}
+  jp=$(cat $d/job.pid 2>/dev/null); a=0; [ -n "$jp" ] && [ -d /proc/$jp ] && a=1
+  echo "W $w alive=$a rc=$(cat $d/rc 2>/dev/null) slot=$(tr ' ' , < $d/slot 2>/dev/null) ready=$(cat $d/ready 2>/dev/null) launch=$(cat $d/t_launch 2>/dev/null)"
+  for f in $d/done/*.rc; do [ -e "$f" ] && echo "D $w $(basename $f .rc) $(cat $f)"; done
+done
+exit 0""", timeout=60)
+        if rc != 0:
+            return []
+        done = []
+        for ln in out.splitlines():
+            f = ln.split()
+            if f[:1] == ["W"] and f[1] in self.workers:
+                w = self.workers[f[1]]
+                if len(f) > 2 and f[2] == "gone":
+                    w["alive"] = False
+                    continue
+                kv = dict(x.split("=", 1) for x in f[2:] if "=" in x)
+                w["alive"] = kv.get("alive") == "1"
+                w["rc"] = kv.get("rc") or None
+                if kv.get("slot"):
+                    w["slot"] = [int(x) for x in kv["slot"].split(",")]
+                w["ready"] = float(kv["ready"]) if kv.get("ready") else None
+                w["launch"] = float(kv["launch"]) if kv.get("launch") else None
+            elif f[:1] == ["D"] and len(f) >= 4:
+                done.append((f[1], f[2], int(f[3]), float(f[4]) if len(f) > 4 else None, float(f[5]) if len(f) > 5 else None))
+        return done
+
+    def idle(self):
+        return [w for w, v in self.workers.items() if v["alive"] and v["ready"] and not v["rc"] and v["unit"] is None]
+
+    def dispatch(self, wid: str, job: str, oracle: dict, args: list) -> bool:
+        d = self.run_dir(wid)
+        body = json.dumps(oracle) + "\n" + "\n".join(args) + "\n"
+        rc, _ = self.r.ssh(f"cat > {d}/inbox/.{job}.tmp && chmod 644 {d}/inbox/.{job}.tmp && mv {d}/inbox/.{job}.tmp {d}/inbox/{job}.job",
+                           stdin=body, timeout=60)
+        return rc == 0
+
+    def ack(self, wid: str, job: str):
+        """the finished job's rc file is consumed (kept as done/<job>.rc.seen)"""
+        d = self.run_dir(wid)
+        self.r.ssh(f"mv {d}/done/{job}.rc {d}/done/{job}.rc.seen 2>/dev/null; true", timeout=60)
+
+    def fetch_log(self, wid: str, job: str, dst: Path):
+        self.r.rsync_back(self.run_dir(wid), [f"logs/{job}.log"], dst.parent / ".worker_logs")
+        src = dst.parent / ".worker_logs" / "logs" / f"{job}.log"
+        if src.exists():
+            with open(dst, "a") as f:
+                f.write(src.read_text(errors="ignore"))
+            src.unlink()
+
+    def stop(self, wids=None):
+        wids = list(wids or self.workers)
+        if not wids:
+            return
+        r = subprocess.run([str(self.b.code / "tools" / "p110_run.sh"), "--stop", *wids], cwd=self.b.code,
+                           env=self.b.base_env(), capture_output=True, text=True, timeout=1800)
+        self.b.log(f"stopped workers {' '.join(wids)}: {(r.stdout + r.stderr).strip()[-600:]}")
+        for w in wids:
+            if w in self.workers:
+                self.workers[w]["alive"] = False
+
+
+# ---------------------------------------------------------------------------------------------- batch
 class Batch:
     def __init__(self, a, p: dict):
         self.a, self.p = a, p
         self.out = Path(p["out"])
         self.stages = [STAGE.get(s, s) for s in a.stages]
+        self.mode = getattr(a, "mode", "container")
+        self.runner = getattr(a, "runner", "tools/p110_run.sh")     # container mode: per-unit runner
+        self.host = getattr(a, "host", "p110")
+        self.probe_first = bool(getattr(a, "probe_first", False))
+        self.probe_max = int(getattr(a, "probe_max", 3) or 1)
+        self.probe_continue = getattr(a, "probe_continue", "success")
         self.dir = Path(a.batch_dir) if a.batch_dir else self.out / "p110_batch" / time.strftime("%Y%m%d_%H%M%S")
         (self.dir / "units").mkdir(parents=True, exist_ok=True)
         self.t0 = time.time()
         self.units = {}            # name -> dict
-        self.procs = {}            # name -> Popen
+        self.procs = {}            # name -> Popen (container mode)
+        self.syncing = {}          # name -> Future (worker mode: results coming back)
+        self.pool = None
         self.stopping = False
+        self.code = REPO
+        self.pcopy = self.out / f"project.batch_{self.dir.name}.json"
 
     def log(self, msg):
         line = f"{time.strftime('%m-%d %H:%M:%S')} {msg}"
         print(line, flush=True)
         with open(self.dir / "driver.log", "a") as f:
             f.write(line + "\n")
+
+    def base_env(self) -> dict:
+        e = dict(os.environ)
+        e.update(P110_SLOTS_PER_GPU=str(self.a.slots), P110_GPUS=self.a.gpus, BMKGEN_SIMHOST=self.host)
+        if getattr(self.a, "slot_ids", None):
+            e["P110_SLOT_IDS"] = self.a.slot_ids
+        e.pop("BMKGEN_P110_ATTACH", None)
+        return e
 
     # ------------------------------------------------------------------ setup
     def snapshot(self):
@@ -140,64 +405,152 @@ class Batch:
             shutil.copytree(REPO, code, ignore=shutil.ignore_patterns(".git", ".venv", "out", "__pycache__", "._*"))
         self.code = code
         # the project copy the containers read: a top-level out-dir file (selective sync uploads those)
-        self.pcopy = self.out / f"project.batch_{self.dir.name}.json"
         self.pcopy.write_text(json.dumps(self.p, ensure_ascii=False, indent=1, default=str))
 
     def plan(self):
         items = work_items(self.p, self.a.tasks)
         lay_st = [s for s in self.stages if s in PER_LAYOUT]
+        ovh = WORKER_OVERHEAD_S if self.mode == "worker" else UNIT_OVERHEAD_S
         by_task = {}
         for t, lay, e in items:
             by_task.setdefault(t, []).append(lay)
             if lay_st:
                 n = f"L__{t}__{lay}"
-                self.units[n] = {"name": n, "kind": "L", "task": t, "layout": lay, "pick": [[t, lay]], "stages": lay_st,
-                                 "expected_s": expected_s(self.p, t, lay, e, lay_st), "state": "queued", "attempts": 0}
+                self.units[n] = {"name": n, "kind": "L", "task": t, "layout": lay, "gtask": e.get("task"), "pick": [[t, lay]],
+                                 "stages": lay_st, "expected_s": expected_s(self.p, t, lay, e, lay_st, ovh),
+                                 "rank": list(layout_rank(self.out, t, lay)), "state": "queued", "attempts": 0}
         if "s9_judge" in self.stages:
             for t, lays in by_task.items():
                 n = f"T__{t}"
                 self.units[n] = {"name": n, "kind": "T", "task": t, "pick": [[t, x] for x in lays], "stages": ["s9_judge"],
-                                 "expected_s": float(UNIT_OVERHEAD_S + S9_S), "state": "queued", "attempts": 0}
+                                 "gtasks": [e.get("task") for tt, _, e in items if tt == t],
+                                 "expected_s": float(ovh + S9_S), "state": "queued", "attempts": 0}
+        if lay_st and self.a.consolidate and self.mode == "worker":
+            self.units["consolidate"] = {"name": "consolidate", "kind": "C", "task": "", "pick": [], "stages": lay_st,
+                                         "expected_s": 300.0, "state": "queued", "attempts": 0}
         self.log(f"batch {self.dir}: {len(items)} layouts of {len(by_task)} tasks, stages {self.stages}, "
-                 f"{len(self.units)} units, slots/GPU {self.a.slots}, GPUs {self.a.gpus}, parallel {self.a.parallel}")
+                 f"{len(self.units)} units, mode {self.mode} on {self.host}, slots/GPU {self.a.slots}, GPUs {self.a.gpus}, "
+                 f"parallel {self.a.parallel}, probe first {'on (max ' + str(self.probe_max) + ' failed probes, continue on ' + self.probe_continue + ')' if self.probe_first else 'off'}")
 
     def resume(self):
-        """a restarted driver: keep finished units, reattach to P110 runs that are still going"""
+        """a restarted driver: keep finished units, reattach to runs / worker jobs that are still going"""
         f = self.dir / "progress.json"
         if not f.exists():
-            return
-        old = {u["name"]: u for u in json.loads(f.read_text()).get("units", [])}
+            return {}
+        prog = json.loads(f.read_text())
+        old = {u["name"]: u for u in prog.get("units", [])}
         for n, u in self.units.items():
             o = old.get(n)
             if not o:
                 continue
-            if o["state"] in ("done", "failed"):
+            if o["state"] in ("done", "failed", "skipped"):
                 self.units[n] = o
+            elif o["state"] in ("running", "syncing") and self.mode == "worker" and o.get("worker"):
+                self.units[n] = dict(o, state="running")
             elif o["state"] == "running" and o.get("run_id"):
                 u.update(attempts=o.get("attempts", 1), run_id=o["run_id"], gpu=o.get("gpu"), slot=o.get("slot"),
                          attach=True)
-        self.log(f"resume: {sum(u['state'] in ('done', 'failed') for u in self.units.values())} units already finished")
+        self.log(f"resume: {sum(u['state'] in ('done', 'failed', 'skipped') for u in self.units.values())} units already finished")
+        return prog
 
-    # ------------------------------------------------------------------ units
+    # ------------------------------------------------------------------ gating (probe first, s9 after a success)
+    def task_gate(self, t: str):
+        """('open' | 'probing' | 'closed', reason) for the L units of task t"""
+        ls = [u for u in self.units.values() if u["kind"] == "L" and u["task"] == t]
+        fin = [u for u in ls if u["state"] in ("done", "failed")]
+        for u in fin:
+            u.setdefault("verdict", verdict(self.out, u))
+        if not self.probe_first or any(u["verdict"] == "success" for u in fin):
+            return "open", ""
+        if self.probe_continue == "infra" and any(u["verdict"] == "infra" for u in fin):
+            return "open", "probe broke on infrastructure (--probe-continue infra)"
+        fails = [u for u in fin if u["verdict"] == "oracle_fail"]
+        if len(fails) >= self.probe_max:
+            return "closed", (f"probe first: {len(fails)} layouts' oracle failed, no success (" +
+                              ", ".join(f"{u['layout']}: {u.get('outcome')}" for u in fails) + ")")
+        return "probing", ""
+
+    def gate(self):
+        """skip what probing / s9 gating rules out; returns nothing (unit states change)"""
+        for t in {u["task"] for u in self.units.values() if u["kind"] == "L"}:
+            st, why = self.task_gate(t)
+            if st == "closed":
+                for u in self.units.values():
+                    if u["kind"] == "L" and u["task"] == t and u["state"] == "queued":
+                        u.update(state="skipped", reason=why)
+                        self.log(f"skip  {u['name']}: {why}")
+        for u in self.units.values():
+            if u["kind"] != "T" or u["state"] != "queued":
+                continue
+            ls = [x for x in self.units.values() if x["kind"] == "L" and x["task"] == u["task"]]
+            if ls and not all(x["state"] in ("done", "failed", "skipped") for x in ls):
+                continue
+            if ls:
+                ran = [x for x in ls if x["state"] in ("done", "failed")]
+                ok = [x for x in ran if x.get("verdict", verdict(self.out, x)) == "success"]
+                if not ok:
+                    u.update(state="skipped", reason=f"no oracle success in {len(ran)} run layouts ({len(ls) - len(ran)} skipped)")
+                    self.log(f"skip  {u['name']}: {u['reason']}")
+                    continue
+                u["pick"] = [x["pick"][0] for x in ran]
+            else:                      # s9 alone: the oracle summaries already on disk
+                ok = [x for x in u["pick"] if self._s8_ok(*x)]
+                if not ok:
+                    u.update(state="skipped", reason="no successful s8 summary for the task")
+                    self.log(f"skip  {u['name']}: {u['reason']}")
+
+    def _s8_ok(self, t, lay) -> bool:
+        try:
+            return bool(json.loads((self.out / "artifacts" / "s8_oracle" / t / f"{lay}_summary.json").read_text()).get("ok"))
+        except (OSError, ValueError):
+            return False
+
+    def ready(self, u) -> bool:
+        if u["state"] != "queued":
+            return False
+        if u["kind"] == "T":
+            return all(x["state"] in ("done", "failed", "skipped") for x in self.units.values() if x["kind"] == "L" and x["task"] == u["task"])
+        if u["kind"] == "C":
+            return all(x["state"] in ("done", "failed", "skipped") for x in self.units.values() if x["kind"] in ("L", "T"))
+        if not self.probe_first:
+            return True
+        st, _ = self.task_gate(u["task"])
+        if st == "open":
+            return True
+        if st == "closed":
+            return False
+        ls = [x for x in self.units.values() if x["kind"] == "L" and x["task"] == u["task"]]
+        if any(x["state"] in ("running", "syncing") for x in ls):
+            return False               # one probe of a task at a time
+        nxt = min((x for x in ls if x["state"] == "queued"), key=lambda x: (x.get("rank") or [1, 0, 0]), default=None)
+        return nxt is u
+
+    def is_probe(self, u) -> bool:
+        return self.probe_first and u["kind"] == "L" and self.task_gate(u["task"])[0] == "probing"
+
+    # ------------------------------------------------------------------ units: container mode
     def env(self, u):
-        e = dict(os.environ)
+        e = self.base_env()
         o = json.loads(os.environ.get("BMKGEN_ORACLE") or "{}")
         o["pick"] = u["pick"]
-        e.update(BMKGEN_ORACLE=json.dumps(o), P110_SLOTS_PER_GPU=str(self.a.slots), P110_GPUS=self.a.gpus)
-        e.pop("BMKGEN_P110_ATTACH", None)
+        e["BMKGEN_ORACLE"] = json.dumps(o)
         if u.get("attach"):
             e["BMKGEN_P110_ATTACH"] = u["run_id"]
         return e
 
-    def start(self, u):
+    def cli_args(self, u) -> list:
         st = u["stages"]
-        cmd = [str(self.code / "tools" / "p110_run.sh"), "-m", "bmkgen.cli", "run", to_ctr(self.p, str(self.pcopy)),
-               "--only", *st, "--force", *st]
+        return ["-m", "bmkgen.cli", "run", to_ctr(self.p, str(self.pcopy)), "--only", *st, "--force", *st]
+
+    def start(self, u):
+        cmd = [str(self.code / self.runner), *self.cli_args(u)]
         u["attempts"] += 0 if u.get("attach") else 1
-        u.update(state="running", started=time.time(), log=str(self.dir / "units" / f"{u['name']}.{u['attempts']}.log"))
+        u.update(state="running", started=time.time(), probe=self.is_probe(u),
+                 log=str(self.dir / "units" / f"{u['name']}.{u['attempts']}.log"))
         self.procs[u["name"]] = subprocess.Popen(cmd, cwd=self.code, env=self.env(u), stdout=open(u["log"], "a"),
                                                  stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-        self.log(f"start {u['name']} (attempt {u['attempts']}{', reattach ' + u['run_id'] if u.get('attach') else ''})")
+        self.log(f"start {u['name']} (attempt {u['attempts']}{', probe' if u['probe'] else ''}"
+                 f"{', reattach ' + u['run_id'] if u.get('attach') else ''})")
         u.pop("attach", None)
 
     def scan_log(self, u):
@@ -205,7 +558,7 @@ class Batch:
             txt = Path(u["log"]).read_text(errors="ignore")
         except OSError:
             return
-        m = re.search(r"\[p110 (\d{8}_\d{6}_\d+)\]", txt)
+        m = re.search(r"\[(?:p110|devbox) (\d{8}_\d{6}_\d+)\]", txt)
         if m and not u.get("run_id"):
             u["run_id"] = m.group(1)
         m = re.search(r"on GPU (\d+) slot (\d+)", txt)
@@ -217,25 +570,31 @@ class Batch:
     def result_ok(self, u) -> bool:
         """the unit's result files exist (an episode may have failed: that is a result)"""
         a = self.out / "artifacts"
+        since = (u.get("job_t0") or u["started"]) - 5
+        if u["kind"] == "C":
+            return True
         if u["kind"] == "T":
             f = a / "s9_judge" / "tasks" / f"{u['task']}.json"
-            return f.exists() and f.stat().st_mtime >= u["started"] - 5
+            return f.exists() and f.stat().st_mtime >= since
         t, lay = u["task"], u["layout"]
         s7 = a / "s7_physics" / t / f"{lay}.json"
         s8 = a / "s8_oracle" / t / f"{lay}_summary.json"
+        fresh = (lambda f: f.stat().st_mtime >= since) if u.get("job_t0") else (lambda f: True)
         if "s7_physics" in u["stages"]:
-            if not s7.exists():
+            if not s7.exists() or not fresh(s7):
                 return False
             try:
-                if not json.loads(s7.read_text()).get("ok") and not s8.exists():
+                if not json.loads(s7.read_text()).get("ok") and not (s8.exists() and fresh(s8)):
                     return True                       # s7 failed: the pipeline skips s8 (recorded)
             except ValueError:
                 return False
-        return "s8_oracle" not in u["stages"] or s8.exists()
+        return "s8_oracle" not in u["stages"] or (s8.exists() and fresh(s8))
 
     def outcome(self, u) -> str:
         a = self.out / "artifacts"
         try:
+            if u["kind"] == "C":
+                return f"rc {u.get('rc')}"
             if u["kind"] == "T":
                 return "ok" if json.loads((a / "s9_judge" / "tasks" / f"{u['task']}.json").read_text()).get("ok") else "failed"
             res = []
@@ -247,6 +606,30 @@ class Batch:
         except (OSError, ValueError):
             return "?"
 
+    def finalize(self, u, rc: int):
+        """a unit's run ended (rc) and its results are here: done / retry / failed"""
+        u.update(rc=rc, ended=time.time(), wall_s=round(time.time() - u["started"]))
+        if self.stopping:
+            u["state"] = "stopped"
+            return
+        if rc in (0, 1) and self.result_ok(u):
+            u.update(state="done", outcome=self.outcome(u))
+            if u["kind"] == "L":
+                u["verdict"] = verdict(self.out, u)
+            self.log(f"done  {u['name']}: {u['outcome']} ({u['wall_s']} s{', job ' + str(u['job_s']) + ' s' if u.get('job_s') else ''}, "
+                     f"GPU {u.get('gpu')} slot {u.get('slot')}{', probe' if u.get('probe') else ''})")
+        elif rc == 3 and u.get("run_id") and u.get("reattach", 0) < 20:
+            u.update(state="queued", attach=True, reattach=u.get("reattach", 0) + 1)   # link lost, P110 run goes on
+            self.log(f"reattach {u['name']}: lost P110 link, run {u['run_id']} keeps running there")
+        elif u["attempts"] < 2:
+            u.update(state="queued", run_id=None, gpu=None, slot=None, gpu_start=None, worker=None, job=None, job_t0=None)
+            self.log(f"retry {u['name']}: rc {rc}, results {'present' if self.result_ok(u) else 'missing'} (log {u.get('log')})")
+        else:
+            u.update(state="failed", outcome=f"broken rc {rc}")
+            if u["kind"] == "L":
+                u["verdict"] = "infra"
+            self.log(f"FAIL  {u['name']}: rc {rc} twice (log {u.get('log')})")
+
     def poll(self):
         for n, pr in list(self.procs.items()):
             u = self.units[n]
@@ -255,35 +638,101 @@ class Batch:
             if rc is None:
                 continue
             del self.procs[n]
-            u.update(rc=rc, ended=time.time(), wall_s=round(time.time() - u["started"]))
-            if self.stopping:
-                u["state"] = "stopped"
-                continue
-            if rc in (0, 1) and self.result_ok(u):
-                u.update(state="done", outcome=self.outcome(u))
-                self.log(f"done  {n}: {u['outcome']} ({u['wall_s']} s, GPU {u.get('gpu')} slot {u.get('slot')})")
-            elif rc == 3 and u.get("run_id") and u.get("reattach", 0) < 20:
-                u.update(state="queued", attach=True, reattach=u.get("reattach", 0) + 1)   # link lost, P110 run goes on
-                self.log(f"reattach {n}: lost P110 link, run {u['run_id']} keeps running there")
-            elif u["attempts"] < 2:
-                u.update(state="queued", run_id=None, gpu=None, slot=None, gpu_start=None)
-                self.log(f"retry {n}: rc {rc}, results {'present' if self.result_ok(u) else 'missing'} (log {u['log']})")
-            else:
-                u.update(state="failed", outcome=f"broken rc {rc}")
-                self.log(f"FAIL  {n}: rc {rc} twice (log {u['log']})")
+            self.finalize(u, rc)
 
-    def ready(self, u) -> bool:
-        if u["state"] != "queued":
-            return False
+    # ------------------------------------------------------------------ units: worker mode
+    def result_paths(self, u) -> list:
+        """out-dir relative paths of a unit's results (synced back right after the job)"""
+        if u["kind"] == "L":
+            t, lay = u["task"], u["layout"]
+            r = [f"artifacts/s7_physics/{t}/{lay}.json"] + [f"artifacts/s8_oracle/{t}/{lay}_{x}.json" for x in ("summary", "plan", "ik_check")]
+            return r + ([f"runs/{u['gtask']}"] if u.get("gtask") else [])
         if u["kind"] == "T":
-            return all(x["state"] in ("done", "failed") for x in self.units.values() if x["kind"] == "L" and x["task"] == u["task"])
+            return ["artifacts/s9_judge"] + [f"runs/{g}" for g in u.get("gtasks") or [] if g]
+        return [f"artifacts/{s}" for s in u["stages"]] + ["runs"]
+
+    def sync_back(self, u, wid: str, job: str):
+        """(in a thread) the unit's result files, then its worker log"""
+        t0 = time.time()
+        rels = self.result_paths(u)
+        rc = self.pool.r.rsync_back(self.pool.p_out, rels, self.out, HEAVY)
+        for rel in rels:               # run dirs whose states.jsonl stayed remote: a note where they are
+            d = self.out / rel
+            if rel.startswith("runs/") and d.is_dir():
+                for x in d.iterdir():
+                    if x.is_dir() and not (x / "P110_LOCATION").exists() and (x.stat().st_mtime >= (u.get("job_t0") or 0) - 5):
+                        (x / "P110_LOCATION").write_text(f"full run dir (states.jsonl, snapshots.jsonl): {self.pool.r.target}:{self.pool.p_out}/{rel}/{x.name}\n")
+        self.pool.fetch_log(wid, job, Path(u["log"]))
+        return rc, round(time.time() - t0, 1)
+
+    def dispatch(self, u, wid: str) -> bool:
+        u["attempts"] += 1
+        job = f"{u['name']}.{u['attempts']}"
+        o = json.loads(os.environ.get("BMKGEN_ORACLE") or "{}")
+        o["pick"] = u["pick"] if u["kind"] != "C" else [x["pick"][0] for x in self.units.values() if x["kind"] == "L" and x["state"] == "done"]
+        w = self.pool.workers[wid]
+        u.update(state="running", started=time.time(), worker=wid, job=job, probe=self.is_probe(u),
+                 gpu=(w["slot"] or [None, None])[0], slot=(w["slot"] or [None, None])[1],
+                 log=str(self.dir / "units" / f"{u['name']}.{u['attempts']}.log"))
+        if not self.pool.dispatch(wid, job, o, self.cli_args(u) + ["--llm", "off"]):
+            u.update(state="queued", worker=None, job=None)
+            u["attempts"] -= 1
+            self.log(f"dispatch of {u['name']} to {wid} failed (ssh); requeued")
+            return False
+        w["unit"] = u["name"]
+        self.log(f"start {u['name']} on {wid} GPU {u['gpu']} slot {u['slot']} (attempt {u['attempts']}{', probe' if u['probe'] else ''})")
         return True
+
+    def poll_workers(self):
+        done = self.pool.poll()
+        by_job = {(u.get("worker"), u.get("job")): u for u in self.units.values() if u["state"] == "running"}
+        for wid, job, rc, t1, t2 in done:
+            u = by_job.get((wid, job))
+            self.pool.ack(wid, job)
+            if wid in self.pool.workers and self.pool.workers[wid]["unit"] == (u or {}).get("name"):
+                self.pool.workers[wid]["unit"] = None
+            if u is None:
+                continue
+            u.update(state="syncing", job_rc=rc, job_t0=t1, job_s=round(t2 - t1) if t1 and t2 else None,
+                     slot_s=round(time.time() - u["started"]))
+            self.syncing[u["name"]] = self.ex.submit(self.sync_back, u, wid, job)
+        for n, fut in list(self.syncing.items()):
+            if not fut.done():
+                continue
+            del self.syncing[n]
+            u = self.units[n]
+            try:
+                src, secs = fut.result()
+                u["sync_s"] = secs
+                if src:
+                    self.log(f"warning: results of {n} came back incompletely (rsync rc {src})")
+            except Exception as ex:  # noqa: BLE001 - the unit is retried below when its results are missing
+                self.log(f"sync back of {n} failed: {type(ex).__name__}: {ex}")
+            self.finalize(u, u.get("job_rc", 2))
+        # workers that died: their unit is retried, the worker restarted (a few times)
+        for wid, w in list(self.pool.workers.items()):
+            if w["alive"] and not w["rc"]:
+                continue
+            un = w.get("unit")
+            if un and self.units[un]["state"] == "running" and self.units[un].get("worker") == wid:
+                u = self.units[un]
+                self.log(f"worker {wid} ended (rc {w['rc']}) during {un}")
+                w["unit"] = None
+                self.finalize(u, 2)
+            if not w.get("replaced") and not self.stopping:
+                w["replaced"] = True
+                k = w["k"]
+                if self.pool.restarts.setdefault(k, 0) < 3 and any(x["state"] == "queued" for x in self.units.values()):
+                    self.pool.restarts[k] += 1
+                    self.log(f"restarting worker {k} (restart {self.pool.restarts[k]})")
+                    self.pool.start(k)
 
     # ------------------------------------------------------------------ progress
     def write_progress(self, final=False):
         us = list(self.units.values())
         done = [u for u in us if u["state"] in ("done", "failed")]
-        run = [u for u in us if u["state"] == "running"]
+        skip = [u for u in us if u["state"] == "skipped"]
+        run = [u for u in us if u["state"] in ("running", "syncing")]
         left = [u for u in us if u["state"] == "queued"]
         ratio = [u["wall_s"] / u["expected_s"] for u in done if u.get("wall_s") and u["state"] == "done"]
         cal = sum(ratio) / len(ratio) if ratio else 1.0
@@ -294,45 +743,61 @@ class Batch:
             if u.get("gpu") is None:
                 continue
             g = gpus.setdefault(str(u["gpu"]), {"running": 0, "done": 0, "busy_s": 0})
-            if u["state"] == "running":
+            if u["state"] in ("running", "syncing"):
                 g["running"] += 1
                 g["busy_s"] += int(time.time() - (u.get("gpu_start") or u["started"]))
             elif u.get("wall_s"):
                 g["done"] += 1
-                g["busy_s"] += int(u["wall_s"])
-        prog = {"batch": str(self.dir), "project": self.a.project, "stages": self.stages, "slots_per_gpu": self.a.slots,
-                "gpus": self.a.gpus, "started": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.t0)),
+                g["busy_s"] += int(u.get("slot_s") or u["wall_s"])
+        prog = {"batch": str(self.dir), "project": self.a.project, "stages": self.stages, "mode": self.mode, "host": self.host,
+                "slots_per_gpu": self.a.slots, "gpus": self.a.gpus,
+                "started": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.t0)),
                 "elapsed_s": int(time.time() - self.t0), "total": len(us), "done": len(done), "running": len(run),
-                "queued": len(left), "failed_units": sum(u["state"] == "failed" for u in us),
+                "queued": len(left), "skipped": len(skip), "failed_units": sum(u["state"] == "failed" for u in us),
                 "eta_s": 0 if final else int(rem / par), "time_ratio_actual_vs_expected": round(cal, 2),
-                "per_gpu": gpus, "units": us, "final": final}
+                "per_gpu": gpus, "units": us, "final": final,
+                "workers": self.pool.workers if self.pool else {}, "worker_restarts": self.pool.restarts if self.pool else {},
+                "p_out": self.pool.p_out if self.pool else None}
         tmp = self.dir / "progress.json.tmp"
         tmp.write_text(json.dumps(prog, indent=1, default=str))
         os.replace(tmp, self.dir / "progress.json")
-        lines = [f"batch {self.dir.name}  {len(done)}/{len(us)} units done, {len(run)} running, {len(left)} queued, "
-                 f"{prog['failed_units']} broken; elapsed {prog['elapsed_s'] // 60} min, ETA {prog['eta_s'] // 60} min"
-                 + ("  [FINISHED]" if final else ""),
+        lines = [f"batch {self.dir.name} ({self.mode} on {self.host})  {len(done)}/{len(us)} units done, {len(run)} running, "
+                 f"{len(left)} queued, {len(skip)} skipped, {prog['failed_units']} broken; elapsed {prog['elapsed_s'] // 60} min, "
+                 f"ETA {prog['eta_s'] // 60} min" + ("  [FINISHED]" if final else ""),
                  "per GPU: " + ", ".join(f"GPU {g}: {v['running']} running, {v['done']} done, {v['busy_s'] // 60} slot-min"
                                          for g, v in sorted(gpus.items()))]
+        if self.pool:
+            lines.append("workers: " + ", ".join(f"{w[len('w_' + self.dir.name) + 1:]}:{'x' if not v['alive'] else ('busy' if v['unit'] else ('idle' if v['ready'] else 'starting'))}"
+                                                 f"@{v['slot']}" for w, v in self.pool.workers.items()))
         for u in run:
-            lines.append(f"  running {u['name']}  GPU {u.get('gpu')} slot {u.get('slot')}  {int(time.time() - u['started'])} s  run {u.get('run_id')}")
+            lines.append(f"  {u['state']:7s} {u['name']}  GPU {u.get('gpu')} slot {u.get('slot')}  {int(time.time() - u['started'])} s"
+                         f"  {'worker ' + str(u.get('worker')) if u.get('worker') else 'run ' + str(u.get('run_id'))}{'  probe' if u.get('probe') else ''}")
         for u in done:
             lines.append(f"  {u['state']:7s} {u['name']}  {u.get('outcome')}  {u.get('wall_s')} s  GPU {u.get('gpu')}")
+        for u in skip:
+            lines.append(f"  skipped {u['name']}  {u.get('reason')}")
         (self.dir / "progress.txt").write_text("\n".join(lines) + "\n")
 
     # ------------------------------------------------------------------ main loop
+    def queue(self):
+        return sorted((u for u in self.units.values() if self.ready(u)),
+                      key=lambda u: (not self.is_probe(u), u["kind"] == "C", -u["expected_s"]))
+
     def run(self):
         (self.dir / "driver.pid").write_text(str(os.getpid()))
         signal.signal(signal.SIGTERM, lambda *_: setattr(self, "stopping", True))
         self.snapshot()
         self.plan()
-        self.resume()
+        prog = self.resume()
+        if self.mode == "worker":
+            return self.run_workers(prog)
         last_start = 0.0
         for u in [u for u in self.units.values() if u.get("attach")]:
             self.start(u)
         while not self.stopping:
             self.poll()
-            queued = sorted((u for u in self.units.values() if self.ready(u)), key=lambda u: -u["expected_s"])
+            self.gate()
+            queued = self.queue()
             if queued and len(self.procs) < self.a.parallel and time.time() - last_start >= self.a.stagger:
                 self.start(queued[0])
                 last_start = time.time()
@@ -344,7 +809,7 @@ class Batch:
             self.log("stop requested: stopping our P110 runs")
             ids = [u["run_id"] for u in self.units.values() if u["state"] == "running" and u.get("run_id")]
             if ids:
-                subprocess.run([str(self.code / "tools" / "p110_run.sh"), "--stop", *ids], cwd=self.code)
+                subprocess.run([str(self.code / self.runner), "--stop", *ids], cwd=self.code, env=self.base_env())
             for pr in self.procs.values():
                 pr.wait(600)
             self.poll()
@@ -353,10 +818,121 @@ class Batch:
         self.finish()
         return 0
 
+    def run_workers(self, prog: dict):
+        self.ex = cf.ThreadPoolExecutor(max_workers=4)
+        self.pool = WorkerPool(self, Remote(self.code, self.host, self.base_env()))
+        picks = [u["pick"][0] for u in self.units.values() if u["kind"] == "L"] or \
+                [x for u in self.units.values() if u["kind"] == "T" for x in u["pick"]]
+        self.pool.sync(picks, sorted({s for u in self.units.values() for s in u["stages"]}, key=lambda s: s[1:]))
+        # re-adopt the workers of a resumed batch that are still alive
+        for wid, w in (prog.get("workers") or {}).items():
+            self.pool.workers[wid] = dict(w, unit=None)
+        self.pool.restarts = {int(k): v for k, v in (prog.get("worker_restarts") or {}).items()}
+        for u in self.units.values():
+            if u["state"] == "running" and u.get("worker") in self.pool.workers:
+                self.pool.workers[u["worker"]]["unit"] = u["name"]
+        self.pool.poll()
+        alive = {w["k"] for w in self.pool.workers.values() if w["alive"] and not w["rc"]}
+        for wid, w in list(self.pool.workers.items()):
+            if not (w["alive"] and not w["rc"]):
+                w["replaced"] = w["k"] in alive
+        n_work = sum(u["state"] in ("queued", "running") for u in self.units.values())
+        for k in range(min(self.a.parallel, max(1, n_work))):
+            if k not in alive:
+                self.pool.start(k)
+                time.sleep(self.a.stagger if self.a.stagger < 30 else 30)
+        try:
+            while not self.stopping:
+                self.poll_workers()
+                self.gate()
+                for wid in self.pool.idle():
+                    q = self.queue()
+                    if not q:
+                        break
+                    self.dispatch(q[0], wid)
+                self.write_progress()
+                busy = any(u["state"] in ("running", "syncing") for u in self.units.values())
+                if not busy and not any(u["state"] == "queued" for u in self.units.values()):
+                    break
+                if not busy and not self.pool.idle() and not any(w["alive"] and not w["rc"] for w in self.pool.workers.values()):
+                    self.log("no live worker and nothing running: giving up on the queued units")
+                    for u in self.units.values():
+                        if u["state"] == "queued":
+                            u.update(state="failed", outcome="no worker")
+                    break
+                time.sleep(float(getattr(self.a, "poll_s", 5)))
+        finally:
+            if self.stopping:
+                self.log("stop requested: stopping our workers")
+            self.pool.stop([w for w, v in self.pool.workers.items() if v["alive"] or not v.get("rc")])
+            for n, fut in list(self.syncing.items()):
+                try:
+                    fut.result(timeout=900)
+                except Exception:  # noqa: BLE001
+                    pass
+            for u in self.units.values():
+                if u["state"] in ("running", "syncing"):
+                    u["state"] = "stopped" if self.stopping else "queued"
+            self.final_sync()
+        if self.stopping:
+            self.write_progress(final=True)
+            return 3
+        self.finish()
+        return 0
+
+    def final_sync(self):
+        """end of a worker batch: state.json / review.json (replaced only by a copy that parses), and every result once
+        more (a unit whose own sync back failed)"""
+        r = self.pool.r
+        d = self.out / "p110_logs"
+        d.mkdir(parents=True, exist_ok=True)
+        tag = f"batch_{self.dir.name}"
+        tmp = d / f".{tag}"
+        r.rsync_back(self.pool.p_out, ["state.json", "review.json"], tmp)
+        for f in ("state.json", "review.json"):
+            src = tmp / f
+            if not src.exists():
+                continue
+            try:
+                json.loads(src.read_text())
+            except ValueError:
+                self.log(f"warning: remote {f} does not parse, workstation copy kept ({src})")
+                continue
+            shutil.copy(src, d / f"{tag}.{f}")
+            shutil.copy(src, self.out / f".{f}.tmp_{tag}")
+            os.replace(self.out / f".{f}.tmp_{tag}", self.out / f)
+        rels = [f"artifacts/{s}" for s in self.stages] + ["runs"]
+        rc = r.rsync_back(self.pool.p_out, rels, self.out, HEAVY)
+        self.log(f"final sync back of {', '.join(rels)}: rsync rc {rc}")
+
+    def timing(self) -> dict:
+        us = [u for u in self.units.values() if u["state"] == "done" and u["kind"] == "L"]
+
+        def med(k):
+            v = [u[k] for u in us if u.get(k)]
+            return round(statistics.median(v)) if v else None
+        eps = []
+        for u in us:
+            try:
+                s8 = json.loads((self.out / "artifacts" / "s8_oracle" / u["task"] / f"{u['layout']}_summary.json").read_text())
+                w = sum(r.get("episode_wall_s") or 0 for r in s8.get("runs") or [])
+                if w:
+                    eps.append(w)
+            except (OSError, ValueError):
+                pass
+        t = {"L_units": len(us), "median_wall_s": med("wall_s"), "median_job_s": med("job_s"), "median_slot_s": med("slot_s"),
+             "median_sync_back_s": med("sync_s"), "median_oracle_episode_s": round(statistics.median(eps)) if eps else None}
+        if self.pool:
+            st = [w["ready"] - w["launch"] for w in self.pool.workers.values() if w.get("ready") and w.get("launch")]
+            t["worker_start_to_ready_s"] = [round(x, 1) for x in st]
+        if t["median_oracle_episode_s"]:
+            t["slot_per_episode"] = round((t["median_slot_s"] or t["median_wall_s"] or 0) / t["median_oracle_episode_s"], 2)
+        return t
+
     def finish(self):
         lay_st = [s for s in self.stages if s in PER_LAYOUT]
         done_l = [u for u in self.units.values() if u["kind"] == "L" and u["state"] == "done"]
-        if lay_st and done_l and self.a.consolidate:
+        if lay_st and done_l and self.a.consolidate and self.mode != "worker":
             u = {"name": "consolidate", "kind": "C", "task": "", "pick": [x for d in done_l for x in d["pick"]],
                  "stages": lay_st, "expected_s": 300.0, "state": "queued", "attempts": 0}
             self.log(f"consolidation run over {len(done_l)} layouts (reused, no episodes)")
@@ -365,7 +941,7 @@ class Batch:
             while pr.poll() is None:
                 self.scan_log(u)
                 if self.stopping and u.get("run_id"):
-                    subprocess.run([str(self.code / "tools" / "p110_run.sh"), "--stop", u["run_id"]], cwd=self.code)
+                    subprocess.run([str(self.code / self.runner), "--stop", u["run_id"]], cwd=self.code, env=self.base_env())
                     self.stopping = False
                 time.sleep(5)
             rc = pr.returncode
@@ -377,7 +953,7 @@ class Batch:
             self.log(f"bmkgen.cli tmax rc {r.returncode} (tmax.log)")
         self.write_progress(final=True)
         us = list(self.units.values())
-        summ = {"batch": str(self.dir), "elapsed_min": round((time.time() - self.t0) / 60, 1),
+        summ = {"batch": str(self.dir), "mode": self.mode, "host": self.host, "elapsed_min": round((time.time() - self.t0) / 60, 1),
                 "units": len(us), "done": sum(u["state"] == "done" for u in us),
                 "broken": [u["name"] for u in us if u["state"] == "failed"],
                 "s7_ok": sum("s7:ok" in (u.get("outcome") or "") for u in us),
@@ -385,9 +961,13 @@ class Batch:
                 "s8_failed": [u["name"] for u in us if "s8:fail" in (u.get("outcome") or "")],
                 "s9_ok": sum(u["kind"] == "T" and u.get("outcome") == "ok" for u in us),
                 "s9_failed": [u["task"] for u in us if u["kind"] == "T" and u.get("outcome") == "failed"],
+                "probe_first": {"on": self.probe_first, "max_failed_probes": self.probe_max, "continue_on": self.probe_continue},
+                "skipped": [{"unit": u["name"], "reason": u.get("reason")} for u in us if u["state"] == "skipped"],
+                "timing": self.timing(),
                 "per_gpu": json.loads((self.dir / "progress.json").read_text())["per_gpu"]}
         (self.dir / "summary.json").write_text(json.dumps(summ, indent=1))
-        self.log("summary: " + json.dumps({k: v for k, v in summ.items() if k != "per_gpu"}))
+        self.log("summary: " + json.dumps({k: v for k, v in summ.items() if k not in ("per_gpu", "skipped")}) +
+                 f"; skipped {len(summ['skipped'])}")
 
 
 def newest(p: dict, batch_dir=None) -> Path:
@@ -399,22 +979,40 @@ def newest(p: dict, batch_dir=None) -> Path:
     return ds[-1].parent
 
 
+def add_run_args(r):
+    r.add_argument("--stages", nargs="+", default=["s7", "s8", "s9"])
+    r.add_argument("--tasks", nargs="*")
+    r.add_argument("--host", choices=["p110", "mm-dev4"], default=os.environ.get("BMKGEN_SIMHOST", "p110"))
+    r.add_argument("--mode", choices=["worker", "container"], default="worker",
+                   help="worker: persistent worker per slot (default); container: one container per unit (earlier mode)")
+    r.add_argument("--gpus", help="default P110_GPUS or the host's GPUs (P110: 0 2 3 6 7, mm-dev4: 0 1 2 3)")
+    r.add_argument("--slots", type=int, default=int(os.environ.get("P110_SLOTS_PER_GPU", "1")))
+    r.add_argument("--slot-ids", default=os.environ.get("P110_SLOT_IDS"),
+                   help="slot numbers to use (default 0..slots-1), e.g. '3 4' next to a batch that holds 0..2")
+    r.add_argument("--runner", default="tools/p110_run.sh",
+                   help="container mode: unit runner (repo-relative): tools/p110_run.sh (P110) or tools/devbox_run.sh (driver on the devbox)")
+    r.add_argument("--parallel", type=int, help="units in flight / workers (default GPUs x slots)")
+    r.add_argument("--stagger", type=float, default=20.0, help="seconds between unit / worker starts")
+    r.add_argument("--poll-s", type=float, default=5.0, help="worker mode: seconds between polls of the workers")
+    r.add_argument("--probe-first", action=argparse.BooleanOptionalAction, default=True,
+                   help="one layout per task first; the rest only after a probe's oracle succeeded (default on)")
+    r.add_argument("--probe-max", type=int, default=3, help="failed probes (oracle ran and failed) before a task's "
+                   "remaining layouts are skipped (default 3)")
+    r.add_argument("--probe-continue", choices=["success", "infra"], default="success",
+                   help="infra: a probe that broke on infrastructure (no result, plan timeout, unit broken) opens the task too")
+    r.add_argument("--batch-dir", help="resume this batch (finished units are kept, running runs / workers reattached)")
+    r.add_argument("--consolidate", action="store_true", help="after the queue, one run of the per-layout stages over "
+                   "all finished layouts so state.json covers the batch; only with BMKGEN_REUSE=1 (otherwise it reruns every episode)")
+    r.add_argument("--no-tmax", action="store_true")
+    r.add_argument("--dry-run", action="store_true")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="p110_batch")
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
     r.add_argument("project")
-    r.add_argument("--stages", nargs="+", default=["s7", "s8", "s9"])
-    r.add_argument("--tasks", nargs="*")
-    r.add_argument("--gpus", default=os.environ.get("P110_GPUS", "0 2 3 6 7"))
-    r.add_argument("--slots", type=int, default=int(os.environ.get("P110_SLOTS_PER_GPU", "1")))
-    r.add_argument("--parallel", type=int, help="units in flight (default GPUs x slots)")
-    r.add_argument("--stagger", type=float, default=20.0, help="seconds between unit starts")
-    r.add_argument("--batch-dir", help="resume this batch (finished units are kept, running P110 runs reattached)")
-    r.add_argument("--consolidate", action="store_true", help="after the queue, one run of the per-layout stages over "
-                   "all finished layouts so state.json covers the batch; only with BMKGEN_REUSE=1 (otherwise it reruns every episode)")
-    r.add_argument("--no-tmax", action="store_true")
-    r.add_argument("--dry-run", action="store_true")
+    add_run_args(r)
     for n in ("status", "stop"):
         s = sub.add_parser(n)
         s.add_argument("project")
@@ -427,18 +1025,24 @@ def main(argv=None):
     if a.cmd == "stop":
         d = newest(p, a.batch_dir)
         pid = int((d / "driver.pid").read_text())
-        os.kill(pid, signal.SIGTERM)      # the driver stops its P110 runs (p110_run.sh --stop <ids>) and exits
+        os.kill(pid, signal.SIGTERM)      # the driver stops its remote runs / workers (p110_run.sh --stop <ids>) and exits
         print(f"sent SIGTERM to driver {pid}; follow {d / 'driver.log'}")
         return 0
-    if any(g in a.gpus.split() for g in ("1", "4", "5")):
-        sys.exit("GPUs 1, 4, 5 belong to other people")
-    a.parallel = a.parallel or len(a.gpus.split()) * a.slots
+    on_devbox = a.host == "mm-dev4" or not a.runner.endswith("p110_run.sh")
+    a.gpus = a.gpus or os.environ.get("P110_GPUS") or ("0 1 2 3" if on_devbox else "0 2 3 6 7")
+    if not on_devbox and any(g in a.gpus.split() for g in ("1", "4", "5")):   # P110 only
+        sys.exit("GPUs 1, 4, 5 of P110 belong to other people")
+    if a.host != "p110" and a.mode != "worker":
+        sys.exit(f"--host {a.host} supports --mode worker only (no containers there)")
+    n_slots = len(a.slot_ids.split()) if a.slot_ids else a.slots
+    a.parallel = a.parallel or len(a.gpus.split()) * n_slots
     a.project = str(Path(a.project).resolve())
     b = Batch(a, p)
     if a.dry_run:
         b.plan()
-        for u in sorted(b.units.values(), key=lambda u: -u["expected_s"]):
-            print(f"{u['expected_s']:7.0f} s  {u['name']}")
+        b.gate()
+        for u in b.queue() + [u for u in b.units.values() if not b.ready(u)]:
+            print(f"{u['expected_s']:7.0f} s  {u['name']}  {'probe' if b.is_probe(u) and b.ready(u) else ('ready' if b.ready(u) else 'waits')}")
         if not a.batch_dir:
             shutil.rmtree(b.dir, ignore_errors=True)
         return 0

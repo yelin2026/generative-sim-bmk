@@ -12,6 +12,11 @@
 2. `bmkgen.cli status` 的 s7–s9 行只反映最后一个批量单元（p110_batch 已知限制）；逐 layout 结果和 s9 report.json 是完整的。
 3. 更新 docs/design.html 的进度表并重新发布（artifact EJ7BTfX2gXwqzqmWyujmk7）。
 
+## 批量提速（11-28，常驻 worker + 先探后跑 + `bmkgen.cli accept`）
+- 新的无人值守验收：`.venv/bin/python -m bmkgen.cli accept projects/kosmo_teahouse.yaml --detach`（重启后 `--resume --detach`；`tools/accept_unattended.sh` 现在只是转调它）。详见 USAGE.md 1.1。
+- 默认 `--probe-max 3`：11-28 批量里 12 个任务有 6 个 L0 参考解失败，其中 5 个别的 layout 成功；只探 1 个会丢掉这些任务。
+- mm-dev4 后端（`--host mm-dev4`）：worker 启停已验证，真跑单元还要 s8 把 `BMKGEN_GPU` 传进仿真环境（另一窗口的 devbox 改动）并先把 genie 文件同步到 devbox。
+
 ## 未完成的开发
 - 轨迹复用 + 训练变体分层抽检（第 3 步，未开始）。
 - 右臂横过身体去够左侧物体时卡住（never_grasped，3 例）：s5 限制抓取点不过身体中线或加双臂间隙检查。

@@ -25,25 +25,61 @@
 # Env: BMKGEN_P110 (ssh target, default root@47.85.126.110), P110_GPUS ("0 2 3 6 7"), P110_SLOTS_PER_GPU (1 = measured safe default, max 5),
 #      BMKGEN_P110_MIN_FREE_MB (14000), BMKGEN_P110_EPISODE_MB (7000), BMKGEN_P110_MAX_UTIL (101 = off: skip a GPU
 #      where we hold no slot and utilization >= this), BMKGEN_ORACLE (passed through, port_base added),
-#      BMKGEN_P110_NO_SYNC=1 (skip step 1 except the code). Batches: tools/p110_batch.py.
+#      BMKGEN_P110_NO_SYNC=1 (skip step 1 except the code), BMKGEN_FULL_BOOTSTRAP=1 (run the image's
+#      geniesim-entrypoint instead of tools/sim_entry.sh, which skips its per-start pip bootstrap when the shared rootfs
+#      has it), P110_SLOT_IDS (slot numbers to use, default 0..P110_SLOTS_PER_GPU-1). Batches: tools/p110_batch.py.
+# Hosts: BMKGEN_SIMHOST=p110 (default) | mm-dev4 (MaxMerlin devbox, 4 GPUs, no containers: host-mode geniesim through
+#      $SIM/bin/geniesim-host-env.sh, see tools/devbox_isaac.sh; persistent workers only).
+# Persistent workers (tools/p110_batch.py --mode worker, the default):
+#      tools/p110_run.sh --sync -m bmkgen.cli run <project copy> --only <stages>   step 1 only, the code into
+#                           $SIM/bmkgen/batches/$BMKGEN_BATCH_ID/code (once per batch); prints "P_OUT=<host out dir>"
+#      tools/p110_run.sh --worker <batch id> <k>   start worker w_<batch id>_<k> detached: it takes a free slot like a
+#                           one-shot run (P110_SLOT_IDS restricts the slot numbers, e.g. "3 4" next to a batch on 0..2),
+#                           then one long-lived container (sim_entry.sh) runs tools/sim_worker.sh on its queue
+#                           ($SIM/bmkgen/runs/w_<batch id>_<k>/inbox); stop with --stop like any run (PID namespace).
+#      tools/p110_run.sh --info   host settings for the driver (P, SIM, KIND, GPUS, SLOT_IDS)
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-P=${BMKGEN_P110:-root@47.85.126.110}
-SIM=/mnt/data/yelin/sim
+SIMHOST=${BMKGEN_SIMHOST:-p110}
+case $SIMHOST in
+  p110)                      # cloud host, ctr containers on one shared geniesim4 rootfs, runs as uid 1234 in there
+    P=${BMKGEN_P110:-root@47.85.126.110}; SIM=/mnt/data/yelin/sim; KIND=ctr; RPY=/mnt/data/conda/bin/python3.10
+    CHOWN=1234:1234; DEF_GPUS="0 2 3 6 7"
+    # container mount point -> P110 host dir (same mounts as maxinsights tools/p110/p110_gpu_run.sh)
+    CTR_TO_P110="/geniesim_assets=$SIM/genie_sim_assets /workspace=$SIM/genie_sim" ;;
+  mm-dev4)                   # MaxMerlin devbox: no docker, the image's rootfs on CPFS runs on the host (symlinks
+                             # /geniesim_assets, /workspace exist there: container paths work as they are); all GPUs
+                             # visible, a slot pins Isaac with BMKGEN_GPU (sim_launch), not CUDA_VISIBLE_DEVICES
+    P=${BMKGEN_MMDEV4:-mm-dev4}; SIM=/mnt/training/robot_learning/users/yelin/sim; KIND=hostenv; RPY=python3
+    CHOWN=""; DEF_GPUS="0 1 2 3"
+    CTR_TO_P110="/geniesim_assets=$SIM/genie_sim_assets /workspace=$SIM/codes/genie_sim" ;;
+  *) echo "[p110] unknown BMKGEN_SIMHOST=$SIMHOST (p110 | mm-dev4)" >&2; exit 2 ;;
+esac
 ROOTFS=/mnt/data/yelin/geniesim4/rootfs
-GPUS=${P110_GPUS:-"0 2 3 6 7"}
+GPUS=${P110_GPUS:-$DEF_GPUS}
 SLOTS=${P110_SLOTS_PER_GPU:-1}
+SLOT_IDS=${P110_SLOT_IDS:-$(seq -s ' ' 0 $(( SLOTS - 1 )))}
+WS_GENIE=$(echo "$CTR_TO_P110" | tr ' ' '\n' | sed -n 's#^/workspace=##p')
 MIN_FREE=${BMKGEN_P110_MIN_FREE_MB:-14000}
 EPISODE_MB=${BMKGEN_P110_EPISODE_MB:-7000}
 MAX_UTIL=${BMKGEN_P110_MAX_UTIL:-101}
-for g in $GPUS; do case $g in 1|4|5) echo "[p110] GPU $g belongs to other people (P110_GPUS=$GPUS)" >&2; exit 2 ;; esac; done
+if [ "$SIMHOST" = p110 ]; then
+  for g in $GPUS; do case $g in 1|4|5) echo "[p110] GPU $g belongs to other people (P110_GPUS=$GPUS)" >&2; exit 2 ;; esac; done
+fi
 [ "$SLOTS" -ge 1 ] && [ "$SLOTS" -le 5 ] || { echo "[p110] P110_SLOTS_PER_GPU must be 1..5 (port / ROS domain plan)" >&2; exit 2; }
-# container mount point -> P110 host dir (same mounts as maxinsights tools/p110/p110_gpu_run.sh)
-CTR_TO_P110="/geniesim_assets=$SIM/genie_sim_assets /workspace=$SIM/genie_sim"
+for s in $SLOT_IDS; do [ "$s" -ge 0 ] && [ "$s" -le 4 ] || { echo "[p110] P110_SLOT_IDS must be within 0..4" >&2; exit 2; }; done
 # container mount point -> workstation host dir (geniesim4 docker container), only to find the project copy
 CTR_TO_WS=${BMKGEN_CTR_TO_WS:-"/geniesim_assets=/home/yelin/codes/genie_sim_assets /workspace=/home/yelin/codes/genie_sim"}
-SSH=(retry ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=8 -o ConnectTimeout=20)
-RSH="ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=8 -o ConnectTimeout=20"
+# one shared ssh connection per host: a unit / a poll makes many short ssh calls over a slow link. The master is started
+# here with its stdio on /dev/null (an implicit ControlMaster=auto master keeps the caller's stdout / stderr pipe open,
+# and a captured $(ssh ...) then hangs until it exits); the calls only use it (ControlMaster=no: direct when it is gone)
+CM_PATH=/tmp/bmkgen_cm_%u_%r@%h:%p
+CM=(-o ControlMaster=no -o "ControlPath=$CM_PATH")
+SSH=(retry ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=8 -o ConnectTimeout=20 "${CM[@]}")
+RSH="ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=8 -o ConnectTimeout=20 ${CM[*]}"
+ssh -o BatchMode=yes -o "ControlPath=$CM_PATH" -O check "$P" > /dev/null 2>&1 || \
+  ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=8 -o ConnectTimeout=20 -o "ControlPath=$CM_PATH" \
+    -o ControlMaster=yes -o ControlPersist=600 -fN "$P" < /dev/null > /dev/null 2>&1 || true
 # the link to P110 is sometimes lossy (2026-11-26: 66 % packet loss for minutes): retry every transfer
 retry() { local n=0; until "$@"; do n=$((n + 1)); [ $n -lt ${BMKGEN_P110_RETRIES:-6} ] || return 1; echo "[p110] retry $n: ${*:1:2}..." >&2; sleep 20; done; }
 RSYNC=(retry rsync -z --timeout=120 --partial)
@@ -63,10 +99,32 @@ young() { local n=0 t st now; now=$(date +%s); for ((t = 0; t < 5; t++)); do [ "
   if held "$1" $t; then st=$(head -c 20 "$(lockf "$1" $t)" 2>/dev/null | tr -cd 0-9); [ $((now - ${st:-0})) -lt 600 ] && n=$((n + 1)); fi; done; echo $n; }
 nheld() { local n=0 t; for ((t = 0; t < 5; t++)); do held "$1" $t && n=$((n + 1)); done; echo $n; }
 gpu_q() { nvidia-smi -i "$1" --query-gpu="$2" --format=csv,noheader,nounits | tr -d ' '; }
+# take_slot <run dir>: wait for a free (GPU, slot) of GPUS x SLOT_IDS, GPUs by free memory minus what our just-started
+# slots will still allocate, most first; holds the slot's lock on fd 9 and sets G, S. Returns 1 once <run dir>/stop exists.
+take_slot() { local g s
+  while true; do
+    [ -e "$1/stop" ] && return 1
+    for g in $(for x in $GPUS; do echo "$(( $(gpu_q $x memory.free) - EPISODE_MB * $(young $x -1) )) $x"; done | sort -rn | awk '{print $2}'); do
+      if [ "$(nheld $g)" = 0 ] && [ "$(gpu_q $g utilization.gpu)" -ge "$MAX_UTIL" ]; then continue; fi
+      for s in $SLOT_IDS; do
+        held $g $s && continue
+        [ "$(gpu_q $g memory.free)" -ge $((MIN_FREE + EPISODE_MB * $(young $g $s))) ] || break
+        exec 9>>"$(lockf $g $s)"
+        flock -n 9 || { exec 9>&-; continue; }
+        date +%s > "$(lockf $g $s)"            # slot start time (young())
+        [ -e "$1/stop" ] && return 1
+        G=$g; S=$s; return 0
+      done
+    done
+    echo "[p110] no free slot ([$SLOT_IDS] per GPU in [$GPUS], >= $MIN_FREE MB free), waiting"
+    sleep 30
+  done; }
 LIB
 )
+SYNC_ONLY=0
+if [ "${1:-}" = --sync ]; then SYNC_ONLY=1; shift; fi
 remote_mode() {   # remote_mode <bash body>: run with the helpers and the settings on P110
-  "${SSH[@]}" "$P" "SIM=$SIM GPUS='$GPUS' SLOTS=$SLOTS MIN_FREE=$MIN_FREE EPISODE_MB=$EPISODE_MB MAX_UTIL=$MAX_UTIL bash -s" <<EOF
+  "${SSH[@]}" "$P" "SIM=$SIM GPUS='$GPUS' SLOTS=$SLOTS SLOT_IDS='$SLOT_IDS' MIN_FREE=$MIN_FREE EPISODE_MB=$EPISODE_MB MAX_UTIL=$MAX_UTIL bash -s" <<EOF
 mkdir -p \$SIM/locks
 $P110_LIB
 $1
@@ -79,13 +137,64 @@ tot=0
 for g in $GPUS; do
   free=$(gpu_q $g memory.free); util=$(gpu_q $g utilization.gpu); h=$(nheld $g); y=$(young $g -1); a=0
   if [ "$h" -gt 0 ] || [ "$util" -lt "$MAX_UTIL" ]; then
-    for ((s = 0; s < SLOTS; s++)); do held $g $s && continue
+    for s in $SLOT_IDS; do held $g $s && continue
       [ "$free" -ge $((MIN_FREE + EPISODE_MB * y)) ] || break
       a=$((a + 1)); y=$((y + 1)); done
   fi
   echo "gpu $g free $free util $util held $h avail $a"; tot=$((tot + a))
 done
 echo "total $tot"'
+    exit $? ;;
+  --info)    # for tools/p110_batch.py: where things are on this host
+    echo "SIMHOST=$SIMHOST"; echo "P=$P"; echo "SIM=$SIM"; echo "KIND=$KIND"; echo "GPUS=$GPUS"; echo "SLOT_IDS=$SLOT_IDS"
+    exit 0 ;;
+  --worker)  # --worker <batch id> <k>: start persistent worker w_<batch id>_<k> (code synced by --sync first)
+    BID=$2; K=$3; ID=w_${BID}_$K; RUN=$SIM/bmkgen/runs/$ID; CODE=$SIM/bmkgen/batches/$BID/code
+    "${SSH[@]}" "$P" "test -e $CODE/tools/sim_worker.sh && mkdir -p $RUN" || { log "no synced code $CODE (run --sync first)"; exit 2; }
+    if [ "$KIND" = ctr ]; then
+      RUNCMD=$(cat <<XEOF
+mkdir -p \$SIM/cache/kit \$SIM/cache/ov \$SIM/cache/nv
+chown 1234:1234 \$RUN \$RUN/inbox \$RUN/cur \$RUN/done \$RUN/logs
+echo "bmkgen_\$ID" > \$RUN/ctr_name
+C=(ctr -n default run --rm --net-host --rlimit-nofile 65535:65535 --runc-binary /usr/bin/nvidia-container-runtime --rootfs)
+while IFS= read -r e; do C+=(--env "\$e"); done < <($RPY -c "import json;[print(e) for e in json.load(open('/mnt/data/yelin/geniesim4/config.json'))['config']['Env']]")
+C+=(--env NVIDIA_VISIBLE_DEVICES=\$G --env NVIDIA_DRIVER_CAPABILITIES=all --env P110_GPU=\$G --env ROS_DOMAIN_ID=\$DOMAIN --env PORT_BASE=\$PORT_BASE)
+C+=(--mount "type=bind,src=\$SIM/genie_sim_assets,dst=/geniesim_assets,options=rbind:rw")
+C+=(--mount "type=bind,src=\$SIM/genie_sim,dst=/workspace,options=rbind:rw")
+C+=(--mount "type=bind,src=\$CODE,dst=/bmkgen,options=rbind:ro" --mount "type=bind,src=\$RUN,dst=/bmkrun,options=rbind:rw")
+C+=(--mount "type=bind,src=\$SIM/cache/kit,dst=/isaac-sim/kit/cache,options=rbind:rw")
+C+=(--mount "type=bind,src=\$SIM/cache/ov,dst=/home/isaac-sim/.cache/ov,options=rbind:rw")
+C+=(--mount "type=bind,src=\$SIM/cache/nv,dst=/home/isaac-sim/.nv,options=rbind:rw")
+[ "${BMKGEN_FULL_BOOTSTRAP:-0}" = 1 ] && C+=(--env BMKGEN_FULL_BOOTSTRAP=1)
+"\${C[@]}" --cwd /tmp $ROOTFS "bmkgen_\$ID" bash /bmkgen/tools/sim_entry.sh bash -lc "exec bash /bmkgen/tools/sim_worker.sh /bmkrun /bmkgen" < /dev/null
+XEOF
+)
+    else
+      RUNCMD=$(cat <<XEOF
+touch \$RUN/hostenv
+BMKGEN_GPU=\$G ROS_DOMAIN_ID=\$DOMAIN PORT_BASE=\$PORT_BASE \$SIM/bin/geniesim-host-env.sh bash -c "exec bash \$CODE/tools/sim_worker.sh \$RUN \$CODE" < /dev/null
+XEOF
+)
+    fi
+    cat > "/tmp/bmkgen_worker_$ID.sh" <<XEOF
+#!/usr/bin/env bash
+# generated by create_bmk tools/p110_run.sh --worker (persistent worker $ID, host $SIMHOST)
+set -uo pipefail
+SIM=$SIM; RUN=$RUN; ID=$ID; CODE=$CODE
+GPUS="$GPUS"; SLOT_IDS="$SLOT_IDS"; MIN_FREE=$MIN_FREE; EPISODE_MB=$EPISODE_MB; MAX_UTIL=$MAX_UTIL
+mkdir -p \$SIM/locks \$RUN/inbox \$RUN/cur \$RUN/done \$RUN/logs
+echo \$\$ > \$RUN/job.pid
+$P110_LIB
+take_slot \$RUN || { echo "[p110] stop requested before start"; echo 143 > \$RUN/rc; exit 0; }
+PORT_BASE=\$((20000 + 100 * (5 * G + S))); DOMAIN=\$((60 + G + 8 * S))
+echo "[p110] worker \$ID on GPU \$G slot \$S (ports from \$PORT_BASE, ROS domain \$DOMAIN)"
+echo \$G > \$RUN/gpu; echo "\$G \$S" > \$RUN/slot; date +%s > \$RUN/t_launch
+$RUNCMD
+echo \$? > \$RUN/rc
+XEOF
+    "${RSYNC[@]}" -a -e "$RSH" "/tmp/bmkgen_worker_$ID.sh" "$P:$RUN/job.sh"
+    rm -f "/tmp/bmkgen_worker_$ID.sh"
+    "${SSH[@]}" "$P" "cd $RUN && { [ -e job.log ] || { setsid nohup bash job.sh > job.log 2>&1 < /dev/null & }; }; echo started $ID"
     exit $? ;;
   --list)    # our live runs: id gpu slot age_s
     remote_mode '
@@ -112,6 +221,14 @@ for id in $IDS; do
     ip=\$(ctr -n default task ls 2>/dev/null | awk -v n=\"\$name\" '\$1 == n {print \$2}'); [ -n \"\$ip\" ] && [ \"\$ip\" != 0 ] || return 0
     ns=\$(readlink /proc/\$ip/ns/pid) || return 0
     for q in /proc/[0-9]*; do [ \"\$(readlink \$q/ns/pid 2>/dev/null)\" = \"\$ns\" ] && echo \${q#/proc/}; done; }
+  # host-mode worker (mm-dev4, no container): every descendant of the launcher (sims run in their own sessions);
+  # the PIDs seen so far are kept in .pids: a killed parent's children are re-parented and leave the tree
+  if [ -e \$d/hostenv ] && [ -n \"\$jpg\" ]; then
+    : > \$d/.pids
+    cpids() { local all=\"\$jp \$(cat \$d/.pids)\" n=0 q; while [ \$n != \$(echo \$all | wc -w) ]; do n=\$(echo \$all | wc -w)
+        all=\$(echo \$all \$(ps -eo pid=,ppid= | awk -v s=\" \$all \" 'index(s, \" \" \$2 \" \") {print \$1}') | tr ' ' '\\n' | sort -u | tr '\\n' ' '); done
+      for q in \$all; do [ \"\$q\" != \"\$jp\" ] && [ -d /proc/\$q ] && echo \$q; done | tee \$d/.pids; }
+  fi
   for sig in TERM KILL KILL; do
     p=\$(cpids); [ -n \"\$p\" ] || break
     echo \"\$id: SIG\$sig container \$name \$(echo \$p | wc -w) pids\"; kill -\$sig \$p 2>/dev/null
@@ -233,6 +350,7 @@ EOF
 [ -z "$GENIE_UNMAPPED" ] || log "warning: genie files outside the mounts, not synced: $GENIE_UNMAPPED"
 log "project $NAME  ws $WS_OUT  ->  P110 $P_OUT  (stages: ${ONLY[*]:-all})"
 
+[ "$KIND" = ctr ] || [ "$SYNC_ONLY" = 1 ] || { log "one-shot runs need containers (P110); on $SIMHOST use tools/p110_batch.py --mode worker"; exit 2; }
 # ---- attach to a run started earlier (batch driver restarted): no sync, no launch
 if [ -n "${BMKGEN_P110_ATTACH:-}" ]; then
   ID=$BMKGEN_P110_ATTACH
@@ -242,12 +360,17 @@ if [ -n "${BMKGEN_P110_ATTACH:-}" ]; then
 else
 # ---- 1. sync workstation -> P110
 RUN=$SIM/bmkgen/runs/$ID
-"${SSH[@]}" "$P" "mkdir -p $SIM/bmkgen/code $RUN $(printf '%q' "$P_OUT")"
+CODE_DST=$RUN/code
+if [ "$SYNC_ONLY" = 1 ]; then
+  [ -n "${BMKGEN_BATCH_ID:-}" ] || { log "--sync needs BMKGEN_BATCH_ID"; exit 2; }
+  CODE_DST=$SIM/bmkgen/batches/$BMKGEN_BATCH_ID/code
+fi
+"${SSH[@]}" "$P" "mkdir -p $SIM/bmkgen/code $(dirname $CODE_DST) $(printf '%q' "$P_OUT")"
 # straight into this run's copy (concurrent runs never share a half-synced tree); unchanged files are hard links to the
 # last synced copy, so only changes cross the link; that copy is then refreshed (locally on P110, under a lock)
 "${RSYNC[@]}" -a --delete -e "$RSH" --link-dest="$SIM/bmkgen/code/" --exclude=/.git --exclude=/out --exclude=/.venv \
-  --exclude=__pycache__ --exclude='._*' "$HERE/" "$P:$RUN/code/"
-"${SSH[@]}" "$P" "flock $SIM/locks/bmkgen_code.lock rsync -a --delete $RUN/code/ $SIM/bmkgen/code/"
+  --exclude=__pycache__ --exclude='._*' "$HERE/" "$P:$CODE_DST/"
+"${SSH[@]}" "$P" "flock $SIM/locks/bmkgen_code.lock rsync -a --delete $CODE_DST/ $SIM/bmkgen/code/"
 if [ "${BMKGEN_P110_NO_SYNC:-0}" != 1 ]; then
   # artifacts of stages after the last --only stage are not inputs: skip them (s10_variants alone is ~11 MB)
   LATER=()
@@ -261,10 +384,10 @@ if [ "${BMKGEN_P110_NO_SYNC:-0}" != 1 ]; then
     log "selective sync (${SEL_INFO:-}): $(wc -l < "/tmp/bmkgen_sel_$ID.txt") out-dir entries"
     # -u: a newer file on P110 (written there by a concurrent run, e.g. an s8 summary) is not replaced by an older
     # workstation copy (it would come back with the next sync-back)
-    "${RSYNC[@]}" -a -r -u --chown=1234:1234 -e "$RSH" --files-from="/tmp/bmkgen_sel_$ID.txt" "$WS_OUT/" "$P:$P_OUT/"
+    "${RSYNC[@]}" -a -r -u ${CHOWN:+--chown=$CHOWN} -e "$RSH" --files-from="/tmp/bmkgen_sel_$ID.txt" "$WS_OUT/" "$P:$P_OUT/"
     rm -f "/tmp/bmkgen_sel_$ID.txt"
   else
-    "${RSYNC[@]}" -a -u --chown=1234:1234 -e "$RSH" "${LATER[@]}" --exclude=/runs --exclude=/llm_cache --exclude=/cache --exclude='/tmp_*' --exclude=/pipeline.log \
+    "${RSYNC[@]}" -a -u ${CHOWN:+--chown=$CHOWN} -e "$RSH" "${LATER[@]}" --exclude=/runs --exclude=/llm_cache --exclude=/cache --exclude='/tmp_*' --exclude=/pipeline.log \
       --exclude=/p110_logs "$WS_OUT/" "$P:$P_OUT/"
   fi
   if [ -n "$GENIE_PAIRS" ]; then
@@ -288,7 +411,7 @@ if i < 0 or j < 0:
     sys.exit(f"no marked block for {sys.argv[2]} in {sys.argv[1]}")
 sys.stdout.write(txt[i:j + len(b)])
 EOF
-      "${SSH[@]}" "$P" "mkdir -p $SIM/locks; flock $SIM/locks/bmkgen_ris.lock /mnt/data/conda/bin/python3.10 -c '
+      "${SSH[@]}" "$P" "mkdir -p $SIM/locks; flock $SIM/locks/bmkgen_ris.lock $RPY -c '
 import sys
 f, name = sys.argv[1], sys.argv[2]; blk = sys.stdin.read()
 txt = open(f).read(); a = \"# >>> bmkgen \" + name + \" \"; b = \"# <<< bmkgen \" + name
@@ -310,56 +433,49 @@ open(f, \"w\").write(txt)
   # rsync --chown above already writes the out dir as uid 1234: concurrent slots re-syncing the same task dir used to
   # reset it to the workstation uid (1002, mode 755) while another slot's container wrote into it (PermissionError, 11-27)
   # the container runs as isaac-sim (uid 1234); only touch what this sync wrote
-  "${SSH[@]}" "$P" "chown -R 1234:1234 $(printf '%q' "$P_OUT") ${P_MIRROR:+$(printf '%q' "$P_MIRROR")}; find $SIM/genie_sim/source ! -user 1234 -exec chown 1234:1234 {} +"
+  [ -z "$CHOWN" ] || "${SSH[@]}" "$P" "chown -R $CHOWN $(printf '%q' "$P_OUT") ${P_MIRROR:+$(printf '%q' "$P_MIRROR")}; find $WS_GENIE/source ! -user ${CHOWN%%:*} -exec chown $CHOWN {} +"
+fi
+if [ "$SYNC_ONLY" = 1 ]; then
+  log "synced (code $CODE_DST, $(( $(date +%s) - T_START )) s)"
+  echo "P_OUT=$P_OUT"
+  exit 0
 fi
 
 # ---- 2. run detached on P110
 REMOTE_CMD="cd /bmkgen && python3 $(printf '%q ' "$@") --llm off"
+# skip the entrypoint's per-start pip bootstrap when the shared rootfs has it (tools/sim_entry.sh)
+ENTRY="bash /bmkgen/tools/sim_entry.sh"
+[ "${BMKGEN_FULL_BOOTSTRAP:-0}" = 1 ] && ENTRY=/usr/local/bin/geniesim-entrypoint
 cat > "/tmp/bmkgen_p110_$ID.sh" <<EOF
 #!/usr/bin/env bash
 # generated by create_bmk tools/p110_run.sh (run $ID)
 set -uo pipefail
 SIM=$SIM; RUN=$RUN; ID=$ID
-GPUS="$GPUS"; SLOTS=$SLOTS; MIN_FREE=$MIN_FREE; EPISODE_MB=$EPISODE_MB; MAX_UTIL=$MAX_UTIL
+GPUS="$GPUS"; SLOT_IDS="$SLOT_IDS"; MIN_FREE=$MIN_FREE; EPISODE_MB=$EPISODE_MB; MAX_UTIL=$MAX_UTIL
 mkdir -p \$SIM/locks \$SIM/cache/kit \$SIM/cache/ov \$SIM/cache/nv
 echo \$\$ > \$RUN/job.pid
 $P110_LIB
-while true; do
-  [ -e \$RUN/stop ] && { echo "[p110] stop requested before start"; echo 143 > \$RUN/rc; exit 0; }
-  # GPUs by free memory minus what our just-started slots will still allocate, most first
-  for g in \$(for x in \$GPUS; do echo "\$(( \$(gpu_q \$x memory.free) - EPISODE_MB * \$(young \$x -1) )) \$x"; done | sort -rn | awk '{print \$2}'); do
-    if [ "\$(nheld \$g)" = 0 ] && [ "\$(gpu_q \$g utilization.gpu)" -ge "\$MAX_UTIL" ]; then continue; fi
-    for ((s = 0; s < SLOTS; s++)); do
-      held \$g \$s && continue
-      [ "\$(gpu_q \$g memory.free)" -ge \$((MIN_FREE + EPISODE_MB * \$(young \$g \$s))) ] || break
-      exec 9>>"\$(lockf \$g \$s)"
-      flock -n 9 || { exec 9>&-; continue; }
-      date +%s > "\$(lockf \$g \$s)"            # slot start time (young())
-      [ -e \$RUN/stop ] && { echo "[p110] stop requested before start"; echo 143 > \$RUN/rc; exit 0; }
-      PORT_BASE=\$((20000 + 100 * (5 * g + s))); DOMAIN=\$((60 + g + 8 * s))
-      ORC=\$(BMKGEN_ORACLE=$(printf '%q' "${BMKGEN_ORACLE:-}") /mnt/data/conda/bin/python3.10 -c "import json,os;d=json.loads(os.environ['BMKGEN_ORACLE'] or '{}');d['port_base']=\$PORT_BASE;print(json.dumps(d))")
-      echo "[p110] run \$ID on GPU \$g slot \$s (ports from \$PORT_BASE, ROS domain \$DOMAIN)"
-      echo \$g > \$RUN/gpu; echo "\$g \$s" > \$RUN/slot; echo "bmkgen_\$ID" > \$RUN/ctr_name
-      ENVS=()
-      while IFS= read -r e; do ENVS+=(--env "\$e"); done < <(/mnt/data/conda/bin/python3.10 -c \
-        "import json;[print(e) for e in json.load(open('/mnt/data/yelin/geniesim4/config.json'))['config']['Env']]")
-      ctr -n default run --rm --net-host --rlimit-nofile 65535:65535 --runc-binary /usr/bin/nvidia-container-runtime --rootfs \
-        "\${ENVS[@]}" --env NVIDIA_VISIBLE_DEVICES=\$g --env NVIDIA_DRIVER_CAPABILITIES=all --env P110_GPU=\$g \
-        --env ROS_DOMAIN_ID=\$DOMAIN --env BMKGEN_ORACLE="\$ORC" \
-        --mount "type=bind,src=\$SIM/genie_sim_assets,dst=/geniesim_assets,options=rbind:rw" \
-        --mount "type=bind,src=\$SIM/genie_sim,dst=/workspace,options=rbind:rw" \
-        --mount "type=bind,src=\$RUN/code,dst=/bmkgen,options=rbind:ro" \
-        --mount "type=bind,src=\$SIM/cache/kit,dst=/isaac-sim/kit/cache,options=rbind:rw" \
-        --mount "type=bind,src=\$SIM/cache/ov,dst=/home/isaac-sim/.cache/ov,options=rbind:rw" \
-        --mount "type=bind,src=\$SIM/cache/nv,dst=/home/isaac-sim/.nv,options=rbind:rw" \
-        --cwd /tmp $ROOTFS "bmkgen_\$ID" /usr/local/bin/geniesim-entrypoint bash -lc $(printf '%q' "$REMOTE_CMD")
-      echo \$? > \$RUN/rc
-      exit 0
-    done
-  done
-  echo "[p110] no free slot (\$SLOTS per GPU in [\$GPUS], >= \$MIN_FREE MB free), waiting"
-  sleep 30
-done
+take_slot \$RUN || { echo "[p110] stop requested before start"; echo 143 > \$RUN/rc; exit 0; }
+g=\$G; s=\$S
+PORT_BASE=\$((20000 + 100 * (5 * g + s))); DOMAIN=\$((60 + g + 8 * s))
+ORC=\$(BMKGEN_ORACLE=$(printf '%q' "${BMKGEN_ORACLE:-}") $RPY -c "import json,os;d=json.loads(os.environ['BMKGEN_ORACLE'] or '{}');d['port_base']=\$PORT_BASE;print(json.dumps(d))")
+echo "[p110] run \$ID on GPU \$g slot \$s (ports from \$PORT_BASE, ROS domain \$DOMAIN)"
+echo \$g > \$RUN/gpu; echo "\$g \$s" > \$RUN/slot; echo "bmkgen_\$ID" > \$RUN/ctr_name
+ENVS=()
+while IFS= read -r e; do ENVS+=(--env "\$e"); done < <($RPY -c \\
+  "import json;[print(e) for e in json.load(open('/mnt/data/yelin/geniesim4/config.json'))['config']['Env']]")
+ctr -n default run --rm --net-host --rlimit-nofile 65535:65535 --runc-binary /usr/bin/nvidia-container-runtime --rootfs \\
+  "\${ENVS[@]}" --env NVIDIA_VISIBLE_DEVICES=\$g --env NVIDIA_DRIVER_CAPABILITIES=all --env P110_GPU=\$g \\
+  --env ROS_DOMAIN_ID=\$DOMAIN --env BMKGEN_ORACLE="\$ORC" \\
+  --mount "type=bind,src=\$SIM/genie_sim_assets,dst=/geniesim_assets,options=rbind:rw" \\
+  --mount "type=bind,src=\$SIM/genie_sim,dst=/workspace,options=rbind:rw" \\
+  --mount "type=bind,src=\$RUN/code,dst=/bmkgen,options=rbind:ro" \\
+  --mount "type=bind,src=\$SIM/cache/kit,dst=/isaac-sim/kit/cache,options=rbind:rw" \\
+  --mount "type=bind,src=\$SIM/cache/ov,dst=/home/isaac-sim/.cache/ov,options=rbind:rw" \\
+  --mount "type=bind,src=\$SIM/cache/nv,dst=/home/isaac-sim/.nv,options=rbind:rw" \\
+  --cwd /tmp $ROOTFS "bmkgen_\$ID" $ENTRY bash -lc $(printf '%q' "$REMOTE_CMD")
+echo \$? > \$RUN/rc
+exit 0
 EOF
 "${RSYNC[@]}" -a -e "$RSH" "/tmp/bmkgen_p110_$ID.sh" "$P:$RUN/job.sh"
 rm -f "/tmp/bmkgen_p110_$ID.sh"
