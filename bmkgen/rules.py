@@ -267,3 +267,32 @@ PHYS_TEST_WORKERS = 3              # s1b: parallel Kit processes for the test sc
                                    # the corner tests one process took 180 s for the 7 Kosmo assets (old tests: 98 s)
 GENIE_PHYSICS_STEP_DEFAULT = 60    # = genie_task.G2_DEFAULTS["physics_step"] (app.physics_step of every G2m task yaml;
                                    # hook diag: 16380 ticks in 273 s); s1b used a fixed PHYSICS_HZ 120 before
+
+# ---------------------------------------------------------------- in-hand drops (stage s8 oracle, 2026-11-28)
+# Second acceptance (code 24ca9ef, 11-28): 40 of 214 pick_place oracle runs ended lost:grasp / dropped_in_transit.
+# From the hook states.jsonl (object / gripper / base per frame) + server logs, NOT a grip-force problem: in every run
+# that held the object its pose in the hand stayed constant (< 2 mm) through lift and carry until a contact event.
+# Causes, measured:
+#  1. palm jam (bottles 16.7 cm, cola 11.5 cm): top grasps at the object centre (s1 grasp pos) need 8.3 cm of the
+#     bottle above gripper_*_center_link, the swiftpicker palm (URDF base_link mesh top z 0.127, centre link 0.178)
+#     is 5.1 cm above it -> every bottle descend stalled 1.3-5.3 cm above the planned grasp (median joint error
+#     0.036-0.061 rad vs 0.001 for the orange) with the palm pressing the cap at 130-340 N; the lift trajectory then
+#     restarted from the planned (lower) grasp and pushed down again: grape juice bar_inner L2 run 20261128-042930
+#     squirted out after 12 s of pressing; off-centre jams shoved bottles 10-13 cm. Place used the same wrong in-hand
+#     offset: the bottle reached the table early, the 0.10 m retreat from the planned (lower) hand left the open
+#     fingers around the neck, "released" never held (4 bottle runs judged lost at the release).
+G2_PALM_ABOVE_CENTER_M = 0.051     # swiftpicker palm face above gripper_*_center_link (URDF base_link.STL max z)
+TOP_GRASP_PALM_CLEAR_M = 0.010     # top grasp: object top at least this far below the palm
+#  2. approach sweep: the joint-space approach home -> pre-grasp dips the hand to the object's height 10-35 cm beside
+#     it before rising to the pre-grasp (cola bar_inner L1 run 20261128-064541: hand z 0.61-0.67 in base_link at y
+#     -0.34..-0.59 next to a can at z 0.56-0.68) and the open fingers hit and shoved the object 9-13 cm (12 runs).
+#     Approaches whose open gripper (centre .. fingertips, inflated by the open half-width) enters the object's
+#     cylinder + margin are replaced by a hover route: joint-space to a point above the pre-grasp, vertical down.
+GRIPPER_OPEN_HALF_M = 0.055        # open fingers: half opening 0.0448 + finger thickness
+APPROACH_OBJECT_CLEAR_M = 0.015    # open gripper vs the target object's cylinder (xy radius and top) on the approach
+APPROACH_HOVER_M = (0.10, 0.20, 0.30)   # hover heights above the pre-grasp tried for the hover route
+#  3. retreat after release: the open fingertips must rise above the object top
+RELEASE_TIP_CLEAR_M = 0.02         # fingertips this far above the released object's top after the retreat
+#  4. the executor starts vertical lift / retreat trajectories at the measured hand height (skips leading points below
+#     it), so a hand that stalled above the planned pose is not pushed down into the object / table first
+LIFT_START_TOL_M = 0.003

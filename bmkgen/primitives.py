@@ -881,6 +881,8 @@ def _grasp_candidates(step, stance):
             g[2] = max(cz + rules.ROUND_GRASP_ABOVE_CENTER_M, sup + finger_tip_depth(w) + rules.ROUND_TIP_CLEAR_M)
         elif sup is not None:        # fingertips (FINGER_TIP_M below the centre) stay GRASP_CLEAR_M above the support
             g[2] = max(g[2], sup + FINGER_TIP_M + GRASP_CLEAR_M)
+        if sup is not None:          # the object top stays below the palm (tall bottles jammed the palm on the cap)
+            g[2] = max(g[2], sup + size[2] - (rules.G2_PALM_ABOVE_CENTER_M - rules.TOP_GRASP_PALM_CLEAR_M))
         # pre-grasp: the open fingertips clear the object top (tall bottles were knocked over at 0.12 m)
         top = (sup + size[2]) if sup is not None else g[2]
         pre_dz = max(PRE_GRASP_M, top - g[2] + FINGER_TIP_M + rules.PRE_GRASP_TOP_CLEAR_M)
@@ -992,10 +994,70 @@ def _plan_block(arm, block, stance0, q0, home, log):
     raise PlanError(f"{len(cands)} grasp branches, none completes the block: " + "; ".join(errs[:3]))
 
 
+def object_keepout(gstep, stance):
+    """target object's keep-out cylinder in the grasp-stance base frame: (xy centre, radius, bottom z, top z), or None
+    when the step has no resting object (handles)"""
+    if gstep.get("bottom_offset") is None or gstep.get("op") != "grasp":
+        return None
+    sz = gstep.get("size") or [0.05, 0.05, 0.1]
+    o = _yaw_to_base(stance, [gstep["xyz"][0], gstep["xyz"][1], gstep.get("center_z", gstep["xyz"][2])])
+    zb = _yaw_to_base(stance, gstep["xyz"])[2] - gstep["bottom_offset"]
+    r = max(sz[0], sz[1]) / 2 if gstep.get("round") else math.hypot(sz[0], sz[1]) / 2
+    return (o[0], o[1]), r, zb, zb + sz[2]
+
+
+def approach_object_intrusion(link_seq, keep) -> float:
+    """how deep (m) the open gripper (gripper centre .. fingertips along the flange -> centre axis, inflated by
+    GRIPPER_OPEN_HALF_M) enters the target object's cylinder + APPROACH_OBJECT_CLEAR_M over the postures of an
+    approach (link points per posture, Arm.link_points); <= 0 = clear (rules: in-hand drops 2026-11-28, cause 2)"""
+    import numpy as np
+    if keep is None or not len(link_seq):
+        return -1.0
+    (ox, oy), r, zb, zt = keep
+    m = rules.APPROACH_OBJECT_CLEAR_M
+    worst = -1.0
+    for L in link_seq:
+        L = np.asarray(L, float)
+        c, f = L[4], L[3]
+        a = (c - f) / max(1e-9, np.linalg.norm(c - f))
+        for s in np.linspace(0.0, FINGER_TIP_M, 4):
+            p = c + a * s
+            dxy = r + rules.GRIPPER_OPEN_HALF_M + m - math.hypot(p[0] - ox, p[1] - oy)
+            dz = zt + m - p[2]
+            if dxy > 0 and dz > 0 and p[2] > zb - 0.05:
+                worst = max(worst, min(dxy, dz))
+    return worst
+
+
+def _approach_route(arm, q, path, pre, Rc, keep, log=print):
+    """joint-space approach q -> pre-grasp (path[0]); when its open gripper sweeps through the target object, a hover
+    route instead: joint-space to a point above the pre-grasp (APPROACH_HOVER_M), then straight down to the pre-grasp"""
+    import numpy as np
+    approach = arm.interp(q, path[0])
+    d = approach_object_intrusion([arm.link_points(x) for x in approach], keep)
+    if d <= 0:
+        return approach
+    err = f"approach: open gripper {d:.3f} m into the target object"
+    for h in rules.APPROACH_HOVER_M:
+        try:
+            up = arm.chain(path[0], [np.asarray(pre, float), np.asarray(pre, float) + [0, 0, h]], Rc)
+            route = arm.interp(q, up[-1])
+        except PlanError as e:
+            err = f"approach hover {h}: {e}"[:120]
+            continue
+        down = up[::-1][1:] + [np.asarray(path[0], float)]
+        dh = approach_object_intrusion([arm.link_points(x) for x in route + down], keep)
+        if dh <= 0:
+            log(f"[primitives] approach: joint path {d:.3f} m into the object -> hover {h} m above the pre-grasp")
+            return route + down
+        err = f"approach hover {h}: {dh:.3f} m into the target object"
+    raise PlanError(err)
+
+
 def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log=print):
     import numpy as np
     out = []
-    approach = arm.interp(q, path[0])
+    approach = _approach_route(arm, q, path, pre, Rc, object_keepout(gstep, stance), log=log)
     if SCENE is not None:              # the open gripper must not sweep through the table on the way (side reach class)
         cl = approach_clearance([arm.link_points(x) for x in approach], stance, cap=rules.APPROACH_AXIS_SCENE_CLEAR_M + 0.05)
         if cl < rules.APPROACH_AXIS_SCENE_CLEAR_M:
@@ -1086,9 +1148,16 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
                 out += [_grip("open", 3), _jt(ret, "release_retreat")]
                 q = ret[-1]
                 continue
-            ret = arm.chain(q, [hand, hand + [0, 0, s["retreat"]]], Rc)
+            # the open fingertips rise above the released object's top (bottles: 0.10 m left them around the neck)
+            top_above = obj["size"][2] - obj["bottom_offset"] - off[2]          # object top above the hand
+            dz = max(s["retreat"], top_above + FINGER_TIP_M + rules.RELEASE_TIP_CLEAR_M)
+            try:
+                ret = arm.chain(q, [hand, hand + [0, 0, dz]], Rc)
+            except PlanError:
+                dz = s["retreat"]
+                ret = arm.chain(q, [hand, hand + [0, 0, dz]], Rc)
             out += [_grip("open", 3), _jt(ret, "release_retreat")]
-            q, hand = ret[-1], hand + [0, 0, s["retreat"]]
+            q, hand = ret[-1], hand + [0, 0, dz]
         else:
             raise PlanError(f"primitive {op} not supported inside a block")
     return out, stance, q
