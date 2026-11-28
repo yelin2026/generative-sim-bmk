@@ -6,5 +6,15 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
 export PATH="$HOME/.local/bin:$PATH"
 export GENIESIM_PY_CMD="$HERE/bmkgen_python"
-cd /workspace
+# BMKGEN_GENIE_ROOT: the batch's genie_sim version dir on a host without containers (mm-dev4, where /workspace is a
+# symlink to the shared copy): its packages go first on PYTHONPATH (ahead of the editable /workspace/source/*/src
+# entries of the image's site-packages) and genie runs from there. P110 mounts the version dir at /workspace instead.
+G=${BMKGEN_GENIE_ROOT:-/workspace}
+if [ "$G" != /workspace ]; then
+  [ -e "$G/BMKGEN_SIM_VERSION.json" ] || { echo "[bmkgen_bench] BMKGEN_GENIE_ROOT=$G is not a genie_sim version dir" >&2; exit 2; }
+  export PYTHONPATH="$G/source/geniesim/src:$G/source/geniesim_benchmark/src:$G/source/geniesim_cli/src:$G/source/geniesim_ros/src${PYTHONPATH:+:$PYTHONPATH}"
+  export GENIESIM_REPO_ROOT="$G"
+  echo "[bmkgen_bench] genie_sim from $G"
+fi
+cd "$G"
 exec geniesim benchmark run "$@"

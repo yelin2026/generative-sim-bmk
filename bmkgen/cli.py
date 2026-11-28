@@ -13,6 +13,8 @@
     python -m bmkgen.cli accept P.yaml --resume --detach             # continue it after a reboot / kill
     python -m bmkgen.cli state check|rebuild|adopt P.yaml [stages]   # state.json recovery (bmkgen/state_tools.py)
     python -m bmkgen.cli phys-compare P.yaml [--ref <out dir>]       # asset vs direct-LLM vs material-vote physics (s1 audit)
+    python -m bmkgen.cli sim-version P.yaml                          # genie_sim / G2 control version (id, commit, dirty files)
+    python -m bmkgen.cli replica-check P.yaml [--n 16] [--out f]     # s5 host planner replica vs genie expand agreement
 """
 import argparse
 import json
@@ -31,6 +33,12 @@ def main(argv=None):
     if argv[:1] == ["accept"]:                   # unattended acceptance (bmkgen/accept.py), its own arguments
         from . import accept
         sys.exit(accept.main(argv[1:]))
+    if argv[:1] == ["sim-version"]:              # bmkgen/sim_version.py describe
+        from . import sim_version
+        sys.exit(sim_version.main(["describe", *argv[1:]]))
+    if argv[:1] == ["replica-check"]:            # bmkgen/sim_regress.py
+        from . import sim_regress
+        sys.exit(sim_regress.main(argv[1:]))
     if argv[:1] == ["state"]:                    # state.json recovery (bmkgen/state_tools.py)
         from . import state_tools
         sys.exit(state_tools.main(argv[1:]))

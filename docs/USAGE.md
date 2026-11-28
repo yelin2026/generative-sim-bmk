@@ -28,7 +28,7 @@ cd /home/yelin/codes/create_bmk
 .venv/bin/python -m bmkgen.cli state check|rebuild|adopt projects/kosmo_teahouse.yaml   # state.json 坏了 → rebuild；缓存键方案变了 → adopt
 ```
 
-- `accept` 选项：`--slots N`（每卡槽位，默认 5：11-28 在 mm-dev4 同一 CPU 负载下每卡 3 / 4 / 5 槽实测 28 / 33 / 44 个参考解单元每卡时，单回合中位 319 / 364 / 339 s）、`--host p110|mm-dev4|p110,mm-dev4`（两台机器一个队列，`--host-gpus 'mm-dev4=0 1'`、`--host-slots mm-dev4=4` 按机器指定 GPU / 槽位）、`--mode worker|container`、`--no-probe-first`、`--probe-max N`、`--probe-continue success|infra`、`--gpus`、`--slot-ids`。日志和汇总在 `<out>/accept/<ts>/{run.log,status.json,summary.txt,summary.json}`。项目文件可加 `accept: {oracle: {...}}` 覆盖验收批量的 oracle 设置（默认 runs 1、三种空策略）。启动时自动恢复：state.json 解析失败就按产物重建；缓存键方案变化时只对上游阶段做一次 adopt（state.json 记 `_hash_scheme`）。重启后续跑只提供命令，不装 cron / systemd。
+- `accept` 选项：`--regress auto|always|off`、`--regress-max-drop`、`--no-replica-check`、`--allow-dirty-genie`（仿真版本，见 1.3）、`--slots N`（每卡槽位，默认 5：11-28 在 mm-dev4 同一 CPU 负载下每卡 3 / 4 / 5 槽实测 28 / 33 / 44 个参考解单元每卡时，单回合中位 319 / 364 / 339 s）、`--host p110|mm-dev4|p110,mm-dev4`（两台机器一个队列，`--host-gpus 'mm-dev4=0 1'`、`--host-slots mm-dev4=4` 按机器指定 GPU / 槽位）、`--mode worker|container`、`--no-probe-first`、`--probe-max N`、`--probe-continue success|infra`、`--gpus`、`--slot-ids`。日志和汇总在 `<out>/accept/<ts>/{run.log,status.json,summary.txt,summary.json}`。项目文件可加 `accept: {oracle: {...}}` 覆盖验收批量的 oracle 设置（默认 runs 1、三种空策略）。启动时自动恢复：state.json 解析失败就按产物重建；缓存键方案变化时只对上游阶段做一次 adopt（state.json 记 `_hash_scheme`）。重启后续跑只提供命令，不装 cron / systemd。
 - 批量（`tools/p110_batch.py`，也可 `bmkgen.cli batch ...`）默认 **常驻 worker**：每个（GPU，槽位）一个长期容器，批量开始时同步一次代码和产物目录（`p110_run.sh --sync`），容器启动跳过 geniesim 入口脚本每次的 pip 重装（`tools/sim_entry.sh`），单元 = worker 队列里的一个任务文件（`tools/sim_worker.sh`），结束后只取回该 layout 的结果。`--mode container` 是原来的每单元一个容器。端口 / ROS 域 / 槽位锁和原来一样按（GPU，槽位）分配；`--slot-ids "3 4"` 可以和占着 0–2 槽的另一个批量并排跑。
 - **代码快照只取已提交的代码**（11-28）：批量开始时从仓库的 git HEAD 导出（`git archive`），工作区里未提交的改动（包括别的窗口的）不会进批量；需要带上的未提交改动放进一个补丁目录（`--patch-dir <目录>` 或环境变量 `BMKGEN_SNAPSHOT_PATCHES`，按文件名顺序 `git apply` 其中的 `*.patch`，打不上就报错）。提交号、工作区是否有未提交改动、补丁名和 sha256 记在 `<batch>/code/SNAPSHOT.json` 和 batch 的 `summary.json`（`code_snapshot`）。
 - **两台机器一个队列**（`--host p110,mm-dev4`）：每台机器各同步一次代码 / 产物 / genie 文件，各起自己的 worker（启动顺序在两台之间交替），单元结果从跑它的机器取回；某个单元存下的参考解轨迹（`<layout>_traj.json`）马上推到另一台。devbox 上 genie_sim 源码树和 maxinsights 镜像是多个窗口共用的：同步用 `rsync -u`，不删除、不覆盖那边更新的文件（P110 照旧精确镜像）。选择性同步现在也带上同步的 USD 引用到的 out 目录文件（s1b `physics.usda` → `s1_annotate/<id>/asset.usda`；以前新机器上物体没有几何体，开局掉穿桌面）。
@@ -76,6 +76,25 @@ tools/devbox_isaac.sh tools/profile/check_fast_hook.py r.jsonl         # verify 
 - `BMKGEN_PROF_THREADS=1`：记录哪些线程调用了 PhysX 写接口。
 - `configs.json` 的格式为 `{"名字": {genie 进程的环境变量}}`。
 - 注意：mm-dev4 上别的批量占满线程时，Isaac 起不来（`can't start new thread` / `vkCreateDevice failed`），`ab_batch` 会自动重试。
+
+### 1.3 仿真版本（genie_sim / G2 控制版本，2026-11-28）
+
+bmkgen 明确记录并固定它用哪个 genie_sim / G2 控制版本仿真（`bmkgen/sim_version.py`）。
+
+- **版本号**（`sim version`，12 位）= 内容哈希：genie_sim 里参考解 / 判定 / 规划路径用到的文件（`geniesim_benchmark/**.py`，不含 `benchmark/config/eval_tasks/`、`llm_task/`、`tests/`、`robot_init_states.py`；`geniesim_cli/src/**.py`；项目 `robot.robot_cfg` 指的 json；URDF 所在目录 `robot_cfg/G2_crsB_90D/` 的全部文件）+ genie_sim_assets 里机器人 USD 所在目录（`robot/G2_crsB_90d/`）的全部文件。只看内容：genie_sim 提交了别的东西（agent2act、别人的任务）版本号不变，缓存仍有效。旁边记录 commit、这些路径是否有未提交改动及其哈希。`bmkgen_*` 文件（s6 写进 genie_sim 的任务）从不算在内。`robot_init_states.py` 是任务登记表（每个任务的初始姿态；s6 拼接自己的标记块，别的窗口也往里加未提交的条目），导出它的已提交内容，不计入哈希。
+- `python -m bmkgen.cli sim-version <项目>`：当前版本号、commit、脏文件列表。
+- **缓存键**：s5–s9 的输入哈希含版本号（阶段模块 `SIM_VERSION = True`；s5 的 genie 逆解复核也依赖 genie）。控制代码或机器人文件一改，只重跑 s5–s9（以及它们的下游），s0–s4 不动；`BMKGEN_REUSE` 的逐 layout 复用键也含版本号。版本号记录在 `<out>/sim_version.json`（s6）、s5 `summary.json`、每个 s7 / s8 逐 layout 结果、s9 任务报告、state.json 各阶段的 `sim_version`、s11 `manifest.json`、批量和验收的 `summary.json`。
+- **一个批量一个版本**（`tools/p110_batch.py`，默认 `--genie-version auto`）：批量开始时把版本从已提交的树导出（`git archive HEAD` 导出 `VERSION` + `source/geniesim{,_benchmark,_cli,_ros}`，再加机器人目录）到 `~/.cache/bmkgen/genie_versions/<id>/`；版本路径里有未提交改动时拒绝启动（列出文件），`--allow-dirty-genie` 才带上这些改动并记为 dirty。然后 `tools/p110_run.sh --genie-sync` 把它放到每台仿真机的 `$SIM/genie_sim_versions/<id>/`：先用那台机器自己的 genie_sim / 机器人目录在本地做种子，再按内容（`rsync -c --delete`，保留 `bmkgen_*`）只传差异；在那台机器上校验哈希后原子改名到位；已存在且校验通过的目录直接复用。批量的 genie 任务文件、`robot_init_states.py` 标记块和 bmk 镜像都写进这个目录，别的窗口用的共享 genie_sim 副本不再被写。
+  - P110：worker 容器把版本目录挂到 `/workspace`，把它的机器人副本只读挂到 `/geniesim_assets/robot/G2_crsB_90d`。
+  - mm-dev4（没有挂载）：`BMKGEN_GENIE_ROOT=<版本目录>`，`tools/bmkgen_bench.sh` 把版本目录的 4 个包放在 PYTHONPATH 最前面并在那里启动 genie，`pipeline.genie_path` 把 `/workspace/...` 换成版本目录（bmk 镜像、任务文件、`primitives` 的 genie 逆解）。机器人 USD 仍从共享的 `/geniesim_assets` 读，所以要求共享机器人目录和版本一致，不一致时 worker 不启动（`BMKGEN_GENIE_ALLOW_ASSET_DRIFT=1` 才放行，记录在 `genie_version.json`）。
+  - 每个 worker 启动前在那台机器上重算哈希（`$SIM/bmkgen/runs/<worker>/genie_version.json`），不一致就以 rc 97 退出。批量目录里有 `sim_version.json` 和 `genie_sync_<host>.log`；续跑的批量沿用它开始时的版本。
+  - `--genie-version shared` = 旧行为（各机器的共享副本，不导出、不校验，汇总里会写明）。
+  - 版本目录不会自动删除（每个约 400 MB），不用时手动删 `$SIM/genie_sim_versions/<id>`。
+- **s5 远程复核**（`layout.host: mm-dev4`）：远端先找 `$SIM/genie_sim_versions/<id>`，没有就用共享 `/workspace`，二者都要和工作站的 genie 哈希一致，否则这一轮复核退回工作站本机容器（genie 逆解就是 s6 建任务用的那个版本）。
+- **控制更新后的回归检查**（`bmkgen.cli accept`）：验收开始时记下版本号，和上一次没有失败的验收记录的版本比较（`--regress auto`，默认）。版本变了：
+  1. 每个保留任务取一个探测 layout（上次参考解成功的里面排名最前的；都没成功就取有上次结果的；都没有就取排名第一的），用新版本在仿真机上跑 s7 + s8，和上次结果比（跑之前把上次的结果复制到 `<accept>/regress/prev/`）。成功率只算可比的 layout（有上次结果、这次不是基础设施故障）；下降超过 `--regress-max-drop` / 项目 `accept: {regress: {max_drop: …}}`（默认 0.2）就停在这里：不跑整批、不跑 s10/s11，`summary.txt` / `summary.json` 写出逐 layout 对比。被回归检查拦下的验收不算“上一次”，下次还会再查。
+  2. s5 的主机规划器复刻（`reach_check.HostPlanner`）和 genie 自己的 expand 在一批 layout 上比对（默认 16 个已接受 layout + 2 个任务各 6 个新抽样），报告一致率、复刻判可行而 genie 规划不了的个数（只报告，不拦截；`--no-replica-check` 关掉；单独跑：`python -m bmkgen.cli replica-check <项目> --n 16 --out f.json`）。genie 端用的是工作站容器里的 genie_sim 工作区，报告里写明它的版本号。
+  - `--regress always` 每次都查，`off` 不查。探测 layout 在整批里会再跑一次。
 
 ## 2. 项目文件（projects/*.yaml）
 

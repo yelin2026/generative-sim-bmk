@@ -8,7 +8,13 @@
 Steps (each logged; a failed step is recorded and the next one still runs when it can):
   0. recovery: state.json that does not parse is rebuilt from the artifacts (state_tools.rebuild); a state.json from
      before the cache-key scheme change gets its unchanged upstream stages adopted once (state_tools.adopt)
+  v. version: the genie_sim / G2 control version (bmkgen/sim_version.py) of this acceptance and the one the newest
+     earlier, not failed acceptance recorded
   1. s0..s6 on the workstation (s4 tasks, s5 layouts, s6 genie tasks)
+  r. regress (bmkgen/sim_regress.py; --regress auto = only when the version differs from the previous one): s7 + s8 on
+     each kept task's probe layout with the new version, compared with the previous oracle results; a success-rate drop
+     above --regress-max-drop / accept.regress.max_drop (default 0.2) stops the acceptance here (no batch, no s10/s11,
+     the comparison in the summary); plus the s5 host planner replica vs genie expand agreement (report only)
   2. s7 physics, s8 oracle, s9 judge self-check on the sim host (tools/p110_batch.py with the batch options below), on
      <out>/p110_accept.yaml = the project + accept overrides (project section `accept: {oracle: {...}}` merged over the
      defaults ACCEPT_ORACLE; isaac.cmd -> tools/p110_run.sh; confirm_runs false; repair off)
@@ -34,7 +40,7 @@ from . import state_tools
 REPO = Path(__file__).resolve().parents[1]
 # oracle settings of the acceptance batch (tools/accept_unattended.sh 11-27), overridable by the project's accept.oracle
 ACCEPT_ORACLE = {"runs": 1, "null_policies": ["stand_still", "declare_done", "flail"], "gpu_free_mb": 9500, "port_base": 19440}
-STEPS = ["recover", "workstation", "sim", "freeze", "summary"]
+STEPS = ["recover", "version", "workstation", "regress", "sim", "freeze", "summary"]
 
 
 def _load(path):
@@ -167,19 +173,13 @@ class Accept:
         if not (self.out / "artifacts" / "s5_layout" / "kept_tasks.json").exists():
             self.log("skipped: no kept_tasks.json (the batch would run the whole manifest)")
             return 99
+        if (self.status.get("regress") or {}).get("stop"):
+            self.log(f"skipped: {self.status.get('failed')}")
+            return 99
         y = sim_project(self.project, self.out)
         cmd = [sys.executable, REPO / "tools" / "p110_batch.py", "run", y, "--stages", "s7", "s8", "s9",
-               "--slots", self.a.slots, "--host", self.a.host, "--mode", self.a.mode,
                "--probe-max", self.a.probe_max, "--probe-continue", self.a.probe_continue,
-               "--probe-first" if self.a.probe_first else "--no-probe-first"]
-        if self.a.gpus:
-            cmd += ["--gpus", self.a.gpus]
-        if self.a.slot_ids:
-            cmd += ["--slot-ids", self.a.slot_ids]
-        for x in getattr(self.a, "host_gpus", None) or []:
-            cmd += ["--host-gpus", x]
-        for x in getattr(self.a, "host_slots", None) or []:
-            cmd += ["--host-slots", x]
+               "--probe-first" if self.a.probe_first else "--no-probe-first", *self._batch_opts()]
         bd = self.status.get("batch_dir")
         if bd and Path(bd, "progress.json").exists() and not json.loads(Path(bd, "progress.json").read_text()).get("final"):
             cmd += ["--batch-dir", bd]             # resume the unfinished batch of an earlier start
@@ -207,20 +207,25 @@ class Accept:
             bsum = json.loads(Path(self.status["batch_dir"], "summary.json").read_text())
         s.update(steps=st, batch=self.status.get("batch_dir"), batch_timing=bsum.get("timing"),
                  skipped_units=len(bsum.get("skipped") or []), code_snapshot=bsum.get("code_snapshot"))
+        sv = {"accept": self.status.get("sim_version"), "previous": self.status.get("prev_sim_version"),
+              "batch": bsum.get("sim_version")}
+        reg = self.status.get("regress")
         sim_rc = st.get("sim")
         if sim_rc not in (0, None):
             # the s8 / s9 files on disk are from an earlier batch: no oracle numbers in this acceptance's summary
-            s = {"failed": True, "reason": self.status.get("failed") or f"sim step exit {sim_rc}",
+            s = {"failed": True, "reason": self.status.get("failed") or bsum.get("failed") or f"sim step exit {sim_rc}",
                  "batch_log": str(Path(self.status["batch_dir"], "driver.log")) if self.status.get("batch_dir") else None,
-                 "steps": st, "batch": self.status.get("batch_dir"), "code_snapshot": bsum.get("code_snapshot")}
+                 "steps": st, "batch": self.status.get("batch_dir"), "code_snapshot": bsum.get("code_snapshot"),
+                 "sim_version": sv, "regress": reg}
             (self.dir / "summary.json").write_text(json.dumps(s, indent=1, ensure_ascii=False))
             txt = (f"accept {self.dir.name}  FAILED: {s['reason']}\n"
-                   "exit codes: " + ", ".join(f"{k} {v}" for k, v in st.items()) + "\n"
+                   "exit codes: " + ", ".join(f"{k} {v}" for k, v in st.items()) + "\n" + self._version_lines(sv, reg) +
                    f"batch {s['batch']} (log {s['batch_log']}); s10/s11 not run; the s8/s9 results on disk are from an "
                    "earlier batch and are not summarized\n")
             (self.dir / "summary.txt").write_text(txt)
             self.log(txt.strip())
             return 1
+        s.update(sim_version=sv, regress=reg)
         (self.dir / "summary.json").write_text(json.dumps(s, indent=1, ensure_ascii=False))
         code = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout.strip()
         st_txt = subprocess.run([sys.executable, "-m", "bmkgen.cli", "status", self.project], cwd=REPO,
@@ -229,7 +234,8 @@ class Accept:
                  "exit codes: " + ", ".join(f"{k} {v}" for k, v in st.items()), st_txt,
                  f"oracle: {s['oracle_ok']}/{s['oracle_layouts']} layouts succeeded over {s['tasks']} kept tasks "
                  f"({s['skipped_units']} batch units skipped by probe-first / s9 gating)",
-                 f"tasks with >=1 success: {s['tasks_with_success']}; all run layouts ok: {s['tasks_all_ok']}; s9 ok: {s['s9_ok']}"]
+                 f"tasks with >=1 success: {s['tasks_with_success']}; all run layouts ok: {s['tasks_all_ok']}; s9 ok: {s['s9_ok']}",
+                 self._version_lines(sv, reg).rstrip("\n")]
         for r in sorted(s["rows"], key=lambda r: (-r["ok"], r["task"])):
             lines.append(f"  {r['ok']}/{r['layouts']}  {r['task']}  s9 {r['s9_ok']} nulls {r['nulls']}")
         if s.get("batch_timing"):
@@ -237,6 +243,143 @@ class Accept:
         (self.dir / "summary.txt").write_text("\n".join(lines) + "\n")
         self.log("\n".join(lines[:6]))
         return 0
+
+    # ------------------------------------------------------------------ genie_sim version + regression probe
+    def version(self):
+        from . import sim_version
+        raw = _load(self.project)
+        info = sim_version.describe(raw, fresh=True)
+        self.status["sim_version"] = sim_version.short(info)
+        self.status["prev_sim_version"] = self.previous_version()
+        self.save()
+        prev = self.status["prev_sim_version"]
+        self.log(f"sim version {info.get('id')} (genie {str((info.get('genie') or {}).get('commit'))[:12]}"
+                 f"{', dirty ' + str(info['genie'].get('dirty_hash')) if (info.get('genie') or {}).get('dirty') else ''}); "
+                 f"previous acceptance: {prev['id'] + ' (' + prev['accept'] + ')' if prev else 'none recorded'}")
+        return 0 if info.get("id") != "unavailable" else 1
+
+    def previous_version(self):
+        """sim version of the newest earlier acceptance that did not fail (a run stopped by the regression probe
+        recorded the new version but does not count: the next run probes again)"""
+        for f in sorted((self.out / "accept").glob("*/summary.json"), reverse=True):
+            if f.parent == self.dir:
+                continue
+            try:
+                s = json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
+            if s.get("failed"):
+                continue
+            v = ((s.get("sim_version") or {}).get("batch") or {}).get("id") or ((s.get("sim_version") or {}).get("accept") or {}).get("id")
+            if v:
+                return {"id": v, "accept": f.parent.name}
+        return None
+
+    def regress(self):
+        from . import sim_regress
+        mode = getattr(self.a, "regress", "auto")
+        raw = _load(self.project)
+        rcfg = (raw.get("accept") or {}).get("regress") or {}
+        max_drop = float(self.a.regress_max_drop if getattr(self.a, "regress_max_drop", None) is not None
+                         else rcfg.get("max_drop", sim_regress.MAX_DROP))
+        cur = (self.status.get("sim_version") or {}).get("id")
+        prev = self.status.get("prev_sim_version") or {}
+        rep = {"mode": mode, "version": cur, "previous": prev.get("id"), "max_drop": max_drop}
+        if mode == "off" or (mode == "auto" and (not prev or prev.get("id") == cur)):
+            rep["skipped"] = "off" if mode == "off" else ("no earlier version recorded" if not prev else "version unchanged")
+            self.status["regress"] = rep
+            self.save()
+            self.log(f"regression probe skipped: {rep['skipped']}")
+            return 0
+        if self.status["steps"].get("workstation", {}).get("rc") not in (0, None):
+            rep["skipped"] = "the workstation stages failed"
+            self.status["regress"] = rep
+            self.save()
+            return 99
+        picks = sim_regress.probe_layouts(self.out)
+        rdir = self.dir / "regress"
+        n_prev = sim_regress.snapshot_prev(self.out, picks, rdir / "prev")
+        self.log(f"regression probe: sim version {prev.get('id')} -> {cur}: {len(picks)} probe layouts ({n_prev} with a "
+                 f"previous oracle result)")
+        y = sim_project(self.project, self.out)
+        bd = str(self.out / "p110_batch" / (time.strftime("%Y%m%d_%H%M%S") + "_regress"))
+        cmd = [sys.executable, REPO / "tools" / "p110_batch.py", "run", y, "--stages", "s7", "s8", "--no-probe-first",
+               "--no-tmax", "--batch-dir", bd, *self._batch_opts()]
+        env = dict(os.environ)
+        o = json.loads(env.get("BMKGEN_ORACLE") or "{}")
+        o["pick"] = picks
+        env["BMKGEN_ORACLE"] = json.dumps(o)
+        t0 = time.time()
+        rep.update(batch=bd, probes=picks)
+        rc = self.sh(cmd, env=env)
+        rep["batch_rc"] = rc
+        bsum = {}
+        if Path(bd, "summary.json").exists():
+            bsum = json.loads(Path(bd, "summary.json").read_text())
+        bid = (bsum.get("sim_version") or {}).get("id") or cur
+        c = sim_regress.compare(rdir / "prev", self.out, picks, bid, t_start=t0, max_drop=max_drop)
+        rep["compare"] = c
+        rep["text"] = sim_regress.text(c)
+        if not getattr(self.a, "no_replica_check", False):
+            rf = rdir / "replica.json"
+            rrc = self.sh([sys.executable, "-m", "bmkgen.cli", "replica-check", self.project, "--n",
+                           str(int(rcfg.get("replica_n", 16))), "--out", rf])
+            try:
+                r = json.loads(rf.read_text())
+                rep["replica"] = {k: v for k, v in r.items() if k != "rows"}
+            except (OSError, ValueError):
+                rep["replica"] = {"error": f"replica-check exit {rrc}, no result"}
+        (rdir / "regress.json").write_text(json.dumps(rep, indent=1, ensure_ascii=False))
+        self.status["regress"] = rep
+        self.log(rep["text"] + (f"; replica agreement {rep['replica'].get('agree')}/{rep['replica'].get('layouts')}"
+                                if (rep.get("replica") or {}).get("layouts") is not None else ""))
+        if rc != 0:
+            rep["stop"] = True
+            self.status["failed"] = f"regression probe batch exit {rc} ({bd})"
+        elif c["stop"]:
+            rep["stop"] = True
+            self.status["failed"] = (f"regression after the sim version change {prev.get('id')} -> {cur}: " + rep["text"])
+        self.save()
+        return 1 if rep.get("stop") else 0
+
+    def _batch_opts(self) -> list:
+        o = ["--slots", self.a.slots, "--host", self.a.host, "--mode", self.a.mode]
+        if self.a.gpus:
+            o += ["--gpus", self.a.gpus]
+        if self.a.slot_ids:
+            o += ["--slot-ids", self.a.slot_ids]
+        for x in getattr(self.a, "host_gpus", None) or []:
+            o += ["--host-gpus", x]
+        for x in getattr(self.a, "host_slots", None) or []:
+            o += ["--host-slots", x]
+        if getattr(self.a, "allow_dirty_genie", False):
+            o += ["--allow-dirty-genie"]
+        return o
+
+    @staticmethod
+    def _version_lines(sv: dict, reg) -> str:
+        a, p, b = (sv or {}).get("accept") or {}, (sv or {}).get("previous") or {}, (sv or {}).get("batch") or {}
+        ln = (f"sim version {a.get('id')} (genie {a.get('commit')}{' dirty ' + str(a.get('dirty_hash')) if a.get('dirty') else ''}, "
+              f"genie digest {a.get('genie_digest')}, robot {a.get('assets_digest')}); previous acceptance "
+              f"{(p.get('id') + ' (' + p.get('accept') + ')') if p else 'none'}")
+        if b.get("id"):
+            hosts = ", ".join(f"{h} {'ok' if v.get('ok') else 'MISMATCH'}" for h, v in (b.get("hosts") or {}).items())
+            ln += f"; batch ran {b['id']} on {hosts or '-'}"
+        elif b.get("mode") == "shared":
+            ln += "; batch ran on the hosts' shared genie_sim copies (unverified)"
+        ln += "\n"
+        if reg and reg.get("skipped"):
+            ln += f"regression probe skipped: {reg['skipped']}\n"
+        elif reg:
+            ln += (reg.get("text") or "regression probe: no result") + "\n"
+            for r in (reg.get("compare") or {}).get("rows") or []:
+                ln += f"  {r['task']}/{r['layout']}: prev {r['prev_ok']} -> new {r['new']}\n"
+            rp = reg.get("replica") or {}
+            if rp.get("layouts") is not None:
+                ln += (f"replica agreement (s5 host planner vs genie expand): {rp.get('agree')}/{rp.get('layouts')} "
+                       f"({rp.get('agreement')}), replica-ok genie-fail {len(rp.get('host_ok_genie_fail') or [])}, "
+                       f"replica-fail genie-ok {len(rp.get('host_fail_genie_ok') or [])}\n")
+        return ln
 
     def run(self) -> int:
         (self.dir / "driver.pid").write_text(str(os.getpid()))
@@ -262,6 +405,14 @@ def add_args(ap):
     ap.add_argument("--probe-first", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--probe-max", type=int, default=3)
     ap.add_argument("--probe-continue", choices=["success", "infra"], default="success")
+    ap.add_argument("--regress", choices=["auto", "always", "off"], default="auto",
+                    help="regression probe before the batch: auto = when the sim version differs from the previous "
+                    "acceptance's (default), always, off")
+    ap.add_argument("--regress-max-drop", type=float, default=None,
+                    help="success-rate drop on the probe layouts that stops the acceptance (default accept.regress.max_drop or 0.2)")
+    ap.add_argument("--no-replica-check", action="store_true", help="skip the host-replica vs genie expand agreement")
+    ap.add_argument("--allow-dirty-genie", action="store_true",
+                    help="p110_batch --allow-dirty-genie: ship uncommitted changes of the genie_sim version paths")
     ap.add_argument("--resume", action="store_true", help="continue the newest acceptance of this project")
     ap.add_argument("--detach", action="store_true", help="start detached (setsid nohup) and return")
 
