@@ -396,7 +396,18 @@ HEAVY=(--exclude=states.jsonl --exclude=snapshots.jsonl)
 for s in "${ONLY[@]}"; do
   "${SSH[@]}" "$P" "test -d $(printf '%q' "$P_OUT/artifacts/$s")" && "${RSYNC[@]}" -rlt -e "$RSH" "$P:$P_OUT/artifacts/$s/" "$WS_OUT/artifacts/$s/"
 done
-"${RSYNC[@]}" -lt -e "$RSH" "$P:$P_OUT/state.json" "$P:$P_OUT/review.json" "$WS_OUT/" 2>/dev/null || true
+# state.json / review.json: fetch to a temp name and replace only if it parses (a full P110 disk once wrote a truncated
+# state.json that then overwrote the workstation copy and broke every later run, 11-27)
+mkdir -p "$WS_OUT/p110_logs"
+for f in state.json review.json; do
+  if "${RSYNC[@]}" -lt -e "$RSH" "$P:$P_OUT/$f" "$WS_OUT/p110_logs/$ID.$f" 2>/dev/null; then
+    if python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$WS_OUT/p110_logs/$ID.$f" 2>/dev/null; then
+      cp "$WS_OUT/p110_logs/$ID.$f" "$WS_OUT/$f.tmp_$ID" && mv "$WS_OUT/$f.tmp_$ID" "$WS_OUT/$f"
+    else
+      log "warning: P110 $f does not parse, workstation copy kept ($WS_OUT/p110_logs/$ID.$f)"
+    fi
+  fi
+done
 "${RSYNC[@]}" -lt -e "$RSH" "$P:$RUN/job.log" "$WS_OUT/p110_logs/$ID.log" || true
 log "results synced back to $WS_OUT"
 exit "$rc"
