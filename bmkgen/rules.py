@@ -303,8 +303,11 @@ LIFT_START_TOL_M = 0.003
 # CARRY_DRIVE_STEP_M 0.4 m / CARRY_DRIVE_YAW_DEG 30 per 1 s inference the base peaked at 0.75 m/s and 60-96 deg/s
 # (median over 119 carrying runs, successes and drops alike) and left the planned polyline by 12 cm (median) /
 # 20-25 cm (p90) while the planner keeps the swept object + arm only CARRY_SCENE_CLEAR_M (4 cm) off the scene.
-# Holding an object: half the translation and 40 % of the turn per inference (the controller overshoots in
-# proportion to the step); t_max follows from the measured oracle durations (s9).
+# Holding an object: half the translation and 40 % of the turn per inference. Same 41 layouts on mm-dev4 (11-29):
+# 0.4 / 30: oracle ok 30, lost:grasp 7, carrying peaks 0.75 m/s / 62 deg/s (median); 0.2 / 12: ok 32, lost:grasp 3
+# (0.42 m/s / 28 deg/s; 2 of the 3 were the episode ending at the card t_max right at the release); 0.3 / 18: ok 30,
+# lost:grasp 6. The card t_max (3600 steps) binds: successful oracles use 2250-2670 steps (median), 0.2 / 12 adds
+# ~400; s8 runs with the card t_max (s9 calibrates it only after a success), so s8 needs its own budget.
 CARRY_HOLD_STEP_M = 0.2            # base step per inference while holding (was CARRY_DRIVE_STEP_M)
 CARRY_HOLD_YAW_DEG = 12.0          # base turn per inference while holding (was CARRY_DRIVE_YAW_DEG)
 # Approach stalls (8 of the 40 drops, joint error 0.45-0.74 rad at the end of the approach, the hand 30-40 cm short
@@ -312,7 +315,8 @@ CARRY_HOLD_YAW_DEG = 12.0          # base turn per inference while holding (was 
 # planned approach (forearm / wrist / gripper capsules vs SceneCloud: stalled 0.03-0.2 m, successes overlap) nor the
 # elbow keep-out / wrist position separate them from the 204 completed approaches, so s5 cannot reject them in
 # advance. The executor recovers instead: on a stalled approach it backs off along the executed part and takes the
-# hover route primitives prepared (approach step "alt").
+# hover route primitives prepared (approach step "alt"). 11-29 check (41 layouts): triggered on 1 layout (orange
+# bar_inner -> center_south L4, joint error 0.93-0.95 rad), the hover route stalled as well; root cause still open.
 APPROACH_STALL_JERR = 0.1          # rad: approach waypoint timed out with this joint error = stalled
 # Orange "placed" failures (6 of the 40, judged lost:grasp at the release): the orange rests on the island top at
 # the s2 height (centre z 0.783 in every run, untilted AABB bottom 0.7500 = goal_top_z 0.75; goal_top_z = s2's
