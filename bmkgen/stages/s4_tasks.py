@@ -406,8 +406,11 @@ GEO_KEYS = {
     "push_then_load": ["basket_lo", "basket_hi", "cart_lo", "cart_hi", "counter_polygon", "items_xy", "furniture"],
     "open_articulated": ["furniture", "front"],
 }
-T_MAX_GUESS = {"pick_place": 120, "fetch_from_shelf": 150, "open_then_pick": 180, "put_in_container": 180,
-               "push_then_load": 300, "open_articulated": 90}
+# pre-calibration card t_max = the s8 oracle budget (s9 recalibrates to oracle duration x T_MAX_FACTOR after a success).
+# Doubled 11-29: the slower carry drive (CARRY_HOLD_STEP_M 0.2) puts successful oracles at 2250-2670 + ~400 steps of
+# the old 3600 (120 s) pick_place budget, so a part of the oracles ended as timeouts right at the release.
+T_MAX_GUESS = {"pick_place": 240, "fetch_from_shelf": 300, "open_then_pick": 360, "put_in_container": 360,
+               "push_then_load": 600, "open_articulated": 180}
 
 
 def _yaml(card: dict) -> str:
