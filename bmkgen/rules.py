@@ -187,3 +187,83 @@ APPROACH_AXIS_SCENE_CLEAR_M = 0.03   # wrist (link6) .. flange .. gripper centre
 IRM_MIDLINE_Y_M = -0.30              # grasp target base y (mirrored for the left arm) above which the penalty starts
 IRM_MIDLINE_RAMP_M = 0.25            # ... full penalty at IRM_MIDLINE_Y_M + this (-0.05 m)
 IRM_MIDLINE_W = 0.0                  # default weight (units of the IRM cell score, W_IRM = 1): off
+# ---------------------------------------------------------------- physics ranges + solver settings (s1 / s1b / s7 / s8 / s10, 2026-11-28)
+# Asked for numbers directly, language models give unreliable masses / friction coefficients (2025-26 evaluations of
+# LLM physical-parameter estimation); here the LLM only names a material class + structure, code computes the values
+# from the mesh and these tables, and the spread of N independent answers becomes the parameter range (Phys2Real:
+# weight a prior by its uncertainty; BayesSim / DROPO: randomize over a parameter distribution, not one value).
+PHYS_LLM_VOTES = 3                 # same material question asked N times (project physics.llm_votes, 3-5)
+# material -> density (lo, nominal, hi) kg/m^3 of the material itself, friction (lo, nominal, hi) static mu against a
+# wood / laminate table, dynamic = static x mu_d_ratio, wall thickness of a hollow object of this material (m).
+# Densities: Engineering ToolBox "Densities of solids" (PP 900, HDPE 950, PET 1380, glass 2400-2600, aluminium 2700,
+# steel 7850, paper / cardboard 500-900, wood 400-800, rubber 900-1300, ceramic 2000-2500); fruit flesh 800-1000
+# (apples float: ~800; citrus ~950). Static friction ranges: Engineering ToolBox "Friction coefficients" (plastic /
+# glass / metal / rubber / wood on wood, dry) clipped to the PhysX range; the nominals keep FRICTION_BY_MATERIAL
+# (BMK1-verified values) so assets estimated before keep their friction. Wall thickness: PET bottle 0.3-0.5 mm, can
+# 0.1 mm, glass 2-4 mm, sheet metal of appliances ~1 mm, cardboard ~1.5 mm.
+PHYS_MATERIALS = {
+    "plastic":  {"density": (900.0, 1050.0, 1400.0), "mu": (0.30, 0.50, 0.60), "mu_d_ratio": 0.8, "wall_m": 0.0005},
+    "glass":    {"density": (2400.0, 2500.0, 2600.0), "mu": (0.25, 0.40, 0.50), "mu_d_ratio": 0.75, "wall_m": 0.003},
+    "steel":    {"density": (7750.0, 7850.0, 7950.0), "mu": (0.25, 0.40, 0.60), "mu_d_ratio": 0.75, "wall_m": 0.0008},
+    "metal":    {"density": (2700.0, 5000.0, 7900.0), "mu": (0.25, 0.40, 0.60), "mu_d_ratio": 0.75, "wall_m": 0.001},
+    "aluminium": {"density": (2650.0, 2700.0, 2750.0), "mu": (0.25, 0.40, 0.55), "mu_d_ratio": 0.75, "wall_m": 0.0001},
+    "paper":    {"density": (500.0, 700.0, 900.0), "mu": (0.40, 0.60, 0.70), "mu_d_ratio": 0.83, "wall_m": 0.0015},
+    "wood":     {"density": (400.0, 600.0, 800.0), "mu": (0.30, 0.45, 0.60), "mu_d_ratio": 0.8, "wall_m": 0.01},
+    "rubber":   {"density": (900.0, 1100.0, 1300.0), "mu": (0.70, 0.90, 1.10), "mu_d_ratio": 0.89, "wall_m": 0.003},
+    "ceramic":  {"density": (2000.0, 2300.0, 2500.0), "mu": (0.30, 0.45, 0.60), "mu_d_ratio": 0.8, "wall_m": 0.005},
+    "fruit":    {"density": (800.0, 900.0, 1000.0), "mu": (0.35, 0.50, 0.65), "mu_d_ratio": 0.8, "wall_m": 0.0},
+}
+PHYS_LIQUID_DENSITY = (1000.0, 1030.0, 1060.0)    # water .. juice / soda (sugar 10-12 %)
+# structure of the object (LLM answer) -> how the mass is computed from the solid (hull / watertight) volume V and
+# the hull surface area A:  solid: rho V;  filled_liquid: rho A t + rho_liq (V - A t) fill;  hollow_empty: rho A t;
+# frame / appliance (mostly air inside the outer shape): rho V f with the structure's volume fraction below
+PHYS_STRUCTURES = ("solid", "filled_liquid", "hollow_empty", "frame", "appliance")
+# material volume share of the convex hull (lo, nominal, hi). frame = wire / tube construction (shopping cart: 12-15 kg
+# of steel in a ~0.2 m^3 hull = 0.8 %); appliance = sheet-metal housing with parts inside (microwave 12.9 kg in a
+# 0.044 m^3 hull = 3.7 % steel). Calibrated on the two Kosmo assets of this kind (s1 vote run 2026-11-28).
+PHYS_VOLUME_FRACTION = {"frame": (0.003, 0.008, 0.015), "appliance": (0.02, 0.04, 0.07)}
+PHYS_FILL_DEFAULT = 0.9            # filled_liquid without a usable fill answer (sealed retail drinks ~0.9-0.95)
+PHYS_FILL_SPREAD = 0.1             # +- added to the fill answers' spread for the mass range
+PHYS_RESTITUTION_RANGE_DEFAULT = (0.0, 0.05, 0.15)   # table-top drops of the BMK objects: 0-0.1 (no bounce observed)
+PHYS_MIN_MATERIAL_AGREEMENT = 0.6  # fewer equal answers than this share -> review item (range = union of the answers)
+PHYS_MAX_REL_RANGE = 1.0           # mass range (hi - lo) / nominal above this -> review item
+
+# s1b robustness: the tests that depend on mass / friction are rerun at the lower corner (every ranged parameter at
+# its lower bound) and the upper corner; a failing corner is pulled halfway to the nominal value, at most this many
+# times, then that side is fixed to the nominal value and a review item says so.
+PHYS_RANGE_TESTS = ("settle", "grasp_hold", "carry", "place_roll", "push")
+PHYS_RANGE_NARROW_ROUNDS = 2
+PHYS_RANGE_PARAMS = ("mass_kg", "static_friction", "dynamic_friction", "restitution")
+
+# PhysX solver settings per object class, as calibrated in maxinsights_sim_self kosmo/physics/physics_overrides.usda
+# (BMK1, 2026-11-24/25): drinks 16 position / 2 velocity iterations, CCD, max depenetration 1 m/s, contact offset 4 mm
+# rest 0 (no flinging on de-penetration, fast drops into the thin basket floor); thermos articulation 32 / 4,
+# depenetration 0.5; shopping cart 16 / 2, depenetration 1.0, caster contact offset 1 cm; microwave cabinet
+# articulation 4 velocity iterations: PhysX default 1 let the cabinet twist ~29 deg and the door swing to 32.7 deg
+# during the 0.5 s settle at 200 Hz (G1 floating base, maxinsights 2ad4c5b). None = leave the asset / PhysX default.
+SOLVER_BY_CLASS = {
+    "small_rigid": {"pos_iters": 16, "vel_iters": 2, "ccd": True, "max_depenetration": 1.0,
+                    "contact_offset": 0.004, "rest_offset": 0.0},
+    "articulated": {"pos_iters": 32, "vel_iters": 4, "ccd": False, "max_depenetration": 0.5,
+                    "contact_offset": None, "rest_offset": None},
+    "wheeled_container": {"pos_iters": 16, "vel_iters": 2, "ccd": False, "max_depenetration": 1.0,
+                          "contact_offset": 0.01, "rest_offset": 0.0},
+    "large_rigid": {"pos_iters": 16, "vel_iters": 2, "ccd": False, "max_depenetration": 1.0,
+                    "contact_offset": None, "rest_offset": None},
+    # robot: what the robot USD runs with, recorded in the physics card and kept in the s1b gripper rig (genie loads
+    # its own robot USD; create_bmk does not edit it). G2 robot_full_body_collision.usda: articulation root /genie has
+    # no iteration counts (PhysX defaults 32 / 1), /genie/base_link authors 32 / 1 (checked 2026-11-28).
+    "robot": {"pos_iters": 32, "vel_iters": 1, "ccd": False, "max_depenetration": None,
+              "contact_offset": None, "rest_offset": None},
+}
+SMALL_RIGID_MAX_MASS_KG = 3.0      # graspable-size objects (s1b grasp tests use the same limit)
+# articulated warm-up hold (s1b, every articulated asset): free on a table at the project's physics rate, settle
+# PHYS_WARMUP_S like genie's warm-up, every joint must stay within PHYS_WARMUP_JOINT_DEG of its start
+PHYS_WARMUP_S = 0.5
+PHYS_WARMUP_HOLD_S = 1.5
+PHYS_WARMUP_JOINT_DEG = 1.0
+PHYS_INCIDENT_HZ = 200.0           # the microwave 32.7 deg incident ran at 200 Hz (regression test condition)
+PHYS_TEST_WORKERS = 3              # s1b: parallel Kit processes for the test scenes (project physics.workers); with
+                                   # the corner tests one process took 180 s for the 7 Kosmo assets (old tests: 98 s)
+GENIE_PHYSICS_STEP_DEFAULT = 60    # = genie_task.G2_DEFAULTS["physics_step"] (app.physics_step of every G2m task yaml;
+                                   # hook diag: 16380 ticks in 273 s); s1b used a fixed PHYSICS_HZ 120 before

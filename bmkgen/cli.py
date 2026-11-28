@@ -12,6 +12,7 @@
     python -m bmkgen.cli accept P.yaml --detach                      # unattended acceptance: s0-s6, batch, s10/s11, summary
     python -m bmkgen.cli accept P.yaml --resume --detach             # continue it after a reboot / kill
     python -m bmkgen.cli state check|rebuild|adopt P.yaml [stages]   # state.json recovery (bmkgen/state_tools.py)
+    python -m bmkgen.cli phys-compare P.yaml [--ref <out dir>]       # asset vs direct-LLM vs material-vote physics (s1 audit)
 """
 import argparse
 import json
@@ -53,6 +54,9 @@ def main(argv=None):
     v.add_argument("project")
     t = sub.add_parser("tmax")
     t.add_argument("project")
+    c = sub.add_parser("phys-compare")
+    c.add_argument("project")
+    c.add_argument("--ref", help="another output dir whose s1b values are added as a column")
     a = ap.parse_args(argv)
 
     from .pipeline import STAGES, Project, run
@@ -67,6 +71,11 @@ def main(argv=None):
         from .stages import s9_judge
         done = s9_judge.apply_t_max(Ctx(Project.load(a.project), llm_enabled=False))
         print(json.dumps(done, indent=1))
+        sys.exit(0)
+    if a.cmd == "phys-compare":
+        from .phys_compare import compare
+        from .pipeline import Ctx
+        compare(Ctx(Project.load(a.project)), a.ref)
         sys.exit(0)
     p = Project.load(a.project)
     out = Path(p.out)

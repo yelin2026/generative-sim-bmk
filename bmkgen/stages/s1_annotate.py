@@ -6,8 +6,14 @@ Output: artifacts/s1_annotate/<id>.json (AssetMeta complete), renders/<id>_{fron
   category/name/aliases: provided asset.json -> LLM on renders + file name (llm) -> review
   grasps      : provided interaction points -> antipodal sampling on the collider mesh, filtered by the robot's
                 gripper width from s3 if available (code); handle parts by name/LLM (llm) -> score
-  mass/COM    : solid volume x DENSITY_BY_CATEGORY[category] (code + default -> review if it matters)
-  friction    : FRICTION_BY_MATERIAL[material], material from category / LLM (default/llm -> review)
+  mass/COM    : the LLM only classifies (material, structure solid / filled_liquid / hollow_empty / assembly, fill
+                fraction; the question needs no s1 answer, so it runs in parallel with the category question), asked physics.llm_votes times (rules.PHYS_LLM_VOTES, parallel); code computes the mass from
+                the solid volume and hull area with rules.PHYS_MATERIALS (bmkgen/phys_ranges.estimate): majority
+                answer = nominal, the spread of the answers + the material's density range = {lo, hi}, stored in
+                AssetMeta.phys with the votes and the agreement. Used only where the asset provides no mass; the
+                estimate is still made for every asset (s1b ranges, plausibility). Low agreement / wide range -> review
+  friction    : PHYS_MATERIALS[majority material].mu (range = union over the voted materials); LLM off: category
+                defaults (MATERIAL_OF / STRUCTURE_OF) with the full material range
   stable poses: trimesh.poses.compute_stable_poses (code)
   container   : cavity detection by ray casting from above inside the bbox (code) -> inner box
   joints      : handle prim near the moving link's free edge (code) + LLM confirmation from renders
@@ -33,7 +39,7 @@ from ..schema import AssetMeta, Grasp, RobotCard
 needs_isaac = False
 USES_LLM = True
 PROJECT_KEYS: list = ["assets", "robot"]
-CODE_DEPS: list = ["geom.py"]
+CODE_DEPS: list = ["geom.py", "phys_ranges.py"]
 
 DEFAULT_GRIPPER_MAX_W = 0.10
 CATEGORIES = ["fruit", "bottle", "can", "box", "kettle", "cup", "cart", "basket", "appliance", "cabinet", "other"]
@@ -41,6 +47,10 @@ CONTAINERS = ("cart", "basket")
 MATERIALS = [k for k in rules.FRICTION_BY_MATERIAL if k != "default"]
 MATERIAL_OF = {"fruit": "fruit", "bottle": "plastic", "can": "metal", "box": "paper", "kettle": "metal", "cup": "glass",
                "cart": "metal", "basket": "plastic", "appliance": "metal", "cabinet": "metal"}
+# LLM-off fallback of the material votes (phys_ranges.estimate): structure per category
+STRUCTURE_OF = {"fruit": "solid", "bottle": "filled_liquid", "can": "filled_liquid", "box": "hollow_empty",
+                "kettle": "hollow_empty", "cup": "hollow_empty", "cart": "frame", "basket": "hollow_empty",
+                "appliance": "appliance", "cabinet": "appliance", "other": "solid"}
 NAME_ZH = {"fruit": "水果", "bottle": "瓶装饮料", "can": "罐装饮料", "box": "盒子", "kettle": "水壶", "cup": "杯子",
            "cart": "购物车", "basket": "篮子", "appliance": "电器", "cabinet": "柜子", "other": "物品"}
 KEYWORDS = [  # (substring of id / path / hints, category, fine name zh) - first match wins
@@ -78,6 +88,9 @@ def run(ctx) -> dict:
     s0 = ctx.art / "s0_ingest"
     res = {"ok": True, "assets": {}, "failed": []}
     maxw, wsrc = gripper_width(ctx)
+    from concurrent.futures import ThreadPoolExecutor
+    pool = ThreadPoolExecutor(max_workers=4)       # material votes of all assets run while the next asset is annotated
+    pending = []
     for a in ctx.p.assets:
         aid = a["id"]
         mp = s0 / aid / "meta.json"
@@ -86,8 +99,20 @@ def run(ctx) -> dict:
             ctx.review.add(f"s1.{aid}.no_s0", "s1_annotate", f"{aid}: no s0 meta (ingest failed)", source="code", blocking=True)
             continue
         try:
-            m = annotate_one(ctx, AssetMeta.load(mp), maxw, wsrc)
+            m, vis, fut = annotate_one(ctx, AssetMeta.load(mp), maxw, wsrc, pool)
+            pending.append((m, vis, fut))
+        except Exception as e:
+            ctx.log(f"[s1_annotate] {aid} FAILED: {type(e).__name__}: {e}")
+            ctx.review.add(f"s1.{aid}.annotate_failed", "s1_annotate", f"{aid}: annotation failed: {type(e).__name__}: {e}",
+                           evidence={"trace": traceback.format_exc()[-1500:]}, source="code", blocking=True)
+            res["failed"].append(aid)
+    for m, vis, fut in pending:                    # pass 2: votes -> physics values, USD layer, save
+        aid = m.asset_id
+        try:
+            finish_one(ctx, m, vis, fut.result())
             res["assets"][aid] = {"category": m.category, "name_zh": m.name_zh, "mass_kg": round(m.mass_kg, 3),
+                                  "mass_range": [m.phys.get("mass_kg", {}).get(k) for k in ("lo", "hi")],
+                                  "material": m.phys.get("material"), "agreement": m.phys.get("material_agreement"),
                                   "grasps": len(m.grasps), "min_grasp_w": round(min([g.width_m for g in m.grasps], default=0), 4),
                                   "container": m.container_inner is not None}
             ctx.log(f"[s1_annotate] {aid}: {res['assets'][aid]}")
@@ -96,8 +121,14 @@ def run(ctx) -> dict:
             ctx.review.add(f"s1.{aid}.annotate_failed", "s1_annotate", f"{aid}: annotation failed: {type(e).__name__}: {e}",
                            evidence={"trace": traceback.format_exc()[-1500:]}, source="code", blocking=True)
             res["failed"].append(aid)
+    pool.shutdown()
     res["gripper_max_width_m"], res["gripper_source"] = maxw, wsrc
+    res["llm_votes"] = votes_n(ctx)
     return res
+
+
+def votes_n(ctx) -> int:
+    return int((ctx.p.raw.get("physics") or {}).get("llm_votes", rules.PHYS_LLM_VOTES))
 
 
 def gripper_width(ctx):
@@ -114,14 +145,16 @@ def gripper_width(ctx):
 
 
 # ----------------------------------------------------------------------------- one asset
-def annotate_one(ctx, m: AssetMeta, maxw: float, wsrc: str) -> AssetMeta:
+def annotate_one(ctx, m: AssetMeta, maxw: float, wsrc: str, pool=None):
+    """pass 1 (everything but the physics values): returns (meta, mesh, future of the material votes)"""
     aid = m.asset_id
     st = geom.open_stage(m.usd)
     root = st.GetDefaultPrim().GetPath()
     vis = geom.prim_mesh(st, root)
     renders = geom.render_views(vis, ctx.path("s1_annotate", "renders", "x").parent, aid)
+    fut = _ask_votes(ctx, m, renders, pool)
     _semantics(ctx, m, vis, renders)
-    _physics(ctx, m, vis)
+    _com(m, vis)
     _grasps(ctx, m, st, vis, maxw, wsrc)
     if not m.articulated:
         m.stable_poses = [T.ravel().tolist() for T, _ in geom.stable_poses(vis)]
@@ -137,9 +170,40 @@ def annotate_one(ctx, m: AssetMeta, maxw: float, wsrc: str) -> AssetMeta:
     else:
         m.container_inner = None
         m.source.pop("container_inner", None)
+    return m, vis, fut
+
+
+def finish_one(ctx, m: AssetMeta, vis, votes) -> AssetMeta:
+    """pass 2: material votes -> AssetMeta.phys + mass / friction where not provided, USD layer, save"""
+    _physics(ctx, m, vis, votes)
     m.usd = str(_write_layer(ctx, m))
-    m.save(ctx.path("s1_annotate", f"{aid}.json"))
+    m.save(ctx.path("s1_annotate", f"{m.asset_id}.json"))
     return m
+
+
+class _Done:
+    def __init__(self, v):
+        self.v = v
+
+    def result(self):
+        return self.v
+
+
+def _ask_votes(ctx, m: AssetMeta, renders, pool):
+    """material / structure / fill question, physics.llm_votes times (phys_ranges.material_votes); a future"""
+    from .. import phys_ranges as PR
+    n = votes_n(ctx)
+    if not ctx.llm.enabled or n <= 0:
+        return _Done([])
+    hints = _hints(m.src)
+    rel = "/".join(Path(m.src).parts[-4:])
+    prompt = (f"Asset id: {m.asset_id}\n"
+              f"File: {rel}\nBounding box (x, y, z; z up) in metres: {[round(x, 3) for x in m.size_m]}\n"
+              f"Articulated: {m.articulated}\n"
+              f"Hints shipped with the file: {json.dumps(hints, ensure_ascii=False) if hints else 'none'}\n"
+              "Classify the main material, the structure and (drinks / liquids only) how full it is.")
+    args = (ctx.llm, prompt, renders, f"s1_material_{m.asset_id}", n)
+    return pool.submit(PR.material_votes, *args) if pool is not None else _Done(PR.material_votes(*args))
 
 
 def _provided_json(src: str):
@@ -253,31 +317,60 @@ def _material(m: AssetMeta) -> str:
     return MATERIAL_OF.get(m.category, "default")
 
 
-def _physics(ctx, m: AssetMeta, vis):
+def _com(m: AssetMeta, vis):
+    if not m.articulated and m.source.get("com") != "provided":
+        try:
+            c = vis.center_mass if vis.is_watertight else vis.convex_hull.center_mass
+            m.com, m.source["com"] = tuple(float(x) for x in c), "code"
+        except Exception:
+            pass
+
+
+def _physics(ctx, m: AssetMeta, vis, votes=None):
+    from .. import phys_ranges as PR
     aid = m.asset_id
+    try:
+        V, how = geom.solid_volume(vis)
+        A = float(vis.convex_hull.area)
+    except Exception:  # noqa: BLE001
+        V, how, A = None, "none", None
+    est = PR.estimate(list(votes or []), V, A, fallback_material=MATERIAL_OF.get(m.category, "plastic"),
+                      fallback_structure=STRUCTURE_OF.get(m.category, "solid"))
+    est["volume_how"] = how
+    m.phys = est
+    m.source["phys"] = est["source"]
+    if est["source"] == "llm_votes":
+        m.source["material"] = "llm_votes"
+        _material_note(m, est["material"])
+    rid_u = f"s1.{aid}.phys_uncertain"
+    if est["uncertain"] and est["source"] == "llm_votes":
+        ctx.review.add(rid_u, "s1_annotate", f"{aid}: material answers disagree ({est['material_votes']}, structure "
+                       f"{est['structure_votes']}) or the mass range is wide ({est.get('mass_kg', {}).get('rel_range')})",
+                       proposed={"material": est["material"], "structure": est["structure"]}, source="llm",
+                       evidence={k: est.get(k) for k in ("mass_kg", "fill_fraction", "fill_sd")})
+    else:
+        _drop_stale(ctx, rid_u)
     if not m.articulated:
         flagged = m.source.get("mass_kg") == "provided_flagged"
-        if m.source.get("mass_kg") != "provided" or m.mass_kg <= 0:
-            V, how = geom.solid_volume(vis)
-            rho = rules.DENSITY_BY_CATEGORY.get(m.category, rules.DENSITY_BY_CATEGORY["default"])
-            est = rho * V
-            prop = float(min(est, rules.MAX_DYNAMIC_MASS_KG))
+        if (m.source.get("mass_kg") != "provided" or m.mass_kg <= 0) and est.get("mass_kg"):
+            est_m = est["mass_kg"]["nominal"]
+            prop = float(min(est_m, rules.MAX_DYNAMIC_MASS_KG))
             rid = f"s1.{aid}.mass"
-            q = (f"{aid}: mass {prop:.3f} kg from {how} volume {V * 1e3:.2f} L x {rho} kg/m3 ({m.category})"
+            q = (f"{aid}: mass {prop:.3f} kg = {est['structure']} {est['material']} ({est['material_agreement']:.0%} of "
+                 f"{est['votes']} answers; {est['source']}), {how} volume {V * 1e3:.2f} L, range "
+                 f"{est['mass_kg']['lo']:.3f}-{est['mass_kg']['hi']:.3f} kg"
                  + (f"; authored {m.mass_kg:.1f} kg exceeded MAX_DYNAMIC_MASS_KG" if flagged else "")
-                 + (f"; clamped from {est:.1f} kg" if est > prop else ""))
-            ctx.review.add(rid, "s1_annotate", q, proposed=round(prop, 4), source="code",
-                           evidence={"volume_m3": V, "how": how, "density": rho, "authored": m.mass_kg if flagged else None})
-            v = ctx.review.resolve(rid, prop)
+                 + (f"; clamped from {est_m:.1f} kg" if est_m > prop else ""))
+            if flagged or est["uncertain"] or est_m > prop or est["source"] != "llm_votes":
+                ctx.review.add(rid, "s1_annotate", q, proposed=round(prop, 4), source="code",
+                               evidence={"volume_m3": V, "how": how, "estimate": est["mass_kg"],
+                                         "authored": m.mass_kg if flagged else None})
+            else:
+                _drop_stale(ctx, rid)
+            v = ctx.review.resolve(rid, prop) if rid in ctx.review.items else None
             m.mass_kg = float(v if v is not None else prop)
             m.source["mass_kg"] = "human" if ctx.review.decided(rid) else "code"
-            m.notes.append(q)
-            if m.source.get("com") != "provided":
-                try:
-                    c = vis.center_mass if vis.is_watertight else vis.convex_hull.center_mass
-                    m.com, m.source["com"] = tuple(float(x) for x in c), "code"
-                except Exception:
-                    pass
+            m.notes = [n for n in m.notes if not n.startswith(f"{aid}: mass ")] + [q]
     if _wheeled(m):
         # a wheeled container (shopping cart) without wheel joints: rolling approximated by low floor friction and a
         # realistic mass (BMK1 used 12 kg and low-friction wheels for the Kosmo cart; 25.7 kg on mu 0.5 did not slide)
@@ -291,9 +384,11 @@ def _physics(ctx, m: AssetMeta, vis):
                        f"{rules.CART_FLOOR_FRICTION} and mass {m.mass_kg} kg", proposed=list(rules.CART_FLOOR_FRICTION),
                        source="default")
     elif m.source.get("static_friction") != "provided":
-        sf, df = rules.FRICTION_BY_MATERIAL.get(_material(m), rules.FRICTION_BY_MATERIAL["default"])
-        m.static_friction, m.dynamic_friction, m.restitution = sf, df, rules.RESTITUTION_DEFAULT
-        m.source.update(static_friction="default", dynamic_friction="default", restitution="default")
+        m.static_friction = float(m.phys["static_friction"]["nominal"])
+        m.dynamic_friction = float(m.phys["dynamic_friction"]["nominal"])
+        m.restitution = float(m.phys["restitution"]["nominal"])
+        s_ = "code" if m.phys["source"] == "llm_votes" else "default"
+        m.source.update(static_friction=s_, dynamic_friction=s_, restitution="default")
 
 
 def _wheeled(m: AssetMeta) -> bool:

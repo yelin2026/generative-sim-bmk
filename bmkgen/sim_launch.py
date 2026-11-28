@@ -19,6 +19,13 @@ BMKGEN_IDLE_FILE=<path>  (early stop; needs BMK_SPEC + BMK_CARD_END)
   BMK_CARD_END. result.json gets "bmkgen_early_stop" {t, step, frames_extended, idle_t}.
   BMKGEN_IDLE_GRACE_S (default 1.0): sim seconds after the idle signal before the scene may count as static.
 
+BMKGEN_PHYS_EPISODES=<json file>  (s8 physics-extreme oracle episodes)
+  {"<episode index>": {"<object name>": {"mass_kg": .., "static_friction": .., "dynamic_friction": .., "restitution": ..}}}
+  genie resets the episodes of one process in place (no scene reload: APICore._reset_env, once per episode on the
+  thread that steps Kit), so right after the reset of episode k its values are set live on /Workspace/Objects/<name> (phys_ranges.live_override: mass of the
+  rigid body, friction / restitution of the bound physics materials; attribute values only, no schema changes) and
+  the previous episode's changes are restored. The log line "phys episode k" carries the mass PhysX reports.
+
 BMKGEN_FRESH_FILES=<path>:<path>...  (several episodes per Isaac process, --benchmark.num_episode)
   removed at every episode's hook start (BMK_TARGET_FILE, the idle signal): nothing stale reaches the next episode.
 """
@@ -197,8 +204,54 @@ def patch_fresh_files(paths) -> None:
     log(f"per-episode fresh files: {paths}")
 
 
+# ----------------------------------------------------------------------------- physics values per episode
+def patch_phys_episodes(path: str) -> None:
+    """per-episode physics values (s8 physics extremes): genie resets the episodes of one process in place
+    (APICore._reset_env, once per episode incl. the first, on the thread that steps Kit), so the values are set live
+    right after that reset (phys_ranges.live_override: attribute values only) and restored at the next reset.
+    Writing the stage from the judge hook's thread instead deadlocked the episode (2026-11-28)."""
+    sys.path.insert(0, PKG_ROOT)
+    from bmkgen import phys_ranges as PR
+    from geniesim_benchmark.app.controllers import api_core
+    eps = json.loads(open(path).read())
+    C = next(v for v in vars(api_core).values() if isinstance(v, type) and hasattr(v, "_reset_env"))
+    r0 = C._reset_env
+    st = {"n": -1, "prev": []}
+
+    def _reset_env(self, *a, **k):
+        out = r0(self, *a, **k)
+        st["n"] += 1
+        vals = eps.get(str(st["n"])) or {}
+        try:
+            import omni.usd
+            stage = omni.usd.get_context().get_stage()
+            for prev in st["prev"]:
+                PR.restore_override(stage, prev)
+            st["prev"] = []
+            for name, v in vals.items():
+                p = f"/Workspace/Objects/{name}"
+                if not stage.GetPrimAtPath(p).IsValid():
+                    log(f"phys episode {st['n']}: {p} not on the stage")
+                    continue
+                prev = PR.live_override(stage, p, v)
+                st["prev"].append(prev)
+                now = {f"{pp.rsplit('/', 1)[-1]}.{an.split(':')[-1]}": stage.GetPrimAtPath(pp).GetAttribute(an).Get()
+                       for pp, at in prev.items() for an in at}
+                log(f"phys episode {st['n']}: {name} {v} -> {now}")
+            if not vals:
+                log(f"phys episode {st['n']}: task values")
+        except Exception as e:  # noqa: BLE001 - the episode then runs with the task's values; the log says so
+            log(f"phys episode {st['n']}: override failed {type(e).__name__}: {e}")
+        return out
+
+    C._reset_env = _reset_env
+    log(f"physics values per episode: {path} ({sorted(eps)})")
+
+
 # ----------------------------------------------------------------------------- launcher
 def bmkgen_patches(mod) -> None:
+    if os.environ.get("BMKGEN_PHYS_EPISODES"):
+        patch_phys_episodes(os.environ["BMKGEN_PHYS_EPISODES"])
     if os.environ.get("BMKGEN_FRESH_FILES"):
         patch_fresh_files([p for p in os.environ["BMKGEN_FRESH_FILES"].split(os.pathsep) if p])
     if os.environ.get("BMKGEN_NO_RENDER") == "1":

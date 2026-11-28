@@ -7,6 +7,12 @@ Output: artifacts/s10_variants/<task_id>/<L>_s<seed>.json (Layout, parent = base
   ranges s5's robustness check already proved reachable), the robot start of mobile tasks moves +-0.10 m / +-10 deg.
   Each variant reruns s5's static checks (reach, nav, clearance, judge_t0, robust); failures are rejected and counted.
   Split: rules.EVAL_LAYOUT (L4, an unseen layout) seeds 0..19 = eval; L0..L3 variants = train.
+  Physics (2026-11-28, project variants.physics_ranges, default true): every variant also draws mass / friction /
+  restitution of each placed object inside its s1b range (phys_ranges.sample: log-uniform mass, uniform friction,
+  dynamic/static ratio kept; articulated assets and objects without a range keep their values). A side of a range on
+  which s8's physics-extreme oracle episode failed for that task is cut at the nominal value. The draw is stored in
+  Layout.params["physics"] {object name: values} and written into the genie task scene of eval variants
+  (genie_task.write_scene -> phys_ranges.sdf_override).
   Physics check / oracle of variants is optional (project.variants.physics / .oracle_eval) because every variant is a
   genie episode; by default the eval split gets genie tasks and the oracle ceiling is measured by s8 on request.
 """
@@ -17,13 +23,14 @@ import json
 import math
 import random
 import shutil
+import zlib
 
 from .. import rules
 from ..schema import Layout, Placement
 
 needs_isaac = False
 PROJECT_KEYS = ["variants"]
-CODE_DEPS = ["genie_task.py", "stages/s5_layout.py"]
+CODE_DEPS = ["genie_task.py", "stages/s5_layout.py", "phys_ranges.py"]
 EVAL_SEEDS = 20
 START_JITTER_M = 0.10
 START_JITTER_DEG = 10.0
@@ -59,6 +66,57 @@ def perturb(L: Layout, seed: int, mobile: bool) -> Layout:
     return V
 
 
+def phys_params(ctx, task_id: str) -> dict:
+    """{asset_id: s1b params (with ranges)} for the non-articulated assets; ranges cut at the nominal value on a side
+    where s8's physics-extreme oracle episode of this task failed"""
+    out = {}
+    for f in sorted((ctx.art / "s1b_physics").glob("*.json")):
+        if f.name.endswith(".meta.json") or f.name.startswith("_"):
+            continue
+        try:
+            c = json.loads(f.read_text())
+        except ValueError:
+            continue
+        if "mass_kg" in (c.get("params") or {}):
+            out[c["asset_id"]] = copy.deepcopy(c["params"])
+    failed = {}                                       # object name -> sides that failed in s8
+    for sp in (ctx.art / "s8_oracle" / task_id).glob("*_summary.json"):
+        try:
+            for side, x in (json.loads(sp.read_text()).get("physics_extremes") or {}).items():
+                if not x.get("success"):
+                    for name in x.get("values") or {}:
+                        failed.setdefault(name, set()).add(side)
+        except ValueError:
+            pass
+    return {"params": out, "failed": failed}
+
+
+def draw_physics(V: Layout, pp: dict, seed: int) -> dict:
+    """{object name: values} drawn inside the ranges of the placed objects' assets (deterministic per variant)"""
+    from .. import phys_ranges as PR
+    rng = random.Random(seed * 104729 + zlib.crc32(f"{V.task_id}/{V.name}".encode()))
+    floor = V.params.get("floor_objects", {}) or {}
+    out = {}
+    pls = list(V.placements) + [Placement(pr, f["asset_id"], (0, 0, 0), 0.0, "floor") for pr, f in floor.items()
+                                if pr not in {p.prim for p in V.placements}]
+    for p in pls:
+        P = pp["params"].get(p.asset_id)
+        if not P:
+            continue
+        name = p.prim.rstrip("/").split("/")[-1]
+        P = copy.deepcopy(P)
+        for side in pp["failed"].get(name, ()):
+            for k, v in P.items():
+                if v.get("range"):
+                    v["range"][0 if side == "lo" else 1] = v["value"]
+        d = PR.sample(P, rng)
+        if d:
+            full = {k: float(P[k]["value"]) for k in ("mass_kg", "static_friction", "dynamic_friction", "restitution") if k in P}
+            full.update(d)
+            out[name] = {k: round(v, 5) for k, v in full.items()}
+    return out
+
+
 def run(ctx) -> dict:
     from . import s5_layout
     from .. import genie_task
@@ -72,8 +130,10 @@ def run(ctx) -> dict:
         shutil.rmtree(out)
     out.mkdir(parents=True)
     splits, eval_layouts = {}, []
+    use_phys = bool(cfg.get("physics_ranges", True))
     for tid, t in tasks.items():
         acc_train, acc_eval, rej = [], [], {}
+        pp = phys_params(ctx, tid) if use_phys else None
         for lp in sorted((ctx.art / "s5_layout" / tid).glob("L*.json")):
             L = Layout.load(lp)
             is_eval = L.name == rules.EVAL_LAYOUT
@@ -92,6 +152,8 @@ def run(ctx) -> dict:
                         rej[b] = rej.get(b, 0) + 1
                     continue
                 V.checks = {k: {"ok": True} for k in checks}
+                if pp:
+                    V.params["physics"] = draw_physics(V, pp, seed)
                 V.save(out / tid / f"{V.name}.json")
                 got += 1
                 (acc_eval if is_eval else acc_train).append(V.name)
