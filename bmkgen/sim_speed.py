@@ -9,7 +9,9 @@ BMKGEN_FAST_HOOK=1 | verify
   transform of the object root and of every rigid body under it (the transforms PhysX writes; the subtree's geometry is
   fixed). Pose and AABB are recomputed only when the signature changed since the last read, else the previous values are
   returned (copies). Both functions read the same USD transforms, so an unchanged signature gives the same result:
-  frames stay identical to the original reader's. Robot links (geniesim_signals) and every other caller are untouched.
+  frames stay identical to the original reader's. Only calls on the Kit / physics thread use the cache (genie's
+  benchmark worker thread reads object poses too, concurrently with PhysX writing transforms: a torn read there must
+  not be cached; in verify runs it showed as 2 pose mismatches in 34.7 M checks before this rule). Robot links (geniesim_signals) and every other caller are untouched.
   The PhysX contact report (polled every physics step) converts each actor id to a path string; those conversions are
   cached per episode (PhysicsSchemaTools.intToSdfPath is a pure function of the id). Caches are dropped at every
   episode start (StateReader.setup).
@@ -43,7 +45,9 @@ import os
 import threading
 
 MOVERS = ("BMK_HUMAN", "BMK_NAV_ACTORS", "BMK_PERTURB", "BMK_RESTORE", "BMK_SELFTEST", "BMK_INIT")
-ON_REPORT_SHA = "accf8a80183b"      # ContactCollector._on_report as replicated in _on_report below
+ON_REPORT_SHA = "accf8a80183b"
+MAIN = threading.main_thread()      # Kit / physics thread: the hook reads there; other threads (genie's benchmark worker
+                                    # also reads poses, racing PhysX's USD writes) always get the original computation      # ContactCollector._on_report as replicated in _on_report below
 
 
 def log(msg: str) -> None:
@@ -156,7 +160,7 @@ def patch_fast_hook(mode: str) -> None:
 
     def compute_aabb(bbox_cache, prim_path, include_children=False):
         root = str(prim_path)
-        if root not in C.bodies:
+        if root not in C.bodies or threading.current_thread() is not MAIN:
             return aabb0(bbox_cache, prim_path, include_children)
         return _gated(C.aabb, (root, bool(include_children)), root,
                       lambda: aabb0(bbox_cache, prim_path, include_children), verify, "aabb")
@@ -166,7 +170,8 @@ def patch_fast_hook(mode: str) -> None:
     pose0 = APICore.get_obj_world_pose
 
     def get_obj_world_pose(self, prim_path, *a, **k):
-        root = C.root_of.get(prim_path) if isinstance(prim_path, str) and not a and not k else None
+        root = C.root_of.get(prim_path) if isinstance(prim_path, str) and not a and not k \
+            and threading.current_thread() is MAIN else None
         if root is None:
             return pose0(self, prim_path, *a, **k)
         return _gated(C.pose, prim_path, root, lambda: pose0(self, prim_path), verify, "pose")

@@ -22,29 +22,33 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 
-def report(path):
+def report(path, base=None):
+    """per config: success, episode wall, sim time, wall ms per physics step; each other config paired with `base`
+    (default: the first config) on the tasks both ran (infra failures excluded)"""
     import statistics as S
-    rows = [json.loads(x) for x in open(path) if x.strip()]
-    cfgs = sorted({r["config"] for r in rows}, key=lambda c: [r["config"] for r in rows].index(c))
+    rows = [r for r in (json.loads(x) for x in open(path) if x.strip()) if not infra_fail(r)]
+    cfgs = list(dict.fromkeys(r["config"] for r in rows))
+    base = base or (cfgs[0] if cfgs else None)
     by = {}
     for r in rows:
-        by.setdefault((r["task"], r.get("rep", 0)), {})[r["config"]] = r
-    both = [v for v in by.values() if all(c in v for c in cfgs)]
-    print(f"{len(rows)} episodes, {len(both)} tasks with all of {cfgs}")
+        by.setdefault((r["task"], r.get("rep", 0)), {})[r["config"]] = r       # last run of a (task, config) wins
+    med = lambda v: round(S.median(v), 1) if v else None
+    print(f"{len(rows)} episodes (infra failures excluded), base = {base}")
     for c in cfgs:
-        xs = [v[c] for v in both]
-        ok = [x for x in xs if x.get("success")]
-        f = lambda k: [x[k] for x in xs if isinstance(x.get(k), (int, float))]
-        msu = [1e3 * x["episode_wall_s"] / x["physics_ticks"] for x in xs if x.get("physics_ticks")]
-        print(f"{c:>12}: success {len(ok)}/{len(xs)}  episode wall median {S.median(f('episode_wall_s') or [0]):.0f} s"
-              f" (mean {S.mean(f('episode_wall_s') or [0]):.0f})  sim median {S.median(f('sim_s') or [0]):.0f} s"
-              f"  ms/physics step median {S.median(msu or [0]):.1f}  control steps median {S.median(f('steps_used') or [0]):.0f}")
-    if len(cfgs) >= 2:
-        a = cfgs[0]
-        for c in cfgs[1:]:
-            flips = [(k, v[a].get("success"), v[c].get("success")) for k, v in by.items() if a in v and c in v
-                     and v[a].get("success") != v[c].get("success")]
-            print(f"success differs {a} vs {c}: {len(flips)} " + " ".join(f"{t[0][0][-40:]}:{t[1]}->{t[2]}" for t in flips))
+        pairs = [(v[base], v[c]) for v in by.values() if base in v and c in v]
+        if not pairs:
+            continue
+        a_, b_ = [p[0] for p in pairs], [p[1] for p in pairs]
+        msu = lambda xs: [1e3 * x["episode_wall_s"] / x["physics_ticks"] for x in xs if x.get("physics_ticks")]
+        f = lambda xs, k: [x[k] for x in xs if isinstance(x.get(k), (int, float))]
+        flips = [(x["task"][-45:], x.get("success"), y.get("success")) for x, y in pairs if bool(x.get("success")) != bool(y.get("success"))]
+        print(f"{c:>14} vs {base} on {len(pairs)} tasks: success {sum(bool(y.get('success')) for y in b_)}/{len(b_)} vs "
+              f"{sum(bool(x.get('success')) for x in a_)}/{len(a_)}; episode wall median {med(f(b_, 'episode_wall_s'))} vs "
+              f"{med(f(a_, 'episode_wall_s'))} s (sum {sum(f(b_, 'episode_wall_s')):.0f} vs {sum(f(a_, 'episode_wall_s')):.0f}); "
+              f"sim median {med(f(b_, 'sim_s'))} vs {med(f(a_, 'sim_s'))} s; ms/physics step median {med(msu(b_))} vs "
+              f"{med(msu(a_))}; control steps median {med(f(b_, 'steps_used'))} vs {med(f(a_, 'steps_used'))}")
+        for t in flips:
+            print(f"{'':>16}success differs: {t[0]} {base}={t[1]} {c}={t[2]}")
 
 
 def infra_fail(r) -> bool:
@@ -63,9 +67,10 @@ def main():
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--stagger", type=float, default=45.0, help="seconds between worker starts (Isaac startup load)")
     ap.add_argument("--report")
+    ap.add_argument("--base", help="--report: config the others are paired with (default: the first one)")
     a = ap.parse_args()
     if a.report:
-        return report(a.report)
+        return report(a.report, a.base)
     raw = json.load(open(a.configs)) if a.configs else {"base": {}}
     limit = {k: v.pop("_tasks", None) for k, v in raw.items()}
     cfgs = [(k, json.dumps(v)) for k, v in raw.items()]

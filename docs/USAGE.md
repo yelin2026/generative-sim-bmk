@@ -32,6 +32,48 @@ cd /home/yelin/codes/create_bmk
 - 批量（`tools/p110_batch.py`，也可 `bmkgen.cli batch ...`）默认 **常驻 worker**：每个（GPU，槽位）一个长期容器，批量开始时同步一次代码和产物目录（`p110_run.sh --sync`），容器启动跳过 geniesim 入口脚本每次的 pip 重装（`tools/sim_entry.sh`），单元 = worker 队列里的一个任务文件（`tools/sim_worker.sh`），结束后只取回该 layout 的结果。`--mode container` 是原来的每单元一个容器。端口 / ROS 域 / 槽位锁和原来一样按（GPU，槽位）分配；`--slot-ids "3 4"` 可以和占着 0–2 槽的另一个批量并排跑。
 - **先探后跑**（`--probe-first`，默认开）：每个任务先跑一个 layout（s5 的排序 / 分数，没有就按 L0、L1…），参考解成功才排其余 layout；参考解真失败（回合跑完没成功）累计 `--probe-max` 个（默认 3）且无成功 → 其余 layout 跳过；s7 没过或基础设施故障（无结果、规划超时、单元崩溃）不算失败，换下一个 layout 探（`--probe-continue infra` 则直接放行）。s9 只给 ≥1 个成功的任务跑。跳过的单元和原因写在 batch 的 `summary.json`。
 
+### 1.2 单进程提速与计时工具（2026-11-28，mm-dev4 实测）
+
+s7 / s8 / s9 的回合默认带两项提速（`bmkgen/sim_speed.py`，由 `sim_launch.py` 装上，项目 `oracle:` 可关）：
+
+- `fast_hook`（默认 true，`BMKGEN_FAST_HOOK=1`）：判定钩子每帧（20 Hz）读全部 33 个跟踪物体的位姿和包围盒，其中大多数物体静止不动。现在先读每个物体根和其下刚体的 USD 局部变换作为签名，签名没变就复用上次的位姿 / 包围盒。两者都从同一组 USD 变换算出，帧内容不变。只有 Kit / 物理线程上的调用走缓存：genie 的 benchmark 线程也读位姿，它和 PhysX 写变换是并发的。接触报告里刚体 id → 路径的转换按回合缓存。`BMKGEN_FAST_HOOK=verify` 时每次命中都重新按原方法计算并比对，返回原值，比对结果写进 `<hook 目录>/bmkgen_fast_hook.json`。
+- `settle_stall_s`（默认 0.25，`BMKGEN_SETTLE={"stall_s": 0.25}`）：genie 在移动底盘任务的每次推理前都等机器人“到位”（`PiEnv._wait_robot_settled`），要求手臂误差小于 0.01 rad、底盘离目标小于 2 mm / 0.1°，否则等满 2.0 仿真秒。G2 上约 40% 的等待永远到不了位：手臂被接触顶住、停在离目标 0.034 rad 处，或底盘停在差 0.1–0.2° 的位置。这些等待占回合仿真时间的 50–60%。现在加一个出口：关节和底盘连续 0.25 仿真秒不再动就结束等待。底盘还在开往目标时照常等。只是缩短超时不行：试过 0.5 s，3 个任务里有 1 个在开车途中翻倒。
+
+A/B 结果：24 个 pick_place 任务（茶水间 G2 移动版），每个配置各跑一回合，同一任务的各配置交错执行。mm-dev4 同时有别的批量在跑，负载 100–230，所以只看配对比较。
+
+| 配置 | 任务数 | 成功 | 回合墙钟（和） | 墙钟 / 仿真秒 | 每物理步墙钟（中位） |
+|---|---|---|---|---|---|
+| 原始（verify：钩子按原方法读） | 24 | 15/24 | 6100 s | 1.37 | 23.3 ms |
+| fast_hook + settle_stall 0.25 | 24 | 15/24（逐任务相同） | 4466 s（−27%） | 1.13 | 18.4 ms |
+| 只 fast_hook | 8 | 6/8（原始 7/8） | −22% | 1.42 → 1.20 | 24.0 → 20.4 ms |
+| 原始重复一遍（噪声） | 8 | 7/8（逐任务相同） | −0.6% | 1.42 → 1.46 | 24.0 → 24.4 ms |
+
+- 两边都成功的 15 个任务：墙钟 −33%，仿真时间 −18%，进程墙钟（含启动）−24%。
+- 只开 fast_hook 时那 1 个成功率差异是开局开车途中翻倒，钩子不改变仿真。原始配置里也翻倒过 1 次；历史参考解 79 回合中翻倒 2 次。
+- 每次 Kit update 中判定钩子的耗时：原始 10.6 ms → fast_hook 8.8 ms（中位）。其中 `StateReader.read` 6.6 → 4.1 ms。
+
+判定一致性（`tools/profile/check_fast_hook.py`）：
+
+- 67 个回合用 `judge_replay` 离线重判 `states.jsonl`，判定（成功、结束原因、失败标签）和在线 `result.json` 全部一致。
+- verify 回合共比对 34.7 M 次缓存命中，有 2 次位姿不一致：benchmark 线程的读和 PhysX 写并发，读到半更新的值。之后加了“只在物理线程用缓存”的规则，又补跑了 8 个 verify 回合（同时开 settle_stall）：7.8 M 次命中，0 次不一致；判定和在线一致，逐任务成功率与原始相同（6/8）。
+
+试过、没采用：不经 `app.update()` 直接步进物理（`World.step(render=False)`，省掉 Kit 的渲染遍历）。genie 在物理步回调里写关节驱动目标，PhysX 报 `Concurrent API write ... during fetchResults`，G2 两秒内翻倒。单独测量，关掉视口后 Kit 渲染遍历每步约 1.8 ms，占 genie 每步 16–25 ms 的 7–11%，要拿到这部分得改 genie 的回调时序。
+
+计时工具（`tools/profile/`，在 genie 环境里跑，例如 mm-dev4 上用 `tools/devbox_isaac.sh`）：
+
+```bash
+tools/devbox_isaac.sh tools/profile/ab_batch.py <项目> --tasks tasks.txt --configs configs.json --slots 0:0,1:0 --out r.jsonl --profile
+python3 tools/profile/ab_batch.py --report r.jsonl --base base       # 配对比较：成功、墙钟、仿真秒、每物理步墙钟
+python3 tools/profile/summarize.py <run 目录>                          # 每次 Kit update 的耗时拆分 + 底盘到位等待诊断
+tools/devbox_isaac.sh tools/profile/check_fast_hook.py r.jsonl         # verify 比对 + judge_replay 判定一致性
+```
+
+- `run_episode.py`：用 s8 的 runner 跑一个回合；带 `--profile` 时 genie 经 `prof_launch.py` 启动，给主要函数计时，结果在 `prof_<pid>.json`。
+- `settle.jsonl`：每次到位等待用了多少仿真秒，以及哪条判据没满足。
+- `BMKGEN_PROF_THREADS=1`：记录哪些线程调用了 PhysX 写接口。
+- `configs.json` 的格式为 `{"名字": {genie 进程的环境变量}}`。
+- 注意：mm-dev4 上别的批量占满线程时，Isaac 起不来（`can't start new thread` / `vkCreateDevice failed`），`ab_batch` 会自动重试。
+
 ## 2. 项目文件（projects/*.yaml）
 
 | 字段 | 含义 |
@@ -43,7 +85,7 @@ cd /home/yelin/codes/create_bmk
 | `robot` | `id, platform, robot_cfg, urdf, usd, mobile`；有 `card` 时跳过 s3 |
 | `tasks` | `templates`、`max_tasks`（建议多生成，s5 会丢掉找不到合格 layout 的任务）、`require_mobile_share`、`exclude`、`card_id_start` |
 | `llm` | `backend: gemini`（Vertex，工作站的 ADC 凭据）/ `claude_code` / `api` / `off`；`model`、`fallback_models`；调用限制（`bmkgen/llm.py`）：`max_concurrent`（同时最多几次调用，默认 12）、`call_timeout_s`（单次调用按墙钟计时的上限，默认 60）、`attempts`（主模型尝试几次，默认 2，之后备用模型各一次）、`hedge_s`（每隔这么久没回答就再发一个同样提示词、不同种子的请求，先回答的算，默认 15）、`thinking`（按缓存标签前缀设 Gemini 思考量，默认 `s1_material_: low`）；缓存命中不占名额，立即返回 |
-| `oracle` | `runs`（每个 layout 的参考解次数）、`pick`（只跑部分 layout）、`gpu_free_mb`、`port_base`；仿真提速开关（默认全开，见 `bmkgen/sim_launch.py`）：`no_render`（不建相机渲染、不出图）、`early_stop`（策略不再动且场景静止后，判定器在末帧上快进到它自己的结束）、`abort_on_drop`（参考解抓的物体脱手后停止规划）、`overlap_plan`（逆解规划和 Isaac 启动并行）、`persistent`（同一 layout 的 `runs` 次在一个 Isaac 进程里连跑）、`physics_extremes`（默认 true：每个任务的第一个 layout 额外跑两回合参考解，物体质量和摩擦取 s1b 范围的下限 / 上限）、`offline_nulls`（s9 的站着不动 / 开局宣布结束用 s7 静置回合的录制状态离线判定） |
+| `oracle` | `runs`（每个 layout 的参考解次数）、`pick`（只跑部分 layout）、`gpu_free_mb`、`port_base`；仿真提速开关（默认全开，见 `bmkgen/sim_launch.py`）：`no_render`（不建相机渲染、不出图）、`early_stop`（策略不再动且场景静止后，判定器在末帧上快进到它自己的结束）、`abort_on_drop`（参考解抓的物体脱手后停止规划）、`overlap_plan`（逆解规划和 Isaac 启动并行）、`persistent`（同一 layout 的 `runs` 次在一个 Isaac 进程里连跑）、`physics_extremes`（默认 true：每个任务的第一个 layout 额外跑两回合参考解，物体质量和摩擦取 s1b 范围的下限 / 上限）、`offline_nulls`（s9 的站着不动 / 开局宣布结束用 s7 静置回合的录制状态离线判定）、`fast_hook`（判定钩子只在物体变换变化时重读，帧不变）、`settle_stall_s`（genie 底盘到位等待在不再动 0.25 仿真秒后结束；null = 关；见 1.2） |
 | `layout` | s5 开关（默认值见 `bmkgen/stages/s5_layout.py` 的 `PLAN_DEFAULTS`）：`workers`（本机采样进程数，0 = CPU 数 - 2）、`host`（`local` 或 ssh 主机，如 `mm-dev4`：整个采样在那台机器上跑，结果写回本机 out 目录，见 `bmkgen/s5_remote.py`）、`verify_host`（genie 逆解复核在哪跑，默认同 `host`；`local` = 本机 geniesim4 容器）、`verify_procs`、`scene_cache`（场景点云缓存目录，按场景各层文件内容哈希，默认 `~/.cache/bmkgen/scene_cloud`）、`remote: {<主机>: {workers, verify_procs, python, root, path_map}}`、`irm_midline_w`（IRM 中线惩罚，默认关） |
 | `physics` | `llm_votes`（s1 材质问题问几次，默认 3）、`llm_numeric`（默认 false：不再让大模型直接给质量 / 摩擦数值）、`ranges`（默认 true：s1b 在参数上下限复测）、`hz`（覆盖仿真物理频率，默认取 genie 任务的 physics_step）、`host`（默认 local；设成 mm-dev4 时 s1b 的 Isaac 测试在那台机器上以宿主模式运行，见 `bmkgen/s1b_remote.py`；镜像不一致、启动失败、结果不全或全部测试失败时整批退回本机。2026-11-28 实测 mm-dev4 负载 120–250 时 Kit 频繁启动崩溃，每次都退回本机，暂不建议开启）、`sim`、`max_rounds`、`gripper_force` |
 | `variants` | `per_layout`、`build_eval`、`oracle_eval`、`physics_ranges`（默认 true：每个变体在 s1b 范围内随机取质量 / 摩擦 / 弹性，写进 genie 任务） |
