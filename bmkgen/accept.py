@@ -1,7 +1,8 @@
 """Unattended acceptance run (bmkgen.cli accept; was tools/accept_unattended.sh): no Claude, no Mac, nothing asks.
 
     python -m bmkgen.cli accept projects/kosmo_teahouse.yaml --detach                  # P110, persistent workers
-    python -m bmkgen.cli accept P.yaml --slots 3 --host p110|mm-dev4 [--mode container] [--no-probe-first] --detach
+    python -m bmkgen.cli accept P.yaml --slots 3 --host p110|mm-dev4|p110,mm-dev4 [--host-gpus mm-dev4=0 1] [--host-slots mm-dev4=4]
+                               [--mode container] [--no-probe-first] --detach
     python -m bmkgen.cli accept P.yaml --resume --detach      # after a workstation reboot / a killed driver: continue the
                                                               # newest acceptance (finished steps skipped, batch resumed)
 Steps (each logged; a failed step is recorded and the next one still runs when it can):
@@ -175,6 +176,10 @@ class Accept:
             cmd += ["--gpus", self.a.gpus]
         if self.a.slot_ids:
             cmd += ["--slot-ids", self.a.slot_ids]
+        for x in getattr(self.a, "host_gpus", None) or []:
+            cmd += ["--host-gpus", x]
+        for x in getattr(self.a, "host_slots", None) or []:
+            cmd += ["--host-slots", x]
         bd = self.status.get("batch_dir")
         if bd and Path(bd, "progress.json").exists() and not json.loads(Path(bd, "progress.json").read_text()).get("final"):
             cmd += ["--batch-dir", bd]             # resume the unfinished batch of an earlier start
@@ -186,6 +191,12 @@ class Accept:
         return self.sh(cmd)
 
     def freeze(self):
+        rc = self.status["steps"].get("sim", {}).get("rc")
+        if rc not in (0, None):           # s10/s11 on the previous s8 results would look like this acceptance's outcome
+            self.status["failed"] = f"sim step exit {rc}: no s10/s11, summary from no new oracle results"
+            self.save()
+            self.log(f"skipped: the sim step failed (exit {rc}); s10/s11 not run")
+            return 99
         return self.sh([sys.executable, "-m", "bmkgen.cli", "run", self.project, "--only", "s10_variants", "s11_freeze", "--yes"])
 
     def summary(self):
@@ -195,7 +206,21 @@ class Accept:
         if self.status.get("batch_dir") and Path(self.status["batch_dir"], "summary.json").exists():
             bsum = json.loads(Path(self.status["batch_dir"], "summary.json").read_text())
         s.update(steps=st, batch=self.status.get("batch_dir"), batch_timing=bsum.get("timing"),
-                 skipped_units=len(bsum.get("skipped") or []))
+                 skipped_units=len(bsum.get("skipped") or []), code_snapshot=bsum.get("code_snapshot"))
+        sim_rc = st.get("sim")
+        if sim_rc not in (0, None):
+            # the s8 / s9 files on disk are from an earlier batch: no oracle numbers in this acceptance's summary
+            s = {"failed": True, "reason": self.status.get("failed") or f"sim step exit {sim_rc}",
+                 "batch_log": str(Path(self.status["batch_dir"], "driver.log")) if self.status.get("batch_dir") else None,
+                 "steps": st, "batch": self.status.get("batch_dir"), "code_snapshot": bsum.get("code_snapshot")}
+            (self.dir / "summary.json").write_text(json.dumps(s, indent=1, ensure_ascii=False))
+            txt = (f"accept {self.dir.name}  FAILED: {s['reason']}\n"
+                   "exit codes: " + ", ".join(f"{k} {v}" for k, v in st.items()) + "\n"
+                   f"batch {s['batch']} (log {s['batch_log']}); s10/s11 not run; the s8/s9 results on disk are from an "
+                   "earlier batch and are not summarized\n")
+            (self.dir / "summary.txt").write_text(txt)
+            self.log(txt.strip())
+            return 1
         (self.dir / "summary.json").write_text(json.dumps(s, indent=1, ensure_ascii=False))
         code = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout.strip()
         st_txt = subprocess.run([sys.executable, "-m", "bmkgen.cli", "status", self.project], cwd=REPO,
@@ -226,7 +251,9 @@ class Accept:
 def add_args(ap):
     ap.add_argument("project")
     ap.add_argument("--slots", type=int, default=int(os.environ.get("SLOTS", "3")), help="slots per GPU (default 3)")
-    ap.add_argument("--host", choices=["p110", "mm-dev4"], default="p110")
+    ap.add_argument("--host", default="p110", help="p110 | mm-dev4 | p110,mm-dev4 (one batch queue over both)")
+    ap.add_argument("--host-gpus", action="append", default=[], metavar="HOST=GPUS", help="p110_batch --host-gpus")
+    ap.add_argument("--host-slots", action="append", default=[], metavar="HOST=N", help="p110_batch --host-slots")
     ap.add_argument("--mode", choices=["worker", "container"], default="worker")
     ap.add_argument("--gpus")
     ap.add_argument("--slot-ids")

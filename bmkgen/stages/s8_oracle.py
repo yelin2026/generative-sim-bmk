@@ -18,7 +18,12 @@ Output: artifacts/s8_oracle/<task_id>/<layout>_plan.json   plan + expanded execu
             task in the manifest) two more oracle episodes run with every bound object's mass + friction at the lower
             and at the upper end of its s1b range (sim_launch BMKGEN_PHYS_EPISODES, same Isaac process when
             persistent); recorded as summary["physics_extremes"], a failure is a non-blocking review item and s10
-            samples that asset only on the passing side of its nominal values}
+            samples that asset only on the passing side of its nominal values,
+            reuse_trajectories (default true, bmkgen/traj_reuse.py): a successful episode stores its grasp branch / carry
+            choice as artifacts/s8_oracle/<task_id>/<layout>_traj.json; later episodes and the offline IK check of
+            the task's layouts try those first (object-centric transform + the planner's checks), the normal planner
+            otherwise; recorded as summary["reuse"]; reuse_self (default true) false leaves out the layout's own entry,
+            variants (default false): also the s10 eval variants of manifest_variants.json}
 run_episode() is shared with s7 (hold policy) and s9 (null policies). The sim runs through tools/bmkgen_bench.sh
 (maxinsights bmk_bench.sh with GENIESIM_PY_CMD = tools/bmkgen_python -> bmkgen/sim_launch.py).
 """
@@ -36,12 +41,12 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from .. import genie_task, rules
+from .. import genie_task, rules, traj_reuse
 from ..schema import *  # noqa: F401,F403
 
 needs_isaac = True
 PROJECT_KEYS: list = ["oracle", "external"]
-CODE_DEPS: list = ["primitives.py", "oracle_server.py", "genie_task.py", "sim_launch.py", "judge_replay.py"]
+CODE_DEPS: list = ["primitives.py", "oracle_server.py", "genie_task.py", "sim_launch.py", "judge_replay.py", "traj_reuse.py"]
 GPU_FREE_MB = 20000
 PKG = Path(__file__).resolve().parents[1]
 
@@ -175,6 +180,9 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
         srv_cmd += ["--idle-file", str(W / "idle")]
     if policy == "oracle" and cfg.get("abort_on_drop", True):
         srv_cmd += ["--abort-on-drop"]
+    lib = traj_reuse.write_lib(ctx, e, W / "traj_lib.json", cfg) if policy == "oracle" else None
+    if lib:
+        srv_cmd += ["--reuse-lib", str(lib)]
     t0 = time.time()
     srv = subprocess.Popen(srv_cmd, stdout=open(W / "server.log", "w"), stderr=subprocess.STDOUT)
     overlap = bool(cfg.get("overlap_plan", True))   # Isaac starts (~20 s) while the server plans; genie retries the
@@ -300,10 +308,16 @@ def ik_check(ctx, man) -> dict:
     scene = ["--scene", ctx.local(scene_usd)] if scene_usd and ocfg(ctx).get("scene_clearance", True) else []
     for e in man:
         # same planner input as the episode (oracle_server --scene): the carry pose choice depends on the scene
-        r = subprocess.run(["python3", str(PKG / "oracle_server.py"), "--plan", ctx.local(e["plan"]), "--check"] + scene,
-                           capture_output=True, text=True, timeout=900)
+        lib = traj_reuse.write_lib(ctx, e, ctx.out / "runs" / e["task"] / f"traj_lib_check_{os.getpid()}.json", ocfg(ctx))
+        r = subprocess.run(["python3", str(PKG / "oracle_server.py"), "--plan", ctx.local(e["plan"]), "--check"] + scene
+                           + (["--reuse-lib", str(lib)] if lib else []), capture_output=True, text=True, timeout=900)
+        if lib:
+            Path(lib).unlink(missing_ok=True)
         last = [ln for ln in r.stdout.splitlines() if '"event": "plan' in ln]
         v = {"ok": r.returncode == 0, "msg": (last[-1] if last else r.stderr[-300:])[:400]}
+        ru = [ln for ln in r.stdout.splitlines() if '"event": "reuse"' in ln]
+        if ru:
+            v["reuse"] = json.loads(ru[-1])
         out[f"{e['task_id']}/{e['layout']}"] = v
         _write_shared(ctx.path("s8_oracle", e["task_id"], f"{e['layout']}_ik_check.json"), json.dumps(v, indent=1, ensure_ascii=False))
     base = ctx.path("s8_oracle", "ik_check.json").parent
@@ -358,6 +372,11 @@ def extreme_values(ctx, e: dict) -> dict:
 
 def run(ctx) -> dict:
     allm = genie_task.load_manifest(ctx)
+    if ocfg(ctx).get("variants"):                  # s10 eval variants as further layouts of their tasks
+        vf = ctx.out / "manifest_variants.json"
+        for v in (json.loads(vf.read_text()) if vf.exists() else []):
+            v.setdefault("contract", str(ctx.out / "contract.yaml"))
+            allm.append(v)
     man = selected(ctx, allm)
     if not man:
         return {"ok": False, "error": "no manifest_g2m.json entries (run s6_build)"}
@@ -420,6 +439,10 @@ def run(ctx) -> dict:
         summ = {"ok": bool(ok and agree), "task": e["task"], "layout": e["layout"], "runs": runs, "agree": agree,
                 "reuse_key": e["_key"],
                 "duration_s": round(max(steps) / hz, 1) if steps else None, "steps_used": steps}
+        ru = traj_reuse.reuse_info(runs[0]["run_dir"]) if runs and runs[0].get("run_dir") else None
+        summ["reuse"] = dict(ru or {}, enabled=traj_reuse.enabled(ocfg(ctx)), plan_s=runs[0].get("plan_s") if runs else None)
+        if summ["ok"] and traj_reuse.enabled(ocfg(ctx)):
+            summ["reuse"]["stored"] = traj_reuse.store(ctx, e, runs[0], _write_shared)
         n_ext += len(ext_runs)
         if ext_runs:
             summ["physics_extremes"] = {s_: {"values": ext[s_], "success": r_["success"], "end_reason": r_["end_reason"],

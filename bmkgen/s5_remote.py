@@ -283,6 +283,8 @@ def verify(ctx, w, plans: Dict[str, dict], scene: Optional[str], log=print) -> D
                                                            pairs).encode())]
     procs = int(w.cfg.get("verify_procs") or rc.get("verify_procs") or 64)
     sc = f"--scene {shlex.quote(_remap(scene, pairs))}" if scene else ""
+    if w.cfg.get("plan_timeout_s") is not None:
+        sc += f" --plan-timeout {float(w.cfg['plan_timeout_s']):g}"
     q = shlex.quote
     try:
         _ssh(host, f"mkdir -p {q(rdir)} && tar -C {q(rdir)} -xzf -", _tar_job(entries), timeout=900)

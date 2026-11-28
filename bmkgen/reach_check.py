@@ -27,9 +27,11 @@ from typing import Dict, List, Optional
 REPO = Path(__file__).resolve().parents[1]
 EXPAND_PROCS = 16                 # worker processes in the container (CPU only; genie IK is single threaded)
 VERIFY_TIMEOUT_S = 3600
-PLAN_TIMEOUT_S = 300               # one plan's genie expand: longer = not plannable (s5 resamples the layout). 11-28 s5
+PLAN_TIMEOUT_S = float(os.environ.get("BMKGEN_PLAN_TIMEOUT_S") or 300)
+                                   # one plan's genie expand: longer = not plannable (s5 resamples the layout). 11-28 s5
                                    # recheck: median 8 s, max 143 s over 211 plans, one plan ran > 8 min (a layout the
-                                   # oracle would also spend that long planning in s8); 0 = no limit
+                                   # oracle would also spend that long planning in s8); 0 = no limit. Project
+                                   # layout.plan_timeout_s / env BMKGEN_PLAN_TIMEOUT_S / --plan-timeout override it
 LAZY_CARRY = os.environ.get("BMKGEN_LAZY_CARRY", "1") != "0"   # HostPlanner: strict carry pass evaluated lazily in cost order (_block_lazy)
 
 
@@ -52,7 +54,8 @@ def build_plans(task, layouts, scene, assets, rc: dict) -> Dict[str, dict]:
 
 
 def verify(plans: Dict[str, dict], work_dir: Path, path_map=None, procs: int = EXPAND_PROCS,
-           container: Optional[str] = None, log=print, scene: Optional[str] = None) -> Dict[str, dict]:
+           container: Optional[str] = None, log=print, scene: Optional[str] = None,
+           plan_timeout: Optional[float] = None) -> Dict[str, dict]:
     """expand every plan inside the container; returns {key: {"ok": bool, "error": str, "sec": float}}.
     work_dir must be visible from the container (inside a path_map host prefix). scene: the scene USD (host path):
     expand then picks carry poses by their clearance like oracle_server --scene, i.e. exactly what s8 executes
@@ -78,7 +81,8 @@ def verify(plans: Dict[str, dict], work_dir: Path, path_map=None, procs: int = E
         env["BMKGEN_CONTAINER"] = container
     t0 = time.time()
     cmd = [str(REPO / "tools" / "run_in_isaac.sh"), "-m", "bmkgen.reach_check", "--expand", ctr(fin),
-           "--out", ctr(fout), "--procs", str(procs)] + (["--scene", ctr(scene)] if scene else [])
+           "--out", ctr(fout), "--procs", str(procs)] + (["--scene", ctr(scene)] if scene else []) \
+        + (["--plan-timeout", str(plan_timeout)] if plan_timeout is not None else [])
     r = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=VERIFY_TIMEOUT_S)
     if not fout.exists():
         raise RuntimeError(f"container expand failed (exit {r.returncode}): {(r.stderr or r.stdout)[-800:]}")
@@ -667,7 +671,10 @@ def main(argv=None):
     ap.add_argument("--out", required=True)
     ap.add_argument("--procs", type=int, default=EXPAND_PROCS)
     ap.add_argument("--scene", default="", help="scene USD: carry poses by clearance (as oracle_server --scene)")
+    ap.add_argument("--plan-timeout", type=float, default=None, help=f"seconds per plan (default {PLAN_TIMEOUT_S:g}; 0 = none)")
     a = ap.parse_args(argv)
+    if a.plan_timeout is not None:              # module global: the forked expand workers inherit it
+        globals()["PLAN_TIMEOUT_S"] = a.plan_timeout
     res = expand_batch(json.loads(Path(a.expand).read_text()), a.procs, a.scene or None)
     Path(a.out).write_text(json.dumps(res, indent=1))
     print(f"[reach_check] {sum(v['ok'] for v in res.values())}/{len(res)} plannable")

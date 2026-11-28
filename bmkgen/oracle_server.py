@@ -42,6 +42,8 @@ ap.add_argument("--drive-step", type=float, default=1.0)
 ap.add_argument("--drive-yaw", type=float, default=90.0)
 ap.add_argument("--idle-chunk", type=int, default=30, help="control steps per inference for stand_still / after the plan")
 ap.add_argument("--log", default="")
+ap.add_argument("--reuse-lib", default="", help="trajectory library (bmkgen/traj_reuse.py): stored grasp branches of "
+                "successful episodes of this task are tried first per block, the normal planner otherwise")
 ap.add_argument("--scene", default="", help="scene USD: carry pose chosen by clearance to its static colliders")
 ap.add_argument("--idle-file", default="", help="created once the policy only holds still (plan done / aborted, "
                 "stand_still and declare_done from the start): the sim side may then stop early (bmkgen/sim_launch.py)")
@@ -84,7 +86,11 @@ if a.policy == "oracle" or a.check:
         except Exception as e:  # noqa: BLE001 - plan without the clearance check rather than not at all
             log(event="scene_fail", error=f"{type(e).__name__}: {e}"[:200])
     try:
-        STEPS = PR.expand(PLAN, log=lambda m: log(event="planner", msg=m))
+        if a.reuse_lib:                                      # traj_reuse falls back to the planner per block
+            from bmkgen import traj_reuse as TR
+            STEPS = TR.expand(PLAN, a.reuse_lib, log=lambda m: log(event="planner", msg=m), event=log)
+        else:
+            STEPS = PR.expand(PLAN, log=lambda m: log(event="planner", msg=m))
     except PR.PlanError as e:
         log(event="plan_error", error=str(e))
         sys.exit(2)

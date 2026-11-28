@@ -87,6 +87,8 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #   host              local | an ssh host (bmkgen/s5_remote.py, e.g. mm-dev4): sampling runs there, results come back
 #   verify_host       where verify_expand runs (default: host; local = the geniesim4 container here); verify_procs
 #                     expand processes (0 = reach_check.EXPAND_PROCS locally, the host's default remotely)
+#   plan_timeout_s    seconds per genie expand in verify_expand (None = reach_check.PLAN_TIMEOUT_S); a plan that
+#                     takes longer counts as not plannable and the layout is resampled
 #   scene_cache       SceneCloud cache dir (default $BMKGEN_SCENE_CACHE or ~/.cache/bmkgen/scene_cloud), content-keyed
 #   irm_midline_w     IRM stance penalty for grasp targets towards the body midline (default rules.IRM_MIDLINE_W)
 #   drive_clearance   arm-aware nav inside the plan check: every drive leg sweeps base box + both arms (+ the held
@@ -94,7 +96,8 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #                     of the project scene USD, as oracle_server --scene) >= DRIVE_SCENE_CLEAR_M / CARRY_SCENE_CLEAR_M;
 #                     a failing leg is re-planned (yaw profile, wider A* path) before the layout is rejected
 PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported": False, "verify_rounds": 3, "workers": 0,
-                 "drive_clearance": True, "irm": True, "host": "local", "verify_host": None, "verify_procs": 0}
+                 "drive_clearance": True, "irm": True, "host": "local", "verify_host": None, "verify_procs": 0,
+                 "plan_timeout_s": None}
 IRM_TEMPLATES = ("pick_place", "fetch_from_shelf")
 IRM_TOP = 3                      # the sampler picks one of the best IRM_TOP stances at random (layout diversity)
 IRM_SCENE_TOP = 12               # stances ranked by the IRM that get the scene-clearance test per query
@@ -1826,7 +1829,8 @@ def _verify_rounds(ctx, w: World, states: Dict[str, dict]) -> List[dict]:
                     ctx.log(f"[s5] remote verify on {vh} failed ({type(e).__name__}: {str(e)[:300]}); local container")
             if res is None:
                 res = reach_check.verify(plans, ctx.out / "tmp_reach", ctx.p.path_map, log=ctx.log, scene=scene,
-                                         procs=int(w.cfg.get("verify_procs") or reach_check.EXPAND_PROCS))
+                                         procs=int(w.cfg.get("verify_procs") or reach_check.EXPAND_PROCS),
+                                         plan_timeout=w.cfg.get("plan_timeout_s"))
         except Exception as e:  # noqa: BLE001 - the container is optional: keep the host decision, but say so
             ctx.log(f"[s5] verify_expand failed ({type(e).__name__}: {e}); host plan check stands")
             log.append({"round": rnd, "error": str(e)[:300]})
@@ -1838,7 +1842,8 @@ def _verify_rounds(ctx, w: World, states: Dict[str, dict]) -> List[dict]:
         n_bad = 0
         for key, (tid, L) in where.items():
             r = res.get(key) or {"ok": False, "error": "no result"}
-            L.checks["verify"] = {"ok": bool(r["ok"]), "detail": {"model": "genie_expand", "error": r.get("error", "")[:300]}}
+            L.checks["verify"] = {"ok": bool(r["ok"]), "detail": {"model": "genie_expand", "error": r.get("error", "")[:300],
+                                                                  "sec": r.get("sec")}}
             if not r["ok"]:
                 n_bad += 1
                 st = states[tid]

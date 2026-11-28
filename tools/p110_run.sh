@@ -146,7 +146,7 @@ done
 echo "total $tot"'
     exit $? ;;
   --info)    # for tools/p110_batch.py: where things are on this host
-    echo "SIMHOST=$SIMHOST"; echo "P=$P"; echo "SIM=$SIM"; echo "KIND=$KIND"; echo "GPUS=$GPUS"; echo "SLOT_IDS=$SLOT_IDS"
+    echo "SIMHOST=$SIMHOST"; echo "P=$P"; echo "SIM=$SIM"; echo "KIND=$KIND"; echo "GPUS=$GPUS"; echo "SLOT_IDS=$SLOT_IDS"; echo "CHOWN=$CHOWN"
     exit 0 ;;
   --worker)  # --worker <batch id> <k>: start persistent worker w_<batch id>_<k> (code synced by --sync first)
     BID=$2; K=$3; ID=w_${BID}_$K; RUN=$SIM/bmkgen/runs/$ID; CODE=$SIM/bmkgen/batches/$BID/code
@@ -371,6 +371,10 @@ fi
 "${RSYNC[@]}" -a --delete -e "$RSH" --link-dest="$SIM/bmkgen/code/" --exclude=/.git --exclude=/out --exclude=/.venv \
   --exclude=__pycache__ --exclude='._*' "$HERE/" "$P:$CODE_DST/"
 "${SSH[@]}" "$P" "flock $SIM/locks/bmkgen_code.lock rsync -a --delete $CODE_DST/ $SIM/bmkgen/code/"
+# shared trees on the devbox (other windows sync and run there too: genie_sim source, the maxinsights mirror): never
+# replace a file that is newer there, never delete theirs; P110 keeps the exact mirror (--delete)
+SHARED_U=""; SHARED_DEL=--delete
+if [ "$KIND" = hostenv ]; then SHARED_U=-u; SHARED_DEL=-u; fi
 if [ "${BMKGEN_P110_NO_SYNC:-0}" != 1 ]; then
   # artifacts of stages after the last --only stage are not inputs: skip them (s10_variants alone is ~11 MB)
   LATER=()
@@ -393,13 +397,15 @@ if [ "${BMKGEN_P110_NO_SYNC:-0}" != 1 ]; then
   if [ -n "$GENIE_PAIRS" ]; then
     # same relative layout on both sides (both are below a mount): one rsync --files-from per mount
     for root in $(printf '%s\n' "$GENIE_GROUPS" | cut -f1 | sort -u); do
-      proot=$(printf '%s\n' "$GENIE_GROUPS" | awk -F'\t' -v r="$root" '$1 == r {print $2; exit}')
+      # awk reads to the end (no exit): an early exit closes the pipe, printf gets SIGPIPE and under pipefail + set -e
+      # the whole sync died with rc 141 once the list outgrew the pipe buffer (185 manifest entries, 11-28)
+      proot=$(printf '%s\n' "$GENIE_GROUPS" | awk -F'\t' -v r="$root" '$1 == r && !n++ {print $2}')
       printf '%s\n' "$GENIE_GROUPS" | awk -F'\t' -v r="$root" '$1 == r {print $3}' > "/tmp/bmkgen_files_$ID.txt"
-      "${RSYNC[@]}" -a -e "$RSH" --files-from="/tmp/bmkgen_files_$ID.txt" "$root/" "$P:$proot/"
+      "${RSYNC[@]}" -a $SHARED_U -e "$RSH" --files-from="/tmp/bmkgen_files_$ID.txt" "$root/" "$P:$proot/"
       log "synced $(wc -l < "/tmp/bmkgen_files_$ID.txt") genie files $root -> $proot"
       rm -f "/tmp/bmkgen_files_$ID.txt"
     done
-    RIS=$(printf '%s\n' "$GENIE_PAIRS" | awk -F'\t' '$1 ~ /robot_init_states\.py$/ {print; exit}')
+    RIS=$(printf '%s\n' "$GENIE_PAIRS" | awk -F'\t' '$1 ~ /robot_init_states\.py$/ && !n++ {print}')
     if [ -n "$RIS" ]; then
       WS_RIS=${RIS%%$'\t'*}; P_RIS=${RIS#*$'\t'}
       # splice only this project's marked block into P110's file (other sessions' content there stays as is)
@@ -428,7 +434,7 @@ open(f, \"w\").write(txt)
     "${SSH[@]}" "$P" "M=$(printf '%q' "$P_MIRROR"); mkdir -p \$M/out; [ -e \$M/tools/bmk_bench.sh ] && exit 0
       S=\$(ls -td $SIM/runs/*/code 2>/dev/null | while read -r d; do [ -e \$d/tools/bmk_bench.sh ] && [ -d \$d/bmk ] && { echo \$d; break; }; done)
       [ -n \"\$S\" ] && rsync -a --exclude=/out --exclude=/.git \$S/ \$M/ && echo seeded mirror from \$S >&2; true"
-    "${RSYNC[@]}" -a --delete -e "$RSH" --exclude=/out --exclude=/.git --exclude=__pycache__ --exclude='._*' "$WS_MIRROR/" "$P:$P_MIRROR/"
+    "${RSYNC[@]}" -a $SHARED_DEL -e "$RSH" --exclude=/out --exclude=/.git --exclude=__pycache__ --exclude='._*' "$WS_MIRROR/" "$P:$P_MIRROR/"
   fi
   # rsync --chown above already writes the out dir as uid 1234: concurrent slots re-syncing the same task dir used to
   # reset it to the workstation uid (1002, mode 755) while another slot's container wrote into it (PermissionError, 11-27)
