@@ -205,6 +205,42 @@ class HostPlanner:
             Q, alive = self.march(Q, alive, p0, p1, R, T=T)
         return Q, alive
 
+    def _hover_routes(self, gstep, stance0, q0, Qpre, alive, idx, appr, PRE, R):
+        """primitives._approach_route for the rows idx: rows whose joint-space approach (appr: list of (len(idx), 7))
+        puts the open gripper into the target object get the hover route (APPROACH_HOVER_M above the pre-grasp,
+        joint-space there, vertical down) or die when no hover height works. -> {row: link points (n, 5, 3) of the
+        route} for the rows that use one (the scene check sweeps those instead of the joint path)"""
+        np, PR, T = self.np, self.PR, self.T
+        from . import rules
+        keep = PR.object_keepout(gstep, stance0)
+        out = {}
+        live = np.nonzero(alive[idx])[0]
+        if keep is None or not live.size:
+            return out
+        L = np.stack([self.link_points(self.side, qa[live]) for qa in appr], 1)
+        bad = [idx[j] for k, j in enumerate(live) if PR.approach_object_intrusion(L[k], keep) > 0]
+        todo = set(bad)
+        for h in rules.APPROACH_HOVER_M:
+            if not todo:
+                break
+            rows = np.array(sorted(todo))
+            al = np.zeros(len(Qpre), bool)
+            al[rows] = True
+            Qh, al = self.march(Qpre, al, PRE, PRE + np.array([0.0, 0.0, h]), R)
+            for r_ in rows[al[rows]]:
+                qb = Qh[r_, T.arm_idx]
+                n = max(1, int(np.ceil(np.abs(qb - q0).max() / 0.06)))
+                qs = np.stack([q0 + (qb - q0) * (k / n) for k in range(1, n + 1)])
+                if np.any(T.keepout_values(T.full(qs)) < -0.05):
+                    continue
+                Lr = np.concatenate([self.link_points(self.side, qs), self.link_points(self.side, Qpre[r_, T.arm_idx][None])])
+                if PR.approach_object_intrusion(Lr, keep) <= 0:
+                    out[int(r_)] = Lr
+                    todo.discard(r_)
+        for r_ in todo:
+            alive[r_] = False
+        return out
+
     def interp_ok(self, T, qa, qb, slack=0.05, max_dq=0.06):
         """rows: joint interpolation qa -> qb (N,7) keeps the elbow keep-out within `slack` (Arm.interp)"""
         np = self.np
@@ -369,6 +405,12 @@ class HostPlanner:
             bad = np.any(T.keepout_values(T.full(qa)) < -0.05, axis=1)
             alive[idx[bad]] = False
             appr.append(qa)
+        # ---- approach vs the target object (primitives._approach_route): a joint path whose open gripper enters the
+        # object's cylinder is replaced by the hover route (joint-space above the pre-grasp, then straight down)
+        hover = self._hover_routes(gstep, stance0, q0, Qpre, alive, idx, appr, PRE, R)
+        if not alive.any():
+            return {"ok": False, "kind": "approach", "error": f"approach of {gstep.get('obj')}: every grasp branch "
+                    "sweeps the open gripper through the object and no hover route works"}
         if self.scene is not None:      # approach sweep vs the static scene (primitives._try_block, side reach class)
             from . import rules
             thr = rules.APPROACH_AXIS_SCENE_CLEAR_M
@@ -376,7 +418,8 @@ class HostPlanner:
             if live.size:
                 L = np.stack([self.link_points(self.side, qa[live]) for qa in appr], 1)     # (rows, n, 5, 3)
                 for j, r_ in enumerate(live):
-                    if self.PR.approach_clearance(L[j], stance0, scene=self.scene, cap=thr + 0.05) < thr:
+                    Lr = hover[idx[r_]] if idx[r_] in hover else L[j]
+                    if self.PR.approach_clearance(Lr, stance0, scene=self.scene, cap=thr + 0.05) < thr:
                         alive[idx[r_]] = False
             if not alive.any():
                 return {"ok": False, "kind": "approach", "error": f"approach of {gstep.get('obj')}: every grasp branch "

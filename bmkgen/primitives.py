@@ -888,9 +888,13 @@ def _grasp_candidates(step, stance):
         pre_dz = max(PRE_GRASP_M, top - g[2] + FINGER_TIP_M + rules.PRE_GRASP_TOP_CLEAR_M)
         base_yaw = math.degrees(math.atan2(clo[1], clo[0])) - 90.0      # centre-frame x is normal to the closing axis
         yaws = TOP_YAWS if step.get("round") else (0.0, 180.0)
+        fwd = TOP_GRASP_FWD_M if step.get("round") else 0.0
         for dy in yaws:
             c, s = math.cos(math.radians(base_yaw + dy)), math.sin(math.radians(base_yaw + dy))
-            out.append((g, frame([0, 0, -1.0], [c, s, 0.0]), g + [0, 0, pre_dz]))
+            # the forward shift only along the pads (normal to the closing axis (s, -c)): along the closing axis it
+            # put one open finger onto a 7.4 cm orange (7.8 mm clearance per side) and tipped it ~35 deg before closing
+            gy = g - np.array([s, -c, 0.0]) * (fwd * s)
+            out.append((gy, frame([0, 0, -1.0], [c, s, 0.0]), gy + [0, 0, pre_dz]))
     else:
         g = o + pos
         if sup is not None:
@@ -1054,6 +1058,27 @@ def _approach_route(arm, q, path, pre, Rc, keep, log=print):
     raise PlanError(err)
 
 
+def _hover_alt(arm, q, path, pre, Rc, keep, used, stance):
+    """second approach for the executor's stall recovery (rules.APPROACH_STALL_JERR): the highest hover route that
+    clears the target object and the scene, when it differs from the route in use; None otherwise"""
+    import numpy as np
+    for h in sorted(rules.APPROACH_HOVER_M, reverse=True):
+        try:
+            up = arm.chain(path[0], [np.asarray(pre, float), np.asarray(pre, float) + [0, 0, h]], Rc)
+            route = arm.interp(q, up[-1]) + up[::-1][1:] + [np.asarray(path[0], float)]
+        except PlanError:
+            continue
+        if len(route) == len(used) and np.allclose(np.asarray(route), np.asarray(used)):
+            return None
+        L = [arm.link_points(x) for x in route]
+        if approach_object_intrusion(L, keep) > 0:
+            continue
+        if SCENE is not None and approach_clearance(L, stance, cap=rules.APPROACH_AXIS_SCENE_CLEAR_M + 0.05) < rules.APPROACH_AXIS_SCENE_CLEAR_M:
+            continue
+        return route
+    return None
+
+
 def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log=print):
     import numpy as np
     out = []
@@ -1064,6 +1089,9 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
             raise PlanError(f"approach: wrist / gripper {cl:.3f} m from the scene < {rules.APPROACH_AXIS_SCENE_CLEAR_M}")
     o_nom = np.array(_yaw_to_base(stance, [gstep["xyz"][0], gstep["xyz"][1], gstep.get("center_z", gstep["xyz"][2])]))
     out.append(_jt(approach, "approach"))
+    alt = _hover_alt(arm, q, path, pre, Rc, object_keepout(gstep, stance), approach, stance)
+    if alt is not None:                # executor: taken when the approach stalls (back along the executed part first)
+        out[-1]["alt"] = [list(map(float, x)) for x in alt]
     out.append(_jt(path, "descend", slow=True, fix={"pre": list(pre), "g": list(g), "R": Rc.as_quat().tolist(),
                                                      "o_nom": list(o_nom), "obj": gstep.get("obj")}))
     out += [_grip("closed", 4), _grip("closed", 2)]
@@ -1113,7 +1141,7 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
         elif op == "navigate":            # holding an object: smaller base steps per inference (gentler accelerations)
             for w in s["path"]:
                 d = _drive(w, 0.03)
-                d.update(step=rules.CARRY_DRIVE_STEP_M, yaw=rules.CARRY_DRIVE_YAW_DEG, chunk=rules.CARRY_DRIVE_CHUNK,
+                d.update(step=rules.CARRY_HOLD_STEP_M, yaw=rules.CARRY_HOLD_YAW_DEG, chunk=rules.CARRY_DRIVE_CHUNK,
                          max_n=200, name="carry")
                 out.append(d)
             out[-1]["tol"] = 0.015

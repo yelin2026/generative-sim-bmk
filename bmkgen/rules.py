@@ -296,3 +296,26 @@ RELEASE_TIP_CLEAR_M = 0.02         # fingertips this far above the released obje
 #  4. the executor starts vertical lift / retreat trajectories at the measured hand height (skips leading points below
 #     it), so a hand that stalled above the planned pose is not pushed down into the object / table first
 LIFT_START_TOL_M = 0.003
+
+# ---------------------------------------------------------------- carry drive collisions (stage s8 oracle, 2026-11-28 night)
+# 4-5 of the 40 drops: the carried object hit furniture while the base drove (contact force on the object 50 ->
+# 125-173 N, the fingers were pushed open), e.g. cola center_north -> booth_middle L0 run 20261128-042324. With
+# CARRY_DRIVE_STEP_M 0.4 m / CARRY_DRIVE_YAW_DEG 30 per 1 s inference the base peaked at 0.75 m/s and 60-96 deg/s
+# (median over 119 carrying runs, successes and drops alike) and left the planned polyline by 12 cm (median) /
+# 20-25 cm (p90) while the planner keeps the swept object + arm only CARRY_SCENE_CLEAR_M (4 cm) off the scene.
+# Holding an object: half the translation and 40 % of the turn per inference (the controller overshoots in
+# proportion to the step); t_max follows from the measured oracle durations (s9).
+CARRY_HOLD_STEP_M = 0.2            # base step per inference while holding (was CARRY_DRIVE_STEP_M)
+CARRY_HOLD_YAW_DEG = 12.0          # base turn per inference while holding (was CARRY_DRIVE_YAW_DEG)
+# Approach stalls (8 of the 40 drops, joint error 0.45-0.74 rad at the end of the approach, the hand 30-40 cm short
+# of the target, no scene contact in the hook and no self-collision flag): neither the arm's scene clearance along the
+# planned approach (forearm / wrist / gripper capsules vs SceneCloud: stalled 0.03-0.2 m, successes overlap) nor the
+# elbow keep-out / wrist position separate them from the 204 completed approaches, so s5 cannot reject them in
+# advance. The executor recovers instead: on a stalled approach it backs off along the executed part and takes the
+# hover route primitives prepared (approach step "alt").
+APPROACH_STALL_JERR = 0.1          # rad: approach waypoint timed out with this joint error = stalled
+# Orange "placed" failures (6 of the 40, judged lost:grasp at the release): the orange rests on the island top at
+# the s2 height (centre z 0.783 in every run, untilted AABB bottom 0.7500 = goal_top_z 0.75; goal_top_z = s2's
+# median ray height of the surface, correct), but it was tipped ~35 deg by an open finger during the descend (top
+# grasp shifted TOP_GRASP_FWD_M along the closing axis: 5-10 mm vs 7.8 mm finger clearance) and the judge's AABB of
+# the tipped mesh reaches 2.3 cm below the top (> on_polygon gap 2 cm). primitives now shifts only along the pads.

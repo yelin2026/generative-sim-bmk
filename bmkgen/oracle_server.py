@@ -370,6 +370,14 @@ def step(req):
         base_hold(res, tg, a.chunk)
         jerr = float(np.abs(st["jhold"] - q).max()) if len(q) == 14 else 0.0
         adv = (st["k"] >= len(traj) and jerr < 0.03) or st["n"] >= len(traj) // max(1, per) + 25
+        stall = float(getattr(RULES, "APPROACH_STALL_JERR", 1e9))
+        if adv and w["name"] == "approach" and jerr > stall and w.get("alt") and not st.get("alt_used"):
+            # the arm stalled on the way (11-28: 8 runs, joint error 0.45-0.74 rad, no scene contact reported): back
+            # along the executed part of the approach, then the hover route primitives prepared
+            done = [list(x) for x in traj[:st["k"]]][::-1]
+            st["traj"], st["k"], st["n"], st["alt_used"] = done + w["alt"], 0, 1, True
+            log(event="approach_stall", i=st["i"], jerr=jerr, back=len(done), alt=len(w["alt"]))
+            adv = False
         info.update(name=w["name"], k=st["k"], jerr=jerr, hand_b=(tg.get("gripper_center") or {}).get(ARM))
     log(event="step", i=st["i"], kind=w["kind"], n=st["n"], **info)
     if adv:

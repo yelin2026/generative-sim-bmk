@@ -138,3 +138,17 @@ def test_apply_t_max(tmp_path):
     al = json.loads(prob.read_text())["problem1"]["Acts"][0]["ActionList"]
     assert al[-1]["StepOut"] == 6000 and al[0]["ActionSetWaitAny"][1]["StepOut"] == 900
     assert s9_judge.apply_t_max(ctx) == {"T": 200.0}               # idempotent
+
+
+def test_round_forward_shift_only_along_the_pads():
+    """2026-11-28 night: TOP_GRASP_FWD_M along the closing axis tipped the orange (one open finger on it): for every
+    top-grasp candidate the grasp point minus the object centre has no component along the closing axis"""
+    import numpy as np
+    for closing in ([0, 1, 0], [1, 0, 0], [0.7071, 0.7071, 0]):
+        st = _step([0.0744, 0.0743, 0.0641], 0.0325, 0.072)
+        st["grasps"][0]["closing"] = closing
+        for g, Rc, pre in PR._grasp_candidates(st, [0.0, 0.0, 0.0]):
+            y = Rc.as_matrix()[:, 1]
+            off = np.asarray(g[:2]) - np.array([1.0, 0.0])
+            assert abs(off @ y[:2]) < 1e-9
+            assert pre[0] == pytest.approx(g[0]) and pre[1] == pytest.approx(g[1])
