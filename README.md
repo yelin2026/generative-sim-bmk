@@ -108,6 +108,7 @@ isaac: {cmd: tools/run_in_isaac.sh}
 | `state.json` 解析失败（磁盘满 / 同步中断截断过） | `python -m bmkgen.cli state rebuild <项目>`；`accept` 启动时会自动做 |
 | 改了缓存键方案 / 合并了只改搬运层的代码后整条流水线要重跑 | 产物没变时 `python -m bmkgen.cli state adopt <项目> <阶段...>`（会掩盖真实的代码变化，只在确认无关时用） |
 | 批量里没有我刚改的代码 | 批量只取 git HEAD（`git archive`）；未提交的改动用 `--patch-dir` 带上，见 USAGE 1.1 |
+| 停掉一次 `accept`（`--detach` 启动的） | `python -m bmkgen.cli accept <项目> --stop`：停整个进程组（含 s5 / s1b 工作进程）和远程批量；只 kill accept 的 pid 会留下孤儿工作进程。之后 `--resume --detach` 续跑 |
 | Isaac 启动崩溃：`Resource temporarily unavailable` / `can't start new thread` / `vkCreateDevice failed` | 机器的 pid / 线程上限被打满（mm-dev4 上同时有别的批量，load > 150）：减少槽位（`--slots`、`--host-slots`），s5 远程进程数已限到 64 / 48 |
 | Isaac 不出图 / 找不到图形设备 | 不要设 `CUDA_VISIBLE_DEVICES`；多卡机器用 `BMKGEN_GPU=<卡号>`（`sim_launch.patch_gpu`） |
 | devbox 重启后 `/isaac-sim missing` | `sudo $SIM/bin/geniesim-host-links.sh` |

@@ -24,6 +24,7 @@ cd create_bmk     # 仓库根；安装和本机配置见 README.md
 ```bash
 .venv/bin/python -m bmkgen.cli accept projects/kosmo_teahouse.yaml --detach            # 一条命令：s0–s6 → P110 批量 s7/s8/s9 → s10/s11 → 汇总
 .venv/bin/python -m bmkgen.cli accept projects/kosmo_teahouse.yaml --resume --detach   # 工作站重启 / 进程被杀后接着跑（已完成的步骤跳过，批量按 --batch-dir 续上）
+.venv/bin/python -m bmkgen.cli accept projects/kosmo_teahouse.yaml --stop                # 停掉：整个进程组 + 远程批量（只 kill pid 会留孤儿进程）
 .venv/bin/python tools/p110_batch.py status <out>/p110_accept.yaml                      # 批量进度；stop 同参数 = 按 PID 停掉驱动和我们的 worker
 .venv/bin/python -m bmkgen.cli state check|rebuild|adopt projects/kosmo_teahouse.yaml   # state.json 坏了 → rebuild；缓存键方案变了 → adopt
 ```

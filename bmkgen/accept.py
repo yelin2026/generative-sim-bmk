@@ -430,12 +430,45 @@ def add_args(ap):
                     help="p110_batch --allow-dirty-genie: ship uncommitted changes of the genie_sim version paths")
     ap.add_argument("--resume", action="store_true", help="continue the newest acceptance of this project")
     ap.add_argument("--detach", action="store_true", help="start detached (setsid nohup) and return")
+    ap.add_argument("--stop", action="store_true",
+                    help="stop the newest detached acceptance of this project: its whole process group (pipeline and "
+                         "s5 / s1b workers) and the remote batch (p110_batch stop); --resume continues it later")
+
+
+def stop(a) -> int:
+    """SIGTERM (then SIGKILL after 20 s) to the process group of the newest detached acceptance, then the batch stop.
+    Killing only the accept pid leaves the pipeline's worker processes running as orphans (11-29: 22 s5 workers)."""
+    import signal
+    a.resume = True
+    acc = Accept(a)
+    pf = acc.dir / "pid"
+    if pf.exists():
+        pg = int(pf.read_text().strip())
+        try:
+            os.killpg(pg, signal.SIGTERM)
+            for _ in range(20):
+                time.sleep(1)
+                os.killpg(pg, 0)
+            os.killpg(pg, signal.SIGKILL)
+            print(f"process group {pg}: killed after 20 s")
+        except ProcessLookupError:
+            print(f"process group {pg}: stopped")
+    else:
+        print(f"{acc.dir}: no pid file (not started with --detach); stop it by its pid")
+    if not acc.local:
+        r = subprocess.run([sys.executable, str(REPO / "tools/p110_batch.py"), "stop", str(acc.out / "p110_accept.yaml")],
+                           cwd=REPO)
+        print(f"p110_batch stop: exit {r.returncode}")
+    acc.log("stopped by accept --stop")
+    return 0
 
 
 def main(argv) -> int:
     ap = argparse.ArgumentParser(prog="bmkgen accept")
     add_args(ap)
     a = ap.parse_args(argv)
+    if a.stop:
+        return stop(a)
     if a.detach:
         env = {k: v for k, v in os.environ.items() if k != "SSH_AUTH_SOCK"}
         args = [x for x in argv if x != "--detach"]
@@ -447,6 +480,7 @@ def main(argv) -> int:
         p = subprocess.Popen([sys.executable, "-m", "bmkgen.cli", "accept", *args], cwd=REPO, env=env,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=open(acc.dir / "detach.err", "a"),
                              start_new_session=True)
+        (acc.dir / "pid").write_text(str(p.pid))     # its own session: pgid == pid (accept --stop kills the group)
         print(f"accept started detached: pid {p.pid}\n  log      {log}\n  summary  {acc.dir / 'summary.txt'}\n"
               + ("" if acc.local else f"  batch    python tools/p110_batch.py status {acc.out / 'p110_accept.yaml'}\n") +
               f"  resume   python -m bmkgen.cli accept {a.project} --resume --detach   (after a reboot / kill)")
