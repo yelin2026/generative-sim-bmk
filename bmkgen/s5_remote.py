@@ -257,6 +257,7 @@ def fill(ctx, w, states: Dict[str, dict], ids: List[str], log=print):
     rdir = _job_dir(rc)
     rout, links = _remote_out(ctx.out, rdir, rc.get("path_map") or [])
     pairs = [[str(ctx.out), rout]] + [list(p) for p in rc.get("path_map") or []]
+    job["out"] = rout[len(rdir) + 1:]          # job-relative out dir (the remote side reads it)
     entries = _code_entries()
     for sub in ART_DIRS:
         for f in sorted((ctx.art / sub).rglob("*")) if (ctx.art / sub).exists() else []:
@@ -356,7 +357,7 @@ def _remote_fill(job_path: str, out_path: str):
     fields = {f.name for f in dc.fields(Project)}
     proj = Project(**{k: v for k, v in raw.items() if k in fields})
     proj.raw = raw
-    out = Path(Path(job_path).parent / "out")
+    out = Path(job_path).parent / job.get("out", "out")
 
     class _Review:
         items: dict = {}
