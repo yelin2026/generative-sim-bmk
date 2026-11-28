@@ -426,6 +426,47 @@ if (oc.get("pick") or oc.get("layouts")) and os.environ.get("BMKGEN_P110_FULL_SY
     v["GENIE_PAIRS"] = "\n".join(f"{f}\t{q}" for f, q in pairs if q)
     v["SEL_INFO"] = f"{len(ents)} manifest entries"
 v["SEL_OUT"] = "\n".join(sel_out)
+# files the sims read by absolute out-dir path (manifest plan / spec / cards / task USDs and their out-dir layers, the
+# top-level manifest / contract): the workstation is authoritative for them, but the out-dir copy on the host is shared
+# and synced with -u, so a stale or concurrently touched copy there would win. Their sha256 is checked on the host
+# after the sync and mismatches are re-sent (VERIFY_REL; results of the verifying stages are excluded).
+try:
+    man_all = json.load(open(out + "/manifest_g2m.json"))
+except FileNotFoundError:
+    man_all = []
+if oc.get("pick") or oc.get("layouts"):
+    pk = [list(x) for x in oc.get("pick") or []]
+    vents = [e for e in man_all if [e["task_id"], e["layout"]] in pk] if pk else [e for e in man_all if e["layout"] in oc["layouts"]]
+else:
+    vents = man_all
+octr2 = ctr(out)
+vset = set()
+def vrefs(o, depth=0):
+    if isinstance(o, dict):
+        for x in o.values(): vrefs(x, depth)
+    elif isinstance(o, list):
+        for x in o: vrefs(x, depth)
+    elif isinstance(o, str):
+        for root in (out, octr2):
+            if o.startswith(root + "/"):
+                r = os.path.normpath(o[len(root) + 1:])
+                fp = os.path.join(out, r)
+                if os.path.isfile(fp) and not r.startswith(("artifacts/s7_physics/", "artifacts/s8_oracle/", "artifacts/s9_judge/", "runs/")):
+                    if r not in vset:
+                        vset.add(r)
+                        if depth < 3 and r.endswith((".json", ".yaml", ".usda")):    # plan / spec / layers referencing more
+                            txt = open(fp, errors="ignore").read()
+                            vrefs(re.findall(r"[\w/.+-]+", txt), depth + 1)
+                            if r.endswith(".usda"):
+                                for x in re.findall(r"@([^@]+)@", txt):
+                                    if not x.startswith("/"):
+                                        vrefs(os.path.normpath(os.path.join(os.path.dirname(fp), x)), depth + 1)
+for e in vents:
+    vrefs(e)
+for x in ("manifest_g2m.json", "contract.yaml", "genie_files.json", "manifest_variants.json"):
+    if os.path.isfile(os.path.join(out, x)):
+        vset.add(x)
+v["VERIFY_REL"] = "\n".join(sorted(vset))
 # grouped by mount for rsync --files-from: "<ws root>\t<P110 root>\t<relative path>"
 groups = []
 for f, q in pairs:
@@ -458,6 +499,12 @@ CODE_DST=$RUN/code
 if [ "$SYNC_ONLY" = 1 ]; then
   [ -n "${BMKGEN_BATCH_ID:-}" ] || { log "--sync needs BMKGEN_BATCH_ID"; exit 2; }
   CODE_DST=$SIM/bmkgen/batches/$BMKGEN_BATCH_ID/code
+  # claim the batch id on the host (owner = workstation:batch dir, tools/p110_batch.py batch_owner): a second batch
+  # that ended up with the same id stops here instead of sharing workers and the code dir
+  OWN=${BMKGEN_BATCH_OWNER:-$(hostname):$BMKGEN_BATCH_ID}
+  "${SSH[@]}" "$P" "mkdir -p $SIM/locks $SIM/bmkgen/batches/$BMKGEN_BATCH_ID && cd $SIM/bmkgen/batches/$BMKGEN_BATCH_ID && \
+    flock $SIM/locks/bmkgen_batches.lock bash -c 'if [ -s owner ] && [ \"\$(cat owner)\" != \"\$1\" ]; then echo \"owned by \$(cat owner)\"; exit 3; fi; printf %s \"\$1\" > owner' _ $(printf '%q' "$OWN")" \
+    || { log "batch id $BMKGEN_BATCH_ID on $SIMHOST belongs to another batch; not syncing"; exit 3; }
 fi
 "${SSH[@]}" "$P" "mkdir -p $SIM/bmkgen/code $(dirname $CODE_DST) $(printf '%q' "$P_OUT")"
 # straight into this run's copy (concurrent runs never share a half-synced tree); unchanged files are hard links to the
@@ -487,6 +534,25 @@ if [ "${BMKGEN_P110_NO_SYNC:-0}" != 1 ]; then
   else
     "${RSYNC[@]}" -a -u ${CHOWN:+--chown=$CHOWN} -e "$RSH" "${LATER[@]}" --exclude=/runs --exclude=/llm_cache --exclude=/cache --exclude='/tmp_*' --exclude=/pipeline.log \
       --exclude=/p110_logs "$WS_OUT/" "$P:$P_OUT/"
+  fi
+  # the files the sims read by absolute path (plan / spec / contract / cards / task USDs) must equal the workstation's:
+  # sha256 on the host, mismatches re-sent with --checksum (not -u), checked again; still different -> stop
+  if [ -n "${VERIFY_REL:-}" ]; then
+    VF=/tmp/bmkgen_vfy_$ID.txt
+    (cd "$WS_OUT" && printf '%s\n' "$VERIFY_REL" | while IFS= read -r f; do sha256sum -- "$f"; done) > "$VF"
+    for attempt in 1 2; do
+      BADV=$("${SSH[@]}" "$P" "cd $(printf '%q' "$P_OUT") && sha256sum -c --quiet - 2>/dev/null | sed -n 's/: FAILED.*$//p'" < "$VF" || true)
+      [ -n "$BADV" ] || break
+      if [ "$attempt" = 2 ]; then
+        log "out-dir files on $SIMHOST still differ from the workstation after a re-send: $(echo "$BADV" | head -5 | tr '\n' ' ')"; rm -f "$VF"; exit 3
+      fi
+      log "re-sending $(echo "$BADV" | wc -l) out-dir files that differ on $SIMHOST (stale mirror): $(echo "$BADV" | head -3 | tr '\n' ' ')"
+      printf '%s\n' "$BADV" > "$VF.bad"
+      "${RSYNC[@]}" -a --checksum ${CHOWN:+--chown=$CHOWN} -e "$RSH" --files-from="$VF.bad" "$WS_OUT/" "$P:$P_OUT/"
+      rm -f "$VF.bad"
+    done
+    log "out-dir files checked on $SIMHOST: $(wc -l < "$VF") (sha256 equal to the workstation)"
+    rm -f "$VF"
   fi
   if [ -n "$GENIE_PAIRS" ]; then
     # same relative layout on both sides (both are below a mount): one rsync --files-from per mount

@@ -55,10 +55,13 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures as cf
+import fcntl
 import json
 import os
 import re
+import secrets
 import shutil
+import socket
 import signal
 import statistics
 import subprocess
@@ -294,7 +297,7 @@ class WorkerPool:
     def __init__(self, batch: "Batch", remote: Remote, host: str = None):
         self.b, self.r = batch, remote
         self.host = host or batch.host
-        self.bid = batch.dir.name
+        self.bid = batch.bid
         self.workers = {}          # id -> {"k", "alive", "rc", "slot", "ready", "launch", "unit", "host"}
         self.restarts = {}         # k -> restarts so far
         self.p_out = None
@@ -309,7 +312,7 @@ class WorkerPool:
         e = dict(self.b.base_env(self.host))
         o = json.loads(os.environ.get("BMKGEN_ORACLE") or "{}")
         o["pick"] = picks
-        e.update(BMKGEN_ORACLE=json.dumps(o), BMKGEN_BATCH_ID=self.bid)
+        e.update(BMKGEN_ORACLE=json.dumps(o), BMKGEN_BATCH_ID=self.bid, BMKGEN_BATCH_OWNER=batch_owner(self.b.dir))
         t0 = time.time()
         r = subprocess.run([str(self.b.code / "tools" / "p110_run.sh"), "--sync", "-m", "bmkgen.cli", "run",
                             to_ctr(self.b.p, str(self.b.pcopy)), "--only", *stages, "--force", *stages],
@@ -417,8 +420,10 @@ class Batch:
         self.probe_first = bool(getattr(a, "probe_first", False))
         self.probe_max = int(getattr(a, "probe_max", 3) or 1)
         self.probe_continue = getattr(a, "probe_continue", "success")
-        self.dir = Path(a.batch_dir) if a.batch_dir else self.out / "p110_batch" / time.strftime("%Y%m%d_%H%M%S")
+        # default dir: start time + pid (two drivers started in the same second used to share one dir and batch id)
+        self.dir = Path(a.batch_dir) if a.batch_dir else self.out / "p110_batch" / f"{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
         (self.dir / "units").mkdir(parents=True, exist_ok=True)
+        self.bid = batch_id(self.dir)
         self.t0 = time.time()
         self.units = {}            # name -> dict
         self.procs = {}            # name -> Popen (container mode)
@@ -923,6 +928,14 @@ class Batch:
                       key=lambda u: (not self.is_probe(u), u["kind"] == "C", -u["expected_s"]))
 
     def run(self):
+        # one driver per batch dir: an exclusive lock held for the driver's life (a second driver on the same dir,
+        # e.g. a resume while the first still runs, stops here instead of mixing workers)
+        self._lock = open(self.dir / "driver.lock", "a+")
+        try:
+            fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            sys.exit(f"batch {self.dir} is already driven by another process (driver.lock held; pid "
+                     f"{(self.dir / 'driver.pid').read_text().strip() if (self.dir / 'driver.pid').exists() else '?'})")
         (self.dir / "driver.pid").write_text(str(os.getpid()))
         signal.signal(signal.SIGTERM, lambda *_: setattr(self, "stopping", True))
         self.snapshot()
@@ -1183,6 +1196,30 @@ def make_snapshot(repo: Path, dst: Path, patch_dir=None) -> dict:
             info["patches"].append({"name": pf.name, "path": str(pf), "sha256": hashlib.sha256(pf.read_bytes()).hexdigest()[:16]})
     (dst / "SNAPSHOT.json").write_text(json.dumps(info, indent=1))
     return info
+
+
+def batch_id(d: Path) -> str:
+    """the batch's id on the sim hosts (worker names w_<id>_<k>, $SIM/bmkgen/batches/<id>): <dir name>_<random>, made
+    once and kept in <dir>/batch_id so a resumed driver reuses it; unique even for batches started in the same second
+    (the id used to be the dir name alone: two batches of the same second mixed their workers)"""
+    f = d / "batch_id"
+    if f.exists() and f.read_text().strip():
+        return f.read_text().strip()
+    bid = f"{d.name}_{secrets.token_hex(3)}"
+    tmp = d / f".batch_id.{os.getpid()}"
+    tmp.write_text(bid)
+    try:
+        os.link(tmp, f)                    # atomic: the first writer wins, a concurrent one reads its id
+    except FileExistsError:
+        pass
+    finally:
+        tmp.unlink(missing_ok=True)
+    return f.read_text().strip()
+
+
+def batch_owner(d: Path) -> str:
+    """who owns a batch id on the sim hosts (p110_run.sh --sync refuses an id another owner claimed)"""
+    return f"{socket.gethostname()}:{Path(d).resolve()}"
 
 
 def newest(p: dict, batch_dir=None) -> Path:

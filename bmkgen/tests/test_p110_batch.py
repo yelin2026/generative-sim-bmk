@@ -1,6 +1,7 @@
 """tools/p110_batch.py without P110: work list, unit plan, ordering, result detection; p110_run.sh syntax"""
 import importlib.util
 import json
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -174,3 +175,52 @@ def test_sim_worker_loop(tmp_path):
     finally:
         if p.poll() is None:
             p.kill()
+
+
+def test_batch_id_unique_and_kept(tmp_path):
+    """batch ids are <dir name>_<random>, kept in <dir>/batch_id (resume), different for two dirs of the same second"""
+    d1, d2 = tmp_path / "a" / "20261129_120000", tmp_path / "b" / "20261129_120000"
+    d1.mkdir(parents=True)
+    d2.mkdir(parents=True)
+    i1 = PB.batch_id(d1)
+    assert i1.startswith("20261129_120000_") and PB.batch_id(d1) == i1 and (d1 / "batch_id").read_text() == i1
+    assert PB.batch_id(d2) != i1
+    assert PB.batch_owner(d1).endswith(str(d1.resolve()))
+
+
+def _sel_block():
+    src = (TOOLS / "p110_run.sh").read_text()
+    a = src.index('eval "$(python3 - "$PCTR" "$CTR_TO_WS" "$CTR_TO_P110" <<\'EOF\'\n')
+    a = src.index("\n", a) + 1
+    return src[a:src.index("\nEOF\n", a)]
+
+
+def test_sync_verify_list(tmp_path):
+    """p110_run.sh lists the out-dir files the sims read by absolute path (plan, the spec it names, contract, the
+    manifest) for the sha256 check after the sync; results of s7 / s8 / s9 are not on it"""
+    ws = tmp_path / "assets"
+    out = ws / "bmkgen_out" / "p"
+    (out / "artifacts" / "s6_build" / "t").mkdir(parents=True)
+    (out / "artifacts" / "s4_tasks" / "cards").mkdir(parents=True)
+    (out / "artifacts" / "s8_oracle" / "t").mkdir(parents=True)
+    card = out / "artifacts" / "s4_tasks" / "cards" / "t.yaml"
+    card.write_text("id: K10\n")
+    plan = out / "artifacts" / "s6_build" / "t" / "L0_plan.json"
+    plan.write_text(json.dumps({"card": f"/geniesim_assets/bmkgen_out/p/artifacts/s4_tasks/cards/t.yaml"}))
+    (out / "artifacts" / "s8_oracle" / "t" / "L0_summary.json").write_text("{}")
+    (out / "contract.yaml").write_text("x: 1\n")
+    man = [{"task_id": "t", "layout": "L0", "plan": str(plan),
+            "summary": str(out / "artifacts" / "s8_oracle" / "t" / "L0_summary.json")},
+           {"task_id": "t", "layout": "L1", "plan": str(out / "artifacts" / "s6_build" / "t" / "L1_plan.json")}]
+    (out / "manifest_g2m.json").write_text(json.dumps(man))
+    proj = {"name": "p", "out": str(out), "path_map": [[str(ws), "/geniesim_assets"]], "external": {}}
+    (out / "project.used.json").write_text(json.dumps(proj))
+    script = tmp_path / "sel.py"
+    script.write_text(_sel_block())
+    env = {**os.environ, "BMKGEN_ORACLE": json.dumps({"pick": [["t", "L0"]]})}
+    r = subprocess.run(["python3", str(script), "/geniesim_assets/bmkgen_out/p/project.used.json",
+                        f"/geniesim_assets={ws}", "/geniesim_assets=/remote/assets"], env=env, capture_output=True,
+                       text=True, check=True)
+    v = subprocess.run(["bash", "-c", 'eval "$1"; printf "%s" "$VERIFY_REL"', "_", r.stdout], capture_output=True,
+                       text=True, check=True).stdout.split("\n")
+    assert v == ["artifacts/s4_tasks/cards/t.yaml", "artifacts/s6_build/t/L0_plan.json", "contract.yaml", "manifest_g2m.json"]
