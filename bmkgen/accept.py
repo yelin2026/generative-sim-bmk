@@ -250,7 +250,9 @@ class Accept:
 
 def add_args(ap):
     ap.add_argument("project")
-    ap.add_argument("--slots", type=int, default=int(os.environ.get("SLOTS", "3")), help="slots per GPU (default 3)")
+    # 5: 11-28 on mm-dev4 (same CPU load, one GPU each): 3 / 4 / 5 slots -> 28 / 33 / 44 oracle units per GPU-hour,
+    # median episode 319 / 364 / 339 s (within 1.15x of 3 slots)
+    ap.add_argument("--slots", type=int, default=int(os.environ.get("SLOTS", "5")), help="slots per GPU (default 5)")
     ap.add_argument("--host", default="p110", help="p110 | mm-dev4 | p110,mm-dev4 (one batch queue over both)")
     ap.add_argument("--host-gpus", action="append", default=[], metavar="HOST=GPUS", help="p110_batch --host-gpus")
     ap.add_argument("--host-slots", action="append", default=[], metavar="HOST=N", help="p110_batch --host-slots")

@@ -18,12 +18,13 @@
 - mm-dev4 后端（`--host mm-dev4`）：worker 启停已验证，真跑单元还要 s8 把 `BMKGEN_GPU` 传进仿真环境（另一窗口的 devbox 改动）并先把 genie 文件同步到 devbox。
 
 ## 未完成的开发
-- 轨迹复用 + 训练变体分层抽检（第 3 步，未开始）。
+- 轨迹复用已做（`bmkgen/traj_reuse.py`，见 USAGE `oracle.reuse_trajectories`）：对 s10 变体有效（60 % 复用），对不同 layout 基本无效；变体的参考解回合（`oracle.variants`）还没在仿真里跑过。训练变体分层抽检未开始。
+- mm-dev4 负载很高时（另一窗口 12 个仿真 + 我的 9 个 + CPU 任务，load 185）Isaac 启动报 `Resource temporarily unavailable` 直接崩（11-28 17:19 七个单元 no_result），原因未查。
 - never_grasped 分析（11-28）：所谓“左侧目标”其实是右手卡住的位置，目标在基座 y -0.17..+0.03；这类（4 例）都是 IRM 之前的旧 layout，现在的 layout 里抓取点 y > -0.2 的占 0%，几何上也分不开，所以中线惩罚默认关（layout.irm_midline_w）。另一类（侧向够取，目标在机器人旁边）是接近段把夹爪扫过桌沿：primitives.expand 和 s5 计划检查现在都跳过手腕–夹爪轴离场景 < 3 cm 的分支（rules.APPROACH_AXIS_SCENE_CLEAR_M），按已执行轨迹算会换掉 4 个 never_grasped + 2 个其他失败的分支、成功的 0 个；新分支还没上仿真验证。
 - push_then_load、open_articulated 没接 IRM；货架取货在茶水间没有站位（s4 预筛 48/48 筛掉）。
 - 按 layout 复用（BMKGEN_REUSE）默认关闭，未端到端验证；打开后 p110_batch 的 `--consolidate` 才能补全 state.json，s9 还缺逐任务复用键。
 - review.json 并发写会丢条目（原有问题）。
-- mm-dev4（4 卡，工作站 `ssh mm-dev4` 可达，proot rootfs）接成 p110_batch 的第二个后端。
+- mm-dev4 已接成 p110_batch 的第二个后端（`--host p110,mm-dev4`）；BMKGEN_GPU 绑卡仍是未提交的补丁，批量用 `--patch-dir` 带上，合进主线后可去掉。
 - 一个进程同时跑多个环境（第 4 步），做商超场景之前。
 
 ## 环境
