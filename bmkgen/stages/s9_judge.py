@@ -172,6 +172,8 @@ def offline_null(ctx, e: dict, policy: str):
         return None
     rep = json.loads(f.read_text())
     st = sorted(glob.glob(str(Path(ctx.local(rep.get("run_dir") or "/nonexistent")) / "hook" / "*" / "states.jsonl")))
+    if rep.get("states"):              # s7 in one process with s8 (bmkgen/episode_plan.py): the hold episode's own file
+        st = [p for p in [ctx.local(rep["states"])] if Path(p).exists()]
     if not rep.get("ok") or not st:
         return None
     frames = JR.load_states(st[-1])

@@ -16,6 +16,8 @@ Output: artifacts/s8_oracle/<task_id>/<layout>_plan.json   plan + expanded execu
             true: oracle stops its plan when the grip closed on the grasp object with an empty hand and no later grasp
             follows, bmkgen/grasp_miss.py), persistent (the
             `runs` repeats of a layout run back to back in one Isaac process, scene reset in between),
+            s7_s8_one_process (default true, bmkgen/episode_plan.py: s7's hold episode is episode 0 of the process that
+            runs the layout's oracle episodes; s8 takes them from <layout>_prerun.json instead of starting Isaac again),
             physics_extremes (default true): on the first layout of each task (the probe layout, lowest L index of the
             task in the manifest) two more oracle episodes run with every bound object's mass + friction at the lower
             and at the upper end of its s1b range (sim_launch BMKGEN_PHYS_EPISODES, same Isaac process when
@@ -47,7 +49,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from .. import genie_task, rules, sim_version, traj_reuse
+from .. import episode_plan, genie_task, rules, sim_version, traj_reuse
 from ..schema import *  # noqa: F401,F403
 
 needs_isaac = True
@@ -165,10 +167,15 @@ def run_episode(ctx, e: dict, policy: str = "oracle", tag: str = "", judge: bool
 
 
 def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = None, judge: bool = True,
-                 extra_env: Optional[dict] = None, timeout_s: Optional[float] = None, offset: int = 0) -> list:
+                 extra_env: Optional[dict] = None, timeout_s: Optional[float] = None, offset: int = 0,
+                 episode_policies: Optional[list] = None, episode_env: Optional[dict] = None, watch=None) -> list:
     """len(tags) episodes of manifest entry e in ONE Isaac process (genie --benchmark.num_episode; the scene is reset
     between episodes, the policy server resets on the payload's episode_idx); one summary per episode, all sharing the
-    run dir (hook/<stamp>_<task>/ per episode, summaries.json)"""
+    run dir (hook/<stamp>_<task>/ per episode, summaries.json).
+    episode_policies: policy per episode (oracle_server --episode-policies; `policy` must then be "oracle" so the
+    server plans), episode_env: {k: {VAR: value | None}} per-episode environment (sim_launch BMKGEN_EPISODE_ENV),
+    watch(run_dir) -> reason | None: polled while the sim runs; a reason stops the process (the episodes not yet run
+    get no result) - bmkgen/episode_plan.py (s7 hold episode + s8 oracle episodes)"""
     tags = list(tags or [""])
     n_ep = len(tags)
     tag = tags[0]
@@ -190,6 +197,8 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
     early = bool(judge and cfg.get("early_stop", True))
     if early:
         srv_cmd += ["--idle-file", str(W / "idle")]
+    if episode_policies:
+        srv_cmd += ["--episode-policies", ",".join(episode_policies)]
     if policy == "oracle" and cfg.get("abort_on_drop", True):
         srv_cmd += ["--abort-on-drop"]
     if policy == "oracle" and cfg.get("abort_on_miss", True):
@@ -243,6 +252,9 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
         env["BMKGEN_IDLE_FILE"] = str(W / "idle")
     if n_ep > 1:
         env["BMKGEN_FRESH_FILES"] = os.pathsep.join([str(tf), str(W / "idle")])
+    if episode_env:
+        (W / "episode_env.json").write_text(json.dumps(episode_env, indent=1))
+        env["BMKGEN_EPISODE_ENV"] = str(W / "episode_env.json")
     no_render = bool(cfg.get("no_render", True))
     if no_render:
         env["BMKGEN_NO_RENDER"] = "1"
@@ -267,6 +279,7 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
     ctx.log(f"[run] {e['task']} {policy} port {port} -> {W}")
     t1 = time.time()
     plan_fail = None
+    stopped = None
     groot = os.environ.get("BMKGEN_GENIE_ROOT") or "/workspace"
     sim = subprocess.Popen(["bash", "-lc", "cd %s && exec timeout %d %s" % (shlex.quote(groot), int(tmo), " ".join(shlex.quote(c) for c in cmd))],
                            env=env, cwd=groot, stdout=open(W / "sim.log", "w"), stderr=subprocess.STDOUT,
@@ -276,6 +289,12 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
             ps = plan_state()
             if isinstance(ps, dict):                # planning failed while Isaac started: stop the sim (own group)
                 plan_fail = ps
+                _kill_group(sim)
+                break
+            why = watch(W) if watch is not None else None
+            if why:                                 # the caller has what it needs (e.g. s7 failed): stop the sim
+                stopped = why
+                ctx.log(f"[run] {e['task']}: stopping the sim ({why})")
                 _kill_group(sim)
                 break
             time.sleep(2)
@@ -297,12 +316,15 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
     out = []
     for k, t in enumerate(tags):
         s = _summ(Path(res[k]) if k < len(res) else None) if n_ep > 1 else _summ(Path(res[-1]) if res else None)
-        s.update(run_dir=str(W), policy=policy, port=port, sim_exit=rc, plan_s=plan_s, wall_s=wall, total_s=total,
+        s.update(run_dir=str(W), policy=(episode_policies[min(k, len(episode_policies) - 1)] if episode_policies else policy),
+                 port=port, sim_exit=rc, plan_s=plan_s, wall_s=wall, total_s=total,
                  task=e["task"], layout=e["layout"], tag=t, episode=k, episodes=n_ep,
                  speed={"no_render": no_render, "early_stop": early, "overlap_plan": overlap,
                         "fast_hook": fast_hook, "settle_stall_s": settle})
+        if stopped:
+            s["stopped"] = stopped
         out.append(s)
-        ctx.log(f"[run] {e['task']} {policy} {t}: success={s['success']} end={s['end_reason']} steps={s.get('steps_used')} "
+        ctx.log(f"[run] {e['task']} {s['policy']} {t}: success={s['success']} end={s['end_reason']} steps={s.get('steps_used')} "
                 f"tags={s.get('failure_tags')} ({s.get('episode_wall_s')} s episode, {wall} s process)")
     (W / "summary.json").write_text(json.dumps(out[0] if n_ep == 1 else out, indent=1, ensure_ascii=False))
     return out
@@ -395,6 +417,15 @@ def extreme_values(ctx, e: dict) -> dict:
     return out
 
 
+def oracle_episodes(ctx, e: dict, n_runs: int, probes: set):
+    """s8's episodes of layout e in one process: tags, BMKGEN_PHYS_EPISODES values ({episode index: values}), the
+    physics-extreme sides and their values (shared with s7's one-process mode, bmkgen/episode_plan.py)"""
+    ext = extreme_values(ctx, e) if (e["task_id"], e["layout"]) in probes else {"lo": {}, "hi": {}}
+    sides = [s_ for s_ in ("lo", "hi") if ext[s_]]
+    tags = [f"oracle_r{r + 1}" for r in range(n_runs)] + [f"oracle_phys_{s_}" for s_ in sides]
+    return tags, {str(n_runs + i): ext[s_] for i, s_ in enumerate(sides)}, sides, ext
+
+
 def run(ctx) -> dict:
     allm = genie_task.load_manifest(ctx)
     if ocfg(ctx).get("variants"):                  # s10 eval variants as further layouts of their tasks
@@ -424,15 +455,18 @@ def run(ctx) -> dict:
     for k, e in enumerate(man):
         d = ctx.path("s8_oracle", e["task_id"], "x").parent
         runs, ext_runs = [], []
-        ext = extreme_values(ctx, e) if (e["task_id"], e["layout"]) in probes else {"lo": {}, "hi": {}}
-        sides = [s_ for s_ in ("lo", "hi") if ext[s_]]
-        if ocfg(ctx).get("persistent", True) and (n_runs > 1 or sides):  # all episodes in one Isaac process
-            tags = [f"oracle_r{r + 1}" for r in range(n_runs)] + [f"oracle_phys_{s_}" for s_ in sides]
+        tags, phys, sides, ext = oracle_episodes(ctx, e, n_runs, probes)
+        pre = episode_plan.take_prerun(ctx, e, ocfg(ctx)) if episode_plan.enabled(ocfg(ctx)) else None
+        if pre is not None and len(pre.get("runs") or []) == n_runs:  # episodes ran in s7's Isaac process
+            runs, ext_runs, sides, ext = pre["runs"], pre.get("ext_runs") or [], pre.get("sides") or [], pre.get("ext") or ext
+            ctx.log(f"[s8] {e['task_id']}/{e['layout']}: {len(runs) + len(ext_runs)} oracle episodes from the s7 process "
+                    f"({runs[0].get('run_dir')})")
+        elif ocfg(ctx).get("persistent", True) and (n_runs > 1 or sides):  # all episodes in one Isaac process
             env = None
             if sides:
                 pf = ctx.out / "runs" / e["task"] / f"phys_episodes_{os.getpid()}_{k}.json"
                 pf.parent.mkdir(parents=True, exist_ok=True)
-                pf.write_text(json.dumps({str(n_runs + i): ext[s_] for i, s_ in enumerate(sides)}, indent=1))
+                pf.write_text(json.dumps(phys, indent=1))
                 env = {"BMKGEN_PHYS_EPISODES": str(pf)}
             allr = run_episodes(ctx, e, "oracle", tags, offset=10 * k, extra_env=env)
             runs, ext_runs = allr[:n_runs], allr[n_runs:]
