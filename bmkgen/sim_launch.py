@@ -301,19 +301,23 @@ def _episode_limits() -> None:
     task's raw limit, apply the episode's scale on every check"""
     from geniesim_benchmark.plugins.ader.action import common_actions as ca
 
-    for cls, attr in ((ca.StepOut, "max_step"), (ca.TimeOut, "time_out")):
+    def wrap(cls, attr):                 # genie builds them as StepOut(env, max_step=...) / TimeOut(env, time_out=...)
         init0, upd0 = cls.__init__, cls.update
 
-        def init(self, env, limit, _i=init0, _a=attr):
-            _i(self, env, limit)
-            self._bmkgen_raw, self._bmkgen_built = limit, getattr(self, _a)
+        def init(self, *args, **kw):
+            init0(self, *args, **kw)
+            limit = kw[attr] if attr in kw else (args[1] if len(args) > 1 else None)
+            self._bmkgen_raw, self._bmkgen_built = limit, getattr(self, attr)
 
-        def update(self, delta_time, _u=upd0, _a=attr):
+        def update(self, *args, **kw):
             if hasattr(self, "_bmkgen_raw"):
-                setattr(self, _a, scaled(self._bmkgen_raw, self._bmkgen_built, os.environ))
-            return _u(self, delta_time)
+                setattr(self, attr, scaled(self._bmkgen_raw, self._bmkgen_built, os.environ))
+            return upd0(self, *args, **kw)
 
         cls.__init__, cls.update = init, update
+
+    wrap(ca.StepOut, "max_step")
+    wrap(ca.TimeOut, "time_out")
 
 
 def patch_gpu(gpu: int) -> None:

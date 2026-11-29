@@ -42,14 +42,14 @@ def _fake_genie(monkeypatch):
         def __init__(self, env, max_step):
             self.max_step = max_step
 
-        def update(self, dt):
+        def update(self, delta_time):
             return self.max_step
 
     class TimeOut:
         def __init__(self, env, time_out):
             self.time_out = time_out
 
-        def update(self, dt):
+        def update(self, delta_time):
             return self.time_out
 
     so = StepOut.__init__
@@ -85,6 +85,8 @@ def test_sim_launch_episode_env(tmp_path, monkeypatch):
     mod.get_hook_callbacks(None)                      # episode 0: hold
     assert seen[-1] == {"BMK_SPEC": None, "BMK_BINDINGS": None, "BMK_SNAPSHOT": "0"}
     assert so0.update(0.0) == 180 and ca.TimeOut(None, 30.0).update(0.0) == pytest.approx(6.0)
+    assert ca.StepOut(None, max_step=900).update(0.0) == 180                 # genie passes the limits by keyword
+    assert ca.TimeOut(None, time_out=30.0).update(delta_time=0.0) == pytest.approx(6.0)
     mod.get_hook_callbacks(None)                      # episode 1: oracle, process values back
     assert seen[-1] == {"BMK_SPEC": "/card.yaml", "BMK_BINDINGS": "{}", "BMK_SNAPSHOT": None}
     assert ca.StepOut(None, 900).update(0.0) == 10 ** 9 and ca.TimeOut(None, 30.0).update(0.0) == 30.0
