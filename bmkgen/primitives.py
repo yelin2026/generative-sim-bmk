@@ -879,6 +879,24 @@ def top_grasp_centred(gr: dict, size) -> bool:
     return math.hypot(p[0], p[1]) <= rules.TOP_GRASP_CENTRED_FRAC * min(size[0], size[1])
 
 
+def descend_fix_delta(o_b, o0_b, o_nom, clip: float = 0.03):
+    """oracle descend correction (base frame xy, z 0): measured object point o_b minus the planned centre o_nom. When
+    the point already differed from o_nom by more than rules.FIX_START_OFFSET_MAX_M at the episode start (o0_b), that
+    offset is a frame offset of the hook's object point (BEHAVIOR prim origin), not a placement error: only the motion
+    since the start is corrected. Returns (delta, "start" | "nominal"). z stays 0: the hook's object point is loose in
+    z, resting objects keep their height."""
+    import numpy as np
+    o_b, o_nom = np.asarray(o_b, float), np.asarray(o_nom, float)
+    delta, ref = o_b - o_nom, "nominal"
+    if o0_b is not None:
+        off0 = np.asarray(o0_b, float) - o_nom
+        if float(np.hypot(off0[0], off0[1])) > rules.FIX_START_OFFSET_MAX_M:
+            delta, ref = delta - off0, "start"
+    delta = np.clip(delta, -clip, clip)
+    delta[2] = 0.0
+    return delta, ref
+
+
 def sphere_like(step) -> bool:
     """round in plan view and not taller than ROUND_SPHERE_MAX_ASPECT x its width (fruit, not a can or bottle)"""
     sz = step.get("size") or [0.05, 0.05, 0.1]
@@ -913,6 +931,7 @@ def _grasp_candidates(step, stance):
             g[2] = max(g[2], sup + FINGER_TIP_M + GRASP_CLEAR_M)
         if sup is not None:          # the object top stays below the palm (tall bottles jammed the palm on the cap)
             g[2] = max(g[2], sup + size[2] - (rules.G2_PALM_ABOVE_CENTER_M - rules.TOP_GRASP_PALM_CLEAR_M))
+        g_hi = float(g[2])           # grasp height before the low-object rule: the pre-grasp stays relative to it
         if sup is not None and not (rnd and sphere_like(step)):
             # low objects: the clamps above left the real closed fingertips (rules.G2_TIP_DEPTH_BY_GAP) above a 2 cm pen
             # / 2.6 cm screwdriver and at the top edge of a 3 cm sponge -> lower the hand until the tips pass the s1
@@ -926,6 +945,11 @@ def _grasp_candidates(step, stance):
         # pre-grasp: the open fingertips clear the object top (tall bottles were knocked over at 0.12 m)
         top = (sup + size[2]) if sup is not None else g[2]
         pre_dz = max(PRE_GRASP_M, top - g[2] + FINGER_TIP_M + rules.PRE_GRASP_TOP_CLEAR_M)
+        # lowered grasp: same pre-grasp point as before, only the vertical descend is longer (rules.PRE_GRASP_KEEP_HEIGHT:
+        # a 1.5 cm lower pre-grasp made the joint-space approach of 2 screwdriver layouts stall at the table)
+        if rules.PRE_GRASP_KEEP_HEIGHT:
+            pre_dz = max(pre_dz, g_hi - g[2] + max(PRE_GRASP_M, top - g_hi + FINGER_TIP_M
+                                                           + rules.PRE_GRASP_TOP_CLEAR_M))
         base_yaw = math.degrees(math.atan2(clo[1], clo[0])) - 90.0      # centre-frame x is normal to the closing axis
         yaws = TOP_YAWS if rnd else (0.0, 180.0)
         fwd = TOP_GRASP_FWD_M if rnd else 0.0

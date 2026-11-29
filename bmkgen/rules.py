@@ -383,3 +383,14 @@ TIP_SUPPORT_CLEAR_M = 0.004        # ... but never closer than this to the suppo
 # descend stalled at joint error 0.096, cup tipped; 3 of 4 failed runs, L3 succeeded with yaw 0). Round handling only
 # for grasps within this fraction of the smaller footprint side from the axis.
 TOP_GRASP_CENTRED_FRAC = 0.2
+# The lowered top grasp keeps the pre-grasp at its old height (only the vertical descend gets longer): first grip run
+# (code f175d3f, batch 20261130_001117) had screwdriver L2 / L3 (same layouts as the baseline, where the approach
+# reached the pre-grasp) stall in the joint-space approach (joint error 0.38 rad, hand 3 cm above the table) with the
+# pre-grasp 1.5 cm lower.
+PRE_GRASP_KEEP_HEIGHT = True
+# oracle descend fix (xy correction of the grasp to the object's measured position): grip run 2026-11-30 screwdriver
+# (BEHAVIOR-1K irtslw) L0-L3 all saturated at the 3 cm clip (e.g. [-2.3, -3.0] cm) with the object unmoved, while pen /
+# pen cup / sponge needed <= 0.94 cm: the hook's object point of the BEHAVIOR asset is not the layout centre. An offset
+# already present at the episode start larger than this is treated as a frame offset; only the motion since the start
+# is corrected.
+FIX_START_OFFSET_MAX_M = 0.015
