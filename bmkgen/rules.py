@@ -354,3 +354,32 @@ SUPPORT_CELL_PAD_M = 0.005       # bad cells grow by this before they are cut fr
 GRASP_COLLIDER_TOL_M = 0.004
 GRASP_COLLIDER_STROKE_M = 0.012   # scan this far beyond each finger contact along the closing line
 SUPPORT_MAX_SHIFT_M = 0.05       # a uniform collider offset up to this moves the surface to the simulator height; more: cells cut
+
+# ---------------------------------------------------------------- small / low objects dropped at the lift (stage s8 oracle, 2026-11-29)
+# feas3_fine / feas4_deformable acceptance (code 449b6d6 + feas patch, batches 20261129_141057 / _141055 on mm-dev4):
+# 13 of 14 lost:grasp runs lost the object 1.8-6.6 s after the grip closed, while the arm lifted, base at rest (hook
+# states.jsonl: base speed 0.00, object never rose) - none in the drive. Not friction / grip force: the pads never
+# held the object. The support clamp (gripper centre >= support + FINGER_TIP_BELOW_CENTER_M + GRASP_SUPPORT_CLEAR_M =
+# 6.5 cm) left the real closed fingertips 2.0 cm above the support: pen (2.0 cm tall) and screwdriver (2.6 cm) runs
+# closed fully (finger joint -0.908, contact force 0.1-1 N = weight only; pen L1 run 20261129-062103: support_link
+# bottom 2.2 mm above the pen top), the 3 cm sponge was pinched at its top edge (q -0.44, 36-44 N, slid out on the lift).
+# Measured fingertip depth (lowest point of gripper_r_support_link1/2 below gripper_r_center_link, hand pointing down)
+# vs finger joint q over 62 oracle runs / 29k frames (feas2/3/4 hooks, spread p10-p90 <= 1 mm except q -0.7: 2 mm);
+# jaw gap = support-link centre distance - 0.028 m (0.0897 m open, 3.2 mm closed as the s1b rig reports):
+#   q   0.00 -0.10 -0.20 -0.30 -0.40 -0.45 -0.50 -0.60 -0.75 -0.90
+#   d  .0271 .0309 .0347 .0378 .0395 .0411 .0420 .0434 .0447 .0445
+# FINGER_TIP_BELOW_CENTER_M / finger_tip_depth (0.050 at 55 mm, 0.055 closed) are ~1 cm deeper than this; they stay for
+# the clearances that use them (pre-grasp, release retreat, sphere-like grasps tuned on the K02 orange).
+G2_TIP_DEPTH_BY_GAP = ((0.003, 0.0445), (0.018, 0.0447), (0.036, 0.0434), (0.046, 0.0420), (0.052, 0.0411),
+                       (0.059, 0.0395), (0.065, 0.0378), (0.075, 0.0347), (0.085, 0.0309), (0.0897, 0.0271))
+PAD_MIN_ENGAGE_M = 0.015          # top grasp: lowered only when the closed tips cover less than this of the object height
+                                   # (dropped runs: pen -0.3 mm, screwdriver 5 mm, sponge 6 mm; held objects of the
+                                   # feas1-5 / teahouse plans: cola, mug, jug, cup, bottles >= 33 mm -> unchanged)
+TIP_PAST_CONTACT_M = 0.006         # top grasp: closed fingertips at least this far below the s1 contact point (pads cover it)
+TIP_SUPPORT_CLEAR_M = 0.004        # ... but never closer than this to the support (hook hand height was 2.6 mm above the
+                                   # planned one in the pen runs; open tips are 1.7 cm higher than closed ones)
+# pen cup (8 cm wide, 9.1 cm tall: sphere_like by its aspect) with s1 grasps on the wall (3.7 cm off the axis, 15 mm):
+# the sphere branch turned the closing axis by 45 / 90 deg and shifted it 1 cm, an open finger landed on the rim (115 N,
+# descend stalled at joint error 0.096, cup tipped; 3 of 4 failed runs, L3 succeeded with yaw 0). Round handling only
+# for grasps within this fraction of the smaller footprint side from the axis.
+TOP_GRASP_CENTRED_FRAC = 0.2

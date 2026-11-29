@@ -864,6 +864,21 @@ def finger_tip_depth(width: float) -> float:
     return FINGER_TIP_M - (z(rules.FINGER_TIP_REF_WIDTH_M) - z(max(0.0, float(width))))
 
 
+def tip_depth_measured(width: float) -> float:
+    """G2 90d fingertip (lowest point of gripper_*_support_link*) below gripper_*_center_link for a hand pointing down,
+    when the jaws stop at `width`: interpolated in rules.G2_TIP_DEPTH_BY_GAP (genie hook, 2026-11-29)"""
+    import numpy as np
+    t = np.asarray(rules.G2_TIP_DEPTH_BY_GAP, float)
+    return float(np.interp(max(0.0, float(width)), t[:, 0], t[:, 1]))
+
+
+def top_grasp_centred(gr: dict, size) -> bool:
+    """the grasp point is on the object's vertical axis (not on a wall / rim): xy offset <= TOP_GRASP_CENTRED_FRAC x the
+    smaller footprint side"""
+    p = gr.get("pos") or [0.0, 0.0, 0.0]
+    return math.hypot(p[0], p[1]) <= rules.TOP_GRASP_CENTRED_FRAC * min(size[0], size[1])
+
+
 def sphere_like(step) -> bool:
     """round in plan view and not taller than ROUND_SPHERE_MAX_ASPECT x its width (fruit, not a can or bottle)"""
     sz = step.get("size") or [0.05, 0.05, 0.1]
@@ -882,9 +897,13 @@ def _grasp_candidates(step, stance):
     sup = o[2] - step["bottom_offset"] if step.get("bottom_offset") is not None and step.get("op") != "grasp_handle" else None
     out = []
     if gr.get("kind") == "top" or app[2] < -0.9:
-        g = o + pos + ([TOP_GRASP_FWD_M, 0, 0] if step.get("round") else [0, 0, 0])
         size = step.get("size") or [0.05, 0.05, 0.1]
-        if sup is not None and sphere_like(step):
+        # round-object handling (forward shift, extra yaws, sphere height) only for a grasp at the object's axis: an
+        # off-centre grasp is on a wall / rim (pen cup, rules.TOP_GRASP_CENTRED_FRAC) and rotating its closing axis put
+        # an open finger onto the rim (feas3 pen cup 2026-11-29: 115 N on the rim, descend stalled, cup tipped)
+        rnd = bool(step.get("round")) and top_grasp_centred(gr, size)
+        g = o + pos + ([TOP_GRASP_FWD_M, 0, 0] if rnd else [0, 0, 0])
+        if sup is not None and rnd and sphere_like(step):
             # sphere-like: pads close below the equator (rules.ROUND_GRASP_ABOVE_CENTER_M, K02 orange), fingertips at
             # their real depth for this jaw width just above the support
             cz = sup + size[2] / 2.0
@@ -894,12 +913,22 @@ def _grasp_candidates(step, stance):
             g[2] = max(g[2], sup + FINGER_TIP_M + GRASP_CLEAR_M)
         if sup is not None:          # the object top stays below the palm (tall bottles jammed the palm on the cap)
             g[2] = max(g[2], sup + size[2] - (rules.G2_PALM_ABOVE_CENTER_M - rules.TOP_GRASP_PALM_CLEAR_M))
+        if sup is not None and not (rnd and sphere_like(step)):
+            # low objects: the clamps above left the real closed fingertips (rules.G2_TIP_DEPTH_BY_GAP) above a 2 cm pen
+            # / 2.6 cm screwdriver and at the top edge of a 3 cm sponge -> lower the hand until the tips pass the s1
+            # contact point, never closer to the support than TIP_SUPPORT_CLEAR_M. Objects the pads already cover by
+            # PAD_MIN_ENGAGE_M keep the old height (bottles: the palm rule above decides).
+            d = tip_depth_measured(float(gr.get("width_m") or min(size[0], size[1])))
+            top_z = sup + size[2]
+            if top_z - (g[2] - d) < rules.PAD_MIN_ENGAGE_M:
+                want = min(o[2] + pos[2], top_z) - rules.TIP_PAST_CONTACT_M + d
+                g[2] = min(g[2], max(want, sup + d + rules.TIP_SUPPORT_CLEAR_M))
         # pre-grasp: the open fingertips clear the object top (tall bottles were knocked over at 0.12 m)
         top = (sup + size[2]) if sup is not None else g[2]
         pre_dz = max(PRE_GRASP_M, top - g[2] + FINGER_TIP_M + rules.PRE_GRASP_TOP_CLEAR_M)
         base_yaw = math.degrees(math.atan2(clo[1], clo[0])) - 90.0      # centre-frame x is normal to the closing axis
-        yaws = TOP_YAWS if step.get("round") else (0.0, 180.0)
-        fwd = TOP_GRASP_FWD_M if step.get("round") else 0.0
+        yaws = TOP_YAWS if rnd else (0.0, 180.0)
+        fwd = TOP_GRASP_FWD_M if rnd else 0.0
         for dy in yaws:
             c, s = math.cos(math.radians(base_yaw + dy)), math.sin(math.radians(base_yaw + dy))
             # the forward shift only along the pads (normal to the closing axis (s, -c)): along the closing axis it
