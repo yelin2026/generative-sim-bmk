@@ -1,0 +1,35 @@
+# feasibility BMK 5) mobile fetch with articulation in the kosmo tea room (/data/yelin/access scene): open microwave / move fruit, BEHAVIOR mug
+name: feas5_tearoom_open_fetch_g2m
+out: "{assets_root}/bmkgen_out/feas5_tearoom_open_fetch_g2m"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/kosmo_appliances/scene.usda"
+  collision_usd: "{assets_root}/background/kosmo_appliances/collision.usdc"
+  genie_scene_dir: background/kosmo_appliances/genie_g2
+assets:
+  - {id: orange2, path: "{assets_root}/objects/access_fruit/orange2/orange2.usd"}
+  - {id: mug, path: "{assets_root}/objects/behavior1k_dec/mug/dhnxww/usd/dhnxww.usd"}
+  - {id: plate, path: "{assets_root}/objects/benchmark/plate/benchmark_plate_012/Aligned.usda"}
+  - {id: microwave, path: "{assets_root}/background/kosmo_appliances/assets/microwave/asset.usda"}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+tasks:
+  templates: [pick_place, open_articulated, open_then_pick, put_in_container]
+  require_mobile_share: 0.8
+  max_tasks: 8
+layout: {host: mm-dev4}
+physics: {host: mm-dev4}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

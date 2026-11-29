@@ -1,0 +1,37 @@
+# feasibility BMK 4) deformable objects (home_b_aligned; put_the_plates_on_the_shelf was too cramped for the G2 base: 0 tasks): towels (BEHAVIOR-1K), sponge, tissue, crumpled tissue into a bin
+name: feas4_deformable_g2m
+out: "{assets_root}/bmkgen_out/feas4_deformable_g2m"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/home/home_b_aligned/background.usda"
+  genie_scene_dir: background/home/home_b_aligned
+  enable_collisions: true     # genie scene ships most furniture colliders with collisionEnabled = false (s6 turns them on)
+assets:
+  - {id: dishtowel, path: "{assets_root}/objects/behavior1k_dec/dishtowel/dtfspn/usd/dtfspn.usd"}
+  - {id: hand_towel, path: "{assets_root}/objects/behavior1k_dec/hand_towel/klevhj/usd/klevhj.usd"}
+  - {id: sponge, path: "{assets_root}/objects/genie/sponge/Aligned.usda"}
+  - {id: crumpled_tissue, path: "{assets_root}/objects/store_missions_v3/crumpled_tissue/Aligned.usda"}
+  - {id: tissue, path: "{assets_root}/objects/benchmark/tissue/benchmark_tissue_001/Aligned.usda"}
+  - {id: storage_bin, path: "{assets_root}/objects/benchmark/storage_bin/benchmark_storage_bin_000/Aligned.usda"}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+tasks:
+  templates: [pick_place, put_in_container]
+  require_mobile_share: 0.5
+  max_tasks: 12
+layout: {host: mm-dev4}
+physics: {host: mm-dev4}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

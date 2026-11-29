@@ -1,0 +1,38 @@
+# feasibility BMK 3) fine manipulation (laboratory_2): small parts (pen 2 cm, keycap 1.8 cm, block, screwdriver) into a pen cup / tray
+name: feas3_fine_g2m
+out: "{assets_root}/bmkgen_out/feas3_fine_g2m"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/laboratory/laboratory_2/background.usda"
+  genie_scene_dir: background/laboratory/laboratory_2
+  enable_collisions: true     # genie scene ships most furniture colliders with collisionEnabled = false (s6 turns them on)
+  freeze_props: true          # laboratory_2 clutter props tip over by themselves (s6 makes them kinematic)
+assets:
+  - {id: pen, path: "{assets_root}/objects/benchmark/pen/benchmark_pen_000/Aligned.usda"}
+  - {id: pen_cup, path: "{assets_root}/objects/iros/pen_cup/iros_pen_cup_000/Aligned.usda"}
+  - {id: keycap, path: "{assets_root}/objects/benchmark/keycap/benchmark_keycap_002/Aligned.usda"}
+  - {id: block, path: "{assets_root}/objects/benchmark/building_blocks/benchmark_building_blocks_000/Aligned.usda"}
+  - {id: screwdriver, path: "{assets_root}/objects/behavior1k_dec/screwdriver/irtslw/usd/irtslw.usd"}
+  - {id: tray, path: "{assets_root}/objects/benchmark/material_tray/benchmark_material_tray_000/Aligned.usda"}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+tasks:
+  templates: [put_in_container, pick_place]
+  require_mobile_share: 0.5
+  max_tasks: 8
+layout: {host: mm-dev4}
+physics: {host: mm-dev4}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
