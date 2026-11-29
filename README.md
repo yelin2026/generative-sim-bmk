@@ -1,5 +1,10 @@
 # create_bmk（GitHub: yelin2026/generative-sim-bmk）
 
+> **先看这里：使用说明报告**（主要功能、主要方法、环境镜像包、使用步骤、验收结果）
+> - 在 GitHub 上直接看：[docs/OVERVIEW.md](docs/OVERVIEW.md)
+> - 排版版本：[docs/REPORT.html](docs/REPORT.html)（GitHub 不渲染 HTML，clone 后用浏览器打开）
+> - 在线版：https://claude.ai/artifact/RyZHKnt7MpjTF4g8AXfEFK （需要分享权限）
+
 `bmkgen`：从仿真资产自动建立并验证机器人操作评测集（BMK）。目标机器人：智元 G2 移动版（crsB 90d）；仿真：genie_sim（Isaac Sim 6.2）；判定与运行器：maxinsights_sim_self 的 bmk 规格和 hook。
 
 输入一个项目文件（场景 USD + 物体资产 + 机器人），输出：任务和判定卡、每个任务 5 个经过检查的 layout、genie_sim 任务文件、每个 layout 的参考解回合和判定自检结果、训练 / 评测变体、带 sha256 的 manifest、HTML 报告和真机摆放卡。
