@@ -1,0 +1,48 @@
+# feasibility BMK: pour (particle fluid, laboratory_2). genie_sim's baked PBD fluid (pour_50ml_* g2_omnipicker scene 0:
+# 22500 particles resting in benchmark_measuring_jug_001) starts in the measuring jug; the G2 pinches its handle, pours
+# into the graduated cylinder (Wall_* cavity) and puts the jug back. See bmkgen/fluid.py and docs/USAGE.md (pour).
+name: feas_pour_g2m
+out: "{assets_root}/bmkgen_out/feas_pour_g2m"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/laboratory/laboratory_2/background.usda"
+  genie_scene_dir: background/laboratory/laboratory_2
+  enable_collisions: true     # genie scene ships most furniture colliders with collisionEnabled = false (s6 turns them on)
+  freeze_props: true          # laboratory_2 clutter props tip over by themselves (s6 makes them kinematic)
+assets:
+  # keep_colliders: their Wall_* box colliders hold the fluid (s0 would replace the jug's with fitted cavity boxes)
+  - {id: measuring_jug, path: "{assets_root}/objects/benchmark/measuring_jug/benchmark_measuring_jug_001/Aligned.usda", keep_colliders: true}
+  - {id: graduated_cylinder, path: "{assets_root}/objects/benchmark/graduated_cylinder/benchmark_graduated_cylinder_001/Aligned.usda", keep_colliders: true}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  physics_step: 120           # PBD fluid (GPU dynamics) needs a finer step than the G2m default 60 Hz (genie's pour tasks: 240)
+  # torso ~12 cm higher than the G2m default crouch [-0.698, 1.352, -0.6] (legs straighter, same torso pitch): pouring
+  # into the 20 cm cylinder pivots the jug about its spout, the hand rises ~15 cm (11-30 genie IK: the default posture
+  # stops at 24-30 deg of tilt on the elbow / wrist limits, this one reaches the full 115 deg)
+  init_state: {body_state: [-0.35, 0.70, -0.296, 0, 0]}
+tasks:
+  templates: [pour]
+  require_mobile_share: 0.0   # pour is a one-stance template
+  max_tasks: 4
+  pour:
+    template: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/benchmark/config/llm_task/pour_50ml_into_graduated_cylinder_g2_omnipicker/0/scene.usda"
+    sources: [measuring_jug]  # must be the asset the template's particles rest in (benchmark_measuring_jug_001)
+    receivers: [graduated_cylinder]
+    min_in: 0.4
+    max_spill: 0.10
+layout: {host: mm-dev4}
+physics: {host: mm-dev4}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

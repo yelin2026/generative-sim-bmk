@@ -31,6 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -48,7 +49,7 @@ OFFLINE_NULLS = ("stand_still", "declare_done")
 EXPECTED = {
     "pick_place": ["never_grasped"], "fetch_from_shelf": ["never_grasped"], "open_then_pick": ["door_not_opened", "never_grasped"],
     "put_in_container": ["not_all_in"], "push_then_load": ["cart_not_at_counter", "not_all_in"],
-    "open_articulated": ["never_touched"],
+    "open_articulated": ["never_touched"], "pour": ["never_grasped", "nothing_poured"],
 }
 from ..cap_tasks import CAP_TEMPLATES as _CAP   # noqa: E402
 EXPECTED.update({k: v["null"] for k, v in _CAP.items()})
@@ -62,7 +63,9 @@ def provided(ctx) -> bool:
 
 def bmk_cli(ctx, *args) -> dict:
     mss = ctx.local(ctx.p.external["bmk_mirror"])
-    r = subprocess.run(["python3", "-m", "bmk.cli", *args], cwd=mss, capture_output=True, text=True, timeout=600)
+    # bmk cli with the bmkgen predicates registered (bmkgen/bmk_ext.py: fluid_ge / fluid_le ...)
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([mss, str(Path(__file__).resolve().parents[2])]))
+    r = subprocess.run(["python3", "-m", "bmkgen.bmk_ext", *args], cwd=mss, capture_output=True, text=True, timeout=600, env=env)
     return {"ok": r.returncode == 0, "out": (r.stdout + r.stderr)[-1200:]}
 
 

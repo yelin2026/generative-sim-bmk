@@ -317,12 +317,47 @@ def geo_for(task: TaskSpec, layout: Layout, scene: SceneMeta, assets: Dict[str, 
             sz = a.size_m if a else (0.8, 0.5, 0.9)
             sgn = -1 if k.endswith("lo") else 1
             g[k] = [sgn * sz[0] / 2, sgn * sz[1] / 2, sgn * sz[2] / 2]
+        elif k == "src_polygon":
+            g[k] = [list(p) for p in surface(scene, b["src"]).polygon]
+        elif k == "src_top_z":
+            g[k] = surface(scene, b["src"]).top_z
+        elif k == "fluid":
+            g[k] = fluid_geo(b, layout, assets)
         elif k == "front":
             st = (layout.params.get("stances") or {}).get("art")
             g[k] = list(st[:2]) if st else list(layout.stance_xy or layout.robot_xy)
         else:
             g[k] = None
     return g
+
+
+_FLUID: Dict[str, Any] = {}
+
+
+def fluid_template(fc: dict) -> dict:
+    from . import fluid
+    key = f"{fc['template']}|{fc.get('source_prim')}|{fc.get('liquid_prim')}"
+    if key not in _FLUID:
+        _FLUID[key] = fluid.load_template(fc["template"], fc.get("source_prim") or fluid.SOURCE_PRIM,
+                                          fc.get("liquid_prim") or fluid.LIQUID_PRIM)
+    return _FLUID[key]
+
+
+def fluid_cavity(usd: str) -> dict:
+    from . import fluid
+    if usd not in _FLUID:
+        _FLUID[usd] = fluid.cavity(usd)
+    return _FLUID[usd]
+
+
+def fluid_geo(b: dict, layout: Layout, assets: Dict[str, AssetMeta]) -> dict:
+    """$geo.fluid of a pour layout (bmkgen/fluid.py geo_fluid): particle prim, source / receiver ids and regions"""
+    from . import fluid
+    fc = b.get("fluid") or {}
+    tpl = fluid_template(fc)
+    sid, did = b["obj"], b["container"]
+    return fluid.geo_fluid(fc, obj_name(placement_for(layout, sid).prim), obj_name(placement_for(layout, did).prim),
+                           fluid_cavity(assets[sid].usd), fluid_cavity(assets[did].usd), tpl["count"])
 
 
 def card_bindings(task: TaskSpec, layout: Layout, scene: SceneMeta, assets: Dict[str, AssetMeta]) -> dict:
@@ -352,7 +387,11 @@ def genie_acts(task: TaskSpec, layout: Layout, scene: SceneMeta, arm: str, en: s
     b = task_bindings(task, layout)
     g = f"{arm}_gripper"
     out = []
-    if task.template in ("pick_place", "fetch_from_shelf", "open_then_pick"):
+    if task.template == "pour":           # genie checkers only feed progress; the card judges the particles
+        v = "/Workspace/Objects/" + obj_name(placement_for(layout, b["obj"]).prim)
+        out = [({"Follow": f"{v}|[0.3,0.3,0.3]|{g}"}, 900, f"Reach the {en}."),
+               ({"PickUpOnGripper": f"{v}|{g}"}, 900, f"Pick up the {en}.")]
+    elif task.template in ("pick_place", "fetch_from_shelf", "open_then_pick"):
         v = "/Workspace/Objects/" + obj_name(placement_for(layout, b["obj"]).prim)
         s = surface(scene, b["dst"])
         xs, ys = zip(*s.polygon)
@@ -410,10 +449,13 @@ def _copy_physics(src, dst, name: str):
     return True
 
 
-def write_scene(d: Path, objs: List[dict], overrides: Optional[str], note: str, scene_id: str) -> List[Path]:
+def write_scene(d: Path, objs: List[dict], overrides: Optional[str], note: str, scene_id: str,
+                fluid: Optional[dict] = None) -> List[Path]:
     """objs: [{name, usd (container path), xyz, yaw, physics?}] -> scene.usda + scene_info.json in d.
     physics (s10 variants: values drawn inside the s1b ranges): mass / friction opinions on the object
-    (phys_ranges.sdf_override; the solver settings come with the s1b physics.usda the payload points to)"""
+    (phys_ranges.sdf_override; the solver settings come with the s1b physics.usda the payload points to)
+    fluid (pour): {tpl: fluid.load_template(...), xyz, yaw} = the baked particles moved with the source container to
+    its layout pose, under fluid.FLUID_ROOT (bmkgen/fluid.py)"""
     from pxr import Gf, Sdf
     d.mkdir(parents=True, exist_ok=True)
     out = d / "scene.usda"
@@ -448,6 +490,9 @@ def write_scene(d: Path, objs: List[dict], overrides: Optional[str], note: str, 
             _contact_reports(layer, f"/World/Objects/{ob['name']}", ob["rigid_links"])
         if ob.get("fixed_link"):
             _weld(layer, f"/World/Objects/{ob['name']}", ob)
+    if fluid:
+        from . import fluid as F
+        F.write_fluid(layer, fluid["tpl"], f"{F.FLUID_ROOT}/liquid", F.pose_matrix(fluid["xyz"], fluid["yaw"]))
     layer.Save()
     info = {"layout": {ob["name"]: {"description": {"semantic_name": [ob["name"]]}, "keywords": [], "tags": [],
                                     "usd": ob["usd"].rstrip("/").split("/")[-2], "xyz": list(ob["xyz"]),
@@ -627,7 +672,9 @@ def robot_spawn_z(usd: Optional[str], start) -> float:
 
 
 def write_task_files(gs: Path, name: str, rc: dict, start, scene_usd: str, scene_dir: str, objs: List[dict],
-                     acts: List[tuple], instruction: str, t_max_steps: int, start_z: float = 0.0) -> List[Path]:
+                     acts: List[tuple], instruction: str, t_max_steps: int, start_z: float = 0.0,
+                     app: Optional[dict] = None) -> List[Path]:
+    """app: extra / overriding genie app keys (pour: physics_step, enable_gpu_dynamics)"""
     pose = {"position": [float(start[0]), float(start[1]), float(start_z)], "quaternion": yaw_quat(start[2])}
     first = objs[0] if objs else {"name": "", "xyz": [0, 0, 0]}
     ev = {
@@ -652,9 +699,10 @@ def write_task_files(gs: Path, name: str, rc: dict, start, scene_usd: str, scene
     p = gs / f"benchmark/config/eval_tasks/{name}.json"
     p.write_text(json.dumps(ev, indent=2)); files.append(p)
     p = gs / f"config/{name}.yaml"
-    p.write_text("app:\n  physics_step: %d\n  enable_rate_limit: true\n  enable_ros: false\nbenchmark:\n"
+    ak = {"physics_step": int(rc["physics_step"]), "enable_rate_limit": True, "enable_ros": False, **(app or {})}
+    p.write_text("app:\n" + "".join(f"  {k}: {json.dumps(v)}\n" for k, v in ak.items()) + "benchmark:\n"
                  "  task_name: %s\n  platform: %s\n  sub_task_name: %s\n  seed: 1\n  model_arc: corobot\n"
-                 "  num_episode: 1\n  record: false\n" % (rc["physics_step"], name, rc["platform"], name))
+                 "  num_episode: 1\n  record: false\n" % (name, rc["platform"], name))
     files.append(p)
     d = gs / "benchmark/config/llm_task" / name / "0"
     d.mkdir(parents=True, exist_ok=True)
@@ -853,9 +901,15 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
     if moved or freeze or enable:     # scene objects re-placed by s5 (e.g. the microwave): deactivate them in a per-layout scene wrapper
         scene_usd = write_wrapper(ctx, name, scene_usd, moved, freeze, enable)
     ov = p.scene.get("physics_overrides")
-    files = write_scene(gs / "benchmark/config/llm_task" / name / "0", objs, ctx.local(ov) if ov else None,
-                        f"bmkgen {p.name} {task.task_id} {layout.name}", f"{slug(p.name)}_{name}")
     bnd = task_bindings(task, layout)
+    fl, app = None, None
+    if task.template == "pour":
+        fc = bnd.get("fluid") or {}
+        pl = placement_for(layout, bnd["obj"])
+        fl = {"tpl": fluid_template(fc), "xyz": list(pl.xyz), "yaw": pl.yaw_deg}
+        app = {"enable_gpu_dynamics": True}     # PBD particles only simulate on the GPU (rate: project robot.physics_step)
+    files = write_scene(gs / "benchmark/config/llm_task" / name / "0", objs, ctx.local(ov) if ov else None,
+                        f"bmkgen {p.name} {task.task_id} {layout.name}", f"{slug(p.name)}_{name}", fluid=fl)
     oid = bnd.get("obj") or bnd.get("art") or bnd.get("cart") or (bnd.get("objs") or [""])[0]
     en = (assets[oid].aliases[0] if oid in assets and assets[oid].aliases else str(oid).replace("_", " "))
     instr = (task.instructions_en or task.instructions_zh or [task.task_id])[0]
@@ -864,7 +918,7 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
     su = (p.raw.get("scene") or {}).get("usd")
     start_z = robot_spawn_z(ctx.local(su) if su else None, start)
     files += write_task_files(gs, name, rc, start, scene_usd, scene_dir, objs, genie_acts(task, layout, scene, rc["arm"], en),
-                              instr, t_max_steps, start_z=start_z)
+                              instr, t_max_steps, start_z=start_z, app=app)
     try:
         plan = primitives.build_plan(task, layout, scene, assets, rc)
     except Exception as e:             # the genie task is still valid (s7 / null policies); s8 reports the plan error

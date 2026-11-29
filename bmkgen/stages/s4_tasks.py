@@ -125,7 +125,24 @@ def _dist(s1, s2) -> float:
 
 
 # ----------------------------------------------------------------------------- enumerate
-def enumerate_candidates(assets, scene, card, allowed):
+POUR_DEFAULTS = {"min_in": 0.4, "max_spill": 0.10, "min_start": 0.02, "grasp": "side",
+                 "source_prim": "/World/Objects/jug", "liquid_prim": "/World/Objects/liquid"}
+# pour card thresholds (fractions of the particles at the start): poured = in the receiver >= min_in, spilled (neither in
+# the receiver nor in the jug) <= max_spill, "nothing poured" = never min_start in the receiver. The physics rate is the
+# project's (robot.physics_step: genie's own pour tasks run at 240 Hz, G2m tasks at 60 Hz; s1b / s7 use the same rate).
+
+
+POUR_SKIP_NAME = ("stool", "seat", "chair", "凳", "椅")    # pour: on a counter / table, not on a seat
+
+
+def pour_cfg(cfg: dict) -> dict:
+    """project tasks.pour {template, sources, receivers, min_in, max_spill, min_start, source_prim, liquid_prim}"""
+    p = dict(POUR_DEFAULTS)
+    p.update((cfg or {}).get("pour") or {})
+    return p
+
+
+def enumerate_candidates(assets, scene, card, allowed, cfg=None):
     gmax = _gripper_max(card)
     mobile_ok = bool(card.mobile) if card else True
     grasp = [a for a in assets.values() if _graspable(a, gmax)]
@@ -165,6 +182,19 @@ def enumerate_candidates(assets, scene, card, allowed):
                 objs = [a.asset_id for a in grasp if _fits(a, src)][:3]
                 if len(objs) >= 1:
                     add("push_then_load", {"cart": c.asset_id, "objs": objs, "src": src.name}, True)
+    pc = pour_cfg(cfg or {}) if "pour" in allowed else {}
+    if pc.get("template"):
+        srcs = [assets[x] for x in pc.get("sources") or [] if x in assets and any(g.width_m <= gmax - rules.GRASP_MARGIN_M for g in assets[x].grasps)]
+        recs = [assets[x] for x in pc.get("receivers") or [] if x in assets]
+        for a in srcs:
+            for r in recs:
+                if r.asset_id == a.asset_id:
+                    continue
+                for s in tables:
+                    if any(k in s.name.lower() for k in POUR_SKIP_NAME):
+                        continue
+                    if _fits(a, s) and _fits(r, s):
+                        add("pour", {"obj": a.asset_id, "container": r.asset_id, "src": s.name}, False)
     for a in arts:
         j = a.joints[0]
         if "open_articulated" in allowed:
@@ -401,6 +431,43 @@ def _build_card(spec: TaskSpec, assets) -> dict:
         card.update(steps=steps, goal={"joint_ge": {"joint": "$art.door", "deg": 60}}, violations=["knock_over", {"push": {"push_cm": 2.0}}, "fallen"],
                     failure_tags={**fails, **_common_fail(["$art"])})
         return card
+    if t == "pour":
+        f = b.get("fluid") or POUR_DEFAULTS
+        mn, mx, m0 = float(f.get("min_in", 0.4)), float(f.get("max_spill", 0.1)), float(f.get("min_start", 0.02))
+        params = {"obj": {"type": "object_ref", "category": cat(b["obj"])},
+                  "container": {"type": "object_ref", "category": cat(b["container"])}, "geo": {"type": "text"}}
+        # put back = released, upright, resting at its start height (the jug starts on this table: a distance leaf such
+        # as on_polygon would hold at t = 0, s5's judge_t0 rejects that; falling off the table is the fatal drop_outside)
+        back = {"all": [{"released": {"obj": "$obj"}}, {"not": {"lifted": {"obj": "$obj", "min_cm": 2}}},
+                        {"not": {"tilted": {"obj": "$obj", "min_deg": 20, "absolute": True}}}]}
+        upright = {"not": {"tilted": {"obj": "$container", "min_deg": 15, "absolute": True}}}
+        poured = {"fluid_ge": {"key": "in_dst", "min": mn}}
+        steps = [
+            {"id": "grasp", "expr": {"holding": {"obj": "$obj"}}, "keep_until": "pouring", "keep": {"holding": {"obj": "$obj"}}},
+            {"id": "lifted", "expr": {"all": [{"holding": {"obj": "$obj"}}, {"lifted": {"obj": "$obj", "min_cm": 3}}]}},
+            {"id": "pouring", "expr": {"fluid_ge": {"key": "in_dst", "min": m0}}},
+            {"id": "poured", "expr": {"all": [poured, upright]}, "hold_s": 1.0},
+            {"id": "put_back", "expr": {"all": [{"step_done": {"id": "poured"}}, back]}, "hold_s": 1.0, "keep_until": "end"},
+        ]
+        goal = {"all": [poured, {"fluid_le": {"key": "spilled", "max": mx}}, upright, back]}
+        fails = {
+            "never_grasped": {"desc": "一直没抓住盛水的容器", "when": {"not": {"step_done": {"id": "grasp"}}}},
+            "nothing_poured": {"desc": f"接水容器里从没超过 {m0:.0%} 的水",
+                               "when": {"not": {"ever": {"fluid_ge": {"key": "in_dst", "min": m0}}}}},
+            "too_little": {"desc": f"倒进去了，但回合结束时接水容器里不到 {mn:.0%}",
+                           "when": {"all": [{"ever": {"fluid_ge": {"key": "in_dst", "min": m0}}}, {"not": poured}]}},
+            "spilled": {"desc": f"洒出（不在两个容器里）的水超过 {mx:.0%}", "when": {"not": {"fluid_le": {"key": "spilled", "max": mx}}}},
+            "container_tipped": {"desc": "接水容器被碰倒（倾斜 ≥ 15°）",
+                                 "when": {"ever": {"tilted": {"obj": "$container", "min_deg": 15, "absolute": True}}}},
+            "dropped_source": {"desc": "盛水容器在倒水前脱手", "when": {"step_lost": {"id": "grasp"}}},
+            "not_put_back": {"desc": "倒完没有把盛水容器立着放回桌上",
+                             "when": {"all": [{"step_done": {"id": "poured"}}, {"not": back}]}},
+            "object_on_floor": {"desc": "有容器掉到地上", "when": {"event": {"type": "drop_outside"}}},
+        }
+        related = ["$obj", "$container"]
+        card = _hdr(spec.bindings["card_id"], spec.name_zh, "basic", spec.capabilities, params, related, spec.t_max_s, spec.instructions_zh)
+        card.update(steps=steps, goal=goal, violations=VIOL, failure_tags={**fails, **_common_fail(related)})
+        return card
     raise ValueError(f"no card builder for template {t}")
 
 
@@ -411,12 +478,13 @@ GEO_KEYS = {
     "put_in_container": ["basket_lo", "basket_hi", "furniture"],
     "push_then_load": ["basket_lo", "basket_hi", "cart_lo", "cart_hi", "counter_polygon", "items_xy", "furniture"],
     "open_articulated": ["furniture", "front"],
+    "pour": ["src_polygon", "src_top_z", "furniture", "fluid"],
 }
 # pre-calibration card t_max = the s8 oracle budget (s9 recalibrates to oracle duration x T_MAX_FACTOR after a success).
 # Doubled 11-29: the slower carry drive (CARRY_HOLD_STEP_M 0.2) puts successful oracles at 2250-2670 + ~400 steps of
 # the old 3600 (120 s) pick_place budget, so a part of the oracles ended as timeouts right at the release.
 T_MAX_GUESS = {"pick_place": 240, "fetch_from_shelf": 300, "open_then_pick": 360, "put_in_container": 360,
-               "push_then_load": 600, "open_articulated": 180}
+               "push_then_load": 600, "open_articulated": 180, "pour": 240}
 
 
 def _yaml(card: dict) -> str:
@@ -503,7 +571,7 @@ class IRMProbe:
         src = surf.get(b.get("src") or b.get("shelf") or "")
         dst = surf.get(b.get("dst") or "")
         objs = [b["obj"]] if b.get("obj") else list(b.get("objs") or [])
-        if c["template"] in ("open_articulated",) or not objs:
+        if c["template"] in ("open_articulated", "pour") or not objs:     # pour: side pinch on the handle, not the IRM's grasps
             return ""
         o = objs[0]
         if c["template"] == "open_then_pick":
@@ -673,7 +741,7 @@ def run(ctx) -> dict:
     allowed = cfg.get("templates") or list(TEMPLATES)
     n = int(cfg.get("max_tasks", 20))
     share = float(cfg.get("require_mobile_share", 0.6))
-    cands = enumerate_candidates(assets, scene, card, allowed)
+    cands = enumerate_candidates(assets, scene, card, allowed, cfg)
     for c in cands:
         if any(x in json.dumps(c["bindings"]) for x in cfg.get("exclude", [])):
             c["excluded"] = True
@@ -726,7 +794,8 @@ def run(ctx) -> dict:
             caps.append("MOB")
         spec = TaskSpec(task_id=task_id, template=c["template"], name_zh=c.get("name_zh") or zh[0],
                         instructions_zh=zh, instructions_en=en,
-                        bindings=dict(c["bindings"], geo_keys=GEO_KEYS[c["template"]], card_id=f"K{card_start + ci:02d}"),
+                        bindings=dict(c["bindings"], geo_keys=GEO_KEYS[c["template"]], card_id=f"K{card_start + ci:02d}",
+                                      **({"fluid": pour_cfg(cfg)} if c["template"] == "pour" else {})),
                         skills=list(tp["skills"]), capabilities=caps, requires_mobile=c["mobile"],
                         t_max_s=float(T_MAX_GUESS[c["template"]]), t_hold_s=rules.T_HOLD_S,
                         source={"selection": lang_src, "instructions": lang_src, "card": "code",

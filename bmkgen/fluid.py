@@ -1,0 +1,264 @@
+"""Particle fluid (PBD) for the pour template: reuse genie_sim's baked fluid, write it into bmkgen task scenes, and
+measure it in the judge hook.
+
+genie_sim (pour_50ml_into_graduated_cylinder_*, 2026-11) bakes the fluid into the sub-scene USD: under
+/World/Objects/liquid a PhysxParticleSystem ("System", isosurface + smoothing), a PointInstancer "Particles"
+(PhysxParticleSetAPI, fluid, 22500 particles of 1 mm, 0.18 kg total, world-frame positions resting inside the
+measuring jug) and a PBD material. genie needs no code to create it: the sub-scene is referenced to /Workspace and
+the app yaml turns on GPU dynamics (app.enable_gpu_dynamics; PBD particles only simulate on the GPU).
+app/controllers/fluid_reset.py snapshots / restores the particles between episodes on its own.
+
+Host side (s6, pxr only):
+  load_template(scene, source_prim, liquid_prim)   particle positions in the source container's frame + prim paths
+  cavity(asset_usd)                                container cavity in the asset root frame, from its Wall_* colliders
+                                                    (the same derivation as genie's PourVolume._receiver_cavity)
+  write_fluid(layer, tpl, dst_path, src_matrix)    CopySpec the liquid subtree to dst_path (not under /World/Objects:
+                                                    the judge hook treats every child of Objects as an object), particle
+                                                    positions moved rigidly with the source container's new pose,
+                                                    velocities zeroed, relationships re-rooted, simulationOwner dropped
+                                                    (it pointed at the template's /physicsScene, outside the defaultPrim)
+Hook side (Isaac, judge hook process):
+  FluidSignals                                     per judge frame: particles inside the receiver cavity / the source
+                                                    envelope / elsewhere, as fractions of the start count, into
+                                                    WorldState.coverage["fluid.in_dst" | "fluid.in_src" | "fluid.spilled" |
+                                                    "fluid.total"] (predicates: bmkgen/bmk_ext.py)
+  install()                                        wraps the hook's SignalReader.augment when the bindings carry geo.fluid
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+from typing import Dict, Optional
+
+LIQUID_PRIM = "/World/Objects/liquid"
+SOURCE_PRIM = "/World/Objects/jug"
+FLUID_ROOT = "/World/Fluid"                # where bmkgen scenes put the liquid (mounted at /Workspace/Fluid)
+PARTICLES_REL = "entity/Particles"
+WALL_PREFIX = "Wall_"
+ENV_PAD_M = 0.015                          # source envelope: body wall ring + this, floor - 3 mm .. rim + 3x this
+                                           # (a puddle on the table beside the jug is outside it: spilled)
+CAVITY_RIM_PAD_M = 0.01                    # receiver: particles up to this above the rim still count as inside
+DIAG_PAD_M = 0.03                          # spill diagnostics (fluid.spill_at_src / _at_dst / _low)
+
+
+# ============================================================================ host side
+def _mat(prim):
+    import numpy as np
+    from pxr import UsdGeom
+    return np.array(UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(0), float)
+
+
+def load_template(scene: str, source_prim: str = SOURCE_PRIM, liquid_prim: str = LIQUID_PRIM) -> dict:
+    """{scene, liquid_prim, local (N, 3) particle positions in the source container's frame, count}"""
+    import numpy as np
+    from pxr import Usd, UsdGeom
+    st = Usd.Stage.Open(scene, Usd.Stage.LoadNone)
+    src = st.GetPrimAtPath(source_prim)
+    pts = st.GetPrimAtPath(f"{liquid_prim}/{PARTICLES_REL}")
+    if not src or not pts:
+        raise KeyError(f"{scene}: {source_prim} / {liquid_prim}/{PARTICLES_REL} not found")
+    P = np.array(UsdGeom.PointInstancer(pts).GetPositionsAttr().Get(), float)
+    W = _mat(pts)                                           # particle prim frame -> world (identity in genie's scenes)
+    Pw = (np.c_[P, np.ones(len(P))] @ W)[:, :3]
+    L = (np.c_[Pw, np.ones(len(P))] @ np.linalg.inv(_mat(src)))[:, :3]
+    return {"scene": scene, "liquid_prim": liquid_prim, "source_prim": source_prim, "local": L, "count": int(len(L))}
+
+
+def cavity(asset_usd: str) -> dict:
+    """{r_in, floor, mouth, r_out, top, c: [x, y]} of a container in its root frame (Wall_* colliders: inner radius =
+    the smallest horizontal distance of a wall box to the wall ring's centre, floor = lowest wall bottom, mouth =
+    highest wall top; r_out / top from the whole asset's bounds)"""
+    import numpy as np
+    from pxr import Usd, UsdGeom, UsdPhysics
+    st = Usd.Stage.Open(asset_usd)
+    root = st.GetDefaultPrim()
+    bb = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default", "render", "guide", "proxy"], useExtentsHint=False)
+    walls = []
+    for p in Usd.PrimRange(root):
+        if p.GetName().startswith(WALL_PREFIX) and p.HasAPI(UsdPhysics.CollisionAPI):
+            r = bb.ComputeRelativeBound(p, root).ComputeAlignedRange()
+            if not r.IsEmpty():
+                walls.append((np.array(r.GetMin()), np.array(r.GetMax())))
+    whole = bb.ComputeRelativeBound(root, root).ComputeAlignedRange()
+    lo_all, hi_all = np.array(whole.GetMin()), np.array(whole.GetMax())
+    if not walls:
+        raise ValueError(f"{asset_usd}: no {WALL_PREFIX}* colliders (a fluid container needs a hollow collider)")
+    lo = np.min([w[0] for w in walls], 0)
+    hi = np.max([w[1] for w in walls], 0)
+    c = (lo[:2] + hi[:2]) / 2
+    dmin = sorted(float(np.hypot(*(np.array([[x, y] for x in (a[0], b[0]) for y in (a[1], b[1])]) - c).T).min())
+                  for a, b in walls)
+    r_in = dmin[0]
+    r_ring = dmin[int(0.9 * (len(dmin) - 1))]                 # body wall ring (spout / handle walls stick out)
+    floors = [float(a[2]) for a, b in walls]
+    r_out = float(np.hypot(*(np.array([[x, y] for x in (lo_all[0], hi_all[0]) for y in (lo_all[1], hi_all[1])]) - c).T).max())
+    return {"r_in": round(r_in, 4), "r_ring": round(r_ring, 4), "floor": round(min(floors), 4), "mouth": round(float(hi[2]), 4),
+            "r_out": round(r_out, 4), "top": round(float(hi_all[2]), 4), "c": [round(float(c[0]), 4), round(float(c[1]), 4)],
+            "lo": [round(float(v), 4) for v in lo_all], "hi": [round(float(v), 4) for v in hi_all]}
+
+
+def pose_matrix(xyz, yaw_deg: float):
+    """row-vector 4x4 (USD convention: world = local @ M) of a pose translate + yaw"""
+    import numpy as np
+    c, s = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
+    M = np.eye(4)
+    M[0, :2] = [c, s]
+    M[1, :2] = [-s, c]
+    M[3, :3] = xyz
+    return M
+
+
+def write_fluid(layer, tpl: dict, dst_path: str, src_matrix) -> str:
+    """copy the template's liquid into `layer` at dst_path with particles at the source container's pose src_matrix
+    (row-vector 4x4); returns the particle prim path (in the layer)"""
+    import numpy as np
+    from pxr import Gf, Sdf, Vt
+    src = Sdf.Layer.FindOrOpen(tpl["scene"])
+    lp = Sdf.Path(tpl["liquid_prim"])
+    dp = Sdf.Path(dst_path)
+    for q in dp.GetPrefixes()[:-1]:
+        if not layer.GetPrimAtPath(q):
+            Sdf.CreatePrimInLayer(layer, q).specifier = Sdf.SpecifierDef
+    Sdf.CopySpec(src, lp, layer, dp)
+
+    def walk(spec):
+        for rel in list(spec.relationships):
+            if rel.name == "simulationOwner":
+                spec.RemoveProperty(rel)
+                continue
+            for lst in ("explicitItems", "prependedItems", "appendedItems"):
+                items = list(getattr(rel.targetPathList, lst))
+                if items and any(t.HasPrefix(lp) for t in items):
+                    setattr(rel.targetPathList, lst, [t.ReplacePrefix(lp, dp) if t.HasPrefix(lp) else t for t in items])
+        for c in spec.nameChildren:
+            walk(c)
+    walk(layer.GetPrimAtPath(dp))
+    root = layer.GetPrimAtPath(dp)                             # liquid root frame = world (the template's is identity)
+    for name in list(root.attributes.keys()):
+        if name.startswith("xformOp"):
+            root.RemoveProperty(root.attributes[name])
+    ent = layer.GetPrimAtPath(dp.AppendPath("entity"))
+    if ent is not None:
+        for name in list(ent.attributes.keys()):
+            if name.startswith("xformOp"):
+                ent.RemoveProperty(ent.attributes[name])
+    L = np.asarray(tpl["local"], float)
+    W = (np.c_[L, np.ones(len(L))] @ np.asarray(src_matrix, float))[:, :3]
+    pp = dp.AppendPath(PARTICLES_REL)
+    ps = layer.GetPrimAtPath(pp)
+    for k in ("positions", "velocities"):
+        a = ps.attributes.get(k) or Sdf.AttributeSpec(ps, k, Sdf.ValueTypeNames.Point3fArray if k == "positions"
+                                                       else Sdf.ValueTypeNames.Vector3fArray)
+        a.default = Vt.Vec3fArray([Gf.Vec3f(*map(float, p)) for p in (W if k == "positions" else np.zeros_like(W))])
+    for k in ("simulationPoints", "simulationVelocities", "physxParticle:simulationPoints"):
+        if k in ps.attributes:
+            ps.RemoveProperty(ps.attributes[k])
+    return str(pp)
+
+
+def geo_fluid(cfg: dict, src_obj: str, dst_obj: str, src_cav: dict, dst_cav: dict, count: int,
+              liquid_name: str = "liquid") -> dict:
+    """the card binding $geo.fluid the hook reads (object ids = contract ids = prim names under /Workspace/Objects)"""
+    return {"particles": f"/Workspace/Fluid/{liquid_name}/{PARTICLES_REL}", "count": int(count),
+            "src": src_obj, "dst": dst_obj,
+            "src_env": {"c": src_cav["c"], "r": round(src_cav.get("r_ring", src_cav["r_out"]) + ENV_PAD_M, 4),
+                        "z0": round(src_cav["floor"] - 0.003, 4), "z1": round(src_cav["top"] + 3 * ENV_PAD_M, 4)},
+            "dst_cav": {"c": dst_cav["c"], "r": dst_cav["r_in"], "z0": round(dst_cav["floor"] - 0.005, 4),
+                        "z1": round(dst_cav["mouth"] + CAVITY_RIM_PAD_M, 4)}, "dst_r_out": dst_cav["r_out"]}
+
+
+# ============================================================================ measurement (hook + tests)
+def _inv_rotate(q, P):
+    """world offsets P (N, 3) into the frame of quaternion q = (w, x, y, z)"""
+    import numpy as np
+    w, x, y, z = q
+    R = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                  [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                  [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
+    return P @ R
+
+
+def inside_cyl(P, pos, quat, region: dict):
+    """mask of world points P (N, 3) inside the vertical cylinder region {c, r, z0, z1} of a frame at pos / quat"""
+    import numpy as np
+    L = _inv_rotate(quat, np.asarray(P, float) - np.asarray(pos, float))
+    c = region["c"]
+    return (np.hypot(L[:, 0] - c[0], L[:, 1] - c[1]) <= region["r"]) & (L[:, 2] >= region["z0"]) & (L[:, 2] <= region["z1"])
+
+
+def measure(P, geo: dict, objects: Dict[str, tuple]) -> Dict[str, float]:
+    """fractions for WorldState.coverage; objects = {id: (pos, quat)}"""
+    import numpy as np
+    n0 = max(1, int(geo.get("count") or len(P)))
+    P = np.asarray(P, float).reshape(-1, 3)
+    ind = inside_cyl(P, *objects[geo["dst"]], geo["dst_cav"]) if geo["dst"] in objects else np.zeros(len(P), bool)
+    ins = inside_cyl(P, *objects[geo["src"]], geo["src_env"]) if geo["src"] in objects else np.zeros(len(P), bool)
+    ins &= ~ind
+    sp = ~ind & ~ins
+    out = {"fluid.in_dst": round(float(ind.sum()) / n0, 4), "fluid.in_src": round(float(ins.sum()) / n0, 4),
+           "fluid.spilled": round(float(sp.sum()) / n0, 4), "fluid.total": round(len(P) / n0, 4)}
+    # where the spilled water is (diagnostics, no predicate uses them): on / under the jug (its envelope widened by
+    # DIAG_PAD_M), around the receiver (its outer radius + DIAG_PAD_M), lying low (below the receiver's floor + 1 cm)
+    if geo["src"] in objects:
+        e = dict(geo["src_env"], r=geo["src_env"]["r"] + DIAG_PAD_M, z0=geo["src_env"]["z0"] - 0.2, z1=geo["src_env"]["z1"] + DIAG_PAD_M)
+        out["fluid.spill_at_src"] = round(float((sp & inside_cyl(P, *objects[geo["src"]], e)).sum()) / n0, 4)
+    if geo["dst"] in objects:
+        d = geo["dst_cav"]
+        e = dict(d, r=geo.get("dst_r_out", d["r"] + 0.04) + DIAG_PAD_M, z0=d["z0"] - 0.05, z1=d["z1"] + 0.05)
+        out["fluid.spill_at_dst"] = round(float((sp & inside_cyl(P, *objects[geo["dst"]], e)).sum()) / n0, 4)
+        out["fluid.spill_low"] = round(float((sp & (P[:, 2] < objects[geo["dst"]][0][2] + 0.01)).sum()) / n0, 4)
+    return out
+
+
+class FluidSignals:
+    def __init__(self, geo: dict):
+        self.geo = geo
+        self.attr = None
+        self.err = None
+
+    def augment(self, s) -> None:
+        import numpy as np
+        if self.err:
+            return
+        try:
+            if self.attr is None:
+                from isaacsim.core.utils.stage import get_current_stage
+                from pxr import UsdGeom
+                prim = get_current_stage().GetPrimAtPath(self.geo["particles"])
+                if not prim or not prim.IsValid():
+                    raise KeyError(f"no particle prim {self.geo['particles']}")
+                self.attr = UsdGeom.PointInstancer(prim).GetPositionsAttr()
+            P = np.array(self.attr.Get(), float)
+            objs = {k: (o.pos, o.quat) for k, o in s.objects.items() if k in (self.geo["src"], self.geo["dst"])}
+            s.coverage.update(measure(P, self.geo, objs))
+        except Exception as e:  # noqa: BLE001 - no signal -> the fluid predicates stay False (never a silent pass)
+            self.err = f"{type(e).__name__}: {e}"
+            print(f"[bmkgen] fluid signals off: {self.err}", flush=True)
+
+
+def install() -> bool:
+    """judge hook process: register the predicates; when BMK_BINDINGS carries geo.fluid, add the fluid signals to
+    every frame (SignalReader.augment wrapper). Returns True when the signals are on."""
+    from . import bmk_ext
+    bmk_ext.register()
+    try:
+        geo = (json.loads(os.environ.get("BMK_BINDINGS") or "{}").get("geo") or {}).get("fluid")
+    except ValueError:
+        geo = None
+    if not geo:
+        return False
+    from bmk.adapters import geniesim_signals as gs
+    aug0 = gs.SignalReader.augment
+    if getattr(aug0, "_bmkgen_fluid", False):
+        return True
+    sig = FluidSignals(geo)
+
+    def augment(self, s, *a, **k):
+        r = aug0(self, s, *a, **k)
+        sig.augment(s)
+        return r
+    augment._bmkgen_fluid = True
+    gs.SignalReader.augment = augment
+    print(f"[bmkgen] fluid signals on: {geo['particles']} src {geo['src']} dst {geo['dst']}", flush=True)
+    return True
