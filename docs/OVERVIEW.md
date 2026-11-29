@@ -11,6 +11,7 @@
 - **genie_sim 任务文件**：可直接用 `geniesim benchmark run` 评测。
 - **验证**：每个 layout 在 Isaac Sim 里跑静置物理检查（s7）、通用参考解（s8，证明任务可完成），以及判定自检（s9：参考解必须判成功；站着不动、乱挥、开局宣布完成必须判失败），并据参考解用时标定 t_max。
 - **变体**：每个 layout 的随机扰动（位姿、物理参数在标定范围内抽样），分训练 / 评测集。
+- **回放视频**：每个任务的参考解回合（1 个成功 + 全部失败）按记录的状态在 Isaac 里逐帧还原成 mp4（跟拍视角 + 机器人头部相机，标题栏写时间、夹爪开合、判定），`<out>/videos/index.html` 一页看完；不重新仿真，所以画面就是验收时那一回合。
 - **冻结与报告**：manifest（所有依赖的 sha256、代码提交号、仿真器版本）、HTML 报告、真机摆放卡。
 - **增量与无人值守**：改一处只重跑受影响的阶段；`accept` 一条命令跑完整验收（工作站阶段 → 云 GPU 批量仿真 → 变体 / 冻结 → 汇总），可断点续跑。
 
@@ -37,6 +38,7 @@
 - 缓存：每个阶段对输入（上游产物、本阶段代码及其 import 的模块、引用的规则值、项目配置、大模型开关）算哈希。
 - 经验规则：所有阈值在 `bmkgen/rules.py`，每条注明来源事故。
 - 仿真提速（默认开）：不渲染、策略静止后提前结束、同一 layout 的多次回合共用一个 Isaac 进程、判定钩子只在物体变换变化时重读、底盘到位等待的停滞出口（24 个任务配对 A/B：墙钟 −27%，逐任务判定相同）。
+- 回放视频（`bmkgen/render_replay.py`、`bmkgen/videos.py`）：仿真时不渲染，事后回放出图。按判定钩子记的状态还原：20 Hz 的 `states.jsonl` 提供物体位姿、底盘 x/y/朝向、双臂和夹爪关节，1 Hz 的 `snapshots.jsonl` 补腰、头、轮子、铰接物体（线性插值）。场景按 genie 自己回放器的方式搭（背景在 /World、任务场景在 /Workspace、机器人重设根到 base_link），每帧只写状态、不走物理步，然后用 RTX 渲染两路相机，ffmpeg 编码。每个视频记一个回放误差：渲染出的夹爪中心和记录值的距离（首测平均 1.2 cm）。状态在哪台机器就在哪渲染（本机容器或 P110），视频写进回合目录跟着结果同步回来。
 - 批量：常驻 worker（每个 GPU 槽位一个长期容器），先探后跑（每个任务先跑一个 layout，成功才排其余），两台主机一个队列。
 
 ## 3. 环境与镜像包
@@ -61,7 +63,7 @@
 3. 写项目文件（README 第 5 节；从 `projects/kosmo_teahouse.yaml` 改）。
 4. `python -m bmkgen.cli run <项目> --until s5_layout`：看任务数、layout、`status` 和 `review`。
 5. `python -m bmkgen.cli run <项目> --yes`，或无人值守 `python -m bmkgen.cli accept <项目> --detach`（站点有 P110 / mm-dev4 时走批量，否则本机容器）。
-6. 看 `<out>/report.html`、`<out>/accept/<时间>/summary.txt`、`s8_oracle/*/L*_summary.json` 的失败标签；处理审核项后 `regress` 重跑受影响的阶段。
+6. 看 `<out>/videos/index.html`（每个任务的回放视频，`python -m bmkgen.cli videos <项目>`，accept 自动生成）、`<out>/report.html`、`<out>/accept/<时间>/summary.txt`、`s8_oracle/*/L*_summary.json` 的失败标签；处理审核项后 `regress` 重跑受影响的阶段。
 7. 交付：`<out>/manifest.json` + genie_sim 任务文件（`<out>/genie_files.json` 列出）+ 判定卡 + 摆放卡。
 
 ## 5. 当前状态与限制（2026-11-29）

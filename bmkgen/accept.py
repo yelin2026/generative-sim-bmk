@@ -20,6 +20,8 @@ Steps (each logged; a failed step is recorded and the next one still runs when i
      defaults ACCEPT_ORACLE; isaac.cmd -> tools/p110_run.sh; confirm_runs false; repair off)
   3. s10 variants, s11 freeze + report on the workstation
   4. summary: <out>/accept/<ts>/{run.log, status.json, summary.txt, summary.json}
+  5. videos: replay videos of the oracle episodes (per task 1 success + every failure) -> <out>/videos/index.html
+     (bmkgen/videos.py; --no-videos skips it; a render failure does not change the acceptance result)
 --detach starts itself with setsid nohup (survives the ssh session; SSH_AUTH_SOCK unset: the workstation's own key) and
 prints the log path. Resume after a reboot is the --resume command above; it is not installed as a cron / systemd entry.
 """
@@ -40,7 +42,7 @@ from . import sitecfg, state_tools
 REPO = Path(__file__).resolve().parents[1]
 # oracle settings of the acceptance batch (the former tools/accept_unattended.sh, 11-27), overridable by the project's accept.oracle
 ACCEPT_ORACLE = {"runs": 1, "null_policies": ["stand_still", "declare_done", "flail"], "gpu_free_mb": 9500, "port_base": 19440}
-STEPS = ["recover", "version", "workstation", "regress", "sim", "freeze", "summary"]
+STEPS = ["recover", "version", "workstation", "regress", "sim", "freeze", "summary", "videos"]
 
 
 def _load(path):
@@ -255,6 +257,14 @@ class Accept:
         return 0
 
     # ------------------------------------------------------------------ genie_sim version + regression probe
+    def videos(self):
+        """replay videos of the accepted episodes (bmkgen/videos.py): per task 1 success + every failure, <out>/videos/index.html;
+        a failure here does not change the acceptance result (summary is written before)"""
+        if self.a.no_videos:
+            self.log("videos: skipped (--no-videos)")
+            return 0
+        return self.sh([sys.executable, "-m", "bmkgen.cli", "videos", self.project])
+
     def version(self):
         from . import sim_version
         raw = _load(self.project)
@@ -406,6 +416,7 @@ class Accept:
 
 def add_args(ap):
     ap.add_argument("project")
+    ap.add_argument("--no-videos", action="store_true", help="skip the last step (replay videos, bmkgen.cli videos)")
     # 5: 11-28 on mm-dev4 (same CPU load, one GPU each): 3 / 4 / 5 slots -> 28 / 33 / 44 oracle units per GPU-hour,
     # median episode 319 / 364 / 339 s (within 1.15x of 3 slots)
     ap.add_argument("--slots", type=int, default=int(os.environ.get("SLOTS", "5")), help="slots per GPU (default 5)")

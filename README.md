@@ -57,6 +57,7 @@ cp sites/example.yaml ~/.config/bmkgen/site.yaml   # 新机器：写上本机的
 - 已完成且输入没变的阶段自动跳过（按代码 + 用到的规则值 + 项目配置 + 上游产物算哈希）。
 - 仿真阶段第一次会写出 `<out>/run_manifest.json`（回合数、预计 GPU 小时）并停下等确认，`--yes` 表示确认。
 - 默认仿真走本机容器（项目 `isaac.cmd: tools/run_in_isaac.sh`）。
+- 回放视频：`.venv/bin/python -m bmkgen.cli videos <项目>`（每个任务 1 个成功回合 + 全部失败回合，`--all` 全部；`accept` 最后一步自动做，`--no-videos` 跳过）。按 s8 记录的状态在 Isaac 里逐帧还原（不重新仿真），左边跟拍、右边机器人头部相机，标题栏是时间、夹爪开合和判定；入口 `<out>/videos/index.html`。
 - 无人值守验收（代替第 2 条）：`.venv/bin/python -m bmkgen.cli accept <项目> --detach`（`--resume --detach` 续跑；见 USAGE 1.1）。站点里有 P110 / mm-dev4 时走它们的批量（`--host p110|mm-dev4|p110,mm-dev4`，工作站默认 p110）；站点没有远程主机时默认 `--host local`，s7–s9 在本机容器里跑。
 
 ## 4. 输出在哪
@@ -66,6 +67,7 @@ cp sites/example.yaml ~/.config/bmkgen/site.yaml   # 新机器：写上本机的
 | 路径 | 内容 |
 |---|---|
 | `<out>/report.html` | 总报告：每个任务的判定卡、layout 和检查结果、参考解 / 判定自检、变体统计、阶段表、待审核项 |
+| `<out>/videos/index.html` | 回放视频总览（视频本体在各回合目录 `runs/<genie 任务>/<时间>_oracle*/bmkgen_video.mp4`，旁边 `bmkgen_video.json` 记录帧数、回放误差、耗时） |
 | `<out>/manifest.json` | 冻结清单：所有依赖文件的 sha256、仿真器版本、代码提交号 |
 | `<out>/placement_cards/<任务>/<layout>.md` | 真机摆放卡 |
 | `<out>/artifacts/<阶段>/...` | 每个阶段的产物（s4 判定卡 `s4_tasks/cards/*.yaml`，s5 layout `s5_layout/<任务>/L*.json`，s8 回合结果 `s8_oracle/<任务>/L*_summary.json`，s9 `s9_judge/report.json`） |
@@ -122,5 +124,6 @@ isaac: {cmd: tools/run_in_isaac.sh}
 | 新机器上物体掉穿桌面 | 选择性同步漏了 USD 引用的 out 目录文件（s1b `physics.usda` → `asset.usda`），已修；仍出现时检查同步列表 |
 | `bmkgen.cli status` 的 s7–s9 行只反映最后一个批量单元 | 已知限制；逐 layout 结果和 `s9_judge/report.json` 是完整的 |
 | `review.json` 偶尔丢条目 | 并发写的已知问题，未修 |
+| `videos` 里某个回合“无视频（状态记录不在本机 / P110）” | 该回合的 `states.jsonl` 已被清理；重跑那个 layout 的 s8 后再 `videos` |
 | P110 报 “GPU belongs to other people” | P110 只能用 GPU 0/2/3/6/7（站点 `hosts.p110.gpus` / `forbidden_gpus`） |
 | 开局或开车途中机器人翻倒 | 历史参考解约 2–3%，不是 bug 时重跑；`settle_stall_s` 不要再缩短（0.5 s 试过会翻） |

@@ -1,0 +1,249 @@
+"""Videos of the BMK episodes: pick the s8 oracle runs to show, render them (bmkgen/render_replay.py) where their
+recorded states are, and write <out>/videos/index.html.
+
+    python -m bmkgen.cli videos P.yaml                       # per task 1 successful episode + every failed one
+    python -m bmkgen.cli videos P.yaml --all                 # every s8 episode
+    python -m bmkgen.cli videos P.yaml --tasks cola orange   # tasks whose id contains one of these
+    python -m bmkgen.cli videos P.yaml --index-only          # only rebuild index.html from the videos on disk
+    options: --per-task N (successes per task, default 1), --no-failures, --speed 2 --fps 15 --size 480 360,
+             --parallel 4 (P110 jobs at once), --force (render again), --dry-run (list, render nothing)
+
+Where an episode is rendered: its run dir has the full states.jsonl locally -> tools/run_in_isaac.sh (the local
+container); the run dir has a P110_LOCATION note (P110 kept states.jsonl / snapshots.jsonl there) -> tools/p110_run.sh
+(the job json lives in <out>/videos/_jobs, synced with the out dir; the mp4 is written into the run dir and comes back
+with the run dirs). Every video: <run dir>/bmkgen_video.mp4 + bmkgen_video.json (receipt: frames, gripper restore
+error, wall time / error). An episode whose video exists is skipped unless --force.
+
+`accept` runs this as its last step (videos), so every acceptance ends with videos of what it built.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import glob
+import html
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import List
+
+REPO = Path(__file__).resolve().parents[1]
+VIDEO = "bmkgen_video.mp4"
+
+
+def _runs(summary: dict) -> list:
+    r = summary.get("runs") or []
+    if isinstance(r, str):
+        try:
+            r = ast.literal_eval(r)
+        except (ValueError, SyntaxError):
+            return []
+    return r if isinstance(r, list) else []
+
+
+def host_path(ctx, path: str) -> str:
+    """container path (what the run summaries record) -> this machine's path (ctx.local only maps inside Isaac)"""
+    path = ctx.local(path)
+    for host, ctr in ctx.p.path_map:
+        if path == ctr or path.startswith(ctr.rstrip("/") + "/"):
+            return host + path[len(ctr):]
+    return path
+
+
+def collect(ctx, tasks: List[str] = None) -> List[dict]:
+    """one row per (task, layout) with an s8 oracle run: hook dir, run dir, ok, where its states are"""
+    rows = []
+    try:                                # the tasks / layouts of the current build (s6 manifest); older s8 dirs are stale
+        man = json.loads((ctx.out / "manifest_g2m.json").read_text())
+        current = {(e["task_id"], e["layout"]) for e in man}
+    except (OSError, ValueError, KeyError):
+        current = None
+    for d in sorted(glob.glob(str(ctx.art / "s8_oracle") + "/*/")):
+        tid = Path(d).name
+        if tasks and not any(t in tid for t in tasks):
+            continue
+        if current is not None and not any(t == tid for t, _ in current):
+            continue
+        for f in sorted(glob.glob(d + "L*_summary.json")):
+            if current is not None and (tid, Path(f).name.split("_")[0]) not in current:
+                continue
+            s = json.loads(Path(f).read_text())
+            runs = [r for r in _runs(s) if isinstance(r, dict) and r.get("result_json")]
+            if not runs:
+                continue
+            hook = Path(host_path(ctx, runs[-1]["result_json"])).parent
+            run_dir = hook.parent.parent
+            if (hook / "states.jsonl").exists():
+                where = "local"
+            elif (run_dir / "P110_LOCATION").exists():
+                where = "p110"
+            else:
+                where = None
+            rows.append({"task_id": tid, "layout": s.get("layout") or Path(f).name.split("_")[0], "ok": bool(s.get("ok")),
+                         "genie_task": s.get("task"), "hook": str(hook), "run_dir": str(run_dir), "where": where,
+                         "video": str(run_dir / VIDEO), "duration_s": s.get("duration_s")})
+    return rows
+
+
+def select(rows: List[dict], per_task: int = 1, failures: bool = True, all_: bool = False) -> List[dict]:
+    if all_:
+        return list(rows)
+    out, by = [], {}
+    for r in rows:
+        by.setdefault(r["task_id"], []).append(r)
+    for tid, rs in by.items():
+        ok = [r for r in rs if r["ok"]][:per_task]
+        bad = [r for r in rs if not r["ok"]] if failures else []
+        if not ok and not bad and rs:
+            bad = rs[:1]
+        out += ok + bad
+    return out
+
+
+def title(r: dict) -> str:
+    return f"{r['task_id']}  {r['layout']}  (s8 oracle)"
+
+
+def _chunks(xs, n):
+    n = max(1, min(n, len(xs)))
+    return [xs[i::n] for i in range(n)]
+
+
+def render(ctx, rows: List[dict], project_json: Path, speed: float, fps: int, size, parallel: int, force: bool,
+           log=print) -> dict:
+    """launch the render jobs (local container / P110) and wait for them"""
+    jobs_dir = ctx.out / "videos" / "_jobs"
+    jobs_dir.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    todo = [r for r in rows if r["where"] and (force or not Path(r["video"]).exists())]
+    groups = {"local": [r for r in todo if r["where"] == "local"], "p110": [r for r in todo if r["where"] == "p110"]}
+    procs = []
+    for where, rs in groups.items():
+        if not rs:
+            continue
+        for k, chunk in enumerate(_chunks(rs, parallel if where == "p110" else 1)):
+            job = {"episodes": [{"hook": ctx.ctr(r["hook"]), "out": ctx.ctr(r["video"]), "title": title(r),
+                                 "task": r["genie_task"]} for r in chunk],
+                   "speed": speed, "fps": fps, "size": list(size), "force": force}
+            jf = jobs_dir / f"{stamp}_{where}_{k}.json"
+            jf.write_text(json.dumps(job, indent=1))
+            if where == "p110":
+                cmd = [str(REPO / "tools/p110_run.sh"), "-m", "bmkgen.render_replay", "run", ctx.ctr(str(project_json)),
+                       "--job", ctx.ctr(str(jf))]
+            else:
+                cmd = [str(REPO / "tools/run_in_isaac.sh"), "-m", "bmkgen.render_replay", ctx.ctr(str(jf))]
+            lf = open(jf.with_suffix(".log"), "w")
+            log(f"videos: {where} job {k}: {len(chunk)} episode(s), log {jf.with_suffix('.log')}")
+            procs.append((where, k, subprocess.Popen(cmd, cwd=REPO, stdout=lf, stderr=subprocess.STDOUT), lf))
+            if where == "p110" and k == 0 and len(groups["p110"]) > 1:
+                time.sleep(60)          # the first call syncs the out dir / genie files; the others then find them current
+    rcs = {}
+    for where, k, p, lf in procs:
+        rcs[f"{where}_{k}"] = p.wait()
+        lf.close()
+    return {"queued": len(todo), "jobs": rcs, "no_states": sum(1 for r in rows if not r["where"])}
+
+
+def receipt(r: dict) -> dict:
+    f = Path(r["video"]).with_suffix(".json")
+    try:
+        return json.loads(f.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def write_index(ctx, rows: List[dict]) -> Path:
+    vd = ctx.out / "videos"
+    vd.mkdir(parents=True, exist_ok=True)
+    items, by = [], {}
+    for r in rows:
+        by.setdefault(r["task_id"], []).append(r)
+    n_vid = 0
+    sections = []
+    for tid, rs in sorted(by.items()):
+        cards = []
+        for r in rs:
+            rec = receipt(r)
+            have = Path(r["video"]).exists()
+            n_vid += have
+            rel = os.path.relpath(r["video"], vd)
+            verdict = "成功" if r["ok"] else "失败"
+            cls = "ok" if r["ok"] else "bad"
+            info = []
+            if rec.get("sim_s") is not None:
+                info.append(f"仿真 {rec['sim_s']} s，视频 {rec.get('video_s', '?')} s（x{rec.get('speed', '?')}）")
+            if rec.get("end_reason"):
+                info.append(f"结束原因 {html.escape(str(rec['end_reason']))}")
+            if rec.get("grip_err_max_m") is not None:
+                info.append(f"回放误差（夹爪中心）最大 {rec['grip_err_max_m'] * 1000:.1f} mm")
+            if rec.get("error"):
+                info.append(f"渲染失败：{html.escape(rec['error'][:200])}")
+            body = (f'<video controls preload="none" src="{html.escape(rel)}"></video>' if have else
+                    f'<div class="none">{"无视频（状态记录不在本机 / P110）" if not r["where"] else "未渲染"}</div>')
+            cards.append(f'<div class="card"><div class="h"><b>{html.escape(r["layout"])}</b> <span class="{cls}">{verdict}</span></div>'
+                         f'{body}<div class="m">{"<br>".join(info)}</div></div>')
+            items.append({**r, "receipt": rec, "have_video": have})
+        sections.append(f'<section><h2>{html.escape(tid)}</h2><div class="grid">{"".join(cards)}</div></section>')
+    page = f"""<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BMK videos</title><style>
+:root{{--bg:#fff;--fg:#1d1d1f;--mut:#6e6e73;--card:#f5f5f7;--ok:#1a7f37;--bad:#c62828}}
+@media (prefers-color-scheme:dark){{:root{{--bg:#111;--fg:#eee;--mut:#999;--card:#1c1c1e;--ok:#5fd27a;--bad:#ff7b72}}}}
+body{{background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,system-ui,sans-serif;margin:0 auto;max-width:1400px;padding:16px}}
+h1{{font-size:22px}} h2{{font-size:15px;margin:24px 0 8px;word-break:break-all}}
+.grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:12px}}
+.card{{background:var(--card);border-radius:10px;padding:10px}} video{{width:100%;border-radius:6px;background:#000}}
+.ok{{color:var(--ok)}} .bad{{color:var(--bad)}} .m{{color:var(--mut);font-size:12px;margin-top:6px}} .none{{padding:40px;text-align:center;color:var(--mut)}}
+</style></head><body><h1>BMK 回放视频 · {html.escape(ctx.p.name)}</h1>
+<p>{len(by)} 个任务、{len(rows)} 个 episode，有视频 {n_vid} 个。每个视频左边是跟拍视角，右边是机器人头部相机；画面按记录的状态逐帧还原（不重新仿真），
+标题栏写着时间、夹爪开合和这一回合的判定结果。生成：{time.strftime('%Y-%m-%d %H:%M')}，命令 <code>python -m bmkgen.cli videos</code>。</p>
+{''.join(sections)}</body></html>"""
+    (vd / "index.html").write_text(page, encoding="utf-8")
+    (vd / "index.json").write_text(json.dumps(items, indent=1, ensure_ascii=False))
+    return vd / "index.html"
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="bmkgen videos", description=__doc__.split("\n")[0])
+    ap.add_argument("project")
+    ap.add_argument("--tasks", nargs="*")
+    ap.add_argument("--per-task", type=int, default=1)
+    ap.add_argument("--no-failures", action="store_true")
+    ap.add_argument("--all", action="store_true")
+    ap.add_argument("--speed", type=float, default=2.0)
+    ap.add_argument("--fps", type=int, default=15)
+    ap.add_argument("--size", type=int, nargs=2, default=[480, 360])
+    ap.add_argument("--parallel", type=int, default=4)
+    ap.add_argument("--force", action="store_true")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--index-only", action="store_true")
+    a = ap.parse_args(argv)
+    from .pipeline import Ctx, Project
+    ctx = Ctx(Project.load(a.project), llm_enabled=False)
+    rows = select(collect(ctx, a.tasks), a.per_task, not a.no_failures, a.all)
+    where = {k: sum(1 for r in rows if r["where"] == k) for k in ("local", "p110", None)}
+    print(f"videos: {len(rows)} episode(s) selected (local {where['local']}, p110 {where['p110']}, no states {where[None]})")
+    if a.dry_run:
+        for r in rows:
+            print(f"  {'ok ' if r['ok'] else 'BAD'} {r['where'] or '-':5s} {r['task_id']} {r['layout']}"
+                  f"{'  [video]' if Path(r['video']).exists() else ''}")
+        return 0
+    rc = 0
+    if not a.index_only and rows:
+        pj = ctx.out / "project.used.json"
+        if not pj.exists():
+            print(f"videos: {pj} missing (run any stage once first)")
+            return 2
+        res = render(ctx, rows, pj, a.speed, a.fps, a.size, a.parallel, a.force)
+        print(f"videos: {json.dumps(res)}")
+        rc = 0 if all(v == 0 for v in res["jobs"].values()) else 1
+    idx = write_index(ctx, rows)
+    n = sum(1 for r in rows if Path(r["video"]).exists())
+    print(f"videos: {n}/{len(rows)} with video -> {idx}")
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

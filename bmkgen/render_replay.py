@@ -1,0 +1,451 @@
+"""Render recorded episodes (oracle / null policy / model runs) to mp4: state restore only, no physics step.
+
+    python3 -m bmkgen.render_replay <job.json>        # inside the Isaac container (tools/run_in_isaac.sh / tools/p110_run.sh)
+    python3 -m bmkgen.render_replay --one <episode.json>   # one episode in this process (what the job loop runs)
+
+job.json = {"episodes": [episode, ...], "speed": 2.0, "fps": 15, "size": [480, 360]}
+episode  = {"hook": <hook dir: states.jsonl, snapshots.jsonl, meta.json, result.json>, "out": <mp4>,
+            "title": "...", "task": <genie task name, default meta.json task>}
+Each episode runs in its own Kit process (a fresh stage per scene; a crash costs one video), sequentially on the GPU
+slot the job got; a receipt <out>.json sits next to every mp4 (frames, restore error, wall time, or the error).
+
+What is replayed (bmk hook files, maxinsights_sim_self bmk/adapters):
+  states.jsonl     20 Hz: objects pos + quat (wxyz, rigid body pose), robot.base [x, y, yaw_deg], joints "robot.<dof>"
+                   (the 14 arm joints + the 2 gripper drive joints), grippers.{left,right}.pos (gripper centre, used to
+                   measure the restore error)
+  snapshots.jsonl  1 Hz: robot base pose (z, quat), every dof (waist, head, wheels, passive gripper joints),
+                   articulated scene objects (microwave door ...): linearly interpolated between snapshots, the 20 Hz
+                   values override them
+The stage is put together like genie's own replay viewer (geniesim_benchmark/teleop/replay_viewer.py): the task's
+background scene_usd at /World, the task scene.usda at /Workspace, the robot USD at the robot cfg base_prim_path, the
+articulation re-rooted at <base>/base_link; a frame = set poses / joint positions, update kinematics, render (the
+physics time is checked to stay constant). Frames after the hook's early stop (bmkgen_early_stop: copies of the last
+state) are cut to HOLD_S.
+
+Views (side by side, title bar on top): "follow" = a camera behind and above the robot base looking past it
+(smoothed, so it does not swing with every base turn) and "head" = the robot's head camera (what a policy sees).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import subprocess
+import sys
+import time
+from bisect import bisect_right
+from pathlib import Path
+from typing import Dict, List, Optional
+
+GENIE_ROOT = os.environ.get("BMKGEN_GENIE_ROOT", "/workspace")
+ASSETS_ROOT = os.environ.get("BMKGEN_ASSETS_ROOT", "/geniesim_assets")
+GS_REL = "source/geniesim_benchmark/src/geniesim_benchmark"
+HEAD_CAM = "head_link3/head_front_Camera"
+GRIP_LINK = {"left": "gripper_l_center_link", "right": "gripper_r_center_link"}
+HOLD_S = 2.0                 # seconds of the final state kept after the episode's early stop
+WARMUP_RENDERS = 40          # renders before the first frame (shader compile, texture streaming)
+RENDERS_PER_FRAME = 2        # the rgb annotator lags one render behind
+FOLLOW_BACK, FOLLOW_SIDE, FOLLOW_UP = 2.3, 0.7, 1.9   # m behind / to the side / above the base
+FOLLOW_AHEAD, FOLLOW_LOOK_Z = 0.7, 0.85                # look at a point this far in front of the base, at this height
+FOLLOW_SMOOTH_S = 0.8        # time constant of the follow camera (s)
+DEFAULTS = {"speed": 2.0, "fps": 15, "size": [480, 360]}   # ~2 MB per 90 s of video (P110 -> workstation is slow)
+
+
+# ----------------------------------------------------------------------------- recorded frames (no Isaac)
+def yaw_quat(yaw_deg: float) -> List[float]:
+    h = math.radians(yaw_deg) / 2
+    return [math.cos(h), 0.0, 0.0, math.sin(h)]
+
+
+def quat_yaw_deg(q) -> float:
+    w, x, y, z = q
+    return math.degrees(math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)))
+
+
+def _lerp(a, b, u):
+    return [x + (y - x) * u for x, y in zip(a, b)]
+
+
+class SnapTrack:
+    """1 Hz snapshots, linearly interpolated in t: robot dofs, base z, articulated objects"""
+
+    def __init__(self, snaps: List[dict]):
+        self.s = sorted(snaps, key=lambda x: x["t"])
+        self.t = [x["t"] for x in self.s]
+        self.dofs = list(self.s[0]["robot"]["dof_names"]) if self.s else []
+
+    def _pair(self, t):
+        i = bisect_right(self.t, t)
+        if i <= 0:
+            return self.s[0], self.s[0], 0.0
+        if i >= len(self.s):
+            return self.s[-1], self.s[-1], 0.0
+        a, b = self.s[i - 1], self.s[i]
+        return a, b, (t - a["t"]) / max(1e-9, b["t"] - a["t"])
+
+    def robot_q(self, t) -> Dict[str, float]:
+        a, b, u = self._pair(t)
+        return dict(zip(self.dofs, _lerp(a["robot"]["q"], b["robot"]["q"], u)))
+
+    def base_z(self, t) -> float:
+        a, b, u = self._pair(t)
+        return a["robot"]["base_pos"][2] + (b["robot"]["base_pos"][2] - a["robot"]["base_pos"][2]) * u
+
+    def articulations(self, t) -> Dict[str, List[float]]:
+        a, b, u = self._pair(t)
+        out = {}
+        for k, v in (a.get("articulations") or {}).items():
+            w = (b.get("articulations") or {}).get(k, v)
+            if len(w.get("q", [])) == len(v.get("q", [])):
+                out[k] = _lerp(v["q"], w["q"], u)
+        return out
+
+
+def episode_end(result: dict) -> Optional[float]:
+    """sim time after which states.jsonl only repeats the last state (the early stop's static extension)"""
+    es = result.get("bmkgen_early_stop") or {}
+    return float(es["t"]) if es.get("t") is not None else None
+
+
+def read_frames(hook: Path, period_s: float, t_end: Optional[float] = None) -> List[dict]:
+    """sampled replay frames: every period_s of sim time from states.jsonl (+ snapshots), up to t_end + HOLD_S"""
+    snaps = [json.loads(ln) for ln in open(hook / "snapshots.jsonl", encoding="utf-8") if ln.strip()]
+    if not snaps:
+        raise RuntimeError(f"{hook}: snapshots.jsonl is empty")
+    track = SnapTrack(snaps)
+    frames, next_t, last = [], None, None
+    with open(hook / "states.jsonl", encoding="utf-8") as f:
+        for ln in f:
+            if not ln.strip():
+                continue
+            # cheap prefix check before parsing ~20 kB per line: {"t": 12.35, ...
+            try:
+                t = float(ln[6:ln.index(",", 6)])
+            except ValueError:
+                t = json.loads(ln)["t"]
+            if t_end is not None and t > t_end + HOLD_S:
+                break
+            if next_t is not None and t + 1e-9 < next_t:
+                continue
+            st = json.loads(ln)
+            next_t = (next_t if next_t is not None else t) + period_s
+            frames.append(frame_from_state(st, track))
+            last = st
+    if not frames:
+        raise RuntimeError(f"{hook}: no frames in states.jsonl")
+    return frames
+
+
+def frame_from_state(st: dict, track: SnapTrack) -> dict:
+    t = float(st["t"])
+    q = track.robot_q(t)
+    for k, v in (st.get("joints") or {}).items():
+        if k.startswith("robot.") and k[6:] in q:
+            q[k[6:]] = float(v)
+    rb = (st.get("robot") or {}).get("base")
+    if rb:
+        base_pos, base_quat, yaw = [rb[0], rb[1], track.base_z(t)], yaw_quat(rb[2]), rb[2]
+    else:                                      # no 20 Hz base: the snapshot pose
+        a, _, _ = track._pair(t)
+        base_pos, base_quat = a["robot"]["base_pos"], a["robot"]["base_quat"]
+        yaw = quat_yaw_deg(base_quat)
+    objs = {n: (o["pos"], o["quat"]) for n, o in (st.get("objects") or {}).items() if "pos" in o and "quat" in o}
+    grip = {h: g.get("pos") for h, g in (st.get("grippers") or {}).items() if isinstance(g, dict)}
+    closed = {h: bool(g.get("closed")) for h, g in (st.get("grippers") or {}).items() if isinstance(g, dict)}
+    return {"t": t, "base_pos": base_pos, "base_quat": base_quat, "yaw": yaw, "q": q, "objects": objs,
+            "arts": track.articulations(t), "grip": grip, "closed": closed}
+
+
+class FollowCam:
+    """eye behind / beside / above the base, target ahead of it; exponential smoothing of the base pose"""
+
+    def __init__(self):
+        self.p = None
+
+    def update(self, x, y, yaw_deg, dt):
+        if self.p is None:
+            self.p = [x, y, math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))]
+        else:
+            a = 1 - math.exp(-max(dt, 1e-3) / FOLLOW_SMOOTH_S)
+            c, s = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
+            self.p = [p + (v - p) * a for p, v in zip(self.p, (x, y, c, s))]
+        px, py, c, s = self.p
+        n = math.hypot(c, s) or 1.0
+        c, s = c / n, s / n
+        eye = [px - FOLLOW_BACK * c - FOLLOW_SIDE * s, py - FOLLOW_BACK * s + FOLLOW_SIDE * c, FOLLOW_UP]
+        target = [px + FOLLOW_AHEAD * c, py + FOLLOW_AHEAD * s, FOLLOW_LOOK_Z]
+        return eye, target
+
+
+def task_inputs(task: str, genie_root: str = GENIE_ROOT, assets_root: str = ASSETS_ROOT) -> dict:
+    """background scene, task scene.usda, robot USD + base prim of a genie eval task"""
+    gs = Path(genie_root) / GS_REL
+    ev = json.loads((gs / "benchmark/config/eval_tasks" / f"{task}.json").read_text())
+    cfg = json.loads((gs / "app/robot_cfg" / ev["robot"]["robot_cfg"]).read_text())
+    bg = ev["scene"]["scene_usd"]
+    bg = bg if bg.startswith("/") and Path(bg).exists() else str(Path(assets_root) / bg.lstrip("/"))
+    return {"background": bg, "scene": str(gs / "benchmark/config/llm_task" / task / "0" / "scene.usda"),
+            "robot": str(Path(assets_root) / cfg["robot"]["robot_usd"]), "robot_prim": cfg["robot"]["base_prim_path"]}
+
+
+# ----------------------------------------------------------------------------- video
+def title_bar(img, lines: List[str]):
+    import cv2
+    import numpy as np
+    bar = np.full((44, img.shape[1], 3), 24, np.uint8)
+    for i, (txt, col) in enumerate(lines):
+        cv2.putText(bar, txt, (10 + i * 0, 17 + 20 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.45, col, 1, cv2.LINE_AA)
+    return np.vstack([bar, img])
+
+
+class Encoder:
+    def __init__(self, path: Path, w: int, h: int, fps: int):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.tmp = path.with_suffix(".part.mp4")
+        self.path = path
+        cmd = ["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
+               "-r", str(fps), "-i", "-", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
+               "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(self.tmp)]
+        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+
+    def write(self, rgb):
+        self.p.stdin.write(rgb.tobytes())
+
+    def close(self):
+        self.p.stdin.close()
+        if self.p.wait() != 0:
+            raise RuntimeError(f"ffmpeg exit {self.p.returncode}")
+        os.replace(self.tmp, self.path)
+
+
+# ----------------------------------------------------------------------------- Isaac
+def _replay_root_setup(stage, robot_path: str, root_path: str):
+    """genie replay_viewer.prepare_replay_root: articulation root on the recorded base link, world anchors off"""
+    sys.path.insert(0, str(Path(GENIE_ROOT) / "source/geniesim_benchmark/src"))
+    try:
+        from geniesim_benchmark.teleop.replay_viewer import prepare_replay_root
+        return prepare_replay_root(stage, robot_path, root_path)
+    except ImportError:
+        from pxr import UsdPhysics
+        for prim in stage.Traverse():
+            if str(prim.GetPath()).startswith(robot_path) and prim.IsA(UsdPhysics.FixedJoint):
+                j = UsdPhysics.FixedJoint(prim)
+                if not j.GetBody0Rel().GetTargets() or not j.GetBody1Rel().GetTargets():
+                    prim.SetActive(False)
+        return {"articulation_view_path": robot_path, "fallback": True}
+
+
+class Replay:
+    def __init__(self, inputs: dict, meta: dict, first: dict, size):
+        import numpy as np
+        import omni.physx
+        import omni.replicator.core as rep
+        from isaacsim.core.api import World
+        from isaacsim.core.prims import SingleArticulation, SingleRigidPrim
+        from isaacsim.core.utils.stage import add_reference_to_stage, get_current_stage
+        from pxr import UsdGeom, UsdLux, UsdPhysics
+
+        self.np, self.rep = np, rep
+        self.physx = omni.physx.get_physx_interface()
+        self.world = World(stage_units_in_meters=1, physics_dt=1 / 120, device="cpu")
+        add_reference_to_stage(inputs["background"], "/World")
+        add_reference_to_stage(inputs["scene"], "/Workspace")
+        add_reference_to_stage(inputs["robot"], inputs["robot_prim"])
+        stage = self.stage = get_current_stage()
+        rp = inputs["robot_prim"]
+        self.robot_prim = rp
+        self.root_setup = _replay_root_setup(stage, rp, f"{rp}/base_link")
+        self.robot = self.world.scene.add(SingleArticulation(self.root_setup["articulation_view_path"], name="bmkgen_robot",
+                                                             reset_xform_properties=False))
+        self.objects, self.missing = {}, []
+        for name, root in (meta.get("objects") or {}).items():
+            if name not in first["objects"]:
+                continue
+            for path in (root + "/entity", root):
+                prim = stage.GetPrimAtPath(path)
+                if prim and prim.IsValid() and prim.HasAPI(UsdPhysics.RigidBodyAPI):
+                    self.objects[name] = self.world.scene.add(SingleRigidPrim(path, name=f"o_{name}", reset_xform_properties=False))
+                    break
+            else:
+                self.missing.append(name)
+        self.arts = {}
+        for i, path in enumerate(first["arts"]):
+            if stage.GetPrimAtPath(path).IsValid():
+                try:
+                    self.arts[path] = self.world.scene.add(SingleArticulation(path, name=f"a_{i}", reset_xform_properties=False))
+                except Exception as ex:                          # an articulation genie set up differently: shown as authored
+                    print(f"[render_replay] articulation {path}: {ex}", flush=True)
+        if not any(p.HasAPI(UsdLux.LightAPI) or p.IsA(UsdLux.DomeLight) for p in stage.Traverse()):
+            UsdLux.DomeLight.Define(stage, "/bmkgen_light").CreateIntensityAttr(1000.0)
+        UsdGeom.Camera.Define(stage, "/bmkgen_follow_cam").CreateFocalLengthAttr(14.0)
+        self.world.reset()
+        self.joint_names = list(self.robot.dof_names)
+        self.t_phys = self.world.current_time
+        w, h = size
+        self.views = {"follow": "/bmkgen_follow_cam"}
+        head = f"{rp}/{HEAD_CAM}"
+        if stage.GetPrimAtPath(head).IsValid():
+            self.views["head"] = head
+        self.ann = {}
+        for k, cam in self.views.items():
+            prod = rep.create.render_product(cam, (w, h))
+            a = rep.AnnotatorRegistry.get_annotator("rgb")
+            a.attach([prod])
+            self.ann[k] = a
+        self.follow = FollowCam()
+        self.size = (w, h)
+
+    def apply(self, fr: dict, dt: float) -> float:
+        np = self.np
+        self.robot.set_world_pose(np.asarray(fr["base_pos"]), np.asarray(fr["base_quat"]))
+        q = np.asarray([fr["q"].get(n, 0.0) for n in self.joint_names])
+        self.robot.set_joint_positions(q)
+        self.robot.set_joint_velocities(np.zeros(len(q)))
+        for n, o in self.objects.items():
+            if n in fr["objects"]:
+                p, qu = fr["objects"][n]
+                o.set_world_pose(np.asarray(p), np.asarray(qu))
+                o.set_linear_velocity(np.zeros(3))
+                o.set_angular_velocity(np.zeros(3))
+        for path, a in self.arts.items():
+            if path in fr["arts"] and a.num_dof == len(fr["arts"][path]):
+                a.set_joint_positions(np.asarray(fr["arts"][path]))
+        self.world.physics_sim_view.update_articulations_kinematic()
+        self.physx.update_transformations(False, True, True, False)
+        eye, target = self.follow.update(fr["base_pos"][0], fr["base_pos"][1], fr["yaw"], dt)
+        from isaacsim.core.utils.viewports import set_camera_view
+        set_camera_view(eye=np.asarray(eye), target=np.asarray(target), camera_prim_path="/bmkgen_follow_cam")
+        return self.grip_error(fr)
+
+    def grip_error(self, fr) -> float:
+        from isaacsim.core.utils.xforms import get_world_pose
+        err = 0.0
+        for hand, pos in (fr.get("grip") or {}).items():
+            if pos is None or hand not in GRIP_LINK:
+                continue
+            try:
+                p, _ = get_world_pose(f"{self.robot_prim}/{GRIP_LINK[hand]}")
+            except Exception:
+                continue
+            err = max(err, math.dist([float(x) for x in p], pos))
+        return err
+
+    def render(self, n=RENDERS_PER_FRAME) -> dict:
+        for _ in range(n):
+            self.world.render()
+        if self.world.current_time != self.t_phys:
+            raise RuntimeError("physics advanced during the state-only replay")
+        out = {}
+        for k, a in self.ann.items():
+            d = a.get_data()
+            if d is None or getattr(d, "size", 0) == 0:
+                d = self.np.zeros((self.size[1], self.size[0], 4), self.np.uint8)
+            out[k] = self.np.ascontiguousarray(d[..., :3])
+        return out
+
+
+def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
+    """one episode in this process (starts Kit)"""
+    import numpy as np
+    hook, out = Path(ep["hook"]), Path(ep["out"])
+    meta = json.loads((hook / "meta.json").read_text())
+    result = json.loads((hook / "result.json").read_text()) if (hook / "result.json").exists() else {}
+    res = result.get("result") or {}
+    task = ep.get("task") or meta["task"]
+    period = speed / fps
+    t0 = time.time()
+    frames = read_frames(hook, period, episode_end(result))
+    inputs = task_inputs(task)
+    rec = {"hook": str(hook), "out": str(out), "task": task, "frames": len(frames), "speed": speed, "fps": fps,
+           "sim_s": round(frames[-1]["t"] - frames[0]["t"], 2), "success": res.get("success"),
+           "end_reason": res.get("end_reason"), "inputs": inputs, "read_s": round(time.time() - t0, 1)}
+    from isaacsim import SimulationApp
+    app = SimulationApp({"headless": True, "renderer": "RaytracedLighting", "width": size[0], "height": size[1]})
+    enc = None
+    try:
+        from isaacsim.core.utils.extensions import enable_extension
+        enable_extension("omni.replicator.core")
+        app.update()
+        rp = Replay(inputs, meta, frames[0], size)
+        rec.update(views=list(rp.views), missing_objects=rp.missing, articulations=list(rp.arts), root_setup=rp.root_setup)
+        rp.apply(frames[0], period)
+        rp.render(WARMUP_RENDERS)
+        nv = len(rp.views)
+        enc = Encoder(out, size[0] * nv, size[1] + 44, fps)
+        verdict = {True: ("SUCCESS", (90, 220, 90)), False: (f"FAIL ({res.get('end_reason') or '?'})", (90, 90, 240))}
+        vtxt, vcol = verdict.get(res.get("success"), ("no verdict", (200, 200, 200)))
+        title = ep.get("title") or task
+        errs, prev_t = [], frames[0]["t"]
+        for fr in frames:
+            errs.append(rp.apply(fr, fr["t"] - prev_t))
+            prev_t = fr["t"]
+            imgs = rp.render()
+            img = np.hstack([imgs[k] for k in rp.views])
+            grip = " ".join(f"{h[0].upper()}:{'closed' if c else 'open'}" for h, c in sorted(fr["closed"].items()))
+            enc.write(title_bar(img, [(title[:150], (235, 235, 235)),
+                                      (f"t={fr['t']:6.1f}s  x{speed:g}  {grip}   result: {vtxt}   views: {' | '.join(rp.views)}",
+                                       vcol)]))
+        enc.close()
+        enc = None
+        rec.update(ok=True, grip_err_max_m=round(max(errs), 4), grip_err_mean_m=round(sum(errs) / len(errs), 4),
+                   wall_s=round(time.time() - t0, 1), video_s=round(len(frames) / fps, 1))
+    except BaseException as ex:
+        rec.update(ok=False, error=f"{type(ex).__name__}: {ex}", wall_s=round(time.time() - t0, 1))
+        raise
+    finally:
+        if enc is not None:
+            try:
+                enc.p.kill()
+            except Exception:
+                pass
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.with_suffix(".json").write_text(json.dumps(rec, indent=1))
+        app.close()
+    return rec
+
+
+def run_job(job_path: str) -> int:
+    job = {**DEFAULTS, **json.loads(Path(job_path).read_text())}
+    n_ok = 0
+    for i, ep in enumerate(job["episodes"]):
+        out = Path(ep["out"])
+        if out.exists() and not job.get("force"):
+            print(f"[render_replay] {i + 1}/{len(job['episodes'])} exists: {out}", flush=True)
+            n_ok += 1
+            continue
+        epf = out.with_suffix(".episode.json")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        epf.write_text(json.dumps({**ep, "speed": job["speed"], "fps": job["fps"], "size": job["size"]}))
+        t0 = time.time()
+        rc = subprocess.call([sys.executable, "-m", "bmkgen.render_replay", "--one", str(epf)],
+                             timeout=job.get("episode_timeout_s", 3600))
+        print(f"[render_replay] {i + 1}/{len(job['episodes'])} rc={rc} {time.time() - t0:.0f}s {out}", flush=True)
+        n_ok += int(rc == 0 and out.exists())
+        epf.unlink(missing_ok=True)
+    print(f"[render_replay] done: {n_ok}/{len(job['episodes'])} videos", flush=True)
+    return 0 if n_ok == len(job["episodes"]) else 1
+
+
+def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["run"]:          # `run <project> --job <job.json>`: the form tools/p110_run.sh parses (project sync)
+        argv = argv[2:]
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("job", nargs="?")
+    ap.add_argument("--job", dest="job_opt")
+    ap.add_argument("--one", help="episode json: render it in this process")
+    a, extra = ap.parse_known_args(argv)        # tools/p110_run.sh appends pipeline flags (--llm ...): ignored
+    a.job = a.job_opt or a.job
+    if a.one:
+        ep = json.loads(Path(a.one).read_text())
+        render_episode(ep, float(ep.get("speed", DEFAULTS["speed"])), int(ep.get("fps", DEFAULTS["fps"])),
+                       ep.get("size", DEFAULTS["size"]))
+        return 0
+    if not a.job:
+        ap.error("job.json or --one")
+    return run_job(a.job)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

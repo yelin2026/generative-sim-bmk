@@ -15,6 +15,7 @@
     python -m bmkgen.cli phys-compare P.yaml [--ref <out dir>]       # asset vs direct-LLM vs material-vote physics (s1 audit)
     python -m bmkgen.cli sim-version P.yaml                          # genie_sim / G2 control version (id, commit, dirty files)
     python -m bmkgen.cli replica-check P.yaml [--n 16] [--out f]     # s5 host planner replica vs genie expand agreement
+    python -m bmkgen.cli videos P.yaml [--all] [--tasks ..]          # replay videos of the s8 episodes + videos/index.html
 """
 import argparse
 import json
@@ -39,6 +40,9 @@ def main(argv=None):
     if argv[:1] == ["replica-check"]:            # bmkgen/sim_regress.py
         from . import sim_regress
         sys.exit(sim_regress.main(argv[1:]))
+    if argv[:1] == ["videos"]:                   # replay videos (bmkgen/videos.py, bmkgen/render_replay.py)
+        from . import videos
+        sys.exit(videos.main(argv[1:]))
     if argv[:1] == ["state"]:                    # state.json recovery (bmkgen/state_tools.py)
         from . import state_tools
         sys.exit(state_tools.main(argv[1:]))
