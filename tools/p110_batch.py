@@ -42,6 +42,10 @@ Parallel probes (--probe-parallel, default on): a worker that would otherwise id
 time. The task can then only close when every probe in flight has failed, so the set of layouts that run and the skip
 result are those of the one-at-a-time order; these speculative probes come after every other ready unit in the queue.
 summary.json "probes": per task the probe layouts, how many ran at the same time at most, the gate result.
+Feedback (project feedback.enabled, bmkgen/feedback.py): a task whose object asset was never carried / whose goal
+support never accepted a placement in earlier oracle results of the same oracle code (and, online, in this batch's
+other tasks) probes with feedback.dead_budget (1) instead of --probe-max; the batch's results are appended to the
+feedback records at the end; summary.json "feedback".
 Queue: probes first, then longest expected first (previous s8 times, else a per-template guess); a unit whose run
 broke (exit code other than 0/1, or its result file missing) is retried once; a failed episode / stage is only recorded.
 After the queue: `bmkgen.cli tmax` (s9's host-side follow-up). state.json's s7/s8/s9 entries are those of the last
@@ -447,6 +451,7 @@ class Batch:
         self.stopping = False
         self.code = REPO
         self.pcopy = self.out / f"project.batch_{self.dir.name}.json"
+        self.fb = None             # bmkgen.feedback.BatchFeedback, made on first use (after the code snapshot / sim version)
 
     def log(self, msg):
         line = f"{time.strftime('%m-%d %H:%M:%S')} {msg}"
@@ -597,10 +602,31 @@ class Batch:
         if self.probe_continue == "infra" and any(u["verdict"] == "infra" for u in fin):
             return "open", "probe broke on infrastructure (--probe-continue infra)"
         fails = [u for u in fin if u["verdict"] == "oracle_fail"]
-        if len(fails) >= self.probe_max:
+        pm, why = self.task_probe_max(t)
+        if len(fails) >= pm:
             return "closed", (f"probe first: {len(fails)} layouts' oracle failed, no success (" +
-                              ", ".join(f"{u['layout']}: {u.get('outcome')}" for u in fails) + ")")
+                              ", ".join(f"{u['layout']}: {u.get('outcome')}" for u in fails) + ")" + (f"; {why}" if why else ""))
         return "probing", ""
+
+    def feedback(self):
+        if self.fb is None:
+            from bmkgen import feedback
+            snap = self.dir / "code"
+            self.fb = feedback.BatchFeedback(self.p, self.out, snap if (snap / "bmkgen").exists() else REPO,
+                                             (getattr(self, "simv", None) or {}).get("id"))
+            if self.fb.enabled:
+                self.log(f"feedback on: code {self.fb.ck}, {len(self.fb.hist)} earlier records ({self.fb.db})")
+        return self.fb
+
+    def task_probe_max(self, t: str):
+        """(probe budget of task t, reason): --probe-max, or less from the outcome feedback"""
+        fb = self.feedback()
+        if not fb.enabled:
+            return self.probe_max, ""
+        for u in self.units.values():          # finished layouts of this batch feed the other tasks' budgets (online)
+            if u["kind"] == "L" and u["state"] == "done" and u.get("verdict") in ("success", "oracle_fail"):
+                fb.note(u["task"], u["layout"])
+        return fb.probe_max(t, self.probe_max)
 
     def s9_target(self, t: str):
         """the L unit whose layout s9 runs the null policies on: the task's first layout (manifest order) that is not
@@ -678,7 +704,7 @@ class Batch:
         # parallel probes: in flight + real failures never exceed probe_max, so the task closes only with nothing in
         # flight and runs the same layouts as the one-at-a-time order
         fails = sum(1 for x in ls if x["state"] in ("done", "failed") and x.get("verdict") == "oracle_fail")
-        cap = self.probe_max - fails - len(running)
+        cap = self.task_probe_max(u["task"])[0] - fails - len(running)
         return cap > 0 and any(x is u for x in queued[:cap])
 
     def n_ready(self, u) -> bool:
@@ -1221,6 +1247,20 @@ class Batch:
             t["slot_per_episode"] = round((t["median_slot_s"] or t["median_wall_s"] or 0) / t["median_oracle_episode_s"], 2)
         return t
 
+    def feedback_report(self) -> dict:
+        """flush this batch's oracle outcomes to the feedback records; the budgets that were applied"""
+        fb = self.feedback()
+        if not fb.enabled:
+            return {"enabled": False}
+        for u in self.units.values():
+            if u["kind"] == "L" and u["state"] == "done" and u.get("verdict", verdict(self.out, u)) in ("success", "oracle_fail"):
+                fb.note(u["task"], u["layout"])
+        try:
+            n = fb.flush()
+        except OSError as e:
+            n = f"error {e}"
+        return {**fb.report(), "appended": n}
+
     def probe_report(self) -> dict:
         """per task: the layouts that ran as probes (rank order of their start), the most probes in flight at once,
         the gate at the end"""
@@ -1295,6 +1335,7 @@ class Batch:
                 "probe_first": {"on": self.probe_first, "max_failed_probes": self.probe_max, "continue_on": self.probe_continue,
                                 "parallel": self.probe_parallel},
                 "probes": self.probe_report(),
+                "feedback": self.feedback_report(),
                 "s9_early": self.s9_report(),
                 "code_snapshot": getattr(self, "snap", None),
                 "sim_version": getattr(self, "simv", None),
