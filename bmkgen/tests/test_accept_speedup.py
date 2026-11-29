@@ -317,3 +317,15 @@ def test_null_phase_queued_before_layouts(tmp_path, monkeypatch):
     q = [u["name"] for u in b.queue()]
     assert q[0] == "L__b__L0" and q[1] == "N__a"                    # probe of b first, then a's null phase
     assert b.units["N__a"]["expected_s"] < b.units["L__a__L1"]["expected_s"]   # although the layouts are longer
+
+
+def test_no_close_with_probe_in_flight(tmp_path, monkeypatch):
+    """a budget that drops while probes run (online feedback) closes the task only once nothing of it is in flight"""
+    b, out = batch(tmp_path, monkeypatch, n_lay=4)
+    for i in (0, 1):
+        start(b, b.units[f"L__a__L{i}"])
+    b.probe_max = 1                                                 # e.g. the feedback cut the budget meanwhile
+    finish(b, out, b.units["L__a__L0"], "fail")
+    assert b.task_gate("a")[0] == "probing" and b.units["L__a__L2"]["state"] == "queued"
+    finish(b, out, b.units["L__a__L1"], "success")                  # the late success opens the task
+    assert b.task_gate("a")[0] == "open" and b.ready(b.units["L__a__L2"])

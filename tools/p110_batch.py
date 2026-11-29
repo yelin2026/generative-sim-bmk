@@ -603,6 +603,8 @@ class Batch:
             return "open", "probe broke on infrastructure (--probe-continue infra)"
         fails = [u for u in fin if u["verdict"] == "oracle_fail"]
         pm, why = self.task_probe_max(t)
+        if len(fails) >= pm and any(u["state"] in ("running", "syncing") for u in ls):
+            return "probing", ""       # never close with a probe in flight (an online budget cut must not skip a late success)
         if len(fails) >= pm:
             return "closed", (f"probe first: {len(fails)} layouts' oracle failed, no success (" +
                               ", ".join(f"{u['layout']}: {u.get('outcome')}" for u in fails) + ")" + (f"; {why}" if why else ""))
