@@ -96,6 +96,7 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     <div class="feat"><h3>layout 生成与检查</h3><p>每个任务 5 个摆放（物体位姿、机器人起点和站位）。每个都要通过可达、路径、间距、开局判定、扰动 5 项检查，再用 genie 逆解复核。</p></div>
     <div class="feat"><h3>genie_sim 任务文件</h3><p>生成后可以直接用 <code>geniesim benchmark run</code> 评测策略。只写 <code>bmkgen_*</code> 前缀的文件，不碰已有任务。</p></div>
     <div class="feat"><h3>仿真验证</h3><p>每个 layout 都在 Isaac Sim 里跑三项检查：静置物理（s7）、通用参考解（s8，证明能完成）、判定自检（s9）。s9 要求参考解判成功，站着不动、乱挥手、开局就宣布完成都必须判失败。t_max 按参考解用时标定。</p></div>
+    <div class="feat"><h3>回放视频</h3><p>每个任务的参考解回合（1 个成功 + 全部失败）都会生成 mp4：左边跟拍视角，右边机器人头部相机，标题栏写时间、夹爪开合和判定结果。画面按验收时记录的状态逐帧还原，不重新仿真，所以看到的就是那一回合。<code>&lt;out&gt;/videos/index.html</code> 一页看完；<code>accept</code> 最后一步自动生成。茶馆场景实测：61 个回合全部出片，共 118 MB，每个约 4 分钟（P110 上 4 路并行），夹爪位置还原误差中位数 1.3 cm。只还原机器人、任务物体和带关节的物体，其余场景摆设保持初始位置。</p></div>
     <div class="feat"><h3>物理参数</h3><p>大模型只判断材质和结构（3 次投票）。质量由网格体积 × 材质密度算出，带上下限。Isaac 里按标称值和上下限组合分别测试，求解器设置按物体类别给。</p></div>
     <div class="feat"><h3>变体、冻结与报告</h3><p>每个 layout 生成随机扰动（位姿，物理参数在标定范围内抽样），分成训练集和评测集。最后输出 manifest（所有依赖的 sha256、代码提交号、仿真器版本）、HTML 报告和真机摆放卡。</p></div>
     <div class="feat"><h3>增量与无人值守</h3><p>每个阶段按输入算缓存键，改一处只重跑受影响的阶段。<code>accept</code> 一条命令跑完整验收，按顺序是：工作站阶段 → 云 GPU 批量仿真 → 变体与冻结 → 汇总。可以断点续跑。</p></div>
@@ -173,9 +174,10 @@ cp sites/example.yaml ~/.config/bmkgen/site.yaml    # 新机器：填本机的 g
     <li><div><h3>跑仿真验证</h3>
 <pre><code>.venv/bin/python -m bmkgen.cli run projects/my_scene.yaml --yes                 # 本机容器跑完 s6–s11
 .venv/bin/python -m bmkgen.cli accept projects/my_scene.yaml --detach           # 或者：无人值守完整验收
-.venv/bin/python -m bmkgen.cli accept projects/my_scene.yaml --resume --detach  # 重启或中断后续跑</code></pre>
+.venv/bin/python -m bmkgen.cli accept projects/my_scene.yaml --resume --detach  # 重启或中断后续跑
+.venv/bin/python -m bmkgen.cli videos projects/my_scene.yaml                    # 回放视频（accept 最后一步会自动做）</code></pre>
       <p>站点里配了 P110 / mm-dev4 时 <code>accept</code> 走批量（<code>--host p110,mm-dev4</code>），否则在本机容器里跑（<code>--host local</code>）。</p></div></li>
-    <li><div><h3>看结果、修问题</h3><p>依次看 <code>&lt;out&gt;/report.html</code>、<code>&lt;out&gt;/accept/&lt;时间&gt;/summary.txt</code>、<code>s8_oracle/&lt;任务&gt;/L*_summary.json</code> 里的失败标签。处理完审核项后用 <code>regress</code> 只重跑受影响的阶段。</p></div></li>
+    <li><div><h3>看结果、修问题</h3><p>先看 <code>&lt;out&gt;/videos/index.html</code> 里的回放视频，直观判断任务搭得对不对；再看 <code>&lt;out&gt;/report.html</code>、<code>&lt;out&gt;/accept/&lt;时间&gt;/summary.txt</code>、<code>s8_oracle/&lt;任务&gt;/L*_summary.json</code> 里的失败标签。处理完审核项后用 <code>regress</code> 只重跑受影响的阶段。</p></div></li>
     <li><div><h3>交付</h3><p>交付物包括 <code>&lt;out&gt;/manifest.json</code>、genie_sim 任务文件（清单在 <code>&lt;out&gt;/genie_files.json</code>）、判定卡和真机摆放卡。策略评测直接用 genie_sim benchmark 跑这些任务。</p></div></li>
   </ol>
   <div class="note"><b>运控更新后</b>：genie_sim 运控代码或 G2 资产变了，版本号会跟着变。<code>accept</code> 会先跑回归探针，再决定是否沿用旧结果，不用手动清缓存。</div>
