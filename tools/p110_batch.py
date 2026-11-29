@@ -1012,8 +1012,12 @@ class Batch:
 
     # ------------------------------------------------------------------ main loop
     def queue(self):
+        # first probes (they open / close tasks), then s9 null phases (each ends its task's critical path; behind a long
+        # layout queue they never started before the last layout, feas2 11-30: 6 of 7 skipped, a 1100 s s9 tail),
+        # then the rest longest first; parallel probes only fill otherwise idle workers
         return sorted((u for u in self.units.values() if self.ready(u)),
-                      key=lambda u: (self.is_spec_probe(u), not self.is_probe(u), u["kind"] == "C", -u["expected_s"]))
+                      key=lambda u: (self.is_spec_probe(u), 0 if self.is_probe(u) else (1 if u["kind"] == "N" else 2),
+                                     u["kind"] == "C", -u["expected_s"]))
 
     def run(self):
         # one driver per batch dir: an exclusive lock held for the driver's life (a second driver on the same dir,

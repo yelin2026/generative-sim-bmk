@@ -307,3 +307,13 @@ def test_s9_null_phase_reused_by_final_run(tmp_path, monkeypatch):
         rep = json.loads((ctx.art / "s9_judge" / "tasks" / "T.json").read_text())
         assert "null_phase" not in rep
     assert calls == ["L0", "L0", "L0", "L0"]
+
+
+def test_null_phase_queued_before_layouts(tmp_path, monkeypatch):
+    """a ready null phase goes ahead of the remaining (longer) layouts, behind first probes only"""
+    b, out = batch(tmp_path, monkeypatch, n_lay=5, tasks=("a", "b"))
+    start(b, b.units["L__a__L0"])
+    finish(b, out, b.units["L__a__L0"], "success")
+    q = [u["name"] for u in b.queue()]
+    assert q[0] == "L__b__L0" and q[1] == "N__a"                    # probe of b first, then a's null phase
+    assert b.units["N__a"]["expected_s"] < b.units["L__a__L1"]["expected_s"]   # although the layouts are longer
