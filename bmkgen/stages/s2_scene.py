@@ -40,7 +40,7 @@ from ..schema import *  # noqa: F401,F403
 needs_isaac = False
 USES_LLM = True
 PROJECT_KEYS: list = ["scene"]
-CODE_DEPS: list = ["nav.py"]
+CODE_DEPS: list = ["nav.py", "sim_support.py"]
 
 Z_TOP_ABOVE_FLOOR = 2.4          # rays start here (ceiling, lamps above are ignored)
 SURF_Z_RANGE = (0.30, 2.20)      # support heights scanned
@@ -138,6 +138,24 @@ def run(ctx) -> dict:
     if not res["components"] or len(res["components"]) > 1 and res["components"][1]["area"] > 2.0:
         ctx.review.add("s2.walkable_split", "s2_scene", "walkable floor splits into several large regions: check doors / nav radius",
                        proposed=[c["area"] for c in res["components"][:5]], source="code")
+    # what the simulator's colliders support (bmkgen/sim_support.py): s4 / s5 cut the cells that cannot hold objects
+    supf = out / "sim_support.json"
+    if supf.exists():
+        supf.unlink()
+    if sc.get("sim_support", True) and (sc.get("genie_scene_dir") or sc.get("genie_scene_usd")) and meta.surfaces:
+        from .. import sim_support
+        try:
+            sm = sim_support.run(ctx, meta)
+            summary["sim_support"] = sm
+            for k, v in sm.items():
+                if v["cells"] and v["bad"] > 0.5 * v["cells"]:
+                    ctx.review.add(f"s2.sim_support.{k}", "s2_scene", f"{k}: {v['bad']}/{v['cells']} cells not supported by the "
+                                   f"simulator's colliders (median dz {v['median_dz_cm']} cm): layouts avoid them",
+                                   source="code", evidence=v)
+        except Exception as e:  # noqa: BLE001 - no Isaac / probe failure: s4 / s5 run without the check
+            ctx.log(f"[s2] sim support probe failed ({type(e).__name__}: {e}); layouts are not checked against the colliders")
+            ctx.review.add("s2.sim_support_failed", "s2_scene", f"sim support probe failed: {type(e).__name__}: {e}",
+                           source="code")
     return summary
 
 

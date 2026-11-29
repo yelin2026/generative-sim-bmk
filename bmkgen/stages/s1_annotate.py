@@ -429,6 +429,56 @@ def _wheeled(m: AssetMeta) -> bool:
     return bool(m.container_inner) and any(k in text for k in ("cart", "trolley", "购物车", "推车"))
 
 
+def collider_boxes(st, root_path: str) -> list:
+    """4x4 local-to-root matrices (row-vector convention, unit cube) of the s0 cavity box colliders"""
+    from pxr import Usd, UsdGeom, UsdPhysics
+    grp = st.GetPrimAtPath(root_path + "/bmkgen_colliders")
+    if not grp or not grp.IsValid():
+        return []
+    xc = UsdGeom.XformCache()
+    R = np.linalg.inv(np.asarray(xc.GetLocalToWorldTransform(st.GetPrimAtPath(root_path)), dtype=float))
+    return [np.asarray(xc.GetLocalToWorldTransform(c), dtype=float) @ R for c in Usd.PrimRange(grp)
+            if c.IsA(UsdGeom.Cube) and c.HasAPI(UsdPhysics.CollisionAPI)]
+
+
+def boxes_mesh(boxes):
+    """one trimesh of the collider boxes (root frame)"""
+    import trimesh
+    ms = []
+    for M in boxes:
+        b = trimesh.creation.box(extents=[1.0, 1.0, 1.0])
+        b.apply_transform(np.asarray(M, float).T)          # USD row-vector matrix -> column-vector transform
+        ms.append(b)
+    return trimesh.util.concatenate(ms)
+
+
+def box_dist(pt, M) -> float:
+    """distance from a point (root frame) to a unit cube placed by M (0 inside)"""
+    q = np.append(np.asarray(pt, float), 1.0) @ np.linalg.inv(M)
+    c = np.clip(q[:3], -0.5, 0.5)
+    back = np.append(c, 1.0) @ M
+    return float(np.linalg.norm(back[:3] - np.asarray(pt, float)))
+
+
+def grasp_on_colliders(g, boxes) -> bool:
+    """the collider boxes give the grasp what the mesh promised: along the closing line through pos the boxes span
+    width_m (within -6 / +4 mm), centred on pos, and end inside the finger stroke on both sides. The measuring
+    jug's grasps were all on its handle or at the handle root, which the cavity boxes do not cover; in the simulator
+    the fingers closed on nothing or pushed the jug away (feasibility run 2026-11-29)"""
+    pos, cl, w = np.asarray(g.pos, float), np.asarray(g.closing, float), float(g.width_m)
+    reach = w / 2 + rules.GRASP_COLLIDER_STROKE_M
+    ts = np.arange(-reach, reach + 1e-9, 0.001)
+    occ = [t for t in ts if min(box_dist(pos + t * cl, M) for M in boxes) <= 1e-6]
+    if not occ:
+        return False
+    lo, hi = min(occ), max(occ)
+    if lo <= -reach + 0.0015 or hi >= reach - 0.0015:          # wider than the stroke: the fingers never close on it
+        return False
+    span = hi - lo
+    return (w - rules.GRASP_COLLIDER_TOL_M - 0.002 <= span <= w + rules.GRASP_COLLIDER_TOL_M
+            and abs((lo + hi) / 2) <= rules.GRASP_COLLIDER_TOL_M)
+
+
 def _grasps(ctx, m: AssetMeta, st, vis, maxw, wsrc):
     aid = m.asset_id
     lim = maxw - rules.GRASP_MARGIN_M
@@ -462,6 +512,21 @@ def _grasps(ctx, m: AssetMeta, st, vis, maxw, wsrc):
         for g in geom.antipodal_grasps(vis, maxw, margin=rules.GRASP_MARGIN_M, com=com, n_samples=1000):
             gs.append(Grasp(pos=tuple(g["pos"]), approach=tuple(g["approach"]), closing=tuple(g["closing"]),
                             width_m=g["width_m"], kind=g["kind"], score=g["score"], source="code"))
+        if m.collider == "boxes":         # s0 replaced the colliders by cavity boxes: grasps the boxes can hold
+            boxes = collider_boxes(st, f"/{geom.safe_name(aid)}")
+            if boxes:
+                n0 = len(gs)
+                gs = [g for g in gs if grasp_on_colliders(g, boxes)]
+                # grasps sampled on the colliders themselves (wall / rim pinches), the mesh sampler found only the handle
+                for g in geom.antipodal_grasps(boxes_mesh(boxes), maxw, margin=rules.GRASP_MARGIN_M, com=com,
+                                               n_samples=1000):
+                    gg = Grasp(pos=tuple(g["pos"]), approach=tuple(g["approach"]), closing=tuple(g["closing"]),
+                               width_m=g["width_m"], kind=g["kind"], score=g["score"], source="code:colliders")
+                    if grasp_on_colliders(gg, boxes):
+                        gs.append(gg)
+                gs = sorted(gs, key=lambda g: -g.score)[:24]
+                m.notes.append(f"box colliders: {n0} mesh grasps -> {sum(g.source == 'code' for g in gs)} on the boxes, "
+                               f"+{sum(g.source == 'code:colliders' for g in gs)} sampled on the boxes")
     m.grasps = gs
     m.source["grasps"] = "code"
     m.source["gripper_width"] = wsrc

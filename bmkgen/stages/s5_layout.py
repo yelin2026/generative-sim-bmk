@@ -216,6 +216,7 @@ class World:
         d = ctx.art / "s2_scene"
         self.meta = SceneMeta.load(d / "scene_meta.json")
         self.extra = json.loads((d / "scene_extra.json").read_text()) if (d / "scene_extra.json").exists() else {}
+        self.support = json.loads((d / "sim_support.json").read_text()) if (d / "sim_support.json").exists() else {}
         self.grid = nav.NavGrid.load(d / "nav_grid.npz")
         self.nav_radius = float(self.extra.get("nav_radius", nav.G2_NAV_RADIUS))
         cp = ctx.art / "s3_robot" / "robot_card.json"
@@ -374,6 +375,13 @@ class World:
             if hi[2] < s.top_z - 0.02 or lo[2] > s.top_z + 0.40:
                 continue
             g = g.difference(box(lo[0], lo[1], hi[0], hi[1]).buffer(0.01))
+        cells = (self.support.get("surfaces") or {}).get(s.name)
+        if cells:                          # the simulator's colliders cannot hold objects there (bmkgen/sim_support.py)
+            from ..sim_support import unsupported
+            bad = unsupported(cells, float(self.support.get("res", rules.SUPPORT_GRID_M)),
+                              float((self.support.get("shift") or {}).get(s.name, 0.0)))
+            if bad is not None:
+                g = g.difference(bad.buffer(rules.SUPPORT_CELL_PAD_M))
         return g.buffer(0)
 
     def scene_prims_of(self, aid) -> List[str]:

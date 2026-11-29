@@ -338,3 +338,19 @@ S7_SCENE_NEAR_M = 0.25
 # s7: a placed object whose first recorded height differs from its placement by more than this fell (or was pushed up)
 # before the settle window: the cola of the home_b_aligned feasibility run started on the floor (table collider off).
 S7_START_DZ_M = 0.03
+
+# s2 sim support probe (bmkgen/sim_support.py): vertical PhysX rays against the simulator's own colliders on every
+# surface; s4 / s5 drop cells that cannot hold an object. Feasibility run 2026-11-29: home_b kitchen cabinet collider
+# 3 cm above its mesh (convexDecomposition), laboratory "stool" = chair whose convex hull slopes seat -> backrest.
+SUPPORT_GRID_M = 0.02            # ray spacing
+SUPPORT_DZ_M = 0.01              # |collider top - surface top_z| above this: the cell does not support the object
+SUPPORT_MAX_SLOPE_DEG = 8.0      # steeper collider normal: objects slide (the chair hull)
+SUPPORT_RAY_ABOVE_M = 0.08       # ray start above top_z (s2 surfaces have >= 10 cm free space above)
+SUPPORT_RAY_BELOW_M = 0.10       # ray length below top_z (no hit within: a hole in the collider)
+SUPPORT_CELL_PAD_M = 0.005       # bad cells grow by this before they are cut from the free region
+
+# s1: with s0 cavity box colliders, a grasp is kept only when both finger contacts lie within this distance of a box
+# (measuring jug: every grasp was on the handle, which has no collider; the fingers closed on nothing, 2026-11-29)
+GRASP_COLLIDER_TOL_M = 0.004
+GRASP_COLLIDER_STROKE_M = 0.012   # scan this far beyond each finger contact along the closing line
+SUPPORT_MAX_SHIFT_M = 0.05       # a uniform collider offset up to this moves the surface to the simulator height; more: cells cut
