@@ -38,7 +38,10 @@ tasks:
     min_in: 0.4
     max_spill: 0.10
 layout: {host: mm-dev4}
-physics: {host: mm-dev4}
+# gripper drive force (default rules.GRIPPER_FORCE_DEFAULT 4): the jug hangs from a 1.5 cm handle bar; past ~80 deg of
+# tilt it turned in the pinch at 4 (11-30 L1: 129 deg instead of 115, 40 % spilled). The thermos handle needed 15.
+oracle: {gripper_force: 20}
+physics: {host: mm-dev4, gripper_force: 20}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:
   cmd: tools/run_in_isaac.sh
