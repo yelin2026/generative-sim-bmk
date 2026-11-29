@@ -1,4 +1,4 @@
-# create_bmk
+# create_bmk（GitHub: yelin2026/generative-sim-bmk）
 
 `bmkgen`：从仿真资产自动建立并验证机器人操作评测集（BMK）。目标机器人：智元 G2 移动版（crsB 90d）；仿真：genie_sim（Isaac Sim 6.2）；判定与运行器：maxinsights_sim_self 的 bmk 规格和 hook。
 
@@ -30,7 +30,7 @@ pip 装不了、需要事先准备的东西：
 ## 2. 安装
 
 ```bash
-git clone <repo> create_bmk && cd create_bmk
+git clone git@github.com:yelin2026/generative-sim-bmk.git create_bmk && cd create_bmk
 tools/setup_venv.sh --test            # 建 .venv，pip install -r requirements.txt，跑全部单元测试（约 1 分钟）
 cp sites/example.yaml ~/.config/bmkgen/site.yaml   # 新机器：写上本机的 genie_sim / 资产 / 容器（见 docs/SITE.md）
 .venv/bin/python -m bmkgen.sitecfg check           # 检查路径、容器、ADC 是否就绪

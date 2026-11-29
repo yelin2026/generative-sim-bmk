@@ -82,8 +82,8 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   <h1>create_bmk：从仿真资产自动建立机器人评测集</h1>
   <p class="lead">输入一个仿真场景、一批物体资产和机器人，create_bmk（Python 包 <code>bmkgen</code>）自动生成任务和判定卡、每个任务 5 个经过检查的摆放、genie_sim 任务文件，并在 Isaac Sim 里逐个验证任务能完成、判定器判得对，最后冻结成带 sha256 的评测集。第一版支持智元 G2 移动版（crsB 90d）。</p>
   <div class="meta">
-    <span>代码仓库 <b>github.com/max-insights/create_bmk</b>（私有）</span>
-    <span>版本 <b id="ver">main abec8c8</b></span>
+    <span>代码仓库 <b>github.com/yelin2026/generative-sim-bmk</b>（私有）</span>
+    <span>版本 <b id="ver">main</b></span>
     <span>日期 <b>2026-11-29</b></span>
     <span>仿真 <b>genie_sim / Isaac Sim 6.2</b></span>
   </div>
@@ -160,7 +160,7 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   <ol class="steps">
     <li><div><h3>准备外部依赖</h3><p>genie_sim 源码、资产目录、正在运行的 geniesim4 容器、maxinsights_sim_self 仓库、Gemini 的 ADC 凭据。</p></div></li>
     <li><div><h3>装环境并检查</h3>
-<pre><code>git clone git@github.com:max-insights/create_bmk.git && cd create_bmk
+<pre><code>git clone git@github.com:yelin2026/generative-sim-bmk.git create_bmk && cd create_bmk
 tools/setup_venv.sh --test                          # 建 .venv、pip install -r requirements.txt、跑单元测试（约 1.5 分钟）
 cp sites/example.yaml ~/.config/bmkgen/site.yaml    # 新机器：填本机的 genie_sim / 资产 / 容器
 .venv/bin/python -m bmkgen.sitecfg check            # 路径、容器、ADC 全部 ok 再往下</code></pre></div></li>
