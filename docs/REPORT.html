@@ -183,8 +183,54 @@ cp sites/example.yaml ~/.config/bmkgen/site.yaml    # 新机器：填本机的 g
   <div class="note"><b>运控更新后</b>：genie_sim 运控代码或 G2 资产变了，版本号会跟着变。<code>accept</code> 会先跑回归探针，再决定是否沿用旧结果，不用手动清缓存。</div>
 </section>
 
+<section id="outputs">
+  <h2><span class="n">5</span>产出物：交给评测用什么</h2>
+  <p>BMK 跑完不是一份报告，而是一套评测代码可以直接读的任务。以 Kosmo 茶水间为例：44 个任务 × 5 个 layout = <b>220 个可评测任务</b>，每个任务名形如 <code>bmkgen_&lt;项目&gt;_&lt;任务&gt;_l&lt;编号&gt;</code>。产出分四类。</p>
+  <h3>① genie_sim 任务文件（评测直接读）</h3>
+  <p>s6 写进 genie_sim 源码树 <code>geniesim_benchmark/src/geniesim_benchmark/</code> 下，全部清单（茶水间共 1321 个文件）在 <code>&lt;out&gt;/genie_files.json</code>。用 <code>geniesim benchmark run &lt;task&gt;</code> 直接跑，不需要转换。</p>
+  <div class="tbl"><table>
+    <thead><tr><th>文件</th><th>内容</th></tr></thead>
+    <tbody>
+      <tr><td class="k">benchmark/config/eval_tasks/&lt;task&gt;.json</td><td>评测入口：场景、机器人、步数上限等</td></tr>
+      <tr><td class="k">benchmark/config/llm_task/&lt;task&gt;/0/scene.usda</td><td>该 layout 的场景（物体摆放位置）</td></tr>
+      <tr><td class="k">…/0/instructions.json</td><td>自然语言指令，例如 “Could you grab the cola from the inner low bar counter and bring it to the east south-booth table?”</td></tr>
+      <tr><td class="k">…/0/problems.json、scene_info.json</td><td>任务目标、物体和场景信息</td></tr>
+      <tr><td class="k">config/&lt;task&gt;</td><td>任务配置</td></tr>
+      <tr><td class="k">benchmark/config/robot_init_states.py</td><td>机器人初始姿态（所有任务共用一个）</td></tr>
+    </tbody>
+  </table></div>
+  <h3>② 判成败用的东西（在 &lt;out&gt; 里）</h3>
+  <div class="tbl"><table>
+    <thead><tr><th>文件</th><th>内容</th></tr></thead>
+    <tbody>
+      <tr><td class="k">artifacts/s4_tasks/cards/&lt;任务&gt;.yaml</td><td>判定卡：成功条件（例如可乐落在目标桌面多边形内）和违规条件（翻倒、掉落、超时）。maxinsights_sim_self 的 bmk hook 用它判成败</td></tr>
+      <tr><td class="k">manifest_g2m.json</td><td>每个可评测任务一条（茶水间 220 条）：任务名、指令、物体、目标多边形、步数上限（如 6600）、contract，以及所有文件的 sha256。评测脚本按它批量跑，并核对文件没被改过</td></tr>
+      <tr><td class="k">manifest.json、contract.yaml</td><td>manifest.json 是冻结信息（代码提交号、仿真器版本、所有文件的 sha256）；contract.yaml 是判定用的物体约定（物体类别、prim 路径、控制频率 30 Hz、额定夹持力等）</td></tr>
+    </tbody>
+  </table></div>
+  <h3>③ “这个任务能做成”的证据</h3>
+  <div class="tbl"><table>
+    <thead><tr><th>文件</th><th>内容</th></tr></thead>
+    <tbody>
+      <tr><td class="k">artifacts/s8_oracle/</td><td>每个 layout 的参考解回合（规划器真跑一遍）。茶水间 201/218 成功，可作为策略成功率的上限参照</td></tr>
+      <tr><td class="k">artifacts/s9_judge/</td><td>判定自检：站着不动、开局宣布完成、乱挥手都必须判失败</td></tr>
+      <tr><td class="k">videos/index.html</td><td>参考解回放视频，直观看任务长什么样</td></tr>
+    </tbody>
+  </table></div>
+  <h3>④ 其他交付</h3>
+  <div class="tbl"><table>
+    <thead><tr><th>文件</th><th>内容</th></tr></thead>
+    <tbody>
+      <tr><td class="k">manifest_variants.json</td><td>变体（茶水间 867 个）：每个 layout 上扰动物体位姿和物理参数，分训练 / 评测，用于训练或测泛化</td></tr>
+      <tr><td class="k">report.html</td><td>本次运行的 HTML 报告：各阶段状态、失败标签、审核项</td></tr>
+      <tr><td class="k">placement_cards/</td><td>真机摆放卡：在真实场景里按同样的 layout 摆物体</td></tr>
+    </tbody>
+  </table></div>
+  <div class="note"><b>怎么接评测</b>：把策略接到 genie_sim，按 <code>manifest_g2m.json</code> 循环跑这些任务，用判定卡判成败，得到成功率；参考解成功率（201/218）是任务本身可完成性的参照。</div>
+</section>
+
 <section id="results">
-  <h2><span class="n">5</span>验收结果（Kosmo 茶水间 · G2 移动版）</h2>
+  <h2><span class="n">6</span>验收结果（Kosmo 茶水间 · G2 移动版）</h2>
   <p id="res-status">2026-11-29 全量无人值守验收（<code>accept 20261129_005459</code>，代码 abec8c8，仿真版本 da47934f31d7）。s7–s9 在 P110 的 5 块 GPU、25 个槽位上跑，共 264 个单元，0 个出错。</p>
   <div class="kpis" id="kpis">
     <div class="kpi"><span class="v">44</span><span class="l">保留的任务（220 个 layout）</span></div>
@@ -222,7 +268,7 @@ cp sites/example.yaml ~/.config/bmkgen/site.yaml    # 新机器：填本机的 g
 </section>
 
 <section>
-  <h2><span class="n">6</span>已知限制</h2>
+  <h2><span class="n">7</span>已知限制</h2>
   <ul>
     <li>只支持智元 G2 移动版。换机器人需要新的能力卡和动作原语参数，见 USAGE 第 5 节。</li>
     <li>铰接物体只支持柜子和微波炉；购物车没有轮子关节，用低摩擦近似；可达图只算运动学。</li>
@@ -234,7 +280,7 @@ cp sites/example.yaml ~/.config/bmkgen/site.yaml    # 新机器：填本机的 g
 </section>
 
 <section>
-  <h2><span class="n">7</span>文档索引</h2>
+  <h2><span class="n">8</span>文档索引</h2>
   <div class="tbl"><table>
     <tbody>
       <tr><td class="k">README.md</td><td>前提、安装、3 条命令跑项目、输出位置、常见问题</td></tr>
