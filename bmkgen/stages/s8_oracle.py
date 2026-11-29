@@ -12,7 +12,9 @@ Output: artifacts/s8_oracle/<task_id>/<layout>_plan.json   plan + expanded execu
             scene_clearance (default true: oracle_server --scene <scene.usd>, carry pose chosen by clearance along the drive),
             speed-ups (bmkgen/sim_launch.py, all default true): no_render (no camera render products / images),
             overlap_plan (Isaac starts while the server plans), early_stop (judged episodes end once the policy idles in a static scene; the judge is fast-forwarded to
-            its own end), abort_on_drop (oracle stops its plan when the grasped object left the hand), persistent (the
+            its own end), abort_on_drop (oracle stops its plan when the grasped object left the hand), abort_on_miss (default
+            true: oracle stops its plan when the grip closed on the grasp object with an empty hand and no later grasp
+            follows, bmkgen/grasp_miss.py), persistent (the
             `runs` repeats of a layout run back to back in one Isaac process, scene reset in between),
             physics_extremes (default true): on the first layout of each task (the probe layout, lowest L index of the
             task in the manifest) two more oracle episodes run with every bound object's mass + friction at the lower
@@ -51,7 +53,8 @@ from ..schema import *  # noqa: F401,F403
 needs_isaac = True
 SIM_VERSION = True                  # the input hash includes the genie_sim / G2 control version (bmkgen/sim_version.py)
 PROJECT_KEYS: list = ["oracle", "external"]
-CODE_DEPS: list = ["primitives.py", "oracle_server.py", "genie_task.py", "sim_launch.py", "sim_speed.py", "judge_replay.py", "traj_reuse.py"]
+CODE_DEPS: list = ["primitives.py", "oracle_server.py", "genie_task.py", "sim_launch.py", "sim_speed.py", "judge_replay.py", "traj_reuse.py",
+             "grasp_miss.py"]
 GPU_FREE_MB = 20000
 # genie's free-base settle wait (PiEnv._wait_robot_settled, before every inference): ~40 % of the waits on the G2 never
 # converge (arm held off target by contact, chassis parked 0.1-0.2 deg off) and run genie's full 2.0 sim-s timeout,
@@ -189,6 +192,8 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
         srv_cmd += ["--idle-file", str(W / "idle")]
     if policy == "oracle" and cfg.get("abort_on_drop", True):
         srv_cmd += ["--abort-on-drop"]
+    if policy == "oracle" and cfg.get("abort_on_miss", True):
+        srv_cmd += ["--abort-on-miss"]
     lib = traj_reuse.write_lib(ctx, e, W / "traj_lib.json", cfg) if policy == "oracle" else None
     if lib:
         srv_cmd += ["--reuse-lib", str(lib)]

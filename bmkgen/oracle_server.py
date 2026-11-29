@@ -50,6 +50,9 @@ ap.add_argument("--idle-file", default="", help="created once the policy only ho
 ap.add_argument("--abort-on-drop", action="store_true", help="oracle: the grasped object left the hand before the "
                 "release (not touching, > DROP_DIST_M from the gripper centre for DROP_CALLS inferences) -> skip the "
                 "rest of the plan and hold (the plan cannot re-grasp, so the episode can no longer succeed)")
+ap.add_argument("--abort-on-miss", action="store_true", help="oracle: the grip closed on the grasp object but the hand "
+                "is empty (no contact, fingers fully closed or the object far from the hand, bmkgen/grasp_miss.py) and no "
+                "later grasp follows -> skip the rest of the plan and hold (lift / drive / place cannot change the outcome)")
 a = ap.parse_args()
 DROP_DIST_M = 0.08
 DROP_CALLS = 3
@@ -103,9 +106,13 @@ if a.policy == "oracle" or a.check:
         sys.exit(0)
 
 
+from bmkgen.grasp_miss import MissCheck, planned_offset  # noqa: E402
+
+
 def new_state():
     return {"i": 0, "n": 0, "jhold": None, "q0": None, "grip": a.open, "grip_other": a.open, "base_goal": None, "calls": 0,
-            "claimed": False, "grasp_obj": None, "held_obj": None, "away": 0, "idle": False}
+            "claimed": False, "grasp_obj": None, "held_obj": None, "away": 0, "idle": False, "grasp_off": 0.0,
+            "miss": MissCheck(a.abort_on_miss and a.policy == "oracle", a.closed, STEPS)}
 
 
 st = new_state()
@@ -243,6 +250,19 @@ def check_drop(tg) -> bool:
     return st["away"] >= DROP_CALLS
 
 
+def check_miss(tg, S) -> bool:
+    """abort-on-miss (bmkgen/grasp_miss.py): True once the hand closed on the grasp object has stayed empty"""
+    m = st["miss"]
+    if m.obj is None or not tg:
+        return False
+    gq = S.get("gripper_states") or []
+    k = 1 if ARM == "right" else 0
+    q = gq[k] if len(gq) > k else None
+    if isinstance(q, (list, tuple)):
+        q = q[0] if q else None
+    return m.update(st["i"], (tg.get("gripper_contacts") or {}).get(ARM) or [], q, obj_hand_dist(tg, m.obj))
+
+
 # ---------------------------------------------------------------- oracle
 EPISODE = [None]
 LIFT_NAMES = ("lift_carry", "retreat", "release_retreat")     # trajectories that start by moving the hand straight up
@@ -289,6 +309,10 @@ def step(req):
     if st["i"] < len(STEPS) and check_drop(tg):
         log(event="abort_dropped", i=st["i"], obj=st["held_obj"])
         st["i"], st["n"] = len(STEPS), 0
+    if st["i"] < len(STEPS) and check_miss(tg, S):
+        log(event="abort_missed", i=st["i"], obj=st["miss"].obj, grip_q=S.get("gripper_states"),
+            touching=(tg.get("gripper_contacts") or {}).get(ARM), dist=obj_hand_dist(tg, st["miss"].obj))
+        st["i"], st["n"] = len(STEPS), 0
     if st["i"] >= len(STEPS) or not tg or "base" not in tg:
         if st["i"] >= len(STEPS) and st["n"] == 0:
             log(event="plan_done")
@@ -329,6 +353,9 @@ def step(req):
                     touching=(tg.get("gripper_contacts") or {}).get(ARM))
         if w["grip"] != "closed":
             st["held_obj"], st["away"] = None, 0            # releasing on purpose
+            st["miss"].disarm()
+        elif not w.get("both") and st["grasp_obj"]:
+            st["miss"].arm(st["grasp_obj"], st["grasp_off"])  # from here on an empty hand cuts the plan (abort-on-miss)
         elif adv and st["held_obj"] is None and st["grasp_obj"] in (info["touching"] or []):
             d = obj_hand_dist(tg, st["grasp_obj"])
             if d is not None and d < DROP_DIST_M:           # grasp confirmed: from here on a drop aborts the plan
@@ -339,6 +366,7 @@ def step(req):
             fx = w.get("fix")
             if fx and fx.get("obj"):
                 st["grasp_obj"] = fx["obj"]                 # descend onto this object: the next grip closes on it
+                st["grasp_off"] = planned_offset(fx)
             if fx:
                 ow = obj_world(tg, fx.get("obj"), bp, Rb)
                 if ow is not None:

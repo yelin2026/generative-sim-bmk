@@ -191,7 +191,9 @@ class Accept:
         y = sim_project(self.project, self.out)
         cmd = [sys.executable, REPO / "tools" / "p110_batch.py", "run", y, "--stages", "s7", "s8", "s9",
                "--probe-max", self.a.probe_max, "--probe-continue", self.a.probe_continue,
-               "--probe-first" if self.a.probe_first else "--no-probe-first", *self._batch_opts()]
+               "--probe-first" if self.a.probe_first else "--no-probe-first",
+               "--probe-parallel" if getattr(self.a, "probe_parallel", True) else "--no-probe-parallel",
+               "--s9-early" if getattr(self.a, "s9_early", True) else "--no-s9-early", *self._batch_opts()]
         bd = self.status.get("batch_dir")
         if bd and Path(bd, "progress.json").exists() and not json.loads(Path(bd, "progress.json").read_text()).get("final"):
             cmd += ["--batch-dir", bd]             # resume the unfinished batch of an earlier start
@@ -431,6 +433,10 @@ def add_args(ap):
     ap.add_argument("--probe-first", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--probe-max", type=int, default=3)
     ap.add_argument("--probe-continue", choices=["success", "infra"], default="success")
+    ap.add_argument("--probe-parallel", action=argparse.BooleanOptionalAction, default=True,
+                    help="p110_batch --probe-parallel: idle workers probe a task's next layouts while its first probe runs")
+    ap.add_argument("--s9-early", action=argparse.BooleanOptionalAction, default=True,
+                    help="p110_batch --s9-early: s9 null policies start after a task's first oracle success")
     ap.add_argument("--regress", choices=["auto", "always", "off"], default="auto",
                     help="regression probe before the batch: auto = when the sim version differs from the previous "
                     "acceptance's (default), always, off")

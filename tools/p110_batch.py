@@ -14,6 +14,12 @@ exists), minus artifacts/repair/rejected_layouts.json, the project's oracle.pick
            (inside, the pipeline stops after a failed s7, as a full run would: s8 is then skipped for that layout)
   unit "T" per task (s9): pick = the task's layouts that ran, once all its L units ended; only for tasks with >= 1
            oracle success (otherwise skipped, reason in summary.json)
+  unit "N" per task (s9 null phase, --s9-early, default on): s9's null policies (stand_still / declare_done / flail on
+           the task's first layout; they do not depend on the s8 results) start as soon as the task has one oracle
+           success and that first layout's L unit ended, next to the remaining layouts' s8; the T unit then reuses
+           them (bmkgen/stages/s9_judge.py null phase, matched by target layout, policies, card sha256, sim version
+           and this batch's token) and only adds validate / compile / oracle / t_max. An N unit that has not started
+           when the task's layouts are all done is skipped (T runs the null policies as before)
 Execution (--mode):
   worker (default): one persistent worker per (GPU, slot) for the whole batch (tools/p110_run.sh --worker,
            tools/sim_worker.sh): the code and the out dir are synced once (p110_run.sh --sync), the container starts
@@ -31,6 +37,11 @@ for a task reason (episode ran, failed) is followed by the next layout until --p
 then the remaining layouts are skipped (recorded with the reason). A probe whose s7 failed (s8 not run) or that broke on
 infrastructure (no result, plan timeout, robot fell in the first EARLY_FALL_S s, unit broken) does not count: the next layout probes; with
 --probe-continue infra such a probe opens the task instead.
+Parallel probes (--probe-parallel, default on): a worker that would otherwise idle starts the task's next probe layouts
+(rank order) while its first probe still runs, at most --probe-max minus the real failures so far probes of a task at a
+time. The task can then only close when every probe in flight has failed, so the set of layouts that run and the skip
+result are those of the one-at-a-time order; these speculative probes come after every other ready unit in the queue.
+summary.json "probes": per task the probe layouts, how many ran at the same time at most, the gate result.
 Queue: probes first, then longest expected first (previous s8 times, else a per-template guess); a unit whose run
 broke (exit code other than 0/1, or its result file missing) is retried once; a failed episode / stage is only recorded.
 After the queue: `bmkgen.cli tmax` (s9's host-side follow-up). state.json's s7/s8/s9 entries are those of the last
@@ -82,6 +93,7 @@ UNIT_OVERHEAD_S = 150          # sync + container start + planning (container mo
 WORKER_OVERHEAD_S = 45         # Isaac starts (s7, s8) + offline IK (worker mode)
 S7_S = 120
 S9_S = 400
+S9_FINAL_S = 60                # final s9 run when the null phase already ran (validate, compile, t_max)
 # end reasons of an oracle episode that say nothing about the task (the simulator / planner broke, not the policy)
 INFRA_END = {"no_result", "plan_timeout", None, ""}
 # the robot falling over within the first seconds (before the policy did anything; 11-28: L0 fell at 3.9 s, the same
@@ -420,6 +432,8 @@ class Batch:
         self.probe_first = bool(getattr(a, "probe_first", False))
         self.probe_max = int(getattr(a, "probe_max", 3) or 1)
         self.probe_continue = getattr(a, "probe_continue", "success")
+        self.probe_parallel = bool(getattr(a, "probe_parallel", False))
+        self.s9_early = bool(getattr(a, "s9_early", False))
         # default dir: start time + pid (two drivers started in the same second used to share one dir and batch id)
         self.dir = Path(a.batch_dir) if a.batch_dir else self.out / "p110_batch" / f"{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
         (self.dir / "units").mkdir(parents=True, exist_ok=True)
@@ -532,11 +546,17 @@ class Batch:
                                  "stages": lay_st, "expected_s": expected_s(self.p, t, lay, e, lay_st, ovh),
                                  "rank": list(layout_rank(self.out, t, lay)), "state": "queued", "attempts": 0}
         if "s9_judge" in self.stages:
+            early = self.s9_early and bool(lay_st)
             for t, lays in by_task.items():
                 n = f"T__{t}"
                 self.units[n] = {"name": n, "kind": "T", "task": t, "pick": [[t, x] for x in lays], "stages": ["s9_judge"],
                                  "gtasks": [e.get("task") for tt, _, e in items if tt == t],
-                                 "expected_s": float(ovh + S9_S), "state": "queued", "attempts": 0}
+                                 "expected_s": float(ovh + (S9_FINAL_S if early else S9_S)), "state": "queued", "attempts": 0}
+                if early:              # null phase: starts after the task's first success (see the module doc)
+                    n = f"N__{t}"
+                    self.units[n] = {"name": n, "kind": "N", "task": t, "pick": [], "stages": ["s9_judge"],
+                                     "gtasks": [], "expected_s": float(ovh + S9_S), "state": "queued", "attempts": 0,
+                                     "token": f"{self.bid}:{t}"}
         if lay_st and self.a.consolidate and self.mode == "worker":
             self.units["consolidate"] = {"name": "consolidate", "kind": "C", "task": "", "pick": [], "stages": lay_st,
                                          "expected_s": 300.0, "state": "queued", "attempts": 0}
@@ -582,6 +602,12 @@ class Batch:
                               ", ".join(f"{u['layout']}: {u.get('outcome')}" for u in fails) + ")")
         return "probing", ""
 
+    def s9_target(self, t: str):
+        """the L unit whose layout s9 runs the null policies on: the task's first layout (manifest order) that is not
+        skipped (s9_judge: first selected layout of the T unit's pick = the layouts that ran). Once the task has a
+        success nothing of it is skipped any more, so this does not change after the first success"""
+        return next((x for x in self.units.values() if x["kind"] == "L" and x["task"] == t and x["state"] != "skipped"), None)
+
     def gate(self):
         """skip what probing / s9 gating rules out; returns nothing (unit states change)"""
         for t in {u["task"] for u in self.units.values() if u["kind"] == "L"}:
@@ -600,10 +626,16 @@ class Batch:
             if ls:
                 ran = [x for x in ls if x["state"] in ("done", "failed")]
                 ok = [x for x in ran if x.get("verdict", verdict(self.out, x)) == "success"]
+                nu = self.units.get(f"N__{u['task']}")
                 if not ok:
                     u.update(state="skipped", reason=f"no oracle success in {len(ran)} run layouts ({len(ls) - len(ran)} skipped)")
                     self.log(f"skip  {u['name']}: {u['reason']}")
+                    if nu and nu["state"] == "queued":
+                        nu.update(state="skipped", reason=u["reason"])
                     continue
+                if nu and nu["state"] == "queued":     # not started before the layouts were all done: T runs the nulls
+                    nu.update(state="skipped", reason="all layouts ended before the null phase started (T runs the null policies)")
+                    self.log(f"skip  {nu['name']}: {nu['reason']}")
                 u["pick"] = [x["pick"][0] for x in ran]
             else:                      # s9 alone: the oracle summaries already on disk
                 ok = [x for x in u["pick"] if self._s8_ok(*x)]
@@ -621,9 +653,14 @@ class Batch:
         if u["state"] != "queued":
             return False
         if u["kind"] == "T":
+            nu = self.units.get(f"N__{u['task']}")
+            if nu and nu["state"] in ("running", "syncing"):
+                return False           # the null phase is running: T reuses its results
             return all(x["state"] in ("done", "failed", "skipped") for x in self.units.values() if x["kind"] == "L" and x["task"] == u["task"])
+        if u["kind"] == "N":
+            return self.n_ready(u)
         if u["kind"] == "C":
-            return all(x["state"] in ("done", "failed", "skipped") for x in self.units.values() if x["kind"] in ("L", "T"))
+            return all(x["state"] in ("done", "failed", "skipped") for x in self.units.values() if x["kind"] in ("L", "T", "N"))
         if not self.probe_first:
             return True
         st, _ = self.task_gate(u["task"])
@@ -632,23 +669,60 @@ class Batch:
         if st == "closed":
             return False
         ls = [x for x in self.units.values() if x["kind"] == "L" and x["task"] == u["task"]]
-        if any(x["state"] in ("running", "syncing") for x in ls):
+        queued = sorted((x for x in ls if x["state"] == "queued"), key=lambda x: (x.get("rank") or [1, 0, 0]))
+        running = [x for x in ls if x["state"] in ("running", "syncing")]
+        if not running:
+            return bool(queued) and queued[0] is u
+        if not self.probe_parallel:
             return False               # one probe of a task at a time
-        nxt = min((x for x in ls if x["state"] == "queued"), key=lambda x: (x.get("rank") or [1, 0, 0]), default=None)
-        return nxt is u
+        # parallel probes: in flight + real failures never exceed probe_max, so the task closes only with nothing in
+        # flight and runs the same layouts as the one-at-a-time order
+        fails = sum(1 for x in ls if x["state"] in ("done", "failed") and x.get("verdict") == "oracle_fail")
+        cap = self.probe_max - fails - len(running)
+        return cap > 0 and any(x is u for x in queued[:cap])
+
+    def n_ready(self, u) -> bool:
+        """null phase of task t: once the task has an oracle success and its s9 target layout's L unit ended"""
+        ls = [x for x in self.units.values() if x["kind"] == "L" and x["task"] == u["task"]]
+        fin = [x for x in ls if x["state"] in ("done", "failed")]
+        if not any(x.get("verdict", verdict(self.out, x)) == "success" for x in fin):
+            return False
+        if all(x["state"] in ("done", "failed", "skipped") for x in ls):
+            return False               # gate() skips it: T runs the nulls itself
+        tg = self.s9_target(u["task"])
+        if tg is None or tg["state"] not in ("done", "failed"):
+            return False
+        u["pick"] = [tg["pick"][0]]
+        u["gtasks"] = [tg.get("gtask")]
+        return True
 
     def is_probe(self, u) -> bool:
         return self.probe_first and u["kind"] == "L" and self.task_gate(u["task"])[0] == "probing"
+
+    def is_spec_probe(self, u) -> bool:
+        """a probe started while another probe of the same task still runs (parallel probes)"""
+        return self.is_probe(u) and any(x["kind"] == "L" and x["task"] == u["task"] and x is not u and
+                                        x["state"] in ("running", "syncing") for x in self.units.values())
 
     # ------------------------------------------------------------------ units: container mode
     def env(self, u):
         e = self.base_env()
         o = json.loads(os.environ.get("BMKGEN_ORACLE") or "{}")
         o["pick"] = u["pick"]
+        o.update(self.s9_opts(u))
         e["BMKGEN_ORACLE"] = json.dumps(o)
         if u.get("attach"):
             e["BMKGEN_P110_ATTACH"] = u["run_id"]
         return e
+
+    def s9_opts(self, u) -> dict:
+        """oracle overrides of an s9 unit: the null phase (N) and the token the final run (T) reuses it by"""
+        nu = self.units.get(f"N__{u['task']}") if u["kind"] in ("N", "T") else None
+        if u["kind"] == "N":
+            return {"s9_phase": "nulls", "s9_nulls_token": u["token"]}
+        if u["kind"] == "T" and nu and nu["state"] == "done":
+            return {"s9_nulls_token": nu["token"]}
+        return {}
 
     def cli_args(self, u) -> list:
         st = u["stages"]
@@ -657,7 +731,7 @@ class Batch:
     def start(self, u):
         cmd = [str(self.code / self.runner), *self.cli_args(u)]
         u["attempts"] += 0 if u.get("attach") else 1
-        u.update(state="running", started=time.time(), probe=self.is_probe(u),
+        u.update(state="running", started=time.time(), probe=self.is_probe(u), probe_spec=self.is_spec_probe(u),
                  log=str(self.dir / "units" / f"{u['name']}.{u['attempts']}.log"))
         self.procs[u["name"]] = subprocess.Popen(cmd, cwd=self.code, env=self.env(u), stdout=open(u["log"], "a"),
                                                  stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
@@ -685,8 +759,8 @@ class Batch:
         since = (u.get("job_t0") or u["started"]) - 5
         if u["kind"] == "C":
             return True
-        if u["kind"] == "T":
-            f = a / "s9_judge" / "tasks" / f"{u['task']}.json"
+        if u["kind"] in ("T", "N"):
+            f = a / "s9_judge" / ("tasks" if u["kind"] == "T" else "nulls") / f"{u['task']}.json"
             return f.exists() and f.stat().st_mtime >= since
         t, lay = u["task"], u["layout"]
         s7 = a / "s7_physics" / t / f"{lay}.json"
@@ -709,6 +783,9 @@ class Batch:
                 return f"rc {u.get('rc')}"
             if u["kind"] == "T":
                 return "ok" if json.loads((a / "s9_judge" / "tasks" / f"{u['task']}.json").read_text()).get("ok") else "failed"
+            if u["kind"] == "N":
+                r = json.loads((a / "s9_judge" / "nulls" / f"{u['task']}.json").read_text()).get("results") or {}
+                return "nulls " + " ".join(f"{k}:{'ok' if v.get('ok') else 'fail'}" for k, v in r.items())
             res = []
             for st, f in (("s7_physics", a / "s7_physics" / u["task"] / f"{u['layout']}.json"),
                           ("s8_oracle", a / "s8_oracle" / u["task"] / f"{u['layout']}_summary.json")):
@@ -761,6 +838,8 @@ class Batch:
             return r + ([f"runs/{u['gtask']}"] if u.get("gtask") else [])
         if u["kind"] == "T":
             return ["artifacts/s9_judge"] + [f"runs/{g}" for g in u.get("gtasks") or [] if g]
+        if u["kind"] == "N":
+            return [f"artifacts/s9_judge/nulls/{u['task']}.json"] + [f"runs/{g}" for g in u.get("gtasks") or [] if g]
         return [f"artifacts/{s}" for s in u["stages"]] + ["runs"]
 
     def sync_back(self, u, wid: str, job: str):
@@ -776,6 +855,12 @@ class Batch:
                     if x.is_dir() and not (x / "P110_LOCATION").exists() and (x.stat().st_mtime >= (u.get("job_t0") or 0) - 5):
                         (x / "P110_LOCATION").write_text(f"full run dir (states.jsonl, snapshots.jsonl): {pool.r.target}:{pool.p_out}/{rel}/{x.name}\n")
         pool.fetch_log(wid, job, Path(u["log"]))
+        if u["kind"] == "N" and len(self.pools) > 1:   # the null phase result serves the T unit on any host
+            nf = f"artifacts/s9_judge/nulls/{u['task']}.json"
+            if (self.out / nf).exists():
+                for h, other in self.pools.items():
+                    if other is not pool and other.p_out:
+                        other.r.rsync_up(self.out, [nf], other.p_out)
         if u["kind"] == "L" and len(self.pools) > 1:   # a stored trajectory serves the task's layouts on every host
             tr = f"artifacts/s8_oracle/{u['task']}/{u['layout']}_traj.json"
             if (self.out / tr).exists():
@@ -789,9 +874,11 @@ class Batch:
         job = f"{u['name']}.{u['attempts']}"
         o = json.loads(os.environ.get("BMKGEN_ORACLE") or "{}")
         o["pick"] = u["pick"] if u["kind"] != "C" else [x["pick"][0] for x in self.units.values() if x["kind"] == "L" and x["state"] == "done"]
+        o.update(self.s9_opts(u))
         pool = self.pool_of(wid)
         w = pool.workers[wid]
         u.update(state="running", started=time.time(), worker=wid, job=job, probe=self.is_probe(u), host=pool.host,
+                 probe_spec=self.is_spec_probe(u),
                  gpu=self.gpu_key(pool.host, (w["slot"] or [None, None])[0]), slot=(w["slot"] or [None, None])[1],
                  log=str(self.dir / "units" / f"{u['name']}.{u['attempts']}.log"))
         if not pool.dispatch(wid, job, o, self.cli_args(u) + ["--llm", "off"]):
@@ -800,7 +887,8 @@ class Batch:
             self.log(f"dispatch of {u['name']} to {wid} failed (ssh); requeued")
             return False
         w["unit"] = u["name"]
-        self.log(f"start {u['name']} on {wid} GPU {u['gpu']} slot {u['slot']} (attempt {u['attempts']}{', probe' if u['probe'] else ''})")
+        self.log(f"start {u['name']} on {wid} GPU {u['gpu']} slot {u['slot']} (attempt {u['attempts']}"
+                 f"{(', parallel probe' if u.get('probe_spec') else ', probe') if u['probe'] else ''})")
         return True
 
     def pool_of(self, wid: str) -> "WorkerPool":
@@ -925,7 +1013,7 @@ class Batch:
     # ------------------------------------------------------------------ main loop
     def queue(self):
         return sorted((u for u in self.units.values() if self.ready(u)),
-                      key=lambda u: (not self.is_probe(u), u["kind"] == "C", -u["expected_s"]))
+                      key=lambda u: (self.is_spec_probe(u), not self.is_probe(u), u["kind"] == "C", -u["expected_s"]))
 
     def run(self):
         # one driver per batch dir: an exclusive lock held for the driver's life (a second driver on the same dir,
@@ -1129,6 +1217,45 @@ class Batch:
             t["slot_per_episode"] = round((t["median_slot_s"] or t["median_wall_s"] or 0) / t["median_oracle_episode_s"], 2)
         return t
 
+    def probe_report(self) -> dict:
+        """per task: the layouts that ran as probes (rank order of their start), the most probes in flight at once,
+        the gate at the end"""
+        rep = {}
+        for t in dict.fromkeys(u["task"] for u in self.units.values() if u["kind"] == "L"):
+            pr = sorted((u for u in self.units.values() if u["kind"] == "L" and u["task"] == t and u.get("probe")),
+                        key=lambda u: u.get("started") or 0)
+            if not pr:
+                continue
+            ev = sorted([(u["started"], 1) for u in pr if u.get("started")] + [(u["ended"], -1) for u in pr if u.get("ended")])
+            cur = peak = 0
+            for _, d in ev:
+                cur += d
+                peak = max(peak, cur)
+            rep[t] = {"probes": [{"layout": u["layout"], "parallel": bool(u.get("probe_spec")), "verdict": u.get("verdict"),
+                                  "wall_s": u.get("wall_s")} for u in pr],
+                      "max_in_flight": peak, "gate": self.task_gate(t)[0]}
+        return rep
+
+    def s9_report(self) -> dict:
+        """per task with a null phase: when it ran relative to the task's last layout, and whether T reused it"""
+        rep = {}
+        for u in self.units.values():
+            if u["kind"] != "N":
+                continue
+            t = u["task"]
+            last_l = max((x.get("ended") or 0 for x in self.units.values() if x["kind"] == "L" and x["task"] == t), default=0)
+            tu = self.units.get(f"T__{t}") or {}
+            reused = None
+            try:
+                reused = bool((json.loads((self.out / "artifacts" / "s9_judge" / "tasks" / f"{t}.json").read_text())
+                               .get("null_phase") or {}).get("reused"))
+            except (OSError, ValueError):
+                pass
+            rep[t] = {"state": u["state"], "reason": u.get("reason"), "target": (u.get("pick") or [[None, None]])[0][1],
+                      "wall_s": u.get("wall_s"), "T_wall_s": tu.get("wall_s"), "T_reused_nulls": reused,
+                      "null_end_before_last_layout_s": round(last_l - u["ended"]) if u.get("ended") and last_l else None}
+        return {"on": self.s9_early, "tasks": rep}
+
     def finish(self):
         lay_st = [s for s in self.stages if s in PER_LAYOUT]
         done_l = [u for u in self.units.values() if u["kind"] == "L" and u["state"] == "done"]
@@ -1161,7 +1288,10 @@ class Batch:
                 "s8_failed": [u["name"] for u in us if "s8:fail" in (u.get("outcome") or "")],
                 "s9_ok": sum(u["kind"] == "T" and u.get("outcome") == "ok" for u in us),
                 "s9_failed": [u["task"] for u in us if u["kind"] == "T" and u.get("outcome") == "failed"],
-                "probe_first": {"on": self.probe_first, "max_failed_probes": self.probe_max, "continue_on": self.probe_continue},
+                "probe_first": {"on": self.probe_first, "max_failed_probes": self.probe_max, "continue_on": self.probe_continue,
+                                "parallel": self.probe_parallel},
+                "probes": self.probe_report(),
+                "s9_early": self.s9_report(),
                 "code_snapshot": getattr(self, "snap", None),
                 "sim_version": getattr(self, "simv", None),
                 "skipped": [{"unit": u["name"], "reason": u.get("reason")} for u in us if u["state"] == "skipped"],
@@ -1257,6 +1387,12 @@ def add_run_args(r):
                    "remaining layouts are skipped (default 3)")
     r.add_argument("--probe-continue", choices=["success", "infra"], default="success",
                    help="infra: a probe that broke on infrastructure (no result, plan timeout, unit broken) opens the task too")
+    r.add_argument("--probe-parallel", action=argparse.BooleanOptionalAction, default=True,
+                   help="idle workers start a probing task's next probe layouts while its first probe runs (at most "
+                   "--probe-max minus the failures so far in flight; same layouts / skips as one at a time; default on)")
+    r.add_argument("--s9-early", action=argparse.BooleanOptionalAction, default=True,
+                   help="s9 null policies of a task start after its first oracle success (unit N), next to the remaining "
+                   "layouts' s8; the final s9 run reuses them (default on)")
     r.add_argument("--batch-dir", help="resume this batch (finished units are kept, running runs / workers reattached)")
     r.add_argument("--consolidate", action="store_true", help="after the queue, one run of the per-layout stages over "
                    "all finished layouts so state.json covers the batch; only with BMKGEN_REUSE=1 (otherwise it reruns every episode)")

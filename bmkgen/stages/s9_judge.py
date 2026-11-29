@@ -18,12 +18,21 @@ Output: artifacts/s9_judge/tasks/<task_id>.json (per task) and report.json (merg
   artifacts/s9_judge/cards/<task_id>.yaml, validates it (bmk.cli validate) and records artifacts/s9_judge/t_max.json;
   apply_t_max() (host side, run by the pipeline after s9, or `bmkgen.cli tmax <project>`) writes the validated t_max into
   the s4 card the manifest points at, manifest_g2m.json t_max_steps and each layout's genie problems.json final StepOut.
+  Null phase first (oracle.s9_phase = "nulls", tools/p110_batch.py unit "N", 2026-11-29): the null policies do not
+  depend on the s8 results (they run with the card's current t_max on the first selected layout), so the batch starts
+  them as soon as the task has one oracle success and its first layout ran, while the other layouts' s8 still run. That
+  run only writes artifacts/s9_judge/nulls/<task_id>.json (target layout, policies, card sha256, sim version, the batch's
+  token oracle.s9_nulls_token, results). The final s9 run (all layouts done) reuses those results when every key matches
+  and its oracle.s9_nulls_token is the same, otherwise it runs the null policies itself; validate / compile / oracle /
+  t_max are always computed there. Without a token (plain pipeline runs) nothing is reused.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import subprocess
+import time
 from pathlib import Path
 
 from .. import genie_task, rules, sim_version
@@ -177,6 +186,48 @@ def offline_null(ctx, e: dict, policy: str):
             "frames": r.get("_offline")}
 
 
+def _nulls_key(ctx, tid: str, target: dict, nulls: list, cfg: dict, card: str) -> dict:
+    """what a null-phase result was computed from (all must match for the final s9 run to reuse it)"""
+    try:
+        sha = hashlib.sha256(Path(card).read_bytes()).hexdigest()[:16]
+    except OSError:
+        sha = None
+    return {"task_id": tid, "target": target["layout"], "policies": list(nulls), "offline_nulls": bool(cfg.get("offline_nulls", True)),
+            "card_sha256": sha, "sim_version": sim_version.short(sim_version.describe(ctx.p.raw, ctx.local)),
+            "token": cfg.get("s9_nulls_token")}
+
+
+def _null_results(ctx, e0: dict, target: dict, nulls: list, cfg: dict) -> dict:
+    nres = {}
+    for k, pol in enumerate(nulls):
+        r = None
+        if cfg.get("offline_nulls", True):
+            try:
+                r = offline_null(ctx, target, pol)
+            except Exception as ex:  # noqa: BLE001 - fall back to the simulator
+                ctx.log(f"[s9] offline {pol} failed ({type(ex).__name__}: {ex}), running the episode")
+        if r is None:
+            r = {**run_episode(ctx, target, pol, tag=f"null_{pol}", offset=50 + k), "source": "sim"}
+        nres[pol] = {"ok": null_ok(e0["template"], r, pol), "expected_any": EXPECTED.get(e0["template"]),
+                     **{x: r.get(x) for x in ("success", "end_reason", "failure_tags", "steps_used", "run_dir", "source")}}
+    return nres
+
+
+def _reuse_nulls(ctx, key: dict):
+    """the null phase's results for this key (same token, target, policies, card, sim version), else None"""
+    if not key.get("token"):
+        return None
+    f = ctx.art / "s9_judge" / "nulls" / f"{key['task_id']}.json"
+    try:
+        d = json.loads(f.read_text())
+    except (OSError, ValueError):
+        return None
+    if d.get("key") != key or not isinstance(d.get("results"), dict):
+        ctx.log(f"[s9] null phase result of {key['task_id']} not reused: key differs ({d.get('key')} vs {key})")
+        return None
+    return d
+
+
 def run(ctx) -> dict:
     man = genie_task.load_manifest(ctx)
     sel = selected(ctx, man)
@@ -188,6 +239,8 @@ def run(ctx) -> dict:
     for e in man:
         if any(x["task_id"] == e["task_id"] for x in sel):      # only tasks with a selected layout
             by_task.setdefault(e["task_id"], []).append(e)
+    if cfg.get("s9_phase") == "nulls":
+        return run_nulls(ctx, by_task, sel, nulls, cfg)
     for tid, es in by_task.items():
         e0 = es[0]
         card = ctx.local(e0["spec"])
@@ -205,17 +258,14 @@ def run(ctx) -> dict:
         nres = {}
         target = next((e for e in es if e in sel), None)
         if target is not None:
-            for k, pol in enumerate(nulls):
-                r = None
-                if cfg.get("offline_nulls", True):
-                    try:
-                        r = offline_null(ctx, target, pol)
-                    except Exception as ex:  # noqa: BLE001 - fall back to the simulator
-                        ctx.log(f"[s9] offline {pol} failed ({type(ex).__name__}: {ex}), running the episode")
-                if r is None:
-                    r = {**run_episode(ctx, target, pol, tag=f"null_{pol}", offset=50 + k), "source": "sim"}
-                nres[pol] = {"ok": null_ok(e0["template"], r, pol), "expected_any": EXPECTED.get(e0["template"]),
-                             **{x: r.get(x) for x in ("success", "end_reason", "failure_tags", "steps_used", "run_dir", "source")}}
+            prev = _reuse_nulls(ctx, _nulls_key(ctx, tid, target, nulls, cfg, card))
+            if prev is not None:
+                nres = prev["results"]
+                rep["null_phase"] = {"reused": True, "target": target["layout"], "wall_s": prev.get("wall_s"),
+                                     "finished": prev.get("finished")}
+                ctx.log(f"[s9] {tid}: null policies from the null phase ({target['layout']}, {prev.get('wall_s')} s)")
+            else:
+                nres = _null_results(ctx, e0, target, nulls, cfg)
         rep["null_policies"] = nres
         hz = float(e0.get("control_hz", 30.0))
         t_card = round(e0["t_max_steps"] / hz, 1)
@@ -268,3 +318,21 @@ def run(ctx) -> dict:
     return {"ok": bool(report) and all(r["ok"] for r in report.values()), "tasks": {k: v["ok"] for k, v in report.items()}}
 
 
+
+
+def run_nulls(ctx, by_task: dict, sel: list, nulls: list, cfg: dict) -> dict:
+    """null phase (oracle.s9_phase = "nulls"): only the null policies of each task's first selected layout ->
+    artifacts/s9_judge/nulls/<task_id>.json; no task report, no t_max (the final s9 run does those)"""
+    out = {}
+    for tid, es in by_task.items():
+        target = next((e for e in es if e in sel), None)
+        if target is None:
+            continue
+        t0 = time.time()
+        key = _nulls_key(ctx, tid, target, nulls, cfg, ctx.local(es[0]["spec"]))
+        nres = _null_results(ctx, es[0], target, nulls, cfg)
+        d = {"key": key, "results": nres, "wall_s": round(time.time() - t0, 1), "finished": time.strftime("%Y-%m-%d %H:%M:%S")}
+        _write_shared(ctx.path("s9_judge", "nulls", f"{tid}.json"), json.dumps(d, indent=1, ensure_ascii=False))
+        out[tid] = bool(nres) and all(v["ok"] for v in nres.values())
+        ctx.log(f"[s9] null phase {tid} on {target['layout']}: " + ", ".join(f"{k} {'ok' if v['ok'] else 'FAIL'}" for k, v in nres.items()))
+    return {"ok": True, "phase": "nulls", "tasks": out}
