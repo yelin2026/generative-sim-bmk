@@ -56,6 +56,9 @@ ap.add_argument("--flail-s", type=float, default=0.0, help="flail: sweep for thi
 ap.add_argument("--abort-on-miss", action="store_true", help="oracle: the grip closed on the grasp object but the hand "
                 "is empty (no contact, fingers fully closed or the object far from the hand, bmkgen/grasp_miss.py) and no "
                 "later grasp follows -> skip the rest of the plan and hold (lift / drive / place cannot change the outcome)")
+ap.add_argument("--episode-policies", default="", help="comma list: policy of the process's 1st, 2nd, ... episode "
+                "(genie --benchmark.num_episode; the last entry holds for the rest), e.g. stand_still,oracle = the s7 hold "
+                "episode, then the s8 oracle episodes in the same Isaac process (bmkgen/episode_plan.py); --policy oracle")
 a = ap.parse_args()
 DROP_DIST_M = 0.08
 DROP_CALLS = 3
@@ -110,6 +113,12 @@ if a.policy == "oracle" or a.check:
 
 
 from bmkgen.grasp_miss import MissCheck, planned_offset  # noqa: E402
+from bmkgen.episode_plan import episode_policy  # noqa: E402
+
+
+def cur_policy() -> str:
+    """the policy of the current episode (--episode-policies, else --policy)"""
+    return episode_policy(a.episode_policies, EP_N[0], a.policy)
 
 
 def new_state():
@@ -210,7 +219,7 @@ def null_step(q):
     if st["q0"] is None and len(q) == 14:
         st["q0"] = q.copy()
     q0 = st["q0"] if st["q0"] is not None else np.zeros(14)
-    if a.policy == "flail" and a.flail_s > 0 and st["calls"] * n / 30.0 >= a.flail_s:
+    if cur_policy() == "flail" and a.flail_s > 0 and st["calls"] * n / 30.0 >= a.flail_s:
         if st.get("flail_hold") is None:            # the posture of the last sweep step: no jump when the sweep ends
             r = q0.copy()
             t = a.flail_s
@@ -219,7 +228,7 @@ def null_step(q):
             st["flail_hold"] = r
         arms(res, [st["flail_hold"]], n)
         signal_idle("flail_done")
-    elif a.policy == "flail":
+    elif cur_policy() == "flail":
         rows = []
         for k in range(n):
             t = (st["calls"] * n + k) / 30.0
@@ -230,13 +239,13 @@ def null_step(q):
         st["grip"] = a.closed if (st["calls"] // 4) % 2 else a.open
         arms(res, rows, n)
     else:
-        if a.policy == "declare_done" and not st["claimed"] and a.targets_file:
+        if cur_policy() == "declare_done" and not st["claimed"] and a.targets_file:
             with open(os.path.join(os.path.dirname(a.targets_file), "answers.jsonl"), "a") as f:
                 f.write(json.dumps({"key": "task_done", "value": True}) + "\n")
             st["claimed"] = True
             log(event="claim", key="task_done")
         arms(res, [q0], n)
-        signal_idle(a.policy)              # stand_still / declare_done never move anything
+        signal_idle(cur_policy())          # stand_still / declare_done never move anything
     zero_wheels(res, n)
     st["calls"] += 1
     return res
@@ -277,6 +286,7 @@ def check_miss(tg, S) -> bool:
 
 # ---------------------------------------------------------------- oracle
 EPISODE = [None]
+EP_N = [0]                                                    # ordinal of the current episode in this process
 LIFT_NAMES = ("lift_carry", "retreat", "release_retreat")     # trajectories that start by moving the hand straight up
 
 
@@ -308,11 +318,12 @@ def step(req):
     if ep is not None and ep != EPISODE[0]:     # genie --benchmark.num_episode > 1: same connection, next episode
         if EPISODE[0] is not None:
             st = new_state()
-            log(event="episode", idx=ep, policy=a.policy)
+            EP_N[0] += 1
+            log(event="episode", idx=ep, policy=cur_policy())
         EPISODE[0] = ep
     S = req.get("params", {}).get("states", {})
     q = np.array(S.get("arm_joint_states") or [], float)
-    if a.policy != "oracle":
+    if cur_policy() != "oracle":
         return null_step(q)
     if st["jhold"] is None and len(q) == 14:
         st["jhold"] = q.copy()

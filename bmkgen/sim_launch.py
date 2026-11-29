@@ -32,6 +32,13 @@ BMKGEN_GPU=<index>  (MaxMerlin devbox, tools/devbox_run.sh: several slots share 
 BMKGEN_FRESH_FILES=<path>:<path>...  (several episodes per Isaac process, --benchmark.num_episode)
   removed at every episode's hook start (BMK_TARGET_FILE, the idle signal): nothing stale reaches the next episode.
 
+BMKGEN_EPISODE_ENV=<json file>  (s7 hold episode + s8 oracle episodes in one process, bmkgen/episode_plan.py)
+  {"<episode index>": {"<VAR>": "<value>" | null}}: when episode k's hooks are created (task_benchmark.get_hook_callbacks,
+  once per episode, before the judge hook reads its environment) these variables are set (null = unset); variables an
+  episode does not list go back to the process's values. BMKGEN_EP_STEPOUT_SCALE=<k> in an episode's set scales genie's
+  StepOut / TimeOut limits for that episode only (what BMK_STEPOUT_SCALE does for a whole process; the limits are
+  applied when they are checked, so StepOut objects built before the episode's hooks are covered too).
+
 BMKGEN_FAST_HOOK=1|verify, BMKGEN_SETTLE=<json>  (per-process speed-ups: bmkgen/sim_speed.py)
   judge hook reads objects only when their transforms change (frames unchanged); genie's free-base settle wait timeout.
 """
@@ -253,6 +260,66 @@ def patch_phys_episodes(path: str) -> None:
     C._reset_env = _reset_env
     log(f"physics values per episode: {path} ({sorted(eps)})")
 
+# ----------------------------------------------------------------------------- environment per episode
+def patch_episode_env(path: str, mod) -> None:
+    """per-episode environment (s7 hold episode first, then the s8 oracle episodes): set when genie asks for the
+    episode's hook callbacks, i.e. before BmkJudgeHook() reads BMK_SPEC / BMK_BINDINGS and its start reads BMK_SNAPSHOT"""
+    eps = json.loads(open(path).read())
+    keys = sorted({k for v in eps.values() for k in v})
+    base = {k: os.environ.get(k) for k in keys}
+    st = {"n": -1}
+    g0 = mod.get_hook_callbacks
+
+    def get_hook_callbacks(policy):
+        st["n"] += 1
+        ov = eps.get(str(st["n"])) or {}
+        for k in keys:
+            v = ov[k] if k in ov else base[k]
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = str(v)
+        log(f"episode {st['n']} environment: {ov or 'process values'}")
+        return g0(policy)
+
+    mod.get_hook_callbacks = get_hook_callbacks
+    _episode_limits()
+    log(f"environment per episode: {path} ({sorted(eps)})")
+
+
+def scaled(raw, now, scale_env):
+    """a StepOut / TimeOut limit while an episode runs: raw (the task's value) x BMKGEN_EP_STEPOUT_SCALE when the
+    episode sets it, else the value the limit was built with (now)"""
+    k = scale_env.get("BMKGEN_EP_STEPOUT_SCALE")
+    if not k or raw is None:
+        return now
+    return type(now)(round(raw * float(k))) if isinstance(now, int) else float(raw) * float(k)
+
+
+def _episode_limits() -> None:
+    """outermost StepOut / TimeOut wrappers (installed after the hook's BMK_CARD_END / BMK_STEPOUT_SCALE ones): keep the
+    task's raw limit, apply the episode's scale on every check"""
+    from geniesim_benchmark.plugins.ader.action import common_actions as ca
+
+    def wrap(cls, attr):                 # genie builds them as StepOut(env, max_step=...) / TimeOut(env, time_out=...)
+        init0, upd0 = cls.__init__, cls.update
+
+        def init(self, *args, **kw):
+            init0(self, *args, **kw)
+            limit = kw[attr] if attr in kw else (args[1] if len(args) > 1 else None)
+            self._bmkgen_raw, self._bmkgen_built = limit, getattr(self, attr)
+
+        def update(self, *args, **kw):
+            if hasattr(self, "_bmkgen_raw"):
+                setattr(self, attr, scaled(self._bmkgen_raw, self._bmkgen_built, os.environ))
+            return upd0(self, *args, **kw)
+
+        cls.__init__, cls.update = init, update
+
+    wrap(ca.StepOut, "max_step")
+    wrap(ca.TimeOut, "time_out")
+
+
 def patch_gpu(gpu: int) -> None:
     import isaacsim
     cls = isaacsim.SimulationApp
@@ -269,6 +336,8 @@ def patch_gpu(gpu: int) -> None:
 
 # ----------------------------------------------------------------------------- launcher
 def bmkgen_patches(mod) -> None:
+    if os.environ.get("BMKGEN_EPISODE_ENV"):
+        patch_episode_env(os.environ["BMKGEN_EPISODE_ENV"], mod)
     if os.environ.get("BMKGEN_PHYS_EPISODES"):
         patch_phys_episodes(os.environ["BMKGEN_PHYS_EPISODES"])
     if os.environ.get("BMKGEN_FRESH_FILES"):

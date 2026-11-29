@@ -12,17 +12,24 @@ Output: artifacts/s7_physics/<task_id>/<layout>.json {"ok", "objects": {id: {dri
   layout whose task files disagree with the project's rate / base mode (s1b_physics.sim_rate, the one the s1b tests
   used) is not ok. Articulated joints are measured after genie's warm-up (t >= PRESETTLE_S), like the s1b
   warm-up hold test.
+  One process with s8 (oracle.s7_s8_one_process, default true, bmkgen/episode_plan.py): the hold episode is episode 0
+  of a genie process that then runs s8's oracle episodes of the layout; s7 judges episode 0 as soon as its hook result
+  exists (same analysis) and stops the process when the layout fails; a passing layout leaves its oracle episodes to s8
+  (artifacts/s8_oracle/<task_id>/<layout>_prerun.json). The report's "states" names the hold episode's states.jsonl
+  (s9's offline null policies read it), "one_process" the mode.
 """
 from __future__ import annotations
 
 import glob
 import json
 import math
+import os
 from pathlib import Path
 
-from .. import genie_task, rules, sim_version
+from .. import episode_plan, genie_task, rules, sim_version
 from ..schema import *  # noqa: F401,F403
 from .s8_oracle import layout_key, reusable, run_episode, selected
+from . import s8_oracle as S8
 
 needs_isaac = True
 SIM_VERSION = True                  # the input hash includes the genie_sim / G2 control version (bmkgen/sim_version.py)
@@ -109,6 +116,74 @@ def rate_check(want: tuple, got: dict) -> list:
     return bad
 
 
+def report(ctx, e: dict, r: dict, states, rate_want: tuple) -> dict:
+    """s7 verdict of layout e from its hold episode (run summary r, the episode's states.jsonl)"""
+    names = {o["name"] for o in e.get("objects") or [] if o.get("name")}
+    placed = {o["name"]: o["xyz"] for o in e.get("objects") or [] if o.get("name") and o.get("xyz")}
+    rep = analyze(Path(states), names or None, placed) if states and Path(states).exists() else \
+        {"ok": False, "error": "no states.jsonl", "end": r.get("end_reason")}
+    rate = genie_rate(ctx, e)
+    ticks, sim_s = r.get("physics_ticks"), r.get("sim_s")
+    rate["physics_hz_measured"] = round(ticks / sim_s, 1) if ticks and sim_s else None
+    rate["project"] = {"physics_hz": rate_want[0], "base_mode": rate_want[1]}
+    rate["mismatch"] = rate_check(rate_want, rate)
+    rep["rate"] = rate
+    if rate["mismatch"]:
+        rep["ok"] = False
+    rep.update(run_dir=r["run_dir"], task=e["task"], layout=e["layout"], states=str(states) if states else None)
+    return rep
+
+
+def run_one_process(ctx, e: dict, k: int, scale: float, rate_want: tuple, allm: list):
+    """hold episode + s8's oracle episodes of layout e in one genie process (bmkgen/episode_plan.py); the s7 report,
+    or None when the oracle plan failed before any episode ran (the caller then runs the hold episode alone)"""
+    cfg = S8.ocfg(ctx)
+    n_runs = int(cfg.get("runs", rules.ORACLE_RUNS))
+    probes = S8.probe_layouts(allm) if cfg.get("physics_extremes", True) else set()
+    tags, phys, sides, ext = S8.oracle_episodes(ctx, e, n_runs, probes)
+    env = None
+    if phys:
+        pf = ctx.out / "runs" / e["task"] / f"phys_episodes_s7_{os.getpid()}_{k}.json"
+        pf.parent.mkdir(parents=True, exist_ok=True)
+        pf.write_text(json.dumps(episode_plan.shift_phys(phys, 1), indent=1))
+        env = {"BMKGEN_PHYS_EPISODES": str(pf)}
+    seen = {}
+
+    def first(W):
+        """episode 0's hook dir once its result.json is complete"""
+        res = sorted(glob.glob(str(Path(W) / "hook" / "*" / "result.json")))
+        if not res:
+            return None
+        try:
+            return dict(S8._summ(Path(res[0])), run_dir=str(W)), Path(res[0]).with_name("states.jsonl")
+        except ValueError:                   # still being written
+            return None
+
+    def watch(W):
+        if "rep" in seen:
+            return None
+        f = first(W)
+        if f is None:
+            return None
+        seen["rep"] = report(ctx, e, f[0], f[1], rate_want)
+        return None if seen["rep"]["ok"] else "s7 hold episode not static"
+
+    allr = S8.run_episodes(ctx, e, "oracle", ["hold"] + tags, offset=10 * k, extra_env=env,
+                           episode_policies=["stand_still", "oracle"], episode_env={"0": episode_plan.hold_episode_env(scale)},
+                           watch=watch)
+    if allr[0].get("end_reason") in ("plan_error", "plan_timeout"):
+        ctx.log(f"[s7] {e['task_id']}/{e['layout']}: oracle plan failed ({allr[0]['end_reason']}), hold episode alone")
+        return None
+    f = first(allr[0]["run_dir"])
+    rep = report(ctx, e, dict(allr[0], **(f[0] if f else {})), f[1] if f else None, rate_want)
+    rep["one_process"] = {"episodes": len(allr), "stopped": allr[0].get("stopped"), "process_wall_s": allr[0].get("wall_s")}
+    if rep["ok"]:
+        runs, ext_runs = allr[1:1 + n_runs], allr[1 + n_runs:]
+        episode_plan.write_prerun(ctx, e, cfg, {"runs": runs, "ext_runs": ext_runs, "sides": sides, "ext": ext},
+                                  S8._write_shared)
+    return rep
+
+
 def run(ctx) -> dict:
     from .s1b_physics import sim_rate
     rate_want = sim_rate(ctx)
@@ -129,27 +204,21 @@ def run(ctx) -> dict:
             todo.append(e)
     if len(todo) < len(man):
         ctx.log(f"[s7] reusing {len(man) - len(todo)}/{len(man)} unchanged layouts")
+    one = episode_plan.enabled(S8.ocfg(ctx))
+    allm = genie_task.load_manifest(ctx) if one else None
     for k, e in enumerate(todo):
-        r = run_episode(ctx, e, "stand_still", tag="hold", judge=False, offset=10 * k,
-                        extra_env={"BMK_STEPOUT_SCALE": str(scale), "BMK_SNAPSHOT": "0"}, timeout_s=1800)
-        st = sorted(glob.glob(str(Path(r["run_dir"]) / "hook" / "*" / "states.jsonl")))
-        names = {o["name"] for o in e.get("objects") or [] if o.get("name")}
-        placed = {o["name"]: o["xyz"] for o in e.get("objects") or [] if o.get("name") and o.get("xyz")}
-        rep = analyze(Path(st[-1]), names or None, placed) if st else {"ok": False, "error": "no states.jsonl", "end": r.get("end_reason")}
+        rep = run_one_process(ctx, e, k, scale, rate_want, allm) if one else None
+        if rep is None:                 # separate hold run (switch off, or the oracle plan failed in the joint process)
+            r = run_episode(ctx, e, "stand_still", tag="hold", judge=False, offset=10 * k,
+                            extra_env={"BMK_STEPOUT_SCALE": str(scale), "BMK_SNAPSHOT": "0"}, timeout_s=1800)
+            st = sorted(glob.glob(str(Path(r["run_dir"]) / "hook" / "*" / "states.jsonl")))
+            rep = report(ctx, e, r, Path(st[-1]) if st else None, rate_want)
+        r = {"run_dir": rep["run_dir"]}
         if rep.get("scene_unstable"):
             ctx.review.add(f"s7.scene_unstable.{e['task']}", "s7_physics", "scene-provided objects move by themselves "
                            f"(not near the task objects): {json.dumps(rep['scene_unstable'], ensure_ascii=False)[:300]}",
                            source="code", evidence={"run": r["run_dir"]})
-        rate = genie_rate(ctx, e)
-        ticks, sim_s = r.get("physics_ticks"), r.get("sim_s")
-        rate["physics_hz_measured"] = round(ticks / sim_s, 1) if ticks and sim_s else None
-        rate["project"] = {"physics_hz": rate_want[0], "base_mode": rate_want[1]}
-        rate["mismatch"] = rate_check(rate_want, rate)
-        rep["rate"] = rate
-        if rate["mismatch"]:
-            rep["ok"] = False
-        rep.update(run_dir=r["run_dir"], task=e["task"], layout=e["layout"], reuse_key=e["_key"],
-                   sim_version=sim_version.short(sim_version.describe(ctx.p.raw, ctx.local)))
+        rep.update(reuse_key=e["_key"], sim_version=sim_version.short(sim_version.describe(ctx.p.raw, ctx.local)))
         ctx.path("s7_physics", e["task_id"], f"{e['layout']}.json").write_text(json.dumps(rep, indent=1, ensure_ascii=False))
         res[f"{e['task_id']}/{e['layout']}"] = rep["ok"]
         if not rep["ok"]:
