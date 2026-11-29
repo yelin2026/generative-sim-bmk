@@ -458,6 +458,17 @@ class Arm:
         return out
 
 
+def _moves(prim) -> bool:
+    """a dynamic rigid body or an articulation root. genie_sim scenes (laboratory_2, home_*) author RigidBodyAPI on
+    every piece of furniture with physics:rigidBodyEnabled = false (static); those stay in the scene cloud
+    (2026-11-29: pruning them left 0 points, so drive / arm clearance was silently off in every genie scene)"""
+    from pxr import UsdPhysics
+    if prim.HasAPI(UsdPhysics.RigidBodyAPI):
+        en = prim.GetAttribute("physics:rigidBodyEnabled")
+        return not (en and en.HasAuthoredValue() and en.Get() is False)
+    return prim.HasAPI(UsdPhysics.ArticulationRootAPI)
+
+
 class SceneCloud:
     """static colliders of the scene USD (meshes with a collision API, not under a rigid body) sampled into a point
     cloud (<= SAMPLE_M spacing, world frame) for clearance queries of the carried object / arm along the drive"""
@@ -471,7 +482,7 @@ class SceneCloud:
         tris = []
         it = iter(Usd.PrimRange(st.GetPseudoRoot()))
         for prim in it:
-            if prim.HasAPI(UsdPhysics.RigidBodyAPI) or prim.HasAPI(UsdPhysics.ArticulationRootAPI):
+            if _moves(prim):
                 it.PruneChildren()                       # dynamic objects / articulations move: not static scene
                 continue
             if not prim.IsA(UsdGeom.Mesh):

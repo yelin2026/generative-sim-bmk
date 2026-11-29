@@ -323,3 +323,18 @@ APPROACH_STALL_JERR = 0.1          # rad: approach waypoint timed out with this 
 # median ray height of the surface, correct), but it was tipped ~35 deg by an open finger during the descend (top
 # grasp shifted TOP_GRASP_FWD_M along the closing axis: 5-10 mm vs 7.8 mm finger clearance) and the judge's AABB of
 # the tipped mesh reaches 2.3 cm below the top (> on_polygon gap 2 cm). primitives now shifts only along the pads.
+
+# BEHAVIOR-1K (OmniGibson) object USDs, 2026-11-29 feasibility run: base_link plus virtual "meta__<kind>_*" links
+# (fillable volume, toggle button, heat source ...) on fixed joints under an articulation root, and a placeholder
+# mass of 1 kg on base_link (OmniGibson sets mass from the category density at load). s0 ignores the meta links,
+# treats the object as one rigid body and flags the mass for s1 (volume x density).
+OMNIGIBSON_META_LINK_PREFIX = "meta__"
+
+# s7: a scene-provided object (not placed by bmkgen) that drifts / tilts beyond DRIFT_MM / TILT_DEG fails the layout only
+# when it starts within this xy distance of a placed object (it may be pushed by it); farther ones are scene defects
+# (genie_sim laboratory_2 clutter tips over by itself in every layout, 2026-11-29) reported as s7 "scene_unstable".
+S7_SCENE_NEAR_M = 0.25
+
+# s7: a placed object whose first recorded height differs from its placement by more than this fell (or was pushed up)
+# before the settle window: the cola of the home_b_aligned feasibility run started on the floor (table collider off).
+S7_START_DZ_M = 0.03

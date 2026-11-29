@@ -14,6 +14,9 @@ if [ "$G" != /workspace ]; then
   [ -e "$G/BMKGEN_SIM_VERSION.json" ] || { echo "[bmkgen_bench] BMKGEN_GENIE_ROOT=$G is not a genie_sim version dir" >&2; exit 2; }
   export PYTHONPATH="$G/source/geniesim/src:$G/source/geniesim_benchmark/src:$G/source/geniesim_cli/src:$G/source/geniesim_ros/src${PYTHONPATH:+:$PYTHONPATH}"
   export GENIESIM_REPO_ROOT="$G"
+  # genie reads its configs (eval_tasks/<task>.json ...) from $SIM_REPO_ROOT / $GENIESIM_REPO_PATH, which the devbox host
+  # env (geniesim-host-env.rc) pins to /workspace = the shared copy without this batch's task files (2026-11-29)
+  export SIM_REPO_ROOT="$G" GENIESIM_REPO_PATH="$G"
   echo "[bmkgen_bench] genie_sim from $G"
 fi
 cd "$G"

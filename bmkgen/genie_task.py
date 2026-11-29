@@ -485,9 +485,56 @@ def normalize(task: TaskSpec, layout: Layout) -> Layout:
     return layout
 
 
-def write_wrapper(ctx, name: str, scene_usd: str, moved: List[str]) -> str:
-    """<out>/scenes/<name>.usda = genie background + `active = false` on the moved scene prims; returns the path relative
-    to the assets root (genie's scene_usd convention)"""
+_PROPS: Dict[str, List[str]] = {}
+
+
+def scene_props(ctx, scene_usd: str) -> List[str]:
+    """dynamic rigid bodies the genie background itself ships (clutter props: laboratory_2 has 70), i.e. RigidBodyAPI
+    without physics:rigidBodyEnabled = false and not inside an articulation; scene_usd relative to the assets root"""
+    if scene_usd not in _PROPS:
+        from pxr import Usd, UsdPhysics
+        host_root = next((h for h, c in ctx.p.path_map if c == "/geniesim_assets"), None)
+        st = Usd.Stage.Open(str(Path(host_root) / scene_usd) if host_root else scene_usd)
+        out = []
+        it = iter(Usd.PrimRange(st.GetPseudoRoot()))
+        for prim in it:
+            if prim.HasAPI(UsdPhysics.ArticulationRootAPI):
+                it.PruneChildren()
+                continue
+            if prim.HasAPI(UsdPhysics.RigidBodyAPI):
+                en = prim.GetAttribute("physics:rigidBodyEnabled")
+                if not (en and en.HasAuthoredValue() and en.Get() is False):
+                    out.append(str(prim.GetPath()))
+                it.PruneChildren()
+        _PROPS[scene_usd] = out
+    return _PROPS[scene_usd]
+
+
+_OFF: Dict[str, List[str]] = {}
+
+
+def disabled_colliders(ctx, scene_usd: str) -> List[str]:
+    """prims of the genie background with CollisionAPI but physics:collisionEnabled = false. genie_sim scenes ship most
+    furniture like that (home_b_aligned 39 of 47 meshes incl. the dining table, laboratory_2 176): s2 / SceneCloud plan
+    on those surfaces, but in the simulator objects fall through them (2026-11-29: the cola started on the floor)"""
+    if scene_usd not in _OFF:
+        from pxr import Usd, UsdPhysics
+        host_root = next((h for h, c in ctx.p.path_map if c == "/geniesim_assets"), None)
+        st = Usd.Stage.Open(str(Path(host_root) / scene_usd) if host_root else scene_usd)
+        out = []
+        for prim in st.Traverse():
+            if prim.HasAPI(UsdPhysics.CollisionAPI):
+                a = prim.GetAttribute("physics:collisionEnabled")
+                if a and a.HasAuthoredValue() and a.Get() is False:
+                    out.append(str(prim.GetPath()))
+        _OFF[scene_usd] = out
+    return _OFF[scene_usd]
+
+
+def write_wrapper(ctx, name: str, scene_usd: str, moved: List[str], freeze: Optional[List[str]] = None,
+                  enable: Optional[List[str]] = None) -> str:
+    """<out>/scenes/<name>.usda = genie background + `active = false` on the moved scene prims (+ kinematic on the
+    `freeze` prims: project scene.freeze_props); returns the path relative to the assets root (genie's convention)"""
     from pxr import Sdf
     assets_root_ctr = "/geniesim_assets"
     host_root = next((h for h, c in ctx.p.path_map if c == assets_root_ctr), None)
@@ -505,6 +552,23 @@ def write_wrapper(ctx, name: str, scene_usd: str, moved: List[str]) -> str:
             sp = Sdf.CreatePrimInLayer(layer, q)
             sp.specifier = Sdf.SpecifierOver
         layer.GetPrimAtPath(prim).active = False
+    for prim in freeze or []:
+        if any(prim == m or prim.startswith(m + "/") for m in moved):
+            continue
+        for q in Sdf.Path(prim).GetPrefixes():
+            Sdf.CreatePrimInLayer(layer, q).specifier = Sdf.SpecifierOver
+        a = Sdf.AttributeSpec(layer.GetPrimAtPath(prim), "physics:kinematicEnabled", Sdf.ValueTypeNames.Bool)
+        a.default = True
+    for prim in enable or []:           # scene.enable_collisions
+        if any(prim == m or prim.startswith(m + "/") for m in moved):
+            continue
+        for q in Sdf.Path(prim).GetPrefixes():
+            if not layer.GetPrimAtPath(q):
+                Sdf.CreatePrimInLayer(layer, q).specifier = Sdf.SpecifierOver
+        ps = layer.GetPrimAtPath(prim)
+        a = ps.attributes.get("physics:collisionEnabled") or Sdf.AttributeSpec(ps, "physics:collisionEnabled",
+                                                                               Sdf.ValueTypeNames.Bool)
+        a.default = True
     layer.Save()
     hp = str(f)
     for h, c in ctx.p.path_map:
@@ -537,8 +601,13 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
     scene_dir = p.scene.get("genie_scene_dir", "")
     scene_usd = p.scene.get("genie_scene_usd") or (scene_dir.rstrip("/") + "/background.usda")
     moved = layout.params.get("moved_scene_objects") or []
-    if moved:     # scene objects re-placed by s5 (e.g. the microwave): deactivate them in a per-layout scene wrapper
-        scene_usd = write_wrapper(ctx, name, scene_usd, moved)
+    # scene.freeze_props: the background's own dynamic clutter becomes kinematic (still collides, cannot tip over by
+    # itself): genie_sim laboratory_2 props settle / tip in every episode and the judge then ends it with a fatal
+    # knock_over on a prop nobody touched (2026-11-29, feasibility run)
+    freeze = scene_props(ctx, scene_usd) if p.scene.get("freeze_props") else []
+    enable = disabled_colliders(ctx, scene_usd) if p.scene.get("enable_collisions") else []
+    if moved or freeze or enable:     # scene objects re-placed by s5 (e.g. the microwave): deactivate them in a per-layout scene wrapper
+        scene_usd = write_wrapper(ctx, name, scene_usd, moved, freeze, enable)
     ov = p.scene.get("physics_overrides")
     files = write_scene(gs / "benchmark/config/llm_task" / name / "0", objs, ctx.local(ov) if ov else None,
                         f"bmkgen {p.name} {task.task_id} {layout.name}", f"{slug(p.name)}_{name}")

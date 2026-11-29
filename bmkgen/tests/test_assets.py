@@ -144,3 +144,20 @@ def test_mesh_file_ingest(tmp_path):
     assert a.mass_kg > 0 and a.static_friction > 0 and a.source["mass_kg"] == "code"
     t = AssetMeta.load(out / "artifacts" / "s0_ingest" / "tray" / "meta.json")
     assert t.collider == "boxes" and t.container_inner is not None
+
+
+OG_MUG = Path(sitecfg.get("paths.assets_root") or "/nonexistent") / "objects/behavior1k_dec/mug/dhnxww/usd/dhnxww.usd"
+
+
+@pytest.mark.skipif(not OG_MUG.exists(), reason="decrypted BEHAVIOR-1K mug not on this machine")
+def test_omnigibson_ingest(tmp_path):
+    """BEHAVIOR-1K mug: meta__fillable link + fixed joint under an articulation root -> one rigid body, flagged mass"""
+    p, out = _project(tmp_path, [{"id": "mug", "path": str(OG_MUG)}])
+    assert run(str(p), only=["s0_ingest"], llm=False) == {"s0_ingest": "ok"}
+    m = AssetMeta.load(out / "artifacts" / "s0_ingest" / "mug" / "meta.json")
+    assert not m.articulated and m.source["mass_kg"] == "provided_flagged"
+    from pxr import Usd, UsdPhysics
+    st = Usd.Stage.Open(str(out / "artifacts" / "s0_ingest" / "mug" / "asset.usda"))
+    bodies = [x for x in st.Traverse() if x.HasAPI(UsdPhysics.RigidBodyAPI)]
+    assert [str(b.GetPath()) for b in bodies] == ["/mug"]
+    assert not any(x.HasAPI(UsdPhysics.ArticulationRootAPI) for x in st.Traverse())

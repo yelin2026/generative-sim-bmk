@@ -35,6 +35,7 @@ from pathlib import Path
 import numpy as np
 
 from .. import kin, rules
+from .. import shared_cache
 from ..schema import *  # noqa: F401,F403
 
 needs_isaac = False
@@ -422,7 +423,7 @@ def compute_reach(ctx, urdf: kin.URDF, prof: dict, base_height: float, workers: 
             key = hashlib.sha256(kin_src + json.dumps([str(urdf.path), arm_chain, a["ik"], REACH_BOUNDS, step, ap,
                                                        floor_z, boxes], sort_keys=True, default=str).encode()).hexdigest()[:16]
             cpath = cache_dir / f"{a['name']}_{ap}_{key}.npz"
-            if cpath.exists():
+            if shared_cache.fetch(cpath, "reach"):       # same robot / code in another project
                 with np.load(cpath) as f:
                     results[(a["name"], ap)] = {k: f[k] for k in f.files}
                 continue
@@ -447,6 +448,7 @@ def compute_reach(ctx, urdf: kin.URDF, prof: dict, base_height: float, workers: 
                  "rot_err_deg": r["rot_err_deg"].reshape(shape), "q": r["q"].reshape(shape + (-1,)),
                  "candidate": r["candidate"].reshape(shape)}
             np.savez_compressed(r["cpath"], **d)
+            shared_cache.publish(r["cpath"], "reach")
             results[(name, ap)] = d
     return {"x": xs, "y": ys, "z": zs, "maps": results, "meta": meta}
 

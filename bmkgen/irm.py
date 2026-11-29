@@ -479,7 +479,8 @@ class IRM:
     def load_or_build(cls, card, rc, cache_dir, procs: int = PROCS, log=print) -> "IRM":
         sp = spec(card, rc)
         f = Path(cache_dir) / f"irm_{spec_hash(sp)}.npz"
-        if f.exists():
+        from . import shared_cache
+        if shared_cache.fetch(f, "irm"):        # same robot in another project: same map
             with np.load(f, allow_pickle=False) as z:
                 data = {k: z[k] for k in z.files if k != "spec"}
             return cls(data, sp, card=card, rc=rc)
@@ -488,6 +489,7 @@ class IRM:
         tmp = f.with_suffix(".tmp.npz")
         np.savez_compressed(tmp, spec=np.array(json.dumps(sp, default=str)), **m.d)
         os.replace(tmp, f)
+        shared_cache.publish(f, "irm")
         log(f"[irm] cached {f}")
         return m
 

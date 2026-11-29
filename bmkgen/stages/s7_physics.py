@@ -45,7 +45,11 @@ def _tilt(q0, q1) -> float:
     return math.degrees(math.acos(d))
 
 
-def analyze(states_path: Path) -> dict:
+def analyze(states_path: Path, task_objects=None, placed=None) -> dict:
+    """task_objects: names of the objects bmkgen placed (manifest entry "objects"). When given, a scene-provided object
+    that moves by itself far from them (> rules.S7_SCENE_NEAR_M at t0) is reported in "scene_unstable" and does not fail
+    the layout: genie_sim scenes ship dozens of dynamic clutter props (laboratory_2: 70), some of which settle or tip
+    on their own in every layout (2026-11-29). Scene objects near a placed object still fail it (pushed by it)."""
     frames = [json.loads(ln) for ln in open(states_path) if ln.strip()]
     if not frames:
         return {"ok": False, "error": "no frames"}
@@ -61,9 +65,22 @@ def analyze(states_path: Path) -> dict:
               if isinstance(v, (int, float))}
     contacts = sorted({str(c) for f in frames if f["t"] <= 0.5 + frames[0]["t"] for c in f.get("robot_contacts") or []})
     bad = {k: v for k, v in objs.items() if v["drift_mm"] >= rules.DRIFT_MM or v["tilt_deg"] >= rules.TILT_DEG}
+    scene_unstable = {}
+    if task_objects:
+        mine = [f0["objects"][k]["pos"] for k in task_objects if k in f0["objects"]]
+        for k in [k for k in bad if k not in task_objects]:
+            near = min((math.dist(f0["objects"][k]["pos"][:2], m[:2]) for m in mine), default=float("inf"))
+            if near > rules.S7_SCENE_NEAR_M:
+                scene_unstable[k] = dict(bad.pop(k), nearest_task_object_m=round(near, 2))
+    # start drop: the first recorded frame vs the placement (a support without a collider in the simulator lets the
+    # object fall before PRESETTLE_S; drift after that is 0, so the drift check alone passed it, 2026-11-29)
+    t0f = frames[0]["objects"]
+    for k, xyz in (placed or {}).items():
+        if k in t0f and abs(t0f[k]["pos"][2] - xyz[2]) > rules.S7_START_DZ_M:
+            bad[k] = dict(objs.get(k, {}), start_dz_m=round(t0f[k]["pos"][2] - xyz[2], 3))
     badj = {k: v for k, v in joints.items() if v >= 1.0}
     return {"ok": not bad and not badj and not contacts, "t_span": [f0["t"], f1["t"]], "objects": objs, "bad_objects": bad,
-            "joints_deg": joints, "bad_joints": badj, "robot_contacts_t0": contacts}
+            "scene_unstable": scene_unstable, "joints_deg": joints, "bad_joints": badj, "robot_contacts_t0": contacts}
 
 
 def genie_rate(ctx, e: dict) -> dict:
@@ -116,7 +133,13 @@ def run(ctx) -> dict:
         r = run_episode(ctx, e, "stand_still", tag="hold", judge=False, offset=10 * k,
                         extra_env={"BMK_STEPOUT_SCALE": str(scale), "BMK_SNAPSHOT": "0"}, timeout_s=1800)
         st = sorted(glob.glob(str(Path(r["run_dir"]) / "hook" / "*" / "states.jsonl")))
-        rep = analyze(Path(st[-1])) if st else {"ok": False, "error": "no states.jsonl", "end": r.get("end_reason")}
+        names = {o["name"] for o in e.get("objects") or [] if o.get("name")}
+        placed = {o["name"]: o["xyz"] for o in e.get("objects") or [] if o.get("name") and o.get("xyz")}
+        rep = analyze(Path(st[-1]), names or None, placed) if st else {"ok": False, "error": "no states.jsonl", "end": r.get("end_reason")}
+        if rep.get("scene_unstable"):
+            ctx.review.add(f"s7.scene_unstable.{e['task']}", "s7_physics", "scene-provided objects move by themselves "
+                           f"(not near the task objects): {json.dumps(rep['scene_unstable'], ensure_ascii=False)[:300]}",
+                           source="code", evidence={"run": r["run_dir"]})
         rate = genie_rate(ctx, e)
         ticks, sim_s = r.get("physics_ticks"), r.get("sim_s")
         rate["physics_hz_measured"] = round(ticks / sim_s, 1) if ticks and sim_s else None

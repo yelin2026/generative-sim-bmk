@@ -127,8 +127,16 @@ def _ingest_usd(ctx, aid, src: Path, d: Path) -> AssetMeta:
     joints = [p for p in sst.Traverse() if p.IsA(UsdPhysics.RevoluteJoint) or p.IsA(UsdPhysics.PrismaticJoint)]
     art_roots = [p for p in sst.Traverse() if p.HasAPI(UsdPhysics.ArticulationRootAPI)]
     bodies = [p for p in sst.Traverse() if p.HasAPI(UsdPhysics.RigidBodyAPI)]
-    articulated = bool(joints or art_roots)
     notes = []
+    omnigibson = _is_omnigibson(sst)
+    if omnigibson:      # BEHAVIOR-1K: meta__* links (fillable volume, toggle button ...) are virtual bodies on fixed joints
+        meta_b = [b for b in bodies if b.GetName().startswith(rules.OMNIGIBSON_META_LINK_PREFIX)]
+        if meta_b:
+            notes.append(f"OmniGibson asset: {len(meta_b)} meta link(s) ignored ({', '.join(b.GetName() for b in meta_b)})")
+        bodies = [b for b in bodies if b not in meta_b]
+        if not joints and len(bodies) == 1:
+            art_roots = []      # an articulation root only because of the meta links' fixed joints
+    articulated = bool(joints or art_roots)
     if articulated or len(bodies) != 1:
         rsrc = dp
         if not articulated and len(bodies) > 1:
@@ -172,13 +180,27 @@ def _ingest_usd(ctx, aid, src: Path, d: Path) -> AssetMeta:
                 c = geom.xf([tuple(com)], M)[0]
                 meta.com, meta.source["com"] = tuple(float(x) for x in c), "provided"
                 UsdPhysics.MassAPI(root).CreateCenterOfMassAttr(Gf.Vec3f(*[float(x) for x in c]))
-        for api in (UsdPhysics.RigidBodyAPI, UsdPhysics.MassAPI):
+        for api in (UsdPhysics.RigidBodyAPI, UsdPhysics.MassAPI, UsdPhysics.ArticulationRootAPI):
             if child.HasAPI(api):
                 child.RemoveAPI(api)
+        if omnigibson and meta.source.get("mass_kg") == "provided":
+            # OmniGibson computes mass from the category density at load time; the USD keeps a placeholder (1 kg)
+            meta.source["mass_kg"] = "provided_flagged"
+            notes.append(f"OmniGibson placeholder mass {meta.mass_kg:.3f} kg (s1 replaces it)")
         _collider(ctx, st, root, meta, vis)
     _material(st, root, meta)
     st.GetRootLayer().Save()
     return meta
+
+
+def _is_omnigibson(sst) -> bool:
+    """BEHAVIOR-1K / OmniGibson object USD: <model>/base_link + a top-level PhysicsScene, or meta__ links"""
+    dp = sst.GetDefaultPrim()
+    if not dp:
+        return False
+    if any(c.GetName().startswith(rules.OMNIGIBSON_META_LINK_PREFIX) for c in dp.GetChildren()):
+        return True
+    return bool(dp.GetChild("base_link")) and any(c.GetTypeName() == "PhysicsScene" for c in sst.GetPseudoRoot().GetChildren())
 
 
 def _shape_fields(meta: AssetMeta, vis):

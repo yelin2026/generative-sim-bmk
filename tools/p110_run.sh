@@ -374,6 +374,9 @@ if (oc.get("pick") or oc.get("layouts")) and os.environ.get("BMKGEN_P110_FULL_SY
     pick = [list(x) for x in oc.get("pick") or []]
     ents = [e for e in man if [e["task_id"], e["layout"]] in pick] if pick else [e for e in man if e["layout"] in oc["layouts"]]
     octr = ctr(out)
+    # genie's scene_usd is relative to the assets root (bmkgen_out/<project>/scenes/<task>.usda: the s6 scene wrapper of
+    # moved scene objects / scene.freeze_props): match that spelling too (2026-11-29: the wrapper never reached mm-dev4)
+    orel = octr[len("/geniesim_assets/"):] if octr.startswith("/geniesim_assets/") else octr
     rel = set()
     def refs(o):
         if isinstance(o, dict):
@@ -381,7 +384,7 @@ if (oc.get("pick") or oc.get("layouts")) and os.environ.get("BMKGEN_P110_FULL_SY
         elif isinstance(o, list):
             for x in o: refs(x)
         elif isinstance(o, str):
-            for root in (out, octr):
+            for root in (out, octr, orel):
                 if o.startswith(root + "/"):
                     r = o[len(root) + 1:]
                     usd = r.rsplit(".", 1)[-1].startswith("usd")      # a USD may reference siblings: take its dir
@@ -440,6 +443,7 @@ if oc.get("pick") or oc.get("layouts"):
 else:
     vents = man_all
 octr2 = ctr(out)
+orel2 = octr2[len("/geniesim_assets/"):] if octr2.startswith("/geniesim_assets/") else octr2
 vset = set()
 def vrefs(o, depth=0):
     if isinstance(o, dict):
@@ -447,7 +451,7 @@ def vrefs(o, depth=0):
     elif isinstance(o, list):
         for x in o: vrefs(x, depth)
     elif isinstance(o, str):
-        for root in (out, octr2):
+        for root in (out, octr2, orel2):
             if o.startswith(root + "/"):
                 r = os.path.normpath(o[len(root) + 1:])
                 fp = os.path.join(out, r)

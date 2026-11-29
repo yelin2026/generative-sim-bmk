@@ -84,6 +84,12 @@ def run(ctx) -> dict:
     geo = load_scene_geometry(scene_usd, col_usd, sc.get("objects_scope"), asset_paths)
     ctx.log(f"[s2] meshes: static {len(geo['static'])} tris, {len(geo['objects'])} objects "
             f"({sum(len(o['tris']) for o in geo['objects'])} tris) [{time.time() - t0:.1f}s]")
+    n_off = geo.get("collision_disabled", 0)
+    if n_off and not sc.get("enable_collisions"):
+        ctx.review.add("s2.collision_disabled", "s2_scene", f"{n_off} scene meshes have physics:collisionEnabled = false: "
+                       "s2 / s5 still plan on them, the simulator does not collide with them (objects fall through); set "
+                       "scene.enable_collisions: true (s6 turns them on in the per-task scene wrapper)", source="code",
+                       blocking=True, evidence={"count": n_off})
     res = analyse(geo, ray_res=rules.SURFACE_RAY_GRID_M, nav_res=rules.NAV_GRID_M, log=ctx.log)
     ctx.log(f"[s2] analysis done [{time.time() - t0:.1f}s]")
 
@@ -173,6 +179,18 @@ def _has_collision(prim) -> bool:
     return False
 
 
+def _collision_off(prim) -> bool:
+    """the collider of this mesh (its own or an ancestor's CollisionAPI) has physics:collisionEnabled = false"""
+    from pxr import UsdPhysics
+    p = prim
+    while p and p.IsValid() and p.GetPath().pathString != "/":
+        if p.HasAPI(UsdPhysics.CollisionAPI):
+            a = p.GetAttribute("physics:collisionEnabled")
+            return bool(a and a.HasAuthoredValue() and a.Get() is False)
+        p = p.GetParent()
+    return False
+
+
 def _refs(prim) -> List[str]:
     out = []
     for spec in prim.GetPrimStack():
@@ -195,7 +213,7 @@ def load_scene_geometry(scene_usd: str, collision_usd: str = "", objects_scope: 
     root = stage.GetDefaultPrim() or stage.GetPseudoRoot()
     scope = stage.GetPrimAtPath(objects_scope) if objects_scope else root.GetChild("Objects")
     scope_path = scope.GetPath().pathString + "/" if scope and scope.IsValid() else None
-    static, referenced = [], False
+    static, referenced, n_off = [], False, 0
     for p in stage.Traverse():
         if not p.IsA(UsdGeom.Mesh):
             continue
@@ -204,6 +222,7 @@ def load_scene_geometry(scene_usd: str, collision_usd: str = "", objects_scope: 
             continue
         if not _has_collision(p):
             continue
+        n_off += _collision_off(p)
         t = _tris_of(p, cache)
         if t is not None:
             static.append(t)
@@ -250,7 +269,7 @@ def load_scene_geometry(scene_usd: str, collision_usd: str = "", objects_scope: 
             pose[:3, 3] *= mpu
             objects.append({"prim": ch.GetPath().pathString, "asset_id": aid, "pose": pose.reshape(-1).round(6).tolist(),
                             "tris": T, "movable": bool(movable), "ref": refs[0] if refs else ""})
-    return {"static": S, "objects": objects}
+    return {"static": S, "objects": objects, "collision_disabled": n_off}
 
 
 # ----------------------------------------------------------------------------- ray grid
