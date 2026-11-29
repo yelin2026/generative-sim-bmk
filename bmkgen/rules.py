@@ -81,6 +81,10 @@ ORACLE_RUNS = 3                    # every layout: 3 runs, results must be ident
 T_MAX_FACTOR = 2.0                 # t_max = oracle duration x 2 (rounded up to 10 s)
 T_HOLD_S = 2.0
 NULL_POLICIES = ("stand_still", "flail", "declare_done")   # must all fail with the expected tags
+# s9 flail null policy: sweep this many seconds, then hold still (early stop fast-forwards the judge to t_max). History
+# 2026-11-26..29: 105 flail episodes, all ran the full t_max (7200 steps = 240 s), none reached any checkpoint (all
+# timeout + never_grasped); 0 = sweep for the whole episode (oracle.flail_s overrides)
+FLAIL_S = 60.0
 
 # ---------------------------------------------------------------- process
 # change one thing -> rerun only what depends on it; the pipeline hashes every stage's inputs

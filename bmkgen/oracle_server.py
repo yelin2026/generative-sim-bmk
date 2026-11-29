@@ -50,6 +50,9 @@ ap.add_argument("--idle-file", default="", help="created once the policy only ho
 ap.add_argument("--abort-on-drop", action="store_true", help="oracle: the grasped object left the hand before the "
                 "release (not touching, > DROP_DIST_M from the gripper centre for DROP_CALLS inferences) -> skip the "
                 "rest of the plan and hold (the plan cannot re-grasp, so the episode can no longer succeed)")
+ap.add_argument("--flail-s", type=float, default=0.0, help="flail: sweep for this many seconds of control steps, then "
+                "hold the posture reached and signal idle (sim_launch early stop fast-forwards the judge to t_max); 0 = "
+                "sweep until the episode ends")
 ap.add_argument("--abort-on-miss", action="store_true", help="oracle: the grip closed on the grasp object but the hand "
                 "is empty (no contact, fingers fully closed or the object far from the hand, bmkgen/grasp_miss.py) and no "
                 "later grasp follows -> skip the rest of the plan and hold (lift / drive / place cannot change the outcome)")
@@ -207,7 +210,16 @@ def null_step(q):
     if st["q0"] is None and len(q) == 14:
         st["q0"] = q.copy()
     q0 = st["q0"] if st["q0"] is not None else np.zeros(14)
-    if a.policy == "flail":
+    if a.policy == "flail" and a.flail_s > 0 and st["calls"] * n / 30.0 >= a.flail_s:
+        if st.get("flail_hold") is None:            # the posture of the last sweep step: no jump when the sweep ends
+            r = q0.copy()
+            t = a.flail_s
+            for j, amp, per, ph in FLAIL:
+                r[j] += min(1.0, t / 2.0) * amp * math.sin(2 * math.pi * t / per + ph)
+            st["flail_hold"] = r
+        arms(res, [st["flail_hold"]], n)
+        signal_idle("flail_done")
+    elif a.policy == "flail":
         rows = []
         for k in range(n):
             t = (st["calls"] * n + k) / 30.0
