@@ -25,12 +25,14 @@ import subprocess
 from pathlib import Path
 
 from .. import genie_task, rules, sim_version  # noqa: F401
+from .. import provided as _provided_mod
 from ..schema import AssetMeta, Layout, RobotCard, SceneMeta, TaskSpec
 from . import s1b_physics
 
 needs_isaac = False
 SIM_VERSION = True                  # the input hash includes the genie_sim / G2 control version (bmkgen/sim_version.py)
 PROJECT_KEYS: list = ["robot", "scene", "external", "path_map"]
+PROVIDED = (("asset", "hold"), ("scene", "hold"))   # bmkgen/provided.py -> manifest hold_provided
 CODE_DEPS: list = ["genie_task.py", "primitives.py", "schema.py"]
 
 
@@ -61,6 +63,24 @@ def load_inputs(ctx):
     return tasks, layouts, assets, scene, card
 
 
+def mark_hold_provided(ctx, man) -> int:
+    """manifest entries whose scene and every placed object are declared stable at rest (bmkgen/provided.py section
+    "hold") get hold_provided = true: s7 then skips their hold episode. Decided here (workstation side), because s7
+    may run on a remote sim host that has the manifest but not the assets' sidecar files. Returns how many."""
+    if not (_provided_mod.scene(ctx).get("hold") or {}).get("stable"):
+        return 0
+    stable = {a["id"] for a in ctx.p.assets if (_provided_mod.asset(ctx, a).get("hold") or {}).get("stable")}
+    n = 0
+    for e in man:
+        ids = [o.get("asset_id") for o in e.get("objects") or []]
+        if ids and all(i in stable for i in ids):
+            e["hold_provided"] = True
+            n += 1
+    if n:
+        ctx.log(f"[s6] {n}/{len(man)} layouts: scene and objects declared stable -> s7 hold episode skipped")
+    return n
+
+
 def run(ctx) -> dict:
     tasks, layouts, assets, scene, card = load_inputs(ctx)
     keep = {}
@@ -77,6 +97,8 @@ def run(ctx) -> dict:
                 errors[f"{t.task_id}/{L.name}"] = f"{type(e).__name__}: {e}"
         keep[t.task_id] = ok
     man = genie_task.build_all(ctx, tasks, keep, scene, assets, card)
+    if mark_hold_provided(ctx, man):
+        (ctx.out / "manifest_g2m.json").write_text(json.dumps(man, indent=1, ensure_ascii=False))
     # which genie_sim / G2 control version these tasks are built for (and s7..s9 must run with: p110_batch exports it)
     sv = sim_version.short(sim_version.describe(ctx.p.raw, ctx.local, fresh=True))
     (ctx.out / "sim_version.json").write_text(json.dumps(sv, indent=1))

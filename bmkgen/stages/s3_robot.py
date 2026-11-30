@@ -36,11 +36,13 @@ import numpy as np
 
 from .. import kin, rules
 from .. import shared_cache
+from .. import provided as _provided_mod
 from ..schema import *  # noqa: F401,F403
 
 needs_isaac = False
 USES_LLM = True
 PROJECT_KEYS: list = ["robot"]
+PROVIDED = (("robot", "card"),)   # bmkgen/provided.py
 CODE_DEPS: list = ["kin.py"]
 
 STAGE = "s3_robot"
@@ -601,12 +603,16 @@ def spec_sheet(ctx, card: RobotCard, gw: dict) -> dict:
 
 # ----------------------------------------------------------------------------- stage
 def provided(ctx) -> bool:
-    """project.robot.card points to a complete RobotCard (arms, grippers, reach maps) -> copy it and skip"""
-    p = ctx.p.robot.get("card")
-    if not p or not Path(ctx.local(p)).exists():
-        return False
+    """the robot ships a complete RobotCard (sidecar / robot.provided.card / robot.card: path or dict; arms, grippers,
+    reach maps) -> copy it and skip"""
+    p = _provided_mod.robot(ctx).get("card")
     try:
-        card = RobotCard.load(ctx.local(p))
+        if isinstance(p, dict):
+            card = RobotCard.from_dict(p)
+        elif p and Path(ctx.local(p)).exists():
+            card = RobotCard.load(ctx.local(p))
+        else:
+            return False
     except Exception:
         return False
     complete = card.arms and all(a.name in card.grippers for a in card.arms) and all(

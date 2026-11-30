@@ -24,6 +24,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from . import provided
 from .llm import DEFAULT_MODELS, LLM
 from .llm import settings as llm_settings
 from .review import Review
@@ -146,7 +147,7 @@ class Ctx:
         self.state_path.write_text(json.dumps(self.state, indent=1))
 
 
-_NOT_INPUTS = {"pipeline.py", "cli.py", "llm.py", "review.py", "s1b_remote.py", "s5_remote.py",
+_NOT_INPUTS = {"pipeline.py", "cli.py", "llm.py", "provided.py", "review.py", "s1b_remote.py", "s5_remote.py",
                "sitecfg.py"}   # orchestration / LLM + remote-run transport (answers cached by prompt; remote results = local) + where things are (site), not stage logic
 _RULES_REF = re.compile(r"\b(?:rules|RULES)\.([A-Z][A-Z0-9_]*)")
 _REL_IMPORT = re.compile(r"^\s*from\s+(\.+)([\w.]*)\s+import\s+([\w, ()]+)", re.M)
@@ -216,6 +217,10 @@ def _hash_inputs(ctx: Ctx, mod, name: str) -> str:
         m = getattr(ctx.llm, "model", "")
         if getattr(ctx.llm, "enabled", False) and m and m != DEFAULT_MODELS.get(ctx.llm.backend, ("",))[0]:
             h.update(f":{m}".encode())     # another model reruns the LLM stages (default model: key unchanged)
+    if getattr(mod, "PROVIDED", None):             # information the inputs ship (bmkgen/provided.py); '' = none given
+        pd = provided.digest(ctx, mod.PROVIDED)
+        if pd:
+            h.update(f"provided={pd}".encode())
     if getattr(mod, "SIM_VERSION", False):         # genie_sim / G2 control + robot files (bmkgen/sim_version.py)
         h.update(f"sim={_sim_id(ctx)}".encode())
     for up in STAGES[:STAGES.index(name)]:

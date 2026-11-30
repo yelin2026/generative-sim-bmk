@@ -207,6 +207,12 @@ def run(ctx) -> dict:
     one = episode_plan.enabled(S8.ocfg(ctx))
     allm = genie_task.load_manifest(ctx) if one else None
     for k, e in enumerate(todo):
+        if e.get("hold_provided"):     # scene + objects declared stable (s6, bmkgen/provided.py): no hold episode
+            rep = {"ok": True, "provided": True, "run_dir": None, "states": None, "task": e["task"], "layout": e["layout"],
+                   "reuse_key": e["_key"]}
+            ctx.path("s7_physics", e["task_id"], f"{e['layout']}.json").write_text(json.dumps(rep, indent=1))
+            res[f"{e['task_id']}/{e['layout']}"] = True
+            continue
         rep = run_one_process(ctx, e, k, scale, rate_want, allm) if one else None
         if rep is None:                 # separate hold run (switch off, or the oracle plan failed in the joint process)
             r = run_episode(ctx, e, "stand_still", tag="hold", judge=False, offset=10 * k,

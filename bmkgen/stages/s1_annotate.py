@@ -34,11 +34,14 @@ from pathlib import Path
 import numpy as np
 
 from .. import geom, rules
+from .. import provided as _provided_mod
 from ..schema import AssetMeta, Grasp, RobotCard
 
 needs_isaac = False
 USES_LLM = True
 PROJECT_KEYS: list = ["assets", "robot"]
+PROVIDED = (("asset", "annotation"),)   # bmkgen/provided.py
+PHYS_FIELDS = ("mass_kg", "static_friction", "dynamic_friction", "restitution")
 CODE_DEPS: list = ["geom.py", "phys_ranges.py"]
 
 DEFAULT_GRIPPER_MAX_W = 0.10
@@ -163,20 +166,36 @@ def gripper_width(ctx):
 
 # ----------------------------------------------------------------------------- one asset
 def annotate_one(ctx, m: AssetMeta, maxw: float, wsrc: str, pool=None):
-    """pass 1 (everything but the physics values): returns (meta, mesh, future of the material votes)"""
+    """pass 1 (everything but the physics values): returns (meta, mesh, future of the material votes).
+    Fields the asset provides (bmkgen/provided.py section "annotation") are taken as given and their step skipped."""
     aid = m.asset_id
+    given = {k: v for k, v in (_provided_mod.asset_by_id(ctx, aid).get("annotation") or {}).items()
+             if k in AssetMeta.__dataclass_fields__}
+    if given:
+        src_map = dict(m.source)
+        m = AssetMeta.from_dict({**m.to_dict(), **given})
+        m.source = {**src_map, **{k: "provided" for k in given}}
+        m.notes.append(f"s1: provided {sorted(given)}")
     st = geom.open_stage(m.usd)
     root = st.GetDefaultPrim().GetPath()
     vis = geom.prim_mesh(st, root)
     renders = geom.render_views(vis, ctx.path("s1_annotate", "renders", "x").parent, aid)
-    fut = _ask_votes(ctx, m, renders, pool)
-    _semantics(ctx, m, vis, renders)
-    _com(m, vis)
-    _grasps(ctx, m, st, vis, maxw, wsrc)
-    if not m.articulated:
+    all_phys = all(k in given for k in PHYS_FIELDS) or "phys" in given
+    fut = _Done([]) if all_phys else _ask_votes(ctx, m, renders, pool)   # mass + frictions given: no material votes
+    if "category" not in given and "name_zh" not in given:
+        _semantics(ctx, m, vis, renders)
+    if "com" not in given:
+        _com(m, vis)
+    if "grasps" not in given:
+        _grasps(ctx, m, st, vis, maxw, wsrc)
+    if not m.articulated and "stable_poses" not in given:
         m.stable_poses = [T.ravel().tolist() for T, _ in geom.stable_poses(vis)]
         m.source["stable_poses"] = "code"
-    if m.category in CONTAINERS:
+    if "container_inner" in given:
+        if m.category in CONTAINERS and m.container_inner is None:
+            ctx.review.add(f"s1.{aid}.container", "s1_annotate", f"{aid}: category {m.category} but the provided "
+                           "container_inner is empty", source="provided", blocking=True)
+    elif m.category in CONTAINERS:
         if m.container_inner is None:
             cav = geom.cavity_box(vis)
             m.container_inner = {"lo": cav["lo"], "hi": cav["hi"]} if cav else None

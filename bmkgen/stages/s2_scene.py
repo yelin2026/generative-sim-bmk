@@ -35,11 +35,13 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 from .. import nav, rules
+from .. import provided as _provided_mod
 from ..schema import *  # noqa: F401,F403
 
 needs_isaac = False
 USES_LLM = True
 PROJECT_KEYS: list = ["scene"]
+PROVIDED = (("scene", "scene_meta"),)   # bmkgen/provided.py
 CODE_DEPS: list = ["nav.py", "sim_support.py"]
 
 Z_TOP_ABOVE_FLOOR = 2.4          # rays start here (ceiling, lamps above are ignored)
@@ -58,11 +60,15 @@ LOW_CONF = 0.7
 
 # ----------------------------------------------------------------------------- stage api
 def provided(ctx) -> bool:
-    sm = (ctx.p.scene or {}).get("scene_meta")
-    if not sm or not Path(ctx.local(sm)).exists():
-        return False
+    """the scene ships its parse result (sidecar / scene.provided.scene_meta / scene.scene_meta: path or dict) -> skip"""
+    sm = _provided_mod.scene(ctx).get("scene_meta")
     try:
-        meta = SceneMeta.load(ctx.local(sm))
+        if isinstance(sm, dict):
+            meta = SceneMeta.from_dict(sm)
+        elif sm and Path(ctx.local(sm)).exists():
+            meta = SceneMeta.load(ctx.local(sm))
+        else:
+            return False
         ok = bool(meta.surfaces) and all(len(s.polygon) >= 3 for s in meta.surfaces)
     except Exception:
         return False

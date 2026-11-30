@@ -30,10 +30,12 @@ from pathlib import Path
 import numpy as np
 
 from .. import geom, rules
+from .. import provided as _provided_mod
 from ..schema import AssetMeta, Joint
 
 needs_isaac = False
 PROJECT_KEYS: list = ["assets"]
+PROVIDED = (("asset", "normalized"),)   # bmkgen/provided.py
 CODE_DEPS: list = ["geom.py"]
 ARTICULATED_SUPPORTED = ("microwave", "cabinet")
 HANDLE_RE = re.compile(r"handle|pull|knob|grip", re.I)
@@ -67,7 +69,9 @@ def run(ctx) -> dict:
 # ----------------------------------------------------------------------------- one asset
 def ingest_one(ctx, a: dict) -> AssetMeta:
     aid = a["id"]
-    src = geom.main_file(ctx.local(a["path"]))
+    norm = _provided_mod.asset(ctx, a).get("normalized") or {}
+    given_usd = norm.get("usd")
+    src = Path(ctx.local(given_usd)) if given_usd else geom.main_file(ctx.local(a["path"]))
     d = ctx.path("s0_ingest", aid, "asset.usda").parent
     ext = src.suffix.lower()
     if ext in geom.USD_EXTS:
@@ -76,10 +80,15 @@ def ingest_one(ctx, a: dict) -> AssetMeta:
         meta = _ingest_mesh(ctx, aid, src, d)
     else:
         raise ValueError(f"unsupported format {ext} (fbx needs the Isaac asset converter)")
-    for k, v in (a.get("meta") or {}).items():          # project-provided fields win
-        if hasattr(meta, k):
-            setattr(meta, k, v)
-            meta.source[k] = "provided"
+    if given_usd:                                       # already normalized: used as is (no wrapper, no colliders)
+        meta.usd = str(src)
+        meta.source["usd"] = "provided"
+        meta.notes.append("normalized USD provided: used as is; fields not provided were read from it")
+    fields = {k: v for k, v in norm.items() if k != "usd" and k in AssetMeta.__dataclass_fields__}
+    if fields:                                          # provided fields win (sidecar / project `provided` / `meta`)
+        src_map = dict(meta.source)
+        meta = AssetMeta.from_dict({**meta.to_dict(), **fields})
+        meta.source = {**src_map, **{k: "provided" for k in fields}}
     if meta.mass_kg > rules.MAX_DYNAMIC_MASS_KG and not meta.articulated:
         meta.notes.append(f"authored mass {meta.mass_kg:.1f} kg > {rules.MAX_DYNAMIC_MASS_KG} kg (s1 replaces it)")
         ctx.review.add(f"s0.{aid}.mass_too_high", "s0_ingest",

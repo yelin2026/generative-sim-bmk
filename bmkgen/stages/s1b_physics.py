@@ -61,6 +61,7 @@ from pathlib import Path
 from typing import Dict, Optional
 
 from .. import geom, rules
+from .. import provided as _provided_mod
 from .. import phys_ranges as PR
 from .. import physics_tests as PT
 from ..schema import AssetMeta, RobotCard
@@ -68,6 +69,7 @@ from ..schema import AssetMeta, RobotCard
 needs_isaac = False
 USES_LLM = True
 PROJECT_KEYS: list = ["physics", "robot", "assets"]
+PROVIDED = (("asset", "physics"),)   # bmkgen/provided.py
 CODE_DEPS: list = ["physics_tests.py", "geom.py", "phys_ranges.py"]
 
 TRUSTED = ("provided", "human")      # sources that are not re-estimated (bounds fixed: a failure goes to review)
@@ -107,7 +109,7 @@ def run(ctx) -> dict:
     rig["solver"] = PR.solver_settings("robot")
     used = _task_assets(ctx)
     res = {"ok": True, "assets": {}, "failed": [], "review": []}
-    entries, metas = {}, {}
+    entries, metas, given = {}, {}, {}
     for a in ctx.p.assets:
         aid = a["id"]
         f = ctx.art / "s1_annotate" / f"{aid}.json"
@@ -118,13 +120,20 @@ def run(ctx) -> dict:
         m = AssetMeta.load(f)
         metas[aid] = m
         entries[aid] = estimate(ctx, m, rig)
-        ctx.log(f"[s1b] {aid}: estimate {_vals(entries[aid])} tests {entries[aid]['tests']}")
+        pv = _provided_mod.asset(ctx, a).get("physics") or {}
+        if pv:
+            given[aid] = apply_provided(m, entries[aid], pv)
+        ctx.log(f"[s1b] {aid}: estimate {_vals(entries[aid])} tests {entries[aid]['tests']}"
+                + (f" provided {given[aid]}" if aid in given else ""))
     results = {}
-    if entries and cfg.get("sim", True):
-        results = _run_isaac(ctx, entries, rig, cfg)
+    sim = {aid: e for aid, e in entries.items() if not (given.get(aid) or {}).get("skip_tests")}
+    if sim and cfg.get("sim", True):
+        results = _run_isaac(ctx, sim, rig, cfg)
     for aid, e in entries.items():
         r = results.get(aid)
-        res["assets"][aid] = finalize(ctx, metas[aid], e, r, used is None or aid in used)
+        g = given.get(aid) or {}
+        res["assets"][aid] = finalize(ctx, metas[aid], e, r, used is None or aid in used,
+                                      provided_usd=g.get("usd"), provided_ok=bool(g.get("skip_tests")))
     res["sim_sec"] = results.get("_sec") if isinstance(results, dict) else None
     res["physics_hz"], res["base_mode"] = sim_rate(ctx, card)
     res["review"] = sorted(k for k in ctx.review.items if k.startswith("s1b.") and not ctx.review.decided(k))
@@ -559,7 +568,25 @@ def split_jobs(assets: list, workers: int) -> list:
 
 
 # ----------------------------------------------------------------------------- finalize
-def finalize(ctx, m: AssetMeta, e: dict, r: Optional[dict], used: bool) -> dict:
+def apply_provided(m: AssetMeta, e: dict, pv: dict) -> dict:
+    """the asset's provided physics (bmkgen/provided.py section "physics") over the estimate e (in place):
+    params {name: value | {value, range}}; verified / usd -> no Isaac tests for this asset. Returns what was used."""
+    used = []
+    for k, v in (pv.get("params") or {}).items():
+        val = v.get("value") if isinstance(v, dict) else v
+        if val is None:
+            continue
+        p = e["params"].setdefault(k, {})
+        p["value"], p["source"] = float(val), "provided"
+        rg = v.get("range") if isinstance(v, dict) else None
+        p["range"] = [float(rg[0]), float(rg[1])] if rg else PR.range_for(k, float(val), "provided", m.phys, e["wheeled"])
+        used.append(k)
+    skip = bool(pv.get("verified") or pv.get("usd"))
+    return {"params": used, "skip_tests": skip, "usd": pv.get("usd") or None}
+
+
+def finalize(ctx, m: AssetMeta, e: dict, r: Optional[dict], used: bool, provided_usd: Optional[str] = None,
+             provided_ok: bool = False) -> dict:
     aid = m.asset_id
     params = e["params"]
     final = {k: v["value"] for k, v in params.items()}
@@ -597,11 +624,11 @@ def finalize(ctx, m: AssetMeta, e: dict, r: Optional[dict], used: bool) -> dict:
                            evidence={"result": _short(tr), "values": final}, blocking=used)
         elif rid in ctx.review.items and not ctx.review.decided(rid):
             ctx.review.items.pop(rid)
-    if r is None and ctx.p.raw.get("physics", {}).get("sim", True) is False:
+    if r is None and not provided_ok and ctx.p.raw.get("physics", {}).get("sim", True) is False:
         ctx.review.add(f"s1b.{aid}.not_verified", "s1b_physics", f"{aid}: physics parameters not verified in simulation "
                        "(physics.sim: false)", source="default")
     e["author"]["material"] = e["author"]["material"] or any(k in changed for k in ("static_friction", "dynamic_friction", "restitution"))
-    layer = write_layer(ctx, m, final, e)
+    layer = Path(ctx.local(provided_usd)) if provided_usd else write_layer(ctx, m, final, e)
     mm = AssetMeta.from_dict(m.to_dict())
     if "mass_kg" in final:
         mm.mass_kg = final["mass_kg"]
@@ -618,12 +645,13 @@ def finalize(ctx, m: AssetMeta, e: dict, r: Optional[dict], used: bool) -> dict:
             mm.source[k] = params[k]["source"]
     if "angular_damping" in final:
         mm.notes.append(f"s1b angular damping {final['angular_damping']}")
-    mm.notes.append(f"s1b_physics: {'verified' if passed else 'NOT verified' if passed is False else 'not simulated'}"
+    mm.notes.append(f"s1b_physics: {'provided (no tests)' if provided_ok else 'verified' if passed else 'NOT verified' if passed is False else 'not simulated'}"
                     + (f", calibrated {changed}" if changed else ""))
     mm.usd = str(layer)
     mm.save(ctx.path("s1b_physics", f"{aid}.meta.json"))
     hz, base_mode = sim_rate(ctx, _card(ctx))
     out = {"asset_id": aid, "params": params, "tests": tests, "rounds": rounds, "calibrated": bool(passed),
+           "provided": {"tests_skipped": provided_ok, "usd": bool(provided_usd)},
            "solver": e["solver"], "range_tests": rr, "physics_hz": (r or {}).get("physics_hz", hz),
            "base_mode": (r or {}).get("base_mode", base_mode), "estimate_s1": e.get("estimate_s1"),
            "adjusted": changed, "usd": str(layer), "used_by_tasks": used,
