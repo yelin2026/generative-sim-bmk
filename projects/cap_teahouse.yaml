@@ -26,7 +26,9 @@ assets:
   - {id: sprite, path: "{assets_root}/objects/genie/sprite/Aligned.usda",
      provided: {annotation: {category: bottle, name_zh: 雪碧, aliases: [sprite bottle]}}}
   - {id: bowl, path: "{assets_root}/objects/benchmark/bowl/benchmark_bowl_025/Aligned.usda",
-     provided: {annotation: {category: bowl, name_zh: 碗, aliases: [bowl]}}}
+     # USD 1.06 kg (LLM 0.47-0.59): dropped at the lift in tool_carry (11-30)
+     provided: {annotation: {category: bowl, name_zh: 碗, aliases: [bowl]},
+                physics: {params: {mass_kg: 0.5, static_friction: 0.6, dynamic_friction: 0.5}}}}
   - {id: plate, path: "{assets_root}/objects/benchmark/plate/benchmark_plate_012/Aligned.usda",
      provided: {annotation: {category: plate, name_zh: 盘子, aliases: [plate]}}}
   - {id: basket, path: "{assets_root}/objects/open_world_doc_v1/shopping_basket/Aligned.usda",
@@ -48,7 +50,9 @@ assets:
   - {id: rubik_cube, path: "{assets_root}/objects/benchmark/rubik_cube/benchmark_rubik_cube_001/Aligned.usda",
      provided: {annotation: {category: toy, name_zh: 魔方, aliases: [rubik's cube]}}}
   - {id: papercup, path: "{assets_root}/objects/genie/papercup/Aligned.usda",
-     provided: {annotation: {category: cup, name_zh: 纸杯, aliases: [paper cup]}}}
+     # USD 0.165 kg (LLM 0.003-0.006), s1b grasp_hold failed; slipped in both saf_upright_cup oracles (11-30)
+     provided: {annotation: {category: cup, name_zh: 纸杯, aliases: [paper cup]},
+                physics: {params: {mass_kg: 0.03, static_friction: 0.6, dynamic_friction: 0.5}}}}
   - {id: toy_car, path: "{assets_root}/objects/benchmark/toy_car/benchmark_toy_car_018/Aligned.usda",
      provided: {annotation: {category: toy, name_zh: 玩具车, aliases: [toy car]}}}
   - {id: scraper, path: "{assets_root}/objects/benchmark/scraper/benchmark_scraper_000/Aligned.usda",
@@ -91,7 +95,7 @@ tasks:
     - {template: tool_carry, src: bar_inner_low_counter, bind: {tool: bowl, obj: lemon},
        zh: ["用碗把柠檬端到桌子另一边，手不要直接碰柠檬"], en: ["Carry the lemon to the other side of the table in the bowl, without touching the lemon."]}
     # ---- BIM 双臂协同
-    - {template: bim_cart_push, src: bar_inner_low_counter, bind: {cart: shopping_cart, objs: [cola]},
+    - {template: bim_cart_push, src: center_south_island_table, bind: {cart: shopping_cart, objs: [cola]},
        zh: ["双手扶好购物车，把它推到放着可乐的桌子前"], en: ["Push the shopping cart with both hands to the table with the cola."]}
     - {template: bim_box_lift, src: bar_inner_low_counter, bind: {obj: storage_bin},
        zh: ["用两只手把收纳箱抬起来，挪到桌子另一边"], en: ["Lift the storage bin with both hands and move it to the other side of the table."]}
@@ -101,8 +105,8 @@ tasks:
     - {template: dfm_towel_in_basket, src: bar_inner_low_counter, bind: {objs: [chips], container: basket},
        zh: ["把薯片袋放进购物篮，别压扁了"], en: ["Put the bag of chips into the shopping basket without crushing it."]}
     # ---- PHY 物理推理
-    - {template: phy_stack, src: bar_inner_low_counter, bind: {objs: [rubik_cube], container: carton},
-       zh: ["把魔方稳稳地放到纸箱顶上"], en: ["Put the cube on top of the carton so that it stays there."]}
+    - {template: phy_stack, src: bar_inner_low_counter, bind: {objs: [box], container: carton},
+       zh: ["把小盒子稳稳地放到纸箱顶上"], en: ["Put the small box on top of the carton so that it stays there."]}
     - {template: phy_roll_stop, src: south_booth_table_middle, bind: {obj: toy_car, push_m: 0.15},
        zh: ["把玩具车往旁边推一点，让它停在桌上，别滚下去"], en: ["Push the toy car a little sideways so that it stops on the table."]}
     # ---- SAF 安全

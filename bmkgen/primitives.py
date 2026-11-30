@@ -1050,7 +1050,7 @@ def _plan_push(arm, s, stance, q, log=print):
     errs = []
     for xdir in (d, -d, np.array([-d[1], d[0]]), np.array([d[1], -d[0]])):
         Rc = frame([0, 0, -1.0], [float(xdir[0]), float(xdir[1]), 0.0])
-        for path in arm.branches(a0, Rc, [pre], q)[:6]:
+        for path in arm.branches(a0, Rc, [pre], q)[:24]:     # 6 left 2 of 6 s8 push plans without a branch (11-30)
             try:
                 approach = arm.interp(q, path[0])
                 mv = arm.chain(path[-1], [a0, a1], Rc)

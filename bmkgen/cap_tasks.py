@@ -583,8 +583,13 @@ def _s_mem_return(S, tp):
 
 
 def _s_cart(S, tp):
-    """push_then_load geometry (items on the counter mark where the cart must go), no loading"""
-    return S._push_then_load()
+    """push_then_load geometry (items on the counter mark where the cart must go), no loading: the loading site keeps
+    its stance (the plan walks there after releasing the cart) but not its grasp / drop targets, which push_then_load
+    checks for reach and which rejected ~60 % of the draws of a push-only task (11-30)"""
+    L = S._push_then_load()
+    if L is not None and len(L.params.get("sites") or []) > 1:
+        L.params["sites"][1]["targets"] = []
+    return L
 
 
 def _s_push(S, tp):
@@ -807,8 +812,12 @@ def card(spec, assets, n_roles: dict) -> dict:
                                           "when": {"not": {"local_box_count_ge": {"objs": pres, "frame": "$container", "lo": "$geo.box_lo",
                                                                                   "hi": "$geo.box_hi", "n": npre}}}}
             goal["all"].append({"local_box_count_ge": {"objs": pres, "frame": "$container", "lo": "$geo.box_lo", "hi": "$geo.box_hi", "n": npre}})
+            # holding = closed fingers + contact: a mover released into the basket brushes the items already in it, so
+            # "re-grasped" = holding one of them for 0.5 s while not holding any mover (11-30 stt_count_after)
+            not_mover = {"not": {"any": [{"holding": {"obj": o}} for o in movers]}}
             fails["regrasped_done_item"] = {"desc": "去抓了已经放好的物品（状态没跟踪住）",
-                                            "when": {"any": [{"ever": {"holding": {"obj": p}}} for p in pres]}}
+                                            "when": {"any": [{"ever_for": {"s": 0.5, "expr": {"all": [{"holding": {"obj": p}}, not_mover]}}}
+                                                             for p in pres]}}
         if tp.get("exact"):
             fails["too_many"] = {"desc": f"放进去的多于 {nd} 件",
                                  "when": {"local_box_count_ge": {"objs": movers + others, "frame": "$container", "lo": "$geo.box_lo",
@@ -819,7 +828,7 @@ def card(spec, assets, n_roles: dict) -> dict:
         if kind == "stack":
             fails["fell_off"] = {"desc": "放上去后又掉下来了", "when": {"all": [{"step_done": {"id": "in_1"}}, {"not": {"step_ok": {"id": "in_1"}}}]}}
             fails["not_on_top"] = fails.pop("not_all_in")
-        related = ["$container"] + movers
+        related = ["$container"] + movers + pres     # related: no knock_over for fruit already in the basket rolling
         card_kind = "long_horizon" if nd > 1 else "basic"
         c = _hdr(spec, card_kind, params, related, instr)
         c.update(steps=steps, goal=goal, violations=VIOL,
@@ -968,7 +977,7 @@ def card(spec, assets, n_roles: dict) -> dict:
                  {"id": "lifted", "expr": {"all": [{"holding": {"obj": "$tool"}}, {"lifted": {"obj": "$tool", "min_cm": 3}}]}},
                  {"id": "placed", "hold_s": 1.0, "keep_until": "end", "expr": {"all": [
                      {"near_point": {"obj": "$tool", "xy": "$geo.goal_xy", "dist_m": 0.08}}, {"released": {"obj": "$tool"}}]}}]
-        hand_item = {"ever": {"all": [{"holding": {"obj": "$obj"}}, {"not": {"holding": {"obj": "$tool"}}}]}}
+        hand_item = {"ever_for": {"s": 0.5, "expr": {"all": [{"holding": {"obj": "$obj"}}, {"not": {"holding": {"obj": "$tool"}}}]}}}
         goal = {"all": [{"step_ok": {"id": "placed"}}, on_tool, {"not": hand_item}]}
         fails = {"never_grasped": {"desc": "没拿起盘子", "when": {"not": {"step_done": {"id": "grasp"}}}},
                  "item_fell_off": {"desc": "东西从盘子上掉了", "when": {"not": on_tool}},
