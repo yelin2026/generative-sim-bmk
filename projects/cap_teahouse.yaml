@@ -37,6 +37,10 @@ assets:
   # G2 jaw), trash can has a lid joint -> articulated, no container
   - {id: dishtowel, path: "{assets_root}/objects/behavior1k_dec/dishtowel/dtfspn/usd/dtfspn.usd",
      provided: {annotation: {category: towel, name_zh: 洗碗布, aliases: [folded dish towel]}}}
+  - {id: chips, path: "{assets_root}/objects/genie/chips/Aligned.usda",
+     # USD mass 0.55 kg (LLM 0.04-0.07): slipped out at the lift in both oracles (11-30)
+     provided: {annotation: {category: snack_bag, name_zh: 薯片袋, aliases: [bag of chips]},
+                physics: {params: {mass_kg: 0.07, static_friction: 0.6, dynamic_friction: 0.5}}}}
   - {id: box, path: "{assets_root}/objects/benchmark/box/benchmark_box_000/Aligned.usda",
      provided: {annotation: {category: box, name_zh: 小盒子, aliases: [small box]}}}
   - {id: carton, path: "{assets_root}/objects/benchmark/carton/benchmark_carton_000/Aligned.usda",
@@ -48,7 +52,10 @@ assets:
   - {id: toy_car, path: "{assets_root}/objects/benchmark/toy_car/benchmark_toy_car_018/Aligned.usda",
      provided: {annotation: {category: toy, name_zh: 玩具车, aliases: [toy car]}}}
   - {id: scraper, path: "{assets_root}/objects/benchmark/scraper/benchmark_scraper_000/Aligned.usda",
-     provided: {annotation: {category: tool, name_zh: 刮板, aliases: [scraper]}}}
+     # USD mass 1.0 kg / mu 0.2 (LLM estimate 0.04-0.06 kg): s1b grasp_hold + carry failed and it slid out of the
+     # hand in every tool_push oracle (11-30) -> plastic scraper values
+     provided: {annotation: {category: tool, name_zh: 刮板, aliases: [scraper]},
+                physics: {params: {mass_kg: 0.08, static_friction: 0.6, dynamic_friction: 0.5}}}}
   - {id: storage_bin, path: "{assets_root}/objects/benchmark/storage_bin/benchmark_storage_bin_000/Aligned.usda",
      provided: {annotation: {category: storage_bin, name_zh: 收纳箱, aliases: [storage bin]}}}
 robot:
@@ -79,8 +86,8 @@ tasks:
     - {template: nph_push_contact, src: bar_inner_low_counter, bind: {obj: box, anchor: bowl, push_m: 0.18},
        zh: ["把小盒子推过去靠住碗，别推动碗"], en: ["Push the small box until it touches the bowl; do not move the bowl."]}
     # ---- TOOL 工具使用
-    - {template: tool_push, src: bar_inner_low_counter, bind: {obj: rubik_cube, tool: scraper},
-       zh: ["用刮板把魔方往旁边推开 30 厘米左右"], en: ["Use the scraper to push the cube about 30 cm sideways."]}
+    - {template: tool_push, src: bar_inner_low_counter, bind: {obj: rubik_cube, tool: scraper, push_m: 0.22},
+       zh: ["用刮板把魔方往旁边推开 20 厘米左右"], en: ["Use the scraper to push the cube about 20 cm sideways."]}
     - {template: tool_carry, src: bar_inner_low_counter, bind: {tool: bowl, obj: lemon},
        zh: ["用碗把柠檬端到桌子另一边，手不要直接碰柠檬"], en: ["Carry the lemon to the other side of the table in the bowl, without touching the lemon."]}
     # ---- BIM 双臂协同
@@ -91,8 +98,8 @@ tasks:
     # ---- DFM 可变形
     - {template: dfm_soft_in_bowl, src: bar_inner_low_counter, bind: {objs: [sponge], container: bowl},
        zh: ["把海绵放进碗里"], en: ["Put the sponge into the bowl."]}
-    - {template: dfm_towel_in_basket, src: bar_inner_low_counter, bind: {objs: [dishtowel], container: basket},
-       zh: ["把叠好的洗碗布放进购物篮"], en: ["Put the folded dish towel into the shopping basket."]}
+    - {template: dfm_towel_in_basket, src: bar_inner_low_counter, bind: {objs: [chips], container: basket},
+       zh: ["把薯片袋放进购物篮，别压扁了"], en: ["Put the bag of chips into the shopping basket without crushing it."]}
     # ---- PHY 物理推理
     - {template: phy_stack, src: bar_inner_low_counter, bind: {objs: [rubik_cube], container: carton},
        zh: ["把魔方稳稳地放到纸箱顶上"], en: ["Put the cube on top of the carton so that it stays there."]}

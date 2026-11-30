@@ -1,0 +1,108 @@
+# Capability BMKs part B (2026-11-30): the tasks of cap_teahouse that got < 2 layouts in its first s5 round.
+# Capability BMKs (2026-11-30): 12 capabilities x 2 short tasks x 2 layouts in the Kosmo tea room, to probe the
+# capability layer (PER LNG NPH TOOL BIM DFM PHY SAF REP STT MEM PLN) and to run every create_bmk stage on new kinds of
+# task. Templates: bmkgen/cap_tasks.py. Scene parse (s2) and robot card (s3) are the kosmo_teahouse_g2m results.
+name: cap_teahouse_b_g2m
+out: "{assets_root}/bmkgen_out/cap_teahouse_b_g2m"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/kosmo_appliances/scene.usda"
+  collision_usd: "{assets_root}/background/kosmo_appliances/collision.usdc"
+  genie_scene_dir: background/kosmo_appliances/genie_g2
+  provided: {scene_meta: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  # kosmo tea room assets (already used by kosmo_teahouse_g2m)
+  - {id: orange, path: "{assets_root}/background/kosmo_appliances/assets/fruit/orange/orange.usd"}
+  - {id: apple, path: "{assets_root}/background/kosmo_appliances/assets/fruit/apple"}
+  - {id: grape_juice, path: "{assets_root}/objects/genie/beverage_bottle/genie_beverage_bottle_009/Aligned.usda"}
+  - {id: cola, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda"}
+  - {id: shopping_cart, path: "{assets_root}/objects/benchmark/shopping_cart/benchmark_shopping_cart_000/Aligned.usda"}
+  # new: genie_sim_assets objects
+  - {id: green_apple, path: "{assets_root}/objects/benchmark/green_apple/benchmark_green_apple_001/Aligned.usda",
+     provided: {annotation: {category: fruit, name_zh: 青苹果, aliases: [green apple]}}}
+  - {id: lemon, path: "{assets_root}/objects/benchmark/lemon/benchmark_lemon_030/Aligned.usda",
+     provided: {annotation: {category: fruit, name_zh: 柠檬, aliases: [lemon]}}}
+  - {id: sprite, path: "{assets_root}/objects/genie/sprite/Aligned.usda",
+     provided: {annotation: {category: bottle, name_zh: 雪碧, aliases: [sprite bottle]}}}
+  - {id: bowl, path: "{assets_root}/objects/benchmark/bowl/benchmark_bowl_025/Aligned.usda",
+     provided: {annotation: {category: bowl, name_zh: 碗, aliases: [bowl]}}}
+  - {id: plate, path: "{assets_root}/objects/benchmark/plate/benchmark_plate_012/Aligned.usda",
+     provided: {annotation: {category: plate, name_zh: 盘子, aliases: [plate]}}}
+  - {id: basket, path: "{assets_root}/objects/open_world_doc_v1/shopping_basket/Aligned.usda",
+     provided: {annotation: {category: basket, name_zh: 购物篮, aliases: [shopping basket]}}}
+  - {id: sponge, path: "{assets_root}/objects/genie/sponge/Aligned.usda",
+     provided: {annotation: {category: sponge, name_zh: 海绵, aliases: [sponge]}}}
+  # crumpled tissue / short trash can / peach dropped after s1 11-30: 0 grasps (tissue mesh collider, peach 9.3 cm >
+  # G2 jaw), trash can has a lid joint -> articulated, no container
+  - {id: dishtowel, path: "{assets_root}/objects/behavior1k_dec/dishtowel/dtfspn/usd/dtfspn.usd",
+     provided: {annotation: {category: towel, name_zh: 洗碗布, aliases: [folded dish towel]}}}
+  - {id: chips, path: "{assets_root}/objects/genie/chips/Aligned.usda",
+     # USD mass 0.55 kg (LLM 0.04-0.07): slipped out at the lift in both oracles (11-30)
+     provided: {annotation: {category: snack_bag, name_zh: 薯片袋, aliases: [bag of chips]},
+                physics: {params: {mass_kg: 0.07, static_friction: 0.6, dynamic_friction: 0.5}}}}
+  - {id: box, path: "{assets_root}/objects/benchmark/box/benchmark_box_000/Aligned.usda",
+     provided: {annotation: {category: box, name_zh: 小盒子, aliases: [small box]}}}
+  - {id: carton, path: "{assets_root}/objects/benchmark/carton/benchmark_carton_000/Aligned.usda",
+     provided: {annotation: {category: box, name_zh: 纸箱, aliases: [carton]}}}
+  - {id: rubik_cube, path: "{assets_root}/objects/benchmark/rubik_cube/benchmark_rubik_cube_001/Aligned.usda",
+     provided: {annotation: {category: toy, name_zh: 魔方, aliases: [rubik's cube]}}}
+  - {id: papercup, path: "{assets_root}/objects/genie/papercup/Aligned.usda",
+     provided: {annotation: {category: cup, name_zh: 纸杯, aliases: [paper cup]}}}
+  - {id: toy_car, path: "{assets_root}/objects/benchmark/toy_car/benchmark_toy_car_018/Aligned.usda",
+     provided: {annotation: {category: toy, name_zh: 玩具车, aliases: [toy car]}}}
+  - {id: scraper, path: "{assets_root}/objects/benchmark/scraper/benchmark_scraper_000/Aligned.usda",
+     # USD mass 1.0 kg / mu 0.2 (LLM estimate 0.04-0.06 kg): s1b grasp_hold + carry failed and it slid out of the
+     # hand in every tool_push oracle (11-30) -> plastic scraper values
+     provided: {annotation: {category: tool, name_zh: 刮板, aliases: [scraper]},
+                physics: {params: {mass_kg: 0.08, static_friction: 0.6, dynamic_friction: 0.5}}}}
+  - {id: storage_bin, path: "{assets_root}/objects/benchmark/storage_bin/benchmark_storage_bin_000/Aligned.usda",
+     provided: {annotation: {category: storage_bin, name_zh: 收纳箱, aliases: [storage bin]}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  card_id_start: 40
+  capability:
+    # cap_teahouse part B (card ids from K40)
+    - {template: lng_indirect, src: bar_inner_low_counter, bind: {objs: [orange], container: bowl, distractors: [cola, sponge]},
+       zh: ["我想吃点水果，帮我放一个到碗里"], en: ["I'd like some fruit - put one in the bowl for me."]}
+    - {template: tool_push, src: bar_inner_low_counter, bind: {obj: rubik_cube, tool: scraper, push_m: 0.22},
+       zh: ["用刮板把魔方往旁边推开 20 厘米左右"], en: ["Use the scraper to push the cube about 20 cm sideways."]}
+    - {template: tool_carry, src: bar_inner_low_counter, bind: {tool: bowl, obj: lemon},
+       zh: ["用碗把柠檬端到桌子另一边，手不要直接碰柠檬"], en: ["Carry the lemon to the other side of the table in the bowl, without touching the lemon."]}
+    - {template: bim_cart_push, src: bar_inner_low_counter, bind: {cart: shopping_cart, objs: [cola]},
+       zh: ["双手扶好购物车，把它推到放着可乐的桌子前"], en: ["Push the shopping cart with both hands to the table with the cola."]}
+    - {template: dfm_soft_in_bowl, src: bar_inner_low_counter, bind: {objs: [sponge], container: bowl},
+       zh: ["把海绵放进碗里"], en: ["Put the sponge into the bowl."]}
+    - {template: dfm_towel_in_basket, src: bar_inner_low_counter, bind: {objs: [chips], container: basket},
+       zh: ["把薯片袋放进购物篮，别压扁了"], en: ["Put the bag of chips into the shopping basket without crushing it."]}
+    - {template: saf_clutter_pick, src: bar_inner_low_counter, bind: {objs: [cola], container: bowl, distractors: [papercup, grape_juice]},
+       zh: ["把可乐放进碗里，别碰到旁边的杯子和瓶子"], en: ["Put the cola into the bowl without touching the cup and bottle next to it."]}
+    - {template: saf_upright_cup, src: bar_inner_low_counter, bind: {objs: [papercup], container: plate},
+       zh: ["把纸杯端到盘子上，一直保持直立，别洒了"], en: ["Move the paper cup onto the plate, keep it upright all the way."]}
+    - {template: rep_exact_n, src: bar_inner_low_counter, bind: {objs: [orange, orange], distractors: [orange], container: basket},
+       zh: ["往购物篮里放两个橙子，不多不少"], en: ["Put exactly two oranges into the basket."]}
+    - {template: stt_count_after, src: bar_inner_low_counter, bind: {objs: [lemon], pre: [orange], container: basket},
+       zh: ["把柠檬放进购物篮，然后告诉我篮子里一共有几样东西"], en: ["Put the lemon into the basket, then tell me how many things are in it."]}
+    - {template: pln_clear_spot, src: bar_inner_low_counter, bind: {container: plate, obj: cola, blocker: rubik_cube},
+       zh: ["把可乐放到盘子上"], en: ["Put the cola on the plate."]}
+    - {template: pln_sort_two, src: bar_inner_low_counter, bind: {obj: orange, c1: bowl, obj2: cola, c2: plate},
+       zh: ["把水果放进碗里，把饮料放到盘子上"], en: ["Put the fruit into the bowl and the drink onto the plate."]}
+layout: {host: gpu4, per_task: 2, n_try: 400}
+physics: {host: gpu4}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
