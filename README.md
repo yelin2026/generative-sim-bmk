@@ -1,4 +1,4 @@
-# create_bmk（GitHub: yelin2026/generative-sim-bmk）
+# [generative-sim-bmk](https://github.com/yelin2026/generative-sim-bmk)
 
 > **先看这里：使用说明报告**（主要功能、主要方法、环境镜像包、使用步骤、验收结果）
 > - 在 GitHub 上直接看：[docs/OVERVIEW.md](docs/OVERVIEW.md)
