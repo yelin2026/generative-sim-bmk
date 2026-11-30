@@ -80,9 +80,10 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 <header>
   <div class="eyebrow">MaxInsights 机器人组 · 开发包说明</div>
   <h1>generative-sim-bmk：从仿真资产自动建立机器人评测集</h1>
-  <p class="lead">输入一个仿真场景、一批物体资产和机器人，generative-sim-bmk（Python 包 <code>bmkgen</code>）自动生成任务和判定卡、每个任务 5 个经过检查的摆放、genie_sim 任务文件，并在 Isaac Sim 里逐个验证任务能完成、判定器判得对，最后冻结成带 sha256 的评测集。第一版支持智元 G2 移动版（crsB 90d）。</p>
+  <p class="lead">输入一个仿真场景、一批物体资产和机器人，generative-sim-bmk（Python 包 <code>bmkgen</code>，旧名 create_bmk）自动生成任务和判定卡、每个任务 5 个经过检查的摆放、genie_sim 任务文件，并在 Isaac Sim 里逐个验证任务能完成、判定器判得对，最后冻结成带 sha256 的评测集。第一版支持智元 G2 移动版（crsB 90d）。</p>
   <div class="meta">
     <span>代码仓库 <b>github.com/yelin2026/generative-sim-bmk</b>（私有）</span>
+    <span>子模块 <b>evaluate_sim_bmk</b> → <b>genie_sim_maxinsights</b></span>
     <span>版本 <b id="ver">main</b></span>
     <span>日期 <b>2026-11-29</b></span>
     <span>仿真 <b>genie_sim / Isaac Sim 6.2</b></span>
@@ -96,9 +97,11 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     <div class="feat"><h3>layout 生成与检查</h3><p>每个任务 5 个摆放（物体位姿、机器人起点和站位）。每个都要通过可达、路径、间距、开局判定、扰动 5 项检查，再用 genie 逆解复核。</p></div>
     <div class="feat"><h3>genie_sim 任务文件</h3><p>生成后可以直接用 <code>geniesim benchmark run</code> 评测策略。只写 <code>bmkgen_*</code> 前缀的文件，不碰已有任务。</p></div>
     <div class="feat"><h3>仿真验证</h3><p>每个 layout 都在 Isaac Sim 里跑三项检查：静置物理（s7）、通用参考解（s8，证明能完成）、判定自检（s9）。s9 要求参考解判成功，站着不动、乱挥手、开局就宣布完成都必须判失败。t_max 按参考解用时标定。</p></div>
-    <div class="feat"><h3>回放视频</h3><p>每个任务的参考解回合（1 个成功 + 全部失败）都会生成 mp4：左边跟拍视角，右边机器人头部相机，标题栏写时间、夹爪开合和判定结果。画面按验收时记录的状态逐帧还原，不重新仿真，所以看到的就是那一回合。<code>&lt;out&gt;/videos/index.html</code> 一页看完；<code>accept</code> 最后一步自动生成。茶馆场景实测：61 个回合全部出片，共 118 MB，每个约 4 分钟（8 卡云 GPU 机 上 4 路并行），夹爪位置还原误差中位数 1.3 cm。只还原机器人、任务物体和带关节的物体，其余场景摆设保持初始位置。</p></div>
+    <div class="feat"><h3>回放视频</h3><p>每个任务的参考解回合（1 个成功 + 全部失败）都会生成 mp4：左边跟拍视角，右边机器人头部相机，标题栏写时间、夹爪开合和判定结果。画面按验收时记录的状态逐帧还原，不重新仿真，所以看到的就是那一回合。<code>&lt;out&gt;/videos/index.html</code> 一页看完；<code>accept</code> 最后一步自动生成。茶馆场景实测：61 个回合全部出片，共 118 MB，每个约 4 分钟（多卡 GPU 仿真机上 4 路并行），夹爪位置还原误差中位数 1.3 cm。只还原机器人、任务物体和带关节的物体，其余场景摆设保持初始位置。</p></div>
     <div class="feat"><h3>物理参数</h3><p>大模型只判断材质和结构（3 次投票）。质量由网格体积 × 材质密度算出，带上下限。Isaac 里按标称值和上下限组合分别测试，求解器设置按物体类别给。</p></div>
     <div class="feat"><h3>变体、冻结与报告</h3><p>每个 layout 生成随机扰动（位姿，物理参数在标定范围内抽样），分成训练集和评测集。最后输出 manifest（所有依赖的 sha256、代码提交号、仿真器版本）、HTML 报告和真机摆放卡。</p></div>
+    <div class="feat"><h3>资产自带的信息直接用</h3><p>资产、场景或机器人如果已经带了资产归一化、物体标注、物理卡与 USD 覆盖层、场景解析、机器人能力卡、静置物理中的任何信息，就直接用，跳过对应的计算；没给的部分照常自动算。见第 2 节的表。</p></div>
+    <div class="feat"><h3>大模型可换</h3><p>默认 Gemini，也可以换成 OpenAI 兼容接口的任何模型（DeepSeek、通义千问、本机 vLLM 等）或 Claude，一行配置切换。见第 3 节。</p></div>
     <div class="feat"><h3>增量与无人值守</h3><p>每个阶段按输入算缓存键，改一处只重跑受影响的阶段。<code>accept</code> 一条命令跑完整验收，按顺序是：工作站阶段 → 云 GPU 批量仿真 → 变体与冻结 → 汇总。可以断点续跑。</p></div>
     <div class="feat"><h3>仿真版本锁定</h3><p>对 genie_sim 运控代码、机器人配置、URDF、G2 资产算版本号。运控更新后自动跑回归探针，成功率下降超过 20% 就停下报警，不会把旧结果混进新版本。</p></div>
   </div>
@@ -120,7 +123,7 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
       <tr><td class="k">s1b</td><td>物理卡与 USD 覆盖层</td><td>Isaac 里先用标称值调参，再在上下限组合复测；仿真频率和项目一致（G2 为 60 Hz）</td></tr>
       <tr><td class="k">s2</td><td>场景解析</td><td>光线投射找台面和层板，算出可放置区、可行走区和家具</td></tr>
       <tr><td class="k">s4</td><td>任务与判定卡</td><td>模板 × 场景生成候选，先用 IRM（逆可达图）预筛</td></tr>
-      <tr><td class="k">s5</td><td>每个任务 5 个 layout</td><td>按种子并行抽样，IRM 选站位，分支定界扫描，5 项静态检查，genie 逆解复核；可以放到 4 卡 devbox 上并行跑（约 500 s）</td></tr>
+      <tr><td class="k">s5</td><td>每个任务 5 个 layout</td><td>按种子并行抽样，IRM 选站位，分支定界扫描，5 项静态检查，genie 逆解复核；可以放到多卡 GPU 仿真机上并行跑（约 500 s）</td></tr>
       <tr><td class="k">s6</td><td>生成任务文件</td><td>genie_sim 任务、manifest、契约文件、参考解动作计划</td></tr>
       <tr><td class="k">s7</td><td>静置物理</td><td>检查漂移、倾斜和开局接触</td></tr>
       <tr><td class="k">s8</td><td>参考解</td><td>通用动作原语（导航、接近、抓、运输、放、开门）加 genie 逆解。成功轨迹按物体坐标系保存，变体直接复用。每个任务额外跑物理上下限两个回合</td></tr>
@@ -138,30 +141,70 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 </section>
 
 <section>
+  <h2><span class="n">2.1</span>资产自带的信息：直接用，跳过对应环节</h2>
+  <p>每个输入（物体资产、场景、机器人）都可以带一个 <code>bmk_provided.json</code>（放在资产文件旁边，<code>&lt;文件名&gt;.bmk_provided.json</code> 优先），或者在项目文件该资产 / <code>scene:</code> / <code>robot:</code> 下写 <code>provided:</code>（项目里的覆盖旁边文件里的）。给出的字段直接采用，产物里的 <code>source</code> 标成 <code>provided</code>；没给的字段照常自动计算。可以只给一部分。</p>
+  <div class="tbl"><table>
+    <thead><tr><th>环节</th><th>写在哪一节</th><th>可以给什么</th><th>给了以后</th></tr></thead>
+    <tbody>
+      <tr><td class="k">s0 资产归一化</td><td>资产 <code>normalized</code></td><td><code>usd</code>（已经 Z 朝上、米制、刚体根节点、带碰撞体），以及尺寸、原点、底部偏移、碰撞体类型、质量、质心、摩擦、关节</td><td>给了 <code>usd</code> 就原样使用，不再包一层、不再生成碰撞体；其余字段直接采用</td></tr>
+      <tr><td class="k">s3 机器人能力卡</td><td>机器人 <code>card</code></td><td>完整的 RobotCard（手臂、夹爪、可达图）</td><td>跳过 s3</td></tr>
+      <tr><td class="k">s1 物体标注</td><td>资产 <code>annotation</code></td><td>类别、名称、别名、抓取点、稳定姿态、腔体、质心、质量、摩擦、恢复系数</td><td>给了类别 / 名称就不问大模型；给了抓取点就不采样；稳定姿态 / 腔体不再计算；质量、摩擦、恢复系数都给了就不做材质投票</td></tr>
+      <tr><td class="k">s1b 物理卡与 USD 覆盖层</td><td>资产 <code>physics</code></td><td><code>params</code>（值或 <code>{value, range}</code>）、<code>verified: true</code>、<code>usd</code>（现成的物理覆盖层）</td><td>参数直接采用；<code>verified</code> 或给了 <code>usd</code> 时不做 Isaac 物理测试；给了 <code>usd</code> 就用它当覆盖层</td></tr>
+      <tr><td class="k">s2 场景解析</td><td>场景 <code>scene_meta</code></td><td>SceneMeta（至少有台面）</td><td>跳过 s2</td></tr>
+      <tr><td class="k">s7 静置物理</td><td>场景和资产的 <code>hold</code></td><td><code>{stable: true}</code></td><td>场景和 layout 里所有物体都声明稳定，这个 layout 不跑静置回合</td></tr>
+    </tbody>
+  </table></div>
+<pre><code>{ "annotation": {"category": "cup", "name_zh": "马克杯"},
+  "physics": {"params": {"mass_kg": 0.32, "static_friction": 0.6, "dynamic_friction": 0.5}, "verified": true},
+  "hold": {"stable": true} }</code></pre>
+  <p class="legend">给出的内容（含引用文件的内容）算进阶段缓存键，改了会重跑对应阶段；什么都没给时缓存键不变。旧写法 <code>assets[].meta</code>、<code>scene.scene_meta</code>、<code>robot.card</code> 仍然有效。实测：只给已验证的物理参数时，s1b 0.1 s 完成，不启动 Isaac。</p>
+</section>
+
+<section>
   <h2><span class="n">3</span>环境与镜像包</h2>
   <div class="tbl"><table>
     <thead><tr><th>组件</th><th>版本 / 位置</th><th>怎么装</th></tr></thead>
     <tbody>
       <tr><td>bmkgen 流水线环境</td><td>Python 3.10.12；<code>requirements.txt</code> 钉死全部版本（numpy 2.2.6、scipy 1.15.3、shapely 2.1.2、trimesh 5.2.2、usd-core 26.8、google-genai 2.33.0 等）</td><td><code>tools/setup_venv.sh --test</code></td></tr>
       <tr><td>cuRobo 环境（可选）</td><td>cuRobo v0.7.8、torch 2.8.0 cu128、warp 1.8.1、numpy 1.26.4；<code>requirements-curobo.txt</code>，单独一个 venv</td><td><code>tools/setup_venv.sh --curobo &lt;目录&gt;</code>（需 CUDA 12.x nvcc）</td></tr>
-      <tr><td>Isaac Sim 6.2 + genie_sim 运行环境</td><td><b>geniesim4 镜像</b>。工作站上是 docker 容器 <code>geniesim4</code>；8 卡云 GPU 机 上是 containerd 共享 rootfs；4 卡开发机 上是宿主机模式 rootfs（开发机平台 镜像 <code>usr-geniesim4@2</code>）</td><td>不是 pip 包。拉取或构建镜像，把 genie_sim 源码挂到 <code>/workspace</code>，资产挂到 <code>/geniesim_assets</code></td></tr>
-      <tr><td>genie_sim 源码</td><td>站点键 <code>paths.genie_sim</code></td><td>git checkout（s6 往里写 <code>bmkgen_*</code> 任务文件）</td></tr>
+      <tr><td>Isaac Sim 6.2 + genie_sim 运行环境</td><td><b>geniesim4 镜像</b>。工作站上是 docker 容器 <code>geniesim4</code>；多卡 GPU 仿真机上可以是 containerd 共享 rootfs，或没有 docker 时的宿主机模式 rootfs</td><td>不是 pip 包。拉取或构建镜像，把 genie_sim 源码挂到 <code>/workspace</code>，资产挂到 <code>/geniesim_assets</code></td></tr>
+      <tr><td>genie_sim 源码</td><td><a href="https://github.com/yelin2026/genie_sim_maxinsights">genie_sim_maxinsights</a>；嵌套子模块 <code>evaluate_sim_bmk/genie_sim_maxinsights/</code>，站点键 <code>paths.genie_sim</code></td><td><code>git clone --recurse-submodules</code> 时一起拉下来，版本由 evaluate_sim_bmk 钉住；也可以单独 clone。s6 往里写 <code>bmkgen_*</code> 任务文件</td></tr>
       <tr><td>genie_sim 资产</td><td>站点键 <code>paths.assets_root</code>（kosmo 场景、G2 机器人 USD、物体）</td><td>资产包下载或同步</td></tr>
-      <tr><td>evaluate_sim_bmk</td><td>站点键 <code>paths.bmk_repo</code>；容器里的副本 <code>paths.bmk_mirror</code></td><td>git checkout，同步到 <code>&lt;genie_sim&gt;/output/</code></td></tr>
-      <tr><td>大模型</td><td>Gemini（Vertex AI，ADC）；也可以用 Claude Code CLI、Anthropic API，或者关闭</td><td><code>gcloud auth application-default login --no-launch-browser</code></td></tr>
+      <tr><td>evaluate_sim_bmk（评测代码：判定 hook、runner、bmk 规格）</td><td><a href="https://github.com/yelin2026/evaluate_sim_bmk">evaluate_sim_bmk</a>；子模块 <code>evaluate_sim_bmk/</code>，站点键 <code>paths.bmk_repo</code>（默认就是子模块）；容器里的副本 <code>paths.bmk_mirror</code></td><td><code>git clone --recurse-submodules</code> 时一起拉下来；s6 同步到 <code>&lt;genie_sim&gt;/output/evaluate_sim_bmk</code></td></tr>
+      <tr><td>大模型</td><td>默认 Gemini（<code>gemini-4-argon</code>）；可以换成任何 OpenAI 兼容接口的模型（OpenAI、DeepSeek、通义千问、Kimi、智谱、本机 vLLM / Ollama）、Anthropic API、Claude Code，或者关闭。见下表</td><td>Gemini：<code>gcloud auth application-default login --no-launch-browser</code> 或环境变量 <code>GEMINI_API_KEY</code>；其他：对应的 API key 环境变量</td></tr>
       <tr><td>硬件</td><td>Linux + NVIDIA GPU（RTX 5090、RTX PRO 6000 验证过），每个仿真回合约 7 GB 显存；s0–s5 主要用 CPU</td><td></td></tr>
-      <tr><td>远程算力（可选，仅内部）</td><td>8 卡云 GPU 机（只能用 GPU 0/2/3/6/7）、4 卡开发机（4 卡 devbox）</td><td>ssh 访问，加远程 sim_root 下的镜像和资产副本；见 <code>docs/SITE.md</code></td></tr>
+      <tr><td>多卡 GPU 仿真机（可选）</td><td>一台或多台多卡机器，s7–s9 批量并行跑、s5 / s1b 远程跑；每台只用站点里列出的 GPU</td><td>在站点文件 <code>hosts:</code> 里配置 ssh 目标、远程目录和可用 GPU，远程放好镜像和资产副本；见 <code>docs/SITE.md</code>。没有也行，全部在本机容器里跑</td></tr>
     </tbody>
   </table></div>
+  <div class="note"><b>代码层级</b>：<code>generative-sim-bmk/</code>→ 子模块 <code>evaluate_sim_bmk/</code>（<a href="https://github.com/yelin2026/evaluate_sim_bmk">evaluate_sim_bmk</a>）→ 嵌套子模块 <code>genie_sim_maxinsights/</code>（<a href="https://github.com/yelin2026/genie_sim_maxinsights">genie_sim_maxinsights</a>）。genie_sim 只放一份，放在 evaluate_sim_bmk 下面：评测代码本来就要钉住它用的 genie_sim 版本，generative-sim-bmk 再钉住评测代码，所以建 BMK 和评测 BMK 用的一定是同一个 genie_sim，也不会下载两份。升级 genie_sim：先在 evaluate_sim_bmk 里更新子模块，再在 generative-sim-bmk 里更新 evaluate_sim_bmk 的指向。</div>
+  <h3>换大模型</h3>
+  <p>大模型只做提议（类别、材质投票、台面命名、机器人参数查证、参考解失败后的参数修改），代码校验后才采用。设置的优先级：环境变量 <code>BMKGEN_LLM_BACKEND</code> / <code>BMKGEN_LLM_MODEL</code> &gt; 项目文件 <code>llm:</code> &gt; 站点文件 <code>llm:</code> &gt; 各 backend 的默认模型。推荐写在站点文件里，一台机器上所有项目共用。</p>
+  <div class="tbl"><table>
+    <thead><tr><th><code>llm.backend</code></th><th>用什么</th><th>凭据</th><th>默认模型</th></tr></thead>
+    <tbody>
+      <tr><td class="k">gemini（默认）</td><td>Google Gemini（Vertex AI 或 Gemini API）</td><td>ADC 文件，或 <code>GEMINI_API_KEY</code> / <code>GOOGLE_API_KEY</code></td><td><code>gemini-4-argon</code>，备用 <code>gemini-4-hydrogen</code></td></tr>
+      <tr><td class="k">openai</td><td>任何 OpenAI 兼容接口：OpenAI、DeepSeek、通义千问、Kimi、智谱、OpenRouter、本机 vLLM / Ollama / LM Studio</td><td><code>llm.openai.api_key_env</code> 指定的环境变量（默认 <code>OPENAI_API_KEY</code>；本机服务可以不要）</td><td>无，必须写 <code>model</code></td></tr>
+      <tr><td class="k">api</td><td>Anthropic API</td><td><code>ANTHROPIC_API_KEY</code></td><td><code>claude-opus-5-5</code></td></tr>
+      <tr><td class="k">claude_code</td><td>本机 Claude Code 命令行</td><td>Claude Code 自己的登录</td><td><code>claude-opus-5-5</code></td></tr>
+      <tr><td class="k">off</td><td>不用大模型，相应条目进审核队列</td><td>—</td><td>—</td></tr>
+    </tbody>
+  </table></div>
+<pre><code># 站点文件 ~/.config/bmkgen/site.yaml：换成 DeepSeek
+llm:
+  backend: openai
+  model: deepseek-chat
+  openai: {base_url: "https://api.deepseek.com/v1", api_key_env: DEEPSEEK_API_KEY}</code></pre>
+  <p class="legend">s1、s1b、s2 要看渲染图，<code>openai</code> 下请选支持图像输入的模型；<code>openai</code> 没有联网搜索。结构化输出默认 <code>json_schema</code>，接口不支持时自动退到 <code>json_object</code>。<code>.venv/bin/python -m bmkgen.sitecfg check</code> 显示当前用哪个模型、凭据在不在。</p>
   <p>和机器相关的设置都在站点文件里：<code>~/.config/bmkgen/site.yaml</code> 或 <code>$BMKGEN_SITE</code>，模板是 <code>sites/example.yaml</code>。MaxInsights 工作站不需要站点文件，内置默认值就是 <code>sites/maxinsights_ws.yaml</code>。</p>
 </section>
 
 <section>
   <h2><span class="n">4</span>使用步骤</h2>
   <ol class="steps">
-    <li><div><h3>准备外部依赖</h3><p>genie_sim 源码、资产目录、正在运行的 geniesim4 容器、evaluate_sim_bmk 仓库、Gemini 的 ADC 凭据。</p></div></li>
+    <li><div><h3>准备外部依赖</h3><p>genie_sim 源码和 evaluate_sim_bmk 都是 git 子模块，clone 时带 <code>--recurse-submodules</code> 就有了。另外要准备：资产目录、正在运行的 geniesim4 容器、大模型凭据（默认 Gemini 的 ADC 或 <code>GEMINI_API_KEY</code>；换模型见第 3 节）。</p></div></li>
     <li><div><h3>装环境并检查</h3>
 <pre><code>git clone --recurse-submodules git@github.com:yelin2026/generative-sim-bmk.git && cd generative-sim-bmk
+# 拉下 evaluate_sim_bmk/ 和 evaluate_sim_bmk/genie_sim_maxinsights/；已经 clone 过：git submodule update --init --recursive
 tools/setup_venv.sh --test                          # 建 .venv、pip install -r requirements.txt、跑单元测试（约 1.5 分钟）
 cp sites/example.yaml ~/.config/bmkgen/site.yaml    # 新机器：填本机的 genie_sim / 资产 / 容器
 .venv/bin/python -m bmkgen.sitecfg check            # 路径、容器、ADC 全部 ok 再往下</code></pre></div></li>
@@ -176,7 +219,7 @@ cp sites/example.yaml ~/.config/bmkgen/site.yaml    # 新机器：填本机的 g
 .venv/bin/python -m bmkgen.cli accept projects/my_scene.yaml --detach           # 或者：无人值守完整验收
 .venv/bin/python -m bmkgen.cli accept projects/my_scene.yaml --resume --detach  # 重启或中断后续跑
 .venv/bin/python -m bmkgen.cli videos projects/my_scene.yaml                    # 回放视频（accept 最后一步会自动做）</code></pre>
-      <p>站点里配了 8 卡云 GPU 机 / 4 卡开发机 时 <code>accept</code> 走批量（<code>--host gpu8,gpu4</code>），否则在本机容器里跑（<code>--host local</code>）。</p></div></li>
+      <p>站点里配了多卡 GPU 仿真机时 <code>accept</code> 在这些机器上批量并行跑（<code>--host gpu8,gpu4</code>，多台共用一个队列），否则在本机容器里跑（<code>--host local</code>）。</p></div></li>
     <li><div><h3>看结果、修问题</h3><p>先看 <code>&lt;out&gt;/videos/index.html</code> 里的回放视频，直观判断任务搭得对不对；再看 <code>&lt;out&gt;/report.html</code>、<code>&lt;out&gt;/accept/&lt;时间&gt;/summary.txt</code>、<code>s8_oracle/&lt;任务&gt;/L*_summary.json</code> 里的失败标签。处理完审核项后用 <code>regress</code> 只重跑受影响的阶段。</p></div></li>
     <li><div><h3>交付</h3><p>交付物包括 <code>&lt;out&gt;/manifest.json</code>、genie_sim 任务文件（清单在 <code>&lt;out&gt;/genie_files.json</code>）、判定卡和真机摆放卡。策略评测直接用 genie_sim benchmark 跑这些任务。</p></div></li>
   </ol>
@@ -231,7 +274,7 @@ cp sites/example.yaml ~/.config/bmkgen/site.yaml    # 新机器：填本机的 g
 
 <section id="results">
   <h2><span class="n">6</span>验收结果（Kosmo 茶水间 · G2 移动版）</h2>
-  <p id="res-status">2026-11-29 全量无人值守验收（<code>accept 20261129_005459</code>，代码 abec8c8，仿真版本 da47934f31d7）。s7–s9 在 8 卡云 GPU 机 的 5 块 GPU、25 个槽位上跑，共 264 个单元，0 个出错。</p>
+  <p id="res-status">2026-11-29 全量无人值守验收（<code>accept 20261129_005459</code>，代码 abec8c8，仿真版本 da47934f31d7）。s7–s9 在一台 8 卡 GPU 仿真机的 5 块 GPU、25 个槽位上跑，共 264 个单元，0 个出错。</p>
   <div class="kpis" id="kpis">
     <div class="kpi"><span class="v">44</span><span class="l">保留的任务（220 个 layout）</span></div>
     <div class="kpi"><span class="v">201 / 218</span><span class="l">参考解成功的 layout（92%）；11-28 为 150/208（72%）</span></div>
@@ -246,9 +289,9 @@ cp sites/example.yaml ~/.config/bmkgen/site.yaml    # 新机器：填本机的 g
       <tr><td>机器人翻倒</td><td class="num">3</td></tr>
     </tbody>
   </table></div>
-  <p>13 个任务有 1–2 个 layout 失败，s9 标为“未全部通过”，进了人工审核队列。可以换掉这些 layout，或者把任务只保留成功的 layout 交付。整轮验收墙钟约 2 小时：s5 541 s，8 卡云 GPU 机 批量 105 分钟（单元中位 389 s，参考解回合中位 268 s），s10 变体 186 s。</p>
+  <p>13 个任务有 1–2 个 layout 失败，s9 标为“未全部通过”，进了人工审核队列。可以换掉这些 layout，或者把任务只保留成功的 layout 交付。整轮验收墙钟约 2 小时：s5 541 s，仿真机批量 105 分钟（单元中位 389 s，参考解回合中位 268 s），s10 变体 186 s。</p>
   <div class="tbl"><table>
-    <thead><tr><th>改进</th><th>效果（同样 41 个难 layout，4 卡开发机 实测）</th></tr></thead>
+    <thead><tr><th>改进</th><th>效果（同样 41 个难 layout，4 卡 GPU 仿真机实测）</th></tr></thead>
     <tbody>
       <tr><td>滑落修复第一轮（接近时不推物体、瓶盖不顶手掌）</td><td class="num">参考解成功 26 → 30，掉落 11 → 7</td></tr>
       <tr><td>滑落修复第二轮（抓着物体时降低底盘速度、顶抓前移只沿夹爪板方向、伸手卡住时换路线）</td><td class="num">30 → 32，掉落 7 → 3</td></tr>
@@ -261,7 +304,7 @@ cp sites/example.yaml ~/.config/bmkgen/site.yaml    # 新机器：填本机的 g
       <tr><td>s1 标注</td><td class="num">约 42 s</td></tr>
       <tr><td>s1b 物理测试</td><td class="num">约 95–127 s</td></tr>
       <tr><td>s4 任务</td><td class="num">约 120 s</td></tr>
-      <tr><td>s5 layout（4 卡开发机 并行）</td><td class="num">约 500 s</td></tr>
+      <tr><td>s5 layout（多卡仿真机并行）</td><td class="num">约 500 s</td></tr>
       <tr><td>s7–s9 每个 layout 单元</td><td class="num">约 1.3 × 回合时长；提速后回合墙钟 −27%</td></tr>
     </tbody>
   </table></div>
@@ -274,7 +317,7 @@ cp sites/example.yaml ~/.config/bmkgen/site.yaml    # 新机器：填本机的 g
     <li>铰接物体只支持柜子和微波炉；购物车没有轮子关节，用低摩擦近似；可达图只算运动学。</li>
     <li><b>在 Kosmo 茶水间，本轮保留的 44 个任务全部是 pick_place。</b>s4 共生成 80 个候选任务。推购物车装货（push_then_load）在各张桌子前找不到站位或够不到；开微波炉（open_articulated）只找到 1 个合格 layout（要求 5 个）；货架取货找不到可行站位。这些模板的代码路径都在，换到更宽敞的场景才会产出任务。</li>
     <li>少数 layout 伸手时手臂会卡住，原因还没找到，s5 也没法提前预测；参考解会退回后换路线重试。</li>
-    <li>4 卡开发机 有平台设置的进程数上限（7500），<code>/dev/shm</code> 只有 64 MB，只能由 开发机平台 管理员调大。代码里已经限制了并发。</li>
+    <li>有的多卡开发机平台设了进程数上限（例如 7500）、<code>/dev/shm</code> 很小，只能由平台管理员调大；代码里可以按机器限制并发（站点 <code>max_slots_per_gpu</code>、s5 进程数）。</li>
     <li>没有远程主机时 <code>accept</code> 走本机容器，不支持先探后跑，所有 layout 都会跑。</li>
   </ul>
 </section>
@@ -293,3 +336,4 @@ cp sites/example.yaml ~/.config/bmkgen/site.yaml    # 新机器：填本机的 g
   </table></div>
 </section>
 </div>
+
