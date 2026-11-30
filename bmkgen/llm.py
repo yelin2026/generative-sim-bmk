@@ -10,10 +10,15 @@ request (same prompt, another sampling seed) is sent in parallel, the first answ
 retried inside the client with a short backoff. Before (acceptance 2026-11-28 15:37): the google-genai client has no
 timeout by default and one material vote waited 4 min 19 s (s1 276.8 s instead of ~70 s).
 
-Backends (project `llm.backend`):
-  gemini      - Google Gemini on Vertex AI through google-genai with the application default credentials
-                (site llm.gcp.credentials, default ~/.config/gcloud/application_default_credentials.json; project = site /
-                project llm.gcp.project, else the ADC file's quota_project_id).
+Which backend and model (settings()): environment BMKGEN_LLM_BACKEND / BMKGEN_LLM_MODEL / BMKGEN_LLM_FALLBACK
+(comma list) > project `llm:` > site `llm:` > DEFAULT_MODELS[backend]. A model is only inherited from a level that
+names the same backend, so `llm: {backend: openai, model: gpt-x}` in a project never runs gpt-x on Gemini.
+
+Backends (`llm.backend`):
+  gemini      - Google Gemini through google-genai. Vertex AI with the application default credentials (site
+                llm.gcp.credentials, default ~/.config/gcloud/application_default_credentials.json; project = site /
+                project llm.gcp.project, else the ADC file's quota_project_id), or, with no ADC file or
+                llm.gcp.use_api_key, the Gemini API with the key in $GEMINI_API_KEY / $GOOGLE_API_KEY (llm.gcp.api_key_env).
                 Default model gemini-4-argon, fallback gemini-4-hydrogen. Structured output via
                 response_json_schema; web lookups via the Google Search tool. This is what experiments use
                 on the workstation / P110 (user decision 2026-11-26: Claude Code tokens are too expensive there).
@@ -21,6 +26,14 @@ Backends (project `llm.backend`):
                 --json-schema; images are passed as file paths the CLI may Read; web lookups use its own
                 WebSearch / WebFetch tools. This is the default (user decision 2026-11-26).
   api         - the Anthropic Python SDK (needs ANTHROPIC_API_KEY or an `ant auth` profile).
+  openai      - any OpenAI-compatible Chat Completions endpoint (OpenAI, DeepSeek, Qwen / DashScope, Kimi, Zhipu,
+                OpenRouter, a local vLLM / Ollama / LM Studio server, ...): llm.openai.base_url (default $OPENAI_BASE_URL,
+                else https://api.openai.com/v1), key from $<llm.openai.api_key_env> (default OPENAI_API_KEY; a local
+                server may need none), llm.model required. Images as base64 data URLs (the model must accept images
+                for s1 / s1b / s2). Structured output: llm.openai.json_mode json_schema (default; on a 400 the call is
+                repeated with json_object) | json_object | prompt (schema in the prompt only). llm.openai.extra is
+                merged into every request body (e.g. {temperature: 0} or provider options). No web lookup: s3's robot
+                spec question is asked without it.
   off         - no model: ask() returns None, callers fall back to code defaults + a review item.
 """
 from __future__ import annotations
@@ -39,6 +52,14 @@ from pathlib import Path
 from typing import Any, List, Optional
 
 MODEL = "claude-opus-5-5"
+DEFAULT_MODELS = {                 # backend -> (model, fallback models) when no level names a model for that backend
+    "gemini": ("gemini-4-argon", ["gemini-4-hydrogen"]),
+    "claude_code": (MODEL, []),
+    "api": (MODEL, []),
+    "openai": ("", []),            # no sensible default: llm.model must be set
+    "off": ("", []),
+}
+BACKENDS = tuple(DEFAULT_MODELS)
 CLAUDE_BIN_CANDIDATES = ["claude", os.path.expanduser("~/.local/bin/claude")]
 GEMINI_MAX_CONCURRENT = 12     # Vertex quota is far above this; 21 parallel s1 votes ran fine (2026-11-28)
 GEMINI_CALL_TIMEOUT_S = 60.0   # wall clock per call; s1 calls took 2-54 s on 2026-11-28 (cold run 16:00), one hung 259 s
@@ -67,12 +88,44 @@ THINKING_BY_TAG = {"s1_material_": "low"}
 GEMINI_ATTEMPTS = 2            # tries on the primary model (timeout / network / API error), then each fallback once
 
 
+def settings(project_llm: Optional[dict] = None, env: Optional[dict] = None) -> dict:
+    """the llm settings a run uses: env > project llm > site llm > DEFAULT_MODELS (see the module docstring).
+    Returns a dict with backend, model, fallback_models and every other key of the site / project llm sections
+    (project keys over site keys; gcp / openai sub-dicts merged key by key)."""
+    from . import sitecfg
+    env = os.environ if env is None else env
+    site = dict(sitecfg.get("llm") or {})
+    proj = dict(project_llm or {})
+    out = {k: v for k, v in site.items() if k not in ("model", "fallback_models")}
+    for k, v in proj.items():
+        if k in ("model", "fallback_models"):
+            continue
+        out[k] = {**(out.get(k) or {}), **v} if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    backend = env.get("BMKGEN_LLM_BACKEND") or proj.get("backend") or site.get("backend") or "gemini"
+    if backend not in BACKENDS:
+        raise ValueError(f"llm backend {backend!r}: one of {', '.join(BACKENDS)}")
+    model, fallback = DEFAULT_MODELS[backend]
+    for lvl in (site, proj):                                    # a level's model counts only for its own backend
+        if (lvl.get("backend") or site.get("backend") or "gemini") == backend:
+            if lvl.get("model"):
+                model, fallback = lvl["model"], list(lvl.get("fallback_models") or [])
+            elif "fallback_models" in lvl:
+                fallback = list(lvl.get("fallback_models") or [])
+    if env.get("BMKGEN_LLM_MODEL"):
+        model, fallback = env["BMKGEN_LLM_MODEL"], []
+    if env.get("BMKGEN_LLM_FALLBACK") is not None and env.get("BMKGEN_LLM_FALLBACK") != "":
+        fallback = [m.strip() for m in env["BMKGEN_LLM_FALLBACK"].split(",") if m.strip()]
+    out.update(backend=backend, model=model, fallback_models=fallback)
+    return out
+
+
 class LLM:
     def __init__(self, cache_dir: Path, enabled: bool = True, model: str = MODEL, effort: str = "high",
                  backend: str = "claude_code", timeout_s: int = 900, oauth_token_file: str = "",
                  fallback_models: Optional[List[str]] = None, gcp: Optional[dict] = None, log=print,
                  max_concurrent: int = GEMINI_MAX_CONCURRENT, call_timeout_s: float = GEMINI_CALL_TIMEOUT_S,
-                 attempts: int = GEMINI_ATTEMPTS, hedge_s: float = GEMINI_HEDGE_S, thinking: Optional[dict] = None):
+                 attempts: int = GEMINI_ATTEMPTS, hedge_s: float = GEMINI_HEDGE_S, thinking: Optional[dict] = None,
+                 openai: Optional[dict] = None):
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.model, self.effort, self.timeout_s, self.log = model, effort, timeout_s, log
@@ -84,6 +137,10 @@ class LLM:
         self.stats = {"timeouts": 0, "errors": 0, "retries": 0, "hedged": 0, "slowest_s": 0.0}
         self.claude = None
         self.client = None
+        self.fallback_models = list(fallback_models or [])
+        if self.backend == "openai" and not model:
+            self.log("[llm] backend openai needs llm.model (or BMKGEN_LLM_MODEL); LLM off")
+            self.backend = "off"
         self.env = dict(os.environ)
         self.env["PATH"] = os.path.expanduser("~/.local/bin") + os.pathsep + self.env.get("PATH", "")
         if oauth_token_file:   # a Claude Code login token file (CLAUDE_CODE_OAUTH_TOKEN), when the CLI itself is not logged in
@@ -98,21 +155,27 @@ class LLM:
                 self.log("[llm] claude CLI not found; LLM steps fall back to code defaults + review queue")
                 self.backend = "off"
         elif self.backend == "gemini":
-            self.fallback_models = list(fallback_models or [])
             try:
                 from google import genai
                 from . import sitecfg
                 g = {**(sitecfg.get("llm.gcp") or {}), **{k: v for k, v in (gcp or {}).items() if v is not None}}   # project llm.gcp over the site
-                adc = Path(g.get("credentials", "~/.config/gcloud/application_default_credentials.json")).expanduser()
-                project = g.get("project") or json.loads(adc.read_text()).get("quota_project_id")
-                if adc.exists():
-                    os.environ.setdefault("GOOGLE_APPLICATION_CREDENTIALS", str(adc))
+                adc = Path(g.get("credentials") or "~/.config/gcloud/application_default_credentials.json").expanduser()
+                key_env = [g["api_key_env"]] if g.get("api_key_env") else ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+                key = next((os.environ[k] for k in key_env if os.environ.get(k)), "")
                 from google.genai import types
                 # the client timeout is per read (a slow trickle can exceed it): the wall-clock limit is in _ask_gemini
                 ho = types.HttpOptions(timeout=int(2 * self.call_timeout_s * 1000),
                                        retry_options=types.HttpRetryOptions(attempts=3, initial_delay=1.0, max_delay=8.0))
-                self.client = genai.Client(vertexai=True, project=project, location=g.get("location", "global"),
-                                           http_options=ho)
+                if key and (g.get("use_api_key") or not adc.exists()):     # Gemini API (AI Studio key), no GCP project
+                    self.client = genai.Client(api_key=key, http_options=ho)
+                    self.log("[llm] Gemini API with an API key")
+                else:
+                    if not adc.exists():
+                        raise FileNotFoundError(f"no ADC file {adc} and no ${' / $'.join(key_env)}")
+                    project = g.get("project") or json.loads(adc.read_text()).get("quota_project_id")
+                    os.environ.setdefault("GOOGLE_APPLICATION_CREDENTIALS", str(adc))
+                    self.client = genai.Client(vertexai=True, project=project, location=g.get("location", "global"),
+                                               http_options=ho)
             except Exception as e:
                 self.log(f"[llm] Gemini unavailable ({type(e).__name__}: {e}); LLM off")
                 self.backend = "off"
@@ -122,6 +185,17 @@ class LLM:
                 self.client = anthropic.Anthropic()
             except Exception as e:
                 self.log(f"[llm] Anthropic SDK unavailable ({type(e).__name__}: {e}); LLM off")
+                self.backend = "off"
+        elif self.backend == "openai":
+            o = dict(openai or {})
+            self.oa_base = (o.get("base_url") or os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/")
+            self.oa_key = os.environ.get(o.get("api_key_env") or "OPENAI_API_KEY", "")
+            self.oa_mode = o.get("json_mode", "json_schema")
+            self.oa_extra = dict(o.get("extra") or {})
+            self.oa_tokens_field = o.get("max_tokens_field", "max_tokens")
+            self.oa_web_warned = False
+            if not self.oa_key and "api.openai.com" in self.oa_base:
+                self.log(f"[llm] no ${o.get('api_key_env') or 'OPENAI_API_KEY'} for {self.oa_base}; LLM off")
                 self.backend = "off"
 
     @property
@@ -150,13 +224,16 @@ class LLM:
             t0 = time.time()
             if self.backend == "claude_code":
                 answer = self._ask_cli(system, prompt, schema, images, web, tag)
-            elif self.backend == "gemini":
+            elif self.backend in ("gemini", "openai"):
                 answer = None
                 tries = [self.model] * self.attempts + list(self.fallback_models)
                 for i, m in enumerate(tries):
                     if i:
                         self.stats["retries"] += 1
-                    answer = self._ask_gemini(m, system, prompt, schema, images, web, max_tokens, tag, thinking)
+                    if self.backend == "gemini":
+                        answer = self._ask_gemini(m, system, prompt, schema, images, web, max_tokens, tag, thinking)
+                    else:
+                        answer = self._ask_openai(m, system, prompt, schema, images, web, max_tokens, tag)
                     if answer is not None:
                         break
             else:
@@ -266,6 +343,75 @@ class LLM:
         text = (r.text or "").strip()
         if not text:
             self.log(f"[llm] Gemini {model} returned no text ({tag})")
+            return None
+        return _first_json(text) if schema is not None else text
+
+    def _ask_openai(self, model, system, prompt, schema, images, web, max_tokens, tag):
+        import base64
+        import urllib.error
+        import urllib.request
+        if web and not self.oa_web_warned:
+            self.log("[llm] backend openai has no web lookup; asking without it")
+            self.oa_web_warned = True
+        user = prompt
+        if images:
+            user = [{"type": "text", "text": prompt}] + [
+                {"type": "image_url", "image_url": {"url": f"data:{_mime(p)};base64,"
+                                                          + base64.standard_b64encode(Path(p).read_bytes()).decode()}}
+                for p in images]
+        for _ in range(3):                    # at most: json_schema -> json_object fallback, max_tokens field switch
+            sys_text, body = system, {"model": model}
+            if schema is not None:
+                if self.oa_mode == "json_schema":
+                    body["response_format"] = {"type": "json_schema",
+                                               "json_schema": {"name": "answer", "schema": schema}}
+                else:
+                    sys_text += ("\n\nAnswer with one JSON value matching this JSON schema, nothing else:\n"
+                                 + json.dumps(schema))
+                    if self.oa_mode == "json_object":
+                        body["response_format"] = {"type": "json_object"}
+            body["messages"] = [{"role": "system", "content": sys_text}, {"role": "user", "content": user}]
+            body[self.oa_tokens_field] = max_tokens
+            body.update(self.oa_extra)
+            req = urllib.request.Request(self.oa_base + "/chat/completions", data=json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json",
+                                                  **({"Authorization": f"Bearer {self.oa_key}"} if self.oa_key else {})})
+            try:
+                with urllib.request.urlopen(req, timeout=self.call_timeout_s) as r:
+                    out = json.loads(r.read().decode())
+                break
+            except urllib.error.HTTPError as e:
+                msg = e.read().decode(errors="replace")[:400]
+                if e.code == 400 and "max_completion_tokens" in msg and self.oa_tokens_field != "max_completion_tokens":
+                    self.oa_tokens_field = "max_completion_tokens"           # newer OpenAI reasoning models
+                    continue
+                if e.code == 400 and schema is not None and self.oa_mode == "json_schema":
+                    self.log(f"[llm] {model}: json_schema rejected ({msg[:120]}); using json_object from now on")
+                    self.oa_mode = "json_object"
+                    continue
+                self.stats["errors"] += 1
+                self.log(f"[llm] {model} HTTP {e.code} ({tag}): {msg[:200]}")
+                return None
+            except Exception as e:      # timeout / connection / bad JSON
+                if "timed out" in str(e).lower() or "timeout" in type(e).__name__.lower():
+                    self.stats["timeouts"] += 1
+                    self.log(f"[llm] {model} no answer within {self.call_timeout_s:g} s ({tag})")
+                else:
+                    self.stats["errors"] += 1
+                    self.log(f"[llm] {model} failed ({tag}): {type(e).__name__}: {str(e)[:200]}")
+                return None
+        else:
+            return None
+        try:
+            c = out["choices"][0]["message"].get("content") or ""
+        except (KeyError, IndexError, TypeError):
+            self.log(f"[llm] {model} unexpected response ({tag}): {str(out)[:200]}")
+            return None
+        if isinstance(c, list):
+            c = "".join(x.get("text", "") for x in c if isinstance(x, dict))
+        text = c.strip()
+        if not text:
+            self.log(f"[llm] {model} returned no text ({tag})")
             return None
         return _first_json(text) if schema is not None else text
 

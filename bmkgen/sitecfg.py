@@ -24,6 +24,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -330,8 +331,24 @@ def check(ssh: bool = False) -> List[tuple]:
         row(p and Path(p).exists(), f"paths.{k}", p)
     p = path("curobo_python")
     row(True, "paths.curobo_python (optional)", f"{p} {'found' if p and Path(p).exists() else 'missing: CPU fallback'}")
-    adc = Path(os.path.expanduser(get("llm.gcp.credentials", "") or ""))
-    row(get("llm.backend") != "gemini" or adc.is_file(), "llm.gcp.credentials", str(adc))
+    from .llm import settings as llm_settings
+    ls = llm_settings()
+    b = ls["backend"]
+    row(b != "openai" or ls["model"], f"llm {b} model", ls["model"] or "llm.model not set")
+    if b == "gemini":
+        adc = Path(os.path.expanduser(get("llm.gcp.credentials", "") or ""))
+        key = [k for k in ([get("llm.gcp.api_key_env")] if get("llm.gcp.api_key_env") else ["GEMINI_API_KEY", "GOOGLE_API_KEY"]) if os.environ.get(k)]
+        row(adc.is_file() or key, "llm.gcp credentials", str(adc) if adc.is_file() else (f"${key[0]}" if key else f"{adc} missing, no API key"))
+    elif b == "openai":
+        o = ls.get("openai") or {}
+        base = o.get("base_url") or os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1"
+        ke = o.get("api_key_env") or "OPENAI_API_KEY"
+        row(os.environ.get(ke) or "api.openai.com" not in base, "llm.openai key", f"{base} ${ke} {'set' if os.environ.get(ke) else 'not set'}")
+    elif b == "api":
+        row(os.environ.get("ANTHROPIC_API_KEY"), "llm api key", "$ANTHROPIC_API_KEY")
+    elif b == "claude_code":
+        from .llm import CLAUDE_BIN_CANDIDATES
+        row(any(shutil.which(c) for c in CLAUDE_BIN_CANDIDATES), "llm claude CLI", "claude")
     c = get("container.name", "")
     try:
         r = subprocess.run(["docker", "ps", "--format", "{{.Names}}"], capture_output=True, text=True, timeout=20)

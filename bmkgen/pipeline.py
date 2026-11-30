@@ -24,7 +24,8 @@ import traceback
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from .llm import LLM
+from .llm import DEFAULT_MODELS, LLM
+from .llm import settings as llm_settings
 from .review import Review
 
 PKG = Path(__file__).resolve().parent
@@ -119,12 +120,13 @@ class Ctx:
         self.art = self.out / "artifacts"
         self.art.mkdir(parents=True, exist_ok=True)
         self.logf = open(self.out / "pipeline.log", "a")
-        en = project.llm.get("enabled", True) if llm_enabled is None else llm_enabled
-        self.llm = LLM(self.out / "llm_cache", enabled=en, model=project.llm.get("model", "claude-opus-5-5"),
-                       effort=project.llm.get("effort", "high"), backend=project.llm.get("backend", "claude_code"),
-                       oauth_token_file=project.llm.get("oauth_token_file", ""),
-                       fallback_models=project.llm.get("fallback_models"), gcp=project.llm.get("gcp"), log=self.log,
-                       **{k: project.llm[k] for k in ("max_concurrent", "call_timeout_s", "attempts", "hedge_s", "thinking") if k in project.llm})
+        ls = llm_settings(project.llm)          # env > project llm > site llm > backend default (bmkgen/llm.py)
+        en = ls.get("enabled", True) if llm_enabled is None else llm_enabled
+        self.llm = LLM(self.out / "llm_cache", enabled=en, model=ls["model"], effort=ls.get("effort", "high"),
+                       backend=ls["backend"], oauth_token_file=ls.get("oauth_token_file", ""),
+                       fallback_models=ls["fallback_models"], gcp=project.llm.get("gcp"), openai=ls.get("openai"),
+                       log=self.log,
+                       **{k: ls[k] for k in ("max_concurrent", "call_timeout_s", "attempts", "hedge_s", "thinking") if k in ls})
         self.review = Review(self.out / "review.json")
         self.state_path = self.out / "state.json"
         self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
@@ -211,6 +213,9 @@ def _hash_inputs(ctx: Ctx, mod, name: str) -> str:
     h.update(json.dumps({k: ctx.p.raw.get(k) for k in section}, sort_keys=True, default=str).encode())
     if getattr(mod, "USES_LLM", False):            # an answer with the LLM on differs from the code fallback
         h.update(f"llm={ctx.llm.backend}".encode())
+        m = getattr(ctx.llm, "model", "")
+        if getattr(ctx.llm, "enabled", False) and m and m != DEFAULT_MODELS.get(ctx.llm.backend, ("",))[0]:
+            h.update(f":{m}".encode())     # another model reruns the LLM stages (default model: key unchanged)
     if getattr(mod, "SIM_VERSION", False):         # genie_sim / G2 control + robot files (bmkgen/sim_version.py)
         h.update(f"sim={_sim_id(ctx)}".encode())
     for up in STAGES[:STAGES.index(name)]:
