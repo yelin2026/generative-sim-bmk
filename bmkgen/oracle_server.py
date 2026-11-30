@@ -124,7 +124,7 @@ def cur_policy() -> str:
 def new_state():
     return {"i": 0, "n": 0, "jhold": None, "q0": None, "grip": a.open, "grip_other": a.open, "base_goal": None, "calls": 0,
             "claimed": False, "grasp_obj": None, "held_obj": None, "away": 0, "idle": False, "grasp_off": 0.0,
-            "miss": MissCheck(a.abort_on_miss and a.policy == "oracle", a.closed, STEPS)}
+            "obj0": None, "miss": MissCheck(a.abort_on_miss and a.policy == "oracle", a.closed, STEPS)}
 
 
 st = new_state()
@@ -348,6 +348,8 @@ def step(req):
         return res
     w = STEPS[st["i"]]
     bp, Rb, byaw = base_pose(tg)
+    if st["obj0"] is None and tg.get("objects"):       # object points at the episode start (descend fix reference)
+        st["obj0"] = {k: bp + Rb @ np.array(v, float) for k, v in tg["objects"].items()}
     st["n"] += 1
     info = {}
     if w["kind"] == "drive":
@@ -395,10 +397,12 @@ def step(req):
                 if ow is not None:
                     from scipy.spatial.transform import Rotation as R
                     c, s = math.cos(byaw), math.sin(byaw)
-                    d = ow - bp
-                    delta = np.array([c * d[0] + s * d[1], -s * d[0] + c * d[1], ow[2]]) - np.asarray(fx["o_nom"])
-                    delta = np.clip(delta, -0.03, 0.03)
-                    delta[2] = 0.0      # xy only: the hook's object point is its AABB centre (loose in z); resting objects keep their height
+                    to_b = lambda v: np.array([c * (v[0] - bp[0]) + s * (v[1] - bp[1]),  # noqa: E731
+                                               -s * (v[0] - bp[0]) + c * (v[1] - bp[1]), v[2]])
+                    ow0 = (st["obj0"] or {}).get(fx.get("obj"))
+                    delta, ref = PR.descend_fix_delta(to_b(ow), None if ow0 is None else to_b(ow0), fx["o_nom"])
+                    if ref == "start":
+                        info["fix_ref"] = "start"
                     if np.linalg.norm(delta) > 0.002:
                         try:
                             st["traj"] = ARM_IK.chain(w["traj"][0], [np.asarray(fx["pre"]) + delta, np.asarray(fx["g"]) + delta],
