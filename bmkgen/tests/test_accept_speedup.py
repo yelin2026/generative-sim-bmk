@@ -270,6 +270,13 @@ def _s9_ctx(tmp_path, monkeypatch, calls, oracle):
         return {p: {"ok": True, "source": "sim", "failure_tags": ["never_grasped"]} for p in nulls}
     monkeypatch.setattr(s9_judge, "_null_results", fake_nulls)
     monkeypatch.setenv("BMKGEN_ORACLE", json.dumps(oracle))
+    for i in range(2):          # both layouts ran s7 + s8 and succeeded unless a test overwrites them
+        for sub, name, body in (("s7_physics", f"L{i}.json", {"ok": True}),
+                                ("s8_oracle", f"L{i}_summary.json", {"ok": True, "duration_s": 40.0, "steps_used": 1200})):
+            f = out / "artifacts" / sub / "T" / name
+            if not f.exists():
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(json.dumps(body))
 
     class Rev:
         def add(self, *a, **k):
@@ -329,3 +336,70 @@ def test_no_close_with_probe_in_flight(tmp_path, monkeypatch):
     assert b.task_gate("a")[0] == "probing" and b.units["L__a__L2"]["state"] == "queued"
     finish(b, out, b.units["L__a__L1"], "success")                  # the late success opens the task
     assert b.task_gate("a")[0] == "open" and b.ready(b.units["L__a__L2"])
+
+
+# ---------------------------------------------------------------- s9 verdict after a late layout failure (11-30)
+def test_s9_final_counts_layouts_failing_after_null_phase(tmp_path, monkeypatch):
+    """the null phase runs after L0 succeeded; L1 fails later. The final run must judge both layouts: s9 not ok, the
+    same verdict / oracle map as a plain run without the null phase"""
+    calls = []
+    tok = {"s9_nulls_token": "batch1:T"}
+    ctx, _ = _s9_ctx(tmp_path, monkeypatch, calls, {"pick": [["T", "L0"]], "s9_phase": "nulls", **tok})
+    s9_judge.run(ctx)
+    (ctx.art / "s8_oracle" / "T" / "L1_summary.json").write_text(json.dumps({"ok": False, "duration_s": 90.0}))
+    ctx, _ = _s9_ctx(tmp_path, monkeypatch, calls, {"pick": [["T", "L0"], ["T", "L1"]], **tok})
+    s9_judge.run(ctx)
+    early = json.loads((ctx.art / "s9_judge" / "tasks" / "T.json").read_text())
+    assert early["null_phase"]["reused"] and set(early["oracle"]) == {"L0", "L1"} and not early["ok"]
+    ctx, _ = _s9_ctx(tmp_path, monkeypatch, calls, {"pick": [["T", "L0"], ["T", "L1"]]})
+    s9_judge.run(ctx)
+    plain = json.loads((ctx.art / "s9_judge" / "tasks" / "T.json").read_text())
+    for k in ("ok", "oracle", "null_policies", "t_max_s"):
+        assert early[k] == plain[k], k
+
+
+def test_s9_refuses_missing_summary_of_a_judged_layout(tmp_path, monkeypatch):
+    """L1 ran s7 + s8 on another host and its summary never arrived: s9 must not judge from L0 alone"""
+    import pytest
+    calls = []
+    ctx, _ = _s9_ctx(tmp_path, monkeypatch, calls, {"pick": [["T", "L0"], ["T", "L1"]]})
+    (ctx.art / "s8_oracle" / "T" / "L1_summary.json").unlink()
+    with pytest.raises(RuntimeError, match="L1"):
+        s9_judge.run(ctx)
+    (ctx.art / "s7_physics" / "T" / "L1.json").write_text(json.dumps({"ok": False}))   # s7 failed: no s8 is expected
+    s9_judge.run(ctx)
+    assert set(json.loads((ctx.art / "s9_judge" / "tasks" / "T.json").read_text())["oracle"]) == {"L0"}
+
+
+def test_t_unit_gets_other_hosts_results_pushed(tmp_path, monkeypatch):
+    """two hosts: L0 succeeds (host p), the null phase starts, L1..L3 fail on host m afterwards. Before T runs on host
+    p, the s7/s8 results of all four layouts are pushed there"""
+    b, out = batch(tmp_path, monkeypatch, n_lay=4)
+    pushed = []
+
+    def pool(host, ok=0):
+        r = SimpleNamespace(rsync_up=lambda src, rels, dst: pushed.append((host, dst, sorted(rels))) or ok)
+        return SimpleNamespace(host=host, p_out=f"/r/{host}", r=r, workers={f"w_{host}": {"slot": [2, 0], "unit": None}},
+                               dispatch=lambda *a: True)
+    b.pools = {"p": pool("p"), "m": pool("m")}
+    b.hosts = ["p", "m"]
+    start(b, b.units["L__a__L0"])
+    finish(b, out, b.units["L__a__L0"], "success")
+    n = b.units["N__a"]
+    assert b.ready(n)
+    start(b, n)
+    for i in (1, 2, 3):
+        start(b, b.units[f"L__a__L{i}"])
+        finish(b, out, b.units[f"L__a__L{i}"], "fail")
+    finish(b, out, n, None)
+    t = b.units["T__a"]
+    assert b.ready(t) and t["pick"] == [["a", f"L{i}"] for i in range(4)]
+    assert b.dispatch(t, "w_p") and t["state"] == "running"
+    (host, dst, rels), = pushed
+    assert host == "p" and dst == "/r/p"
+    for i in range(4):
+        assert f"artifacts/s8_oracle/a/L{i}_summary.json" in rels and f"artifacts/s7_physics/a/L{i}.json" in rels
+    # a failed push postpones T instead of judging from a partial set
+    b.pools["m"] = pool("m", ok=23)
+    t.update(state="queued", attempts=0)
+    assert not b.dispatch(t, "w_m") and t["state"] == "queued" and t["attempts"] == 0

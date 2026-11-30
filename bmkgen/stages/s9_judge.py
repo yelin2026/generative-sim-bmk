@@ -230,6 +230,15 @@ def _reuse_nulls(ctx, key: dict):
     return d
 
 
+def _s8_ran(ctx, tid: str, layout: str) -> bool:
+    """the layout went past s7 (an s7 failure skips s8, so no summary is expected then)"""
+    f = ctx.art / "s7_physics" / tid / f"{layout}.json"
+    try:
+        return bool(json.loads(f.read_text()).get("ok"))
+    except (OSError, ValueError):
+        return True     # no s7 result here either: count it as missing
+
+
 def run(ctx) -> dict:
     man = genie_task.load_manifest(ctx)
     sel = selected(ctx, man)
@@ -255,6 +264,9 @@ def run(ctx) -> dict:
             f = ctx.art / "s8_oracle" / tid / f"{e['layout']}_summary.json"
             if f.exists():
                 orc[e["layout"]] = json.loads(f.read_text())
+        missing = [e["layout"] for e in es if e in sel and e["layout"] not in orc and _s8_ran(ctx, tid, e["layout"])]
+        if missing:   # a judged layout's oracle result is not on this host: the verdict would depend on which host ran it
+            raise RuntimeError(f"s9 {tid}: s8 summary missing for selected layouts {missing} (results of another host not synced?)")
         rep["oracle"] = {k: {"ok": v["ok"], "duration_s": v.get("duration_s"), "steps": v.get("steps_used")} for k, v in orc.items()}
         oracle_ok = bool(orc) and all(v["ok"] for v in orc.values())
         nres = {}

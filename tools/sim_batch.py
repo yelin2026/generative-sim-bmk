@@ -910,6 +910,11 @@ class Batch:
                  probe_spec=self.is_spec_probe(u),
                  gpu=self.gpu_key(pool.host, (w["slot"] or [None, None])[0]), slot=(w["slot"] or [None, None])[1],
                  log=str(self.dir / "units" / f"{u['name']}.{u['attempts']}.log"))
+        if u["kind"] == "T" and len(self.pools) > 1 and not self.push_task_results(u, pool):
+            u.update(state="queued", worker=None, job=None)
+            u["attempts"] -= 1
+            self.log(f"dispatch of {u['name']} to {wid} postponed: the task's s7/s8 results could not be pushed to {pool.host}")
+            return False
         if not pool.dispatch(wid, job, o, self.cli_args(u) + ["--llm", "off"]):
             u.update(state="queued", worker=None, job=None)
             u["attempts"] -= 1
@@ -919,6 +924,24 @@ class Batch:
         self.log(f"start {u['name']} on {wid} GPU {u['gpu']} slot {u['slot']} (attempt {u['attempts']}"
                  f"{(', parallel probe' if u.get('probe_spec') else ', probe') if u['probe'] else ''})")
         return True
+
+    def task_result_rels(self, u) -> list:
+        """out-dir relative s7/s8 result files of the layouts a T unit judges (the ones it picks that exist here)"""
+        rels = []
+        for t, lay in u["pick"]:
+            for rel in [f"artifacts/s7_physics/{t}/{lay}.json"] + [f"artifacts/s8_oracle/{t}/{lay}_{x}.json" for x in ("summary", "plan", "ik_check", "traj")]:
+                if (self.out / rel).exists():
+                    rels.append(rel)
+        return rels
+
+    def push_task_results(self, u, pool) -> bool:
+        """multi-host: s9 reads the oracle summaries of all the task's layouts from the host it runs on, but each L unit's
+        results only come back to this machine. Push them to the T unit's host first (11-30: a T on gpu8 saw only the
+        layouts gpu8 ran, e.g. pen {L0: ok} of 5 -> s9 ok, while 3 layouts that failed on gpu4 were missing)"""
+        rels = self.task_result_rels(u)
+        if not rels or not pool.p_out:
+            return bool(rels) or not u["pick"]
+        return pool.r.rsync_up(self.out, rels, pool.p_out) == 0
 
     def pool_of(self, wid: str) -> "WorkerPool":
         for pl in self.pools.values():
