@@ -582,6 +582,8 @@ def run_capability(ctx, assets, scene, card, cfg) -> dict:
         b.update(geo_keys=geo_keys, card_id=f"K{card_start + ci:02d}")
         if t in C.T0_SKIP:
             b["t0_skip_steps"] = C.T0_SKIP[t]
+        if t in C.T0_KEEP:
+            b["t0_keep"] = C.T0_KEEP[t]
         name_zh = e.get("name_zh") or f"{C.NAME_ZH.get(tp['caps'][0], tp['caps'][0])}：{zh[0]}"
         spec = TaskSpec(task_id=task_id, template=t, name_zh=name_zh, instructions_zh=zh, instructions_en=en, bindings=b,
                         skills=list(tp["skills"]), capabilities=caps, requires_mobile=mobile, t_max_s=float(tp["t_max"]),

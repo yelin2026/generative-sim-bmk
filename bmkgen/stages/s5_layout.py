@@ -1335,6 +1335,8 @@ def judge_t0(w: World, task: TaskSpec, L: Layout) -> dict:
             return True
         if op == "joint_ge":
             return 0.0 >= float(arg.get("deg", 0)) / margin
+        if op in DIST_LEAVES and arg.get("obj") in keep_objs and pos:
+            return True          # a state the card requires to persist (item stays on the plate): true at t=0 on purpose
         if op in DIST_LEAVES:
             v, info = _leaf(env, op, arg, margin)
             if pos and margin > 1.0:
@@ -1343,6 +1345,7 @@ def judge_t0(w: World, task: TaskSpec, L: Layout) -> dict:
         unknown.add(op)
         return False
 
+    keep_objs = set(task.bindings.get("t0_keep") or [])
     held = []
     # sequential cards: a later checkpoint (put it back where it was) may hold at t=0, its gate keeps it from counting;
     # the goal of such a card is that checkpoint (step_ok) - leaves are not re-checked
@@ -1679,7 +1682,7 @@ def _task_limits(w: World, st: dict) -> Tuple[int, Optional[int]]:
     """(max draws, give-up count) of a task (_fill semantics)"""
     t = st["task"]
     irm_mode = w.irm_map() is not None and t.template in IRM_TEMPLATES
-    n_try = int(w.cfg.get("n_try_irm", N_TRY_IRM)) if irm_mode else N_TRY
+    n_try = int(w.cfg.get("n_try_irm", N_TRY_IRM)) if irm_mode else int(w.cfg.get("n_try", N_TRY))
     give_up = int(w.cfg.get("give_up_after", GIVE_UP_AFTER)) if irm_mode else None
     n_try = max(n_try, st.get("tries_cap", 0)) if st.get("tries_cap") else n_try
     return n_try, give_up

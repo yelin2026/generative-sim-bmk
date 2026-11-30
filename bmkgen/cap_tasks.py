@@ -250,6 +250,62 @@ def _place_near(S, src, region, center, r_c, aids, taken, gap):
     return out
 
 
+CONT_ZONE_R = (0.35, 0.80)     # container centre: wider ring than the item sector (its rim, not its centre, must be reachable)
+CONT_ZONE_DEG = 80.0
+ITEM_ZONE_R = (0.38, 0.72)     # items: s5 ZONE_R (0.40, 0.70) / +-60 deg is too small for container + 3 items on one table
+ITEM_ZONE_DEG = 75.0           # (11-30: 'no free spot' in 40-120 of 120 draws); reach / plan checks prune the edges
+
+
+def _place_container(S, src, st, cid, removed, prim=None):
+    """a container by its rectangle (aligned with the table edge +-10 deg) in a wide zone in front of the stance;
+    returns (Placement, footprint polygon)"""
+    np = _np()
+    S5 = _S5()
+    w = S.w
+    a = w.asset(cid)
+    free = w.free_region(src, removed)
+    zone = S5._sector(st[:2], st[2], r=CONT_ZONE_R, ang=CONT_ZONE_DEG)
+    reg = free.buffer(-(0.5 * min(a.size[0], a.size[1]) + 0.01)).intersection(zone)
+    for _ in range(80):
+        p = S5._sample_point(S.rng, reg)
+        if p is None:
+            break
+        yaw = st[2] + math.pi / 2 + math.radians(float(S.rng.uniform(-10, 10))) + (math.pi / 2 if a.size[1] > a.size[0] else 0.0)
+        poly = S5.rect_poly(p, yaw, a.lo, a.hi)
+        if free.buffer(1e-6).contains(poly.buffer(0.01)):
+            z = w.plane_z(src, p) - a.lo[2] + 0.002
+            pl = S5.Placement(prim or S.uprim(cid), cid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(math.degrees(yaw), 2), src.name)
+            return pl, poly
+    raise S5.SampleError(f"no spot for container {cid} on {src.name}")
+
+
+def _place_items(S, src, st, aids, removed, polys=(), taken=()):
+    """items in the stance sector, clear of the given footprints (containers) and of each other"""
+    S5 = _S5()
+    w = S.w
+    region = w.free_region(src, removed).intersection(S5._sector(st[:2], st[2], r=ITEM_ZONE_R, ang=ITEM_ZONE_DEG))
+    out, taken = [], list(taken)
+    for aid in aids:
+        a = w.asset(aid)
+        reg = region.buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M))
+        for poly in polys:
+            reg = reg.difference(poly.buffer(a.radius + rules.OBJECT_GAP_M + 0.005))
+        for q, rq in taken:
+            reg = reg.difference(S5._pt(q).buffer(a.radius + rq + rules.OBJECT_GAP_M))
+        p = S5._sample_point(S.rng, reg)
+        if p is None:
+            raise S5.SampleError(f"no free spot for {aid} on {src.name}")
+        z = w.plane_z(src, p) - a.lo[2] + 0.002
+        out.append(S5.Placement(S.uprim(aid), aid, (round(p[0], 4), round(p[1], 4), round(z, 4)),
+                                round(float(S.rng.uniform(-180, 180)), 2), src.name))
+        taken.append((p, a.radius))
+    return out
+
+
+def _need(S, aids):
+    return 0.6 * sum((2 * S.w.asset(x).radius + rules.OBJECT_GAP_M) ** 2 for x in aids)
+
+
 def _common_geo(S, src, st, cprim=None, ca=None):
     geo = {"furniture": [src.polygon], "src_polygon": src.polygon, "src_top_z": src.top_z}
     if ca is not None:
@@ -272,8 +328,8 @@ def _s_put(S, tp):
     ids = set(movers + distract + pre + [cid])
     removed = sum((w.scene_prims_of(a) for a in ids), [])
     rmax = max(w.asset(o).radius for o in movers + distract)
-    n_tab = len(movers) + len(distract) + (0 if ca.on_floor else 3)
-    st = S.stance(src, need_area=n_tab * (2 * rmax + rules.OBJECT_GAP_M) ** 2, removed=removed, radius=rmax)
+    st = S.stance(src, need_area=_need(S, movers + distract) + (0.0 if ca.on_floor else 0.5 * float(ca.size[0] * ca.size[1])),
+                  removed=removed, radius=min(rmax, 0.06))
     cprim = S.uprim(cid)
     floor, plc = {}, []
     if ca.on_floor:
@@ -283,20 +339,22 @@ def _s_put(S, tp):
                         "z": round(w.meta.floor_z - ca.lo[2] + 0.002, 4), "lo": ca.lo.tolist(), "hi": ca.hi.tolist()}
         from .schema import Placement
         cpl = Placement(cprim, cid, (floor[cprim]["xy"][0], floor[cprim]["xy"][1], floor[cprim]["z"]), floor[cprim]["yaw_deg"], "floor")
-    else:
-        pc = S.place_objs(src, st, [cid], removed, prims=[cprim])
-        plc += pc
-        cpl = pc[0]
-    taken = _taken(S, plc)
-    mv = S.place_objs(src, st, movers, removed, taken=taken)
+    polys = []
+    if not ca.on_floor:
+        cpl, cpoly = _place_container(S, src, st, cid, removed, prim=cprim)
+        plc.append(cpl)
+        polys.append(cpoly)
+    mv = _place_items(S, src, st, movers, removed, polys)
     plc += mv
-    taken = _taken(S, plc)
+    taken = [(p.xyz[:2], w.asset(p.asset_id).radius) for p in mv]
     if tp.get("others_cm"):                               # SAF clutter: distractors hug the (first) mover
-        region = w.free_region(src, removed).intersection(S5._sector(st[:2], st[2]))
+        region = w.free_region(src, removed).intersection(S5._sector(st[:2], st[2], r=ITEM_ZONE_R, ang=ITEM_ZONE_DEG))
+        for poly in polys:
+            region = region.difference(poly.buffer(rules.OBJECT_GAP_M))
         a0 = w.asset(movers[0])
         plc += _place_near(S, src, region, mv[0].xyz[:2], a0.radius, distract, taken, rules.OBJECT_GAP_M + 0.005)
     else:
-        plc += S.place_objs(src, st, distract, removed, taken=taken)
+        plc += _place_items(S, src, st, distract, removed, polys, taken)
     # items already inside the container (STT)
     pts = _inside_points(S, ca, cpl, len(pre)) if pre else []
     for aid, q in zip(pre, pts):
@@ -331,8 +389,8 @@ def _s_observe(S, tp):
         objs = [b["count_obj"]] * n + objs
     removed = sum((w.scene_prims_of(a) for a in set(objs)), [])
     rmax = max(w.asset(o).radius for o in objs)
-    st = S.stance(src, need_area=len(objs) * (2 * rmax + rules.OBJECT_GAP_M) ** 2, removed=removed, radius=rmax)
-    plc = S.place_objs(src, st, objs, removed)
+    st = S.stance(src, need_area=_need(S, objs), removed=removed, radius=rmax)
+    plc = _place_items(S, src, st, objs, removed)
     geo = _common_geo(S, src, st)
     L = S._layout(st, plc, [{"stance": S5._st(st), "targets": []}], geo, removed=removed, primary=plc[0].xyz[:2])
     L.params["card_objs"] = {} if b.get("count_obj") else {f"o{i}": p.prim for i, p in enumerate(plc, 1)}
@@ -350,11 +408,11 @@ def _s_clear(S, tp):
     cid, oid, bid = b["container"], b["obj"], b["blocker"]
     ca, oa, ba = w.asset(cid), w.asset(oid), w.asset(bid)
     removed = sum((w.scene_prims_of(a) for a in {cid, oid, bid}), [])
-    rmax = max(ca.radius, oa.radius, ba.radius)
-    st = S.stance(src, need_area=4 * (2 * rmax + rules.OBJECT_GAP_M) ** 2, removed=removed, radius=rmax)
+    st = S.stance(src, need_area=_need(S, [cid, oid, bid]), removed=removed, radius=oa.radius)
     cprim = S.uprim(cid)
-    pc = S.place_objs(src, st, [cid], removed, prims=[cprim])
-    mv = S.place_objs(src, st, [oid], removed, taken=_taken(S, pc))
+    cpl, cpoly = _place_container(S, src, st, cid, removed, prim=cprim)
+    pc = [cpl]
+    mv = _place_items(S, src, st, [oid], removed, [cpoly])
     q = _inside_points(S, ca, pc[0], 1)[0]
     lo_box, _ = _box_of(ca)
     z = pc[0].xyz[2] + lo_box[2] - ba.lo[2] + 0.004
@@ -362,7 +420,8 @@ def _s_clear(S, tp):
     plc = pc + mv + [bl]
     # aside: a free spot on the table, away from the plate and the object
     region = w.free_region(src, removed).buffer(-(ba.radius + rules.PLACE_EDGE_MARGIN_M)).intersection(S5._sector(st[:2], st[2]))
-    for p, r in _taken(S, pc + mv):
+    region = region.difference(cpoly.buffer(ba.radius + 0.20))       # aside >= 20 cm off the plate (card: within 10 cm)
+    for p, r in _taken(S, mv):
         region = region.difference(S5._pt(p).buffer(r + ba.radius + rules.OBJECT_GAP_M))
     g = S5._sample_point(S.rng, region)
     if g is None:
@@ -372,6 +431,7 @@ def _s_clear(S, tp):
           _grasp_tg(S, mv[0]), _drop_tg(S, ca, cprim)]
     geo = _common_geo(S, src, st, cprim, ca)
     geo["aside_xy"] = [round(g[0], 4), round(g[1], 4)]
+    geo["plate_xy"] = [cpl.xyz[0], cpl.xyz[1]]
     L = S._layout(st, plc, [{"stance": S5._st(st), "targets": tg}], geo, removed=removed, primary=mv[0].xyz[:2])
     L.params["targets"] = {"aside": [round(g[0], 4), round(g[1], 4), round(gz, 4)], "container": _container_target(S, ca, pc[0])}
     L.params["card_objs"] = {"container": cprim, "obj": mv[0].prim, "blocker": bl.prim}
@@ -386,11 +446,20 @@ def _s_sort(S, tp):
     c1, c2, o1, o2 = b["c1"], b["c2"], b["obj"], b["obj2"]
     ids = [c1, c2, o1, o2] + list(b.get("distractors") or [])
     removed = sum((w.scene_prims_of(a) for a in set(ids)), [])
-    rmax = max(w.asset(a).radius for a in ids)
-    st = S.stance(src, need_area=len(ids) * (2 * rmax + rules.OBJECT_GAP_M) ** 2, removed=removed, radius=rmax)
+    st = S.stance(src, need_area=_need(S, ids), removed=removed, radius=max(w.asset(o1).radius, w.asset(o2).radius))
     p1, p2 = S.uprim(c1), S.uprim(c2)
-    pc = S.place_objs(src, st, [c1, c2], removed, prims=[p1, p2])
-    mv = S.place_objs(src, st, [o1, o2] + list(b.get("distractors") or []), removed, taken=_taken(S, pc))
+    pa, poly_a = _place_container(S, src, st, c1, removed, prim=p1)
+    rem2 = list(removed)
+    pb = None
+    for _ in range(20):
+        pb, poly_b = _place_container(S, src, st, c2, removed, prim=p2)
+        if poly_b.distance(poly_a) >= rules.OBJECT_GAP_M:
+            break
+        pb = None
+    if pb is None:
+        raise S5.SampleError(f"no spot for two containers on {src.name}")
+    pc = [pa, pb]
+    mv = _place_items(S, src, st, [o1, o2] + list(b.get("distractors") or []), removed, [poly_a, poly_b])
     plc = pc + mv
     tg = [_grasp_tg(S, mv[0]), _drop_tg(S, w.asset(c1), p1), _grasp_tg(S, mv[1]), _drop_tg(S, w.asset(c2), p2)]
     geo = _common_geo(S, src, st)
@@ -489,8 +558,9 @@ def _s_push(S, tp):
     yaw = math.degrees(ang) - 0.0
     z = w.plane_z(src, p) - a.lo[2] + 0.002
     plc = [S5.Placement(S.uprim(aid), aid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(yaw, 2), src.name)]
-    tg = [{"kind": "place", "obj": None, "xyz": [float(p[0]), float(p[1]), z], "approach": "top"},     # push line ends
-          {"kind": "place", "obj": None, "xyz": [float(g[0]), float(g[1]), z], "approach": "top"}]
+    # push line ends: "touch" = plain reach of a point (the IRM only models grasps and the places after them)
+    tg = [{"kind": "touch", "obj": None, "xyz": [float(p[0]), float(p[1]), z], "approach": "top"},
+          {"kind": "touch", "obj": None, "xyz": [float(g[0]), float(g[1]), z], "approach": "top"}]
     geo = _common_geo(S, src, st)
     geo.update(goal_xy=[round(float(g[0]), 4), round(float(g[1]), 4)], push_dir=[math.cos(ang), math.sin(ang)])
     L = S._layout(st, plc, [{"stance": S5._st(st), "targets": tg}], geo, removed=removed, primary=p)
@@ -531,27 +601,32 @@ def _s_tool(S, tp):
     aid, tid = b["obj"], b["tool"]
     a, ta = w.asset(aid), w.asset(tid)
     removed = sum((w.scene_prims_of(x) for x in (aid, tid)), [])
-    st = S.stance(src, need_area=0.03, removed=removed, radius=ta.radius)
-    tool = S.place_objs(src, st, [tid], removed)
+    st = S.stance(src, need_area=0.01, removed=removed, radius=0.05)
+    tpl, tpoly = _place_container(S, src, st, tid, removed)      # the scraper by its rectangle (radius 0.15 m left no room)
+    tool = [tpl]
     fwd = np.array([math.cos(st[2]), math.sin(st[2])])
-    pull = False                                 # a flat scraper cannot pull (it would have to pass over the object)
-    near, far = 0.52, 0.88                       # distance from the stance: in reach / beyond the hand (G2 ~0.75 m)
-    region = w.free_region(src, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M))
-    region = region.difference(S5._pt(tool[0].xyz[:2]).buffer(ta.radius + a.radius + rules.OBJECT_GAP_M))
-    lat = float(S.rng.uniform(-0.12, 0.12))
     side = np.array([-fwd[1], fwd[0]])
-    p = np.asarray(st[:2]) + fwd * (far if pull else near) + side * lat
-    g = np.asarray(st[:2]) + fwd * (near if pull else far) + side * lat
-    if not (region.contains(S5._pt(p)) and region.contains(S5._pt(g))):
-        raise S5.SampleError(f"table {src.name} not deep enough for a {'pull' if pull else 'push'} line")
+    # a flat scraper cannot pull (it would have to pass over the object): push the object sideways, away from the arm
+    # (right arm -> to the right), from in front of the robot to ~0.75 m off its axis (beyond the bare hand)
+    region = w.free_region(src, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M))
+    region = region.difference(tpoly.buffer(a.radius + rules.OBJECT_GAP_M))
+    for _ in range(30):
+        fd = float(S.rng.uniform(0.42, 0.58))
+        sg = 1.0 if S.rng.random() < 0.5 else -1.0               # push to the left or to the right
+        p = np.asarray(st[:2]) + fwd * fd + sg * side * 0.03
+        g = np.asarray(st[:2]) + fwd * fd + sg * side * float(b.get("push_m", 0.30) + 0.03)
+        if region.contains(S5._pt(p)) and region.contains(S5._pt(g)):
+            break
+    else:
+        raise S5.SampleError(f"no tool push line on {src.name}")
+    side = -sg * side
     z = w.plane_z(src, p) - a.lo[2] + 0.002
     obj = S5.Placement(S.uprim(aid), aid, (round(float(p[0]), 4), round(float(p[1]), 4), round(z, 4)),
                        round(math.degrees(st[2]), 2), src.name)
     plc = tool + [obj]
     tg = [_grasp_tg(S, tool[0])]
     geo = _common_geo(S, src, st)
-    geo.update(goal_xy=[round(float(g[0]), 4), round(float(g[1]), 4)], push_dir=(-fwd if pull else fwd).tolist(),
-               reach_m=0.75)
+    geo.update(goal_xy=[round(float(g[0]), 4), round(float(g[1]), 4)], push_dir=(-side).tolist())
     L = S._layout(st, plc, [{"stance": S5._st(st), "targets": tg}], geo, removed=removed, primary=tool[0].xyz[:2])
     L.params["targets"] = {"goal": [round(float(g[0]), 4), round(float(g[1]), 4), round(src.top_z, 4)],
                            "src": [tool[0].xyz[0], tool[0].xyz[1], round(src.top_z, 4)]}
@@ -567,7 +642,7 @@ def _s_carry(S, tp):
     tid, iid = b["tool"], b["obj"]
     ta, ia = w.asset(tid), w.asset(iid)
     removed = sum((w.scene_prims_of(x) for x in (tid, iid)), [])
-    st = S.stance(src, need_area=0.06, removed=removed, radius=ta.radius)
+    st = S.stance(src, need_area=_need(S, [tid]), removed=removed, radius=ta.radius)
     pc = S.place_objs(src, st, [tid], removed)
     q = _inside_points(S, ta, pc[0], 1)[0]
     lo_box, _ = _box_of(ta)
@@ -726,8 +801,8 @@ def card(spec, assets, n_roles: dict) -> dict:
         params = {"container": _ref(cat(b["container"])), "obj": _ref(cat(b["obj"])), "blocker": _ref(cat(b["blocker"])),
                   "geo": {"type": "text"}}
         steps = [{"id": "blocker_out", "expr": {"all": [{"not": _inbox("$blocker", "$container")}, {"released": {"obj": "$blocker"}},
-                                                         {"on_polygon": {"obj": "$blocker", "polygon": "$geo.src_polygon",
-                                                                         "top_z": "$geo.src_top_z", "gap_cm": 2.0}}]}, "hold_s": 1.0},
+                                                         {"not": {"near_point": {"obj": "$blocker", "xy": "$geo.plate_xy", "dist_m": 0.15}}}]},
+                  "hold_s": 1.0},
                  {"id": "grasp", "expr": {"holding": {"obj": "$obj"}}, "keep_until": "placed", "keep": {"holding": {"obj": "$obj"}}},
                  {"id": "placed", "expr": {"all": [_inbox("$obj", "$container"), {"released": {"obj": "$obj"}}]}, "hold_s": 1.0,
                   "keep_until": "end"}]
@@ -795,8 +870,8 @@ def card(spec, assets, n_roles: dict) -> dict:
         params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}
         rel = ["$obj"]
         tol = 0.06 if kind != "tool" else 0.10
+        # (no on_polygon leaf: it holds at t=0 and s5 judge_t0 rejects every layout; falling off = drop_outside)
         at_goal = {"all": [{"near_point": {"obj": "$obj", "xy": "$geo.goal_xy", "dist_m": tol}},
-                           {"on_polygon": {"obj": "$obj", "polygon": "$geo.src_polygon", "top_z": "$geo.src_top_z", "gap_cm": 2.0}},
                            {"not": {"tilted": {"obj": "$obj", "min_deg": 30}}}]}
         steps = [{"id": "moved", "expr": {"displaced": {"obj": "$obj", "min_cm": 5}}},
                  {"id": "at_goal", "expr": at_goal, "hold_s": 1.0, "keep_until": "end"}]
@@ -828,8 +903,7 @@ def card(spec, assets, n_roles: dict) -> dict:
         steps = [{"id": "grasp", "expr": {"holding": {"obj": "$tool"}}, "keep_until": "placed", "keep": {"holding": {"obj": "$tool"}}},
                  {"id": "lifted", "expr": {"all": [{"holding": {"obj": "$tool"}}, {"lifted": {"obj": "$tool", "min_cm": 3}}]}},
                  {"id": "placed", "hold_s": 1.0, "keep_until": "end", "expr": {"all": [
-                     {"near_point": {"obj": "$tool", "xy": "$geo.goal_xy", "dist_m": 0.08}}, {"released": {"obj": "$tool"}},
-                     {"on_polygon": {"obj": "$tool", "polygon": "$geo.src_polygon", "top_z": "$geo.src_top_z", "gap_cm": 2.0}}]}}]
+                     {"near_point": {"obj": "$tool", "xy": "$geo.goal_xy", "dist_m": 0.08}}, {"released": {"obj": "$tool"}}]}}]
         goal = {"all": [{"step_ok": {"id": "placed"}}, on_tool, {"not": {"ever": {"holding": {"obj": "$obj"}}}}]}
         fails = {"never_grasped": {"desc": "没拿起盘子", "when": {"not": {"step_done": {"id": "grasp"}}}},
                  "item_fell_off": {"desc": "东西从盘子上掉了", "when": {"not": on_tool}},
@@ -877,3 +951,6 @@ def roles_count(template: str, b: dict) -> dict:
 
 # t=0 judge: checkpoints a sequential card gates behind earlier ones may hold at t=0 (put it back where it was)
 T0_SKIP = {"mem_return_origin": ["back"]}
+# t=0 judge: leaves on these card objects describe a state that must persist (the item stays on the carried plate);
+# they hold at t=0 by design and are not "already solved" signals
+T0_KEEP = {"tool_carry": ["$obj"]}

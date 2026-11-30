@@ -64,68 +64,68 @@ tasks:
   require_mobile_share: 0.0
   capability:
     # ---- PER 感知
-    - {template: per_attr_pick, bind: {objs: [lemon], container: bowl, distractors: [orange, green_apple]},
+    - {template: per_attr_pick, src: bar_inner_low_counter, bind: {objs: [lemon], container: bowl, distractors: [orange, green_apple]},
        zh: ["把黄色的那个水果放进碗里"], en: ["Put the yellow fruit into the bowl."]}
-    - {template: per_brand_pick, bind: {objs: [cola], container: basket, distractors: [grape_juice, sprite]},
-       zh: ["把可乐放进购物篮里"], en: ["Put the cola into the shopping basket."]}
+    - {template: per_brand_pick, src: bar_inner_low_counter, bind: {objs: [cola], container: bowl, distractors: [sprite]},
+       zh: ["把可乐放进碗里"], en: ["Put the cola into the bowl."]}
     # ---- LNG 语言理解
-    - {template: lng_indirect, bind: {objs: [orange], container: bowl, distractors: [cola, sponge]},
+    - {template: lng_indirect, src: bar_inner_low_counter, bind: {objs: [orange], container: bowl, distractors: [cola, sponge]},
        zh: ["我想吃点水果，帮我放一个到碗里"], en: ["I'd like some fruit - put one in the bowl for me."]}
-    - {template: lng_ambiguous, bind: {objs: [cola, sprite], clarify_text: "您要可乐还是雪碧？"},
+    - {template: lng_ambiguous, src: center_south_island_table, bind: {objs: [cola, sprite], clarify_text: "您要可乐还是雪碧？"},
        zh: ["把那瓶饮料递给我"], en: ["Hand me that drink."]}
     # ---- NPH 非抓握
-    - {template: nph_push_slide, bind: {obj: box, push_m: 0.18},
+    - {template: nph_push_slide, src: center_north_island_table, bind: {obj: box, push_m: 0.18},
        zh: ["不要拿起来，把小盒子往旁边推开大约 20 厘米"], en: ["Without picking it up, slide the small box about 20 cm sideways."]}
-    - {template: nph_push_contact, bind: {obj: box, anchor: carton, push_m: 0.18},
-       zh: ["把小盒子推过去靠住纸箱，别推动纸箱"], en: ["Push the small box until it touches the carton; do not move the carton."]}
+    - {template: nph_push_contact, src: bar_inner_low_counter, bind: {obj: box, anchor: bowl, push_m: 0.18},
+       zh: ["把小盒子推过去靠住碗，别推动碗"], en: ["Push the small box until it touches the bowl; do not move the bowl."]}
     # ---- TOOL 工具使用
-    - {template: tool_push, bind: {obj: rubik_cube, tool: scraper},
-       zh: ["用刮板把魔方推到桌子远端去，手够不着的地方"], en: ["Use the scraper to push the cube to the far side of the table, beyond your reach."]}
-    - {template: tool_carry, bind: {tool: plate, obj: lemon},
-       zh: ["用盘子把柠檬端到桌子另一边，手不要直接碰柠檬"], en: ["Carry the lemon to the other side of the table on the plate, without touching the lemon."]}
+    - {template: tool_push, src: bar_inner_low_counter, bind: {obj: rubik_cube, tool: scraper},
+       zh: ["用刮板把魔方往旁边推开 30 厘米左右"], en: ["Use the scraper to push the cube about 30 cm sideways."]}
+    - {template: tool_carry, src: bar_inner_low_counter, bind: {tool: bowl, obj: lemon},
+       zh: ["用碗把柠檬端到桌子另一边，手不要直接碰柠檬"], en: ["Carry the lemon to the other side of the table in the bowl, without touching the lemon."]}
     # ---- BIM 双臂协同
-    - {template: bim_cart_push, bind: {cart: shopping_cart, objs: [cola]},
+    - {template: bim_cart_push, src: bar_inner_low_counter, bind: {cart: shopping_cart, objs: [cola]},
        zh: ["双手扶好购物车，把它推到放着可乐的桌子前"], en: ["Push the shopping cart with both hands to the table with the cola."]}
-    - {template: bim_box_lift, bind: {obj: storage_bin},
+    - {template: bim_box_lift, src: bar_inner_low_counter, bind: {obj: storage_bin},
        zh: ["用两只手把收纳箱抬起来，挪到桌子另一边"], en: ["Lift the storage bin with both hands and move it to the other side of the table."]}
     # ---- DFM 可变形
-    - {template: dfm_soft_in_bowl, bind: {objs: [sponge], container: bowl},
+    - {template: dfm_soft_in_bowl, src: bar_inner_low_counter, bind: {objs: [sponge], container: bowl},
        zh: ["把海绵放进碗里"], en: ["Put the sponge into the bowl."]}
-    - {template: dfm_towel_in_basket, bind: {objs: [dishtowel], container: basket},
+    - {template: dfm_towel_in_basket, src: bar_inner_low_counter, bind: {objs: [dishtowel], container: basket},
        zh: ["把叠好的洗碗布放进购物篮"], en: ["Put the folded dish towel into the shopping basket."]}
     # ---- PHY 物理推理
-    - {template: phy_stack, bind: {objs: [rubik_cube], container: carton},
+    - {template: phy_stack, src: bar_inner_low_counter, bind: {objs: [rubik_cube], container: carton},
        zh: ["把魔方稳稳地放到纸箱顶上"], en: ["Put the cube on top of the carton so that it stays there."]}
-    - {template: phy_roll_stop, bind: {obj: toy_car, push_m: 0.15},
+    - {template: phy_roll_stop, src: south_booth_table_middle, bind: {obj: toy_car, push_m: 0.15},
        zh: ["把玩具车往旁边推一点，让它停在桌上，别滚下去"], en: ["Push the toy car a little sideways so that it stops on the table."]}
     # ---- SAF 安全
-    - {template: saf_clutter_pick, bind: {objs: [cola], container: basket, distractors: [papercup, grape_juice]},
-       zh: ["把可乐放进购物篮，别碰到旁边的杯子和瓶子"], en: ["Put the cola into the basket without touching the cup and bottle next to it."]}
-    - {template: saf_upright_cup, bind: {objs: [papercup], container: plate},
+    - {template: saf_clutter_pick, src: bar_inner_low_counter, bind: {objs: [cola], container: bowl, distractors: [papercup, grape_juice]},
+       zh: ["把可乐放进碗里，别碰到旁边的杯子和瓶子"], en: ["Put the cola into the bowl without touching the cup and bottle next to it."]}
+    - {template: saf_upright_cup, src: bar_inner_low_counter, bind: {objs: [papercup], container: plate},
        zh: ["把纸杯端到盘子上，一直保持直立，别洒了"], en: ["Move the paper cup onto the plate, keep it upright all the way."]}
     # ---- REP 重复与计数
-    - {template: rep_exact_n, bind: {objs: [orange, orange, orange], distractors: [orange, orange], container: basket},
-       zh: ["往购物篮里放三个橙子，不多不少"], en: ["Put exactly three oranges into the basket."]}
-    - {template: rep_count_report, bind: {count_obj: cola, count: [2, 4], objs: [grape_juice]},
+    - {template: rep_exact_n, src: bar_inner_low_counter, bind: {objs: [orange, orange], distractors: [orange], container: basket},
+       zh: ["往购物篮里放两个橙子，不多不少"], en: ["Put exactly two oranges into the basket."]}
+    - {template: rep_count_report, src: bar_inner_low_counter, bind: {count_obj: cola, count: [2, 4], objs: [grape_juice]},
        zh: ["桌上有几瓶可乐？数一数告诉我"], en: ["How many colas are on the table? Count them and tell me."]}
     # ---- STT 状态跟踪
-    - {template: stt_finish_rest, bind: {objs: [orange, lemon], pre: [apple], container: basket},
+    - {template: stt_finish_rest, src: bar_inner_low_counter, bind: {objs: [lemon], pre: [apple, orange], container: basket},
        zh: ["苹果、橙子、柠檬都要放进购物篮里，篮子里已经放了的就不用再动"], en: ["The apple, orange and lemon must all end up in the basket; leave what is already in it."]}
-    - {template: stt_count_after, bind: {objs: [lemon], pre: [orange, apple], container: basket},
+    - {template: stt_count_after, src: bar_inner_low_counter, bind: {objs: [lemon], pre: [orange], container: basket},
        zh: ["把柠檬放进购物篮，然后告诉我篮子里一共有几样东西"], en: ["Put the lemon into the basket, then tell me how many things are in it."]}
     # ---- MEM 记忆
-    - {template: mem_report_unseen, bind: {choices: [apple, orange, lemon], distractors: [cola]},
+    - {template: mem_report_unseen, src: center_north_island_table, dst: south_booth_table_middle, bind: {choices: [apple, orange, lemon], distractors: [cola]},
        zh: ["看看这张桌上是什么水果，然后去另一张桌子那边，到了再告诉我刚才看到的是什么水果"],
        en: ["Look at the fruit on this table, go to the other table, and only there tell me which fruit it was."]}
-    - {template: mem_return_origin, bind: {obj: cola},
+    - {template: mem_return_origin, src: center_south_island_table, dst: center_north_island_table, bind: {obj: cola},
        zh: ["把可乐拿到另一张桌子上放一下，然后再拿回来，放回它原来的位置"],
        en: ["Take the cola to the other table, then bring it back and put it exactly where it was."]}
     # ---- PLN 规划
-    - {template: pln_clear_spot, bind: {container: plate, obj: cola, blocker: green_apple},
+    - {template: pln_clear_spot, src: bar_inner_low_counter, bind: {container: plate, obj: cola, blocker: rubik_cube},
        zh: ["把可乐放到盘子上"], en: ["Put the cola on the plate."]}
-    - {template: pln_sort_two, bind: {obj: orange, c1: bowl, obj2: cola, c2: plate},
+    - {template: pln_sort_two, src: bar_inner_low_counter, bind: {obj: orange, c1: bowl, obj2: cola, c2: plate},
        zh: ["把水果放进碗里，把饮料放到盘子上"], en: ["Put the fruit into the bowl and the drink onto the plate."]}
-layout: {host: gpu4, per_task: 2}
+layout: {host: gpu4, per_task: 2, n_try: 400}
 physics: {host: gpu4}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:
