@@ -31,7 +31,7 @@ from ..templates import TEMPLATES
 needs_isaac = False
 USES_LLM = True
 PROJECT_KEYS = ["tasks"]
-CODE_DEPS = ["templates.py", "schema.py"]
+CODE_DEPS = ["templates.py", "schema.py", "cap_tasks.py"]
 
 MOBILE_DIST_M = 1.2          # sites further apart than this need the base to move (one stance cannot reach both)
 IRM_PROBE_SPOTS = 8          # random object spots per (object, surface) probed for an IRM stance
@@ -534,9 +534,86 @@ def irm_prefilter(ctx, cands, scene) -> dict:
     return dropped
 
 
+def run_capability(ctx, assets, scene, card, cfg) -> dict:
+    """capability templates (bmkgen/cap_tasks.py): the project lists the tasks explicitly (tasks.capability)"""
+    from .. import cap_tasks as C
+    out_dir = ctx.art / "s4_tasks"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    import shutil
+    shutil.rmtree(out_dir / "cards", ignore_errors=True)        # stale cards of tasks no longer listed
+    usable = [s for s in scene.surfaces if _usable(s, card) and s.kind != "shelf"]
+    used: dict = {}
+    card_start = int(cfg.get("card_id_start", 10))
+    specs, problems = [], []
+    for ci, e in enumerate(cfg["capability"]):
+        t = e["template"]
+        if t not in C.CAP_TEMPLATES:
+            raise ValueError(f"tasks.capability[{ci}]: unknown capability template {t}")
+        tp = C.CAP_TEMPLATES[t]
+        b = dict(e.get("bind") or {})
+        akeys = ("objs", "obj", "obj2", "container", "c1", "c2", "distractors", "pre", "blocker", "choices", "count_obj",
+                 "anchor", "tool", "cart")
+        missing = sorted({x for k in akeys for x in (b.get(k) if isinstance(b.get(k), list) else [b.get(k)])
+                          if isinstance(x, str) and x not in assets})
+        if missing:
+            problems.append(f"{t}: assets {missing} not annotated (s1)")
+            ctx.review.add(f"s4.cap.{ci}.assets", "s4_tasks", f"{t}: assets {missing} missing from s1", blocking=False)
+            continue
+        if tp["sampler"] == "cart":
+            src = e.get("src") if e.get("src") not in (None, "auto") else max([s for s in usable if s.kind == "table"] or usable,
+                                                                                key=lambda s: _area(s.free_polygon or s.polygon)).name
+            dst = None
+        else:
+            src, dst = C.pick_surfaces(e, usable, used)
+        b["src"] = src
+        if dst:
+            b["dst"] = dst
+        if tp["sampler"] == "mem_return":
+            b["home"] = src
+        key = e.get("id") or f"{t}__{'+'.join(str(x) for x in (b.get('objs') or [b.get('obj') or b.get('count_obj') or b.get('cart') or ''])) }__{src}"
+        task_id = key.replace(" ", "_")[:80]
+        zh = list(e.get("zh") or [tp["desc"]])
+        en = list(e.get("en") or [tp["desc"]])
+        caps = list(tp["caps"])
+        mobile = bool(tp.get("mobile", False))
+        if mobile and "MOB" not in caps:
+            caps.append("MOB")
+        geo_keys = "all"
+        b.update(geo_keys=geo_keys, card_id=f"K{card_start + ci:02d}")
+        if t in C.T0_SKIP:
+            b["t0_skip_steps"] = C.T0_SKIP[t]
+        name_zh = e.get("name_zh") or f"{C.NAME_ZH.get(tp['caps'][0], tp['caps'][0])}：{zh[0]}"
+        spec = TaskSpec(task_id=task_id, template=t, name_zh=name_zh, instructions_zh=zh, instructions_en=en, bindings=b,
+                        skills=list(tp["skills"]), capabilities=caps, requires_mobile=mobile, t_max_s=float(tp["t_max"]),
+                        t_hold_s=rules.T_HOLD_S,
+                        source={"selection": "project (tasks.capability)", "instructions": "project", "card": "code (cap_tasks)",
+                                "t_max": "default (s9 recalibrates from the oracle: x T_MAX_FACTOR)"})
+        cd = C.card(spec, assets, C.roles_count(t, b))
+        cd["answers"] = {**CLAIM_ANSWER, **(cd.get("answers") or {})}
+        spec.success, spec.checkpoints, spec.failure_tags = cd["goal"], cd["steps"], cd["failure_tags"]
+        cpath = out_dir / "cards" / f"{task_id}.yaml"
+        cpath.parent.mkdir(parents=True, exist_ok=True)
+        cpath.write_text(_yaml(cd))
+        spec.card_yaml = str(cpath)
+        specs.append(spec)
+    (out_dir / "tasks.json").write_text(json.dumps([s.to_dict() for s in specs], ensure_ascii=False, indent=1))
+    (out_dir / "candidates.json").write_text(json.dumps([{"cand_id": s.task_id, "template": s.template, "bindings": s.bindings}
+                                                         for s in specs], ensure_ascii=False, indent=1))
+    by_t = {}
+    for s in specs:
+        by_t[s.template] = by_t.get(s.template, 0) + 1
+    ctx.log(f"[s4] capability tasks: {len(specs)} of {len(cfg['capability'])} {by_t}" + (f"; skipped: {problems}" if problems else ""))
+    return {"ok": bool(specs), "candidates": len(specs), "tasks": len(specs), "mobile": sum(s.requires_mobile for s in specs),
+            "by_template": by_t, "language": "project", "skipped": problems}
+
+
 def run(ctx) -> dict:
     assets, scene, card = _load_inputs(ctx)
     cfg = ctx.p.tasks or {}
+    if cfg.get("capability"):
+        if cfg.get("templates"):
+            raise ValueError("tasks.capability and tasks.templates in one project are not supported yet (separate projects)")
+        return run_capability(ctx, assets, scene, card, cfg)
     allowed = cfg.get("templates") or list(TEMPLATES)
     n = int(cfg.get("max_tasks", 20))
     share = float(cfg.get("require_mobile_share", 0.6))

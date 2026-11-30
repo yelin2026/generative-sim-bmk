@@ -208,7 +208,7 @@ def layout_nav(task: TaskSpec, layout: Layout) -> dict:
     keys = [a[0] for p, a in expand_skills(task.skills, b) if p in ("navigate", "push_to")]
     start = [layout.robot_xy[0], layout.robot_xy[1], layout.robot_yaw_deg]
     nav = {"stances": {}, "paths": {}, "targets": {}, "handle": {}, "site_keys": []}
-    if task.template == "push_then_load":            # navigate(cart) = the start pose (behind the cart handle)
+    if task.template in ("push_then_load", "bim_cart_push"):   # navigate(cart) = the start pose (behind the cart handle)
         nav["stances"][keys[0]] = start
         keys = keys[1:] + ["load"]
     prev = start
@@ -237,6 +237,8 @@ def geo_for(task: TaskSpec, layout: Layout, scene: SceneMeta, assets: Dict[str, 
     """the $geo.* values the card needs (TaskSpec.bindings["geo_keys"]), computed from scene + layout"""
     b = task_bindings(task, layout)
     keys = b.get("geo_keys") or []
+    if keys == "all":                                 # capability templates: s5 computed every key the card uses
+        keys = list((layout.params.get("geo") or {}).keys())
     g: Dict[str, Any] = {"layout": layout.name}
     names = {n for n in (b.get("src"), b.get("dst"), b.get("shelf")) if isinstance(n, str)}
     furn = [[list(p) for p in surface(scene, n).polygon] for n in names if any(s.name == n for s in scene.surfaces)]
@@ -286,6 +288,8 @@ def card_bindings(task: TaskSpec, layout: Layout, scene: SceneMeta, assets: Dict
     for i, oid in enumerate(b.get("objs") or [], 1):
         out[f"d{i}"] = obj_name(placement_for(layout, oid, seen.get(oid, 0)).prim)
         seen[oid] = seen.get(oid, 0) + 1
+    for k, prim in (layout.params.get("card_objs") or {}).items():     # capability templates: explicit roles
+        out[k] = obj_name(prim)
     out["geo"] = geo_for(task, layout, scene, assets)
     return out
 
@@ -313,6 +317,9 @@ def genie_acts(task: TaskSpec, layout: Layout, scene: SceneMeta, arm: str, en: s
             v = "/Workspace/Objects/" + obj_name(placement_for(layout, oid).prim)
             out += [({"Follow": f"{v}|[0.2,0.2,0.2]|{g}"}, 600, f"Reach the {oid}."),
                     ({"PickUpOnGripper": f"{v}|{g}"}, 600, f"Pick up the {oid}.")]
+    elif (layout.params.get("card_objs") or {}):     # capability templates: card only; genie follows the first role object
+        prim = next(iter(layout.params["card_objs"].values()))
+        out = [({"Follow": f"/Workspace/Objects/{obj_name(prim)}|[0.4,0.4,0.4]|{g}"}, 900, f"Go to the {en}.")]
     else:   # open_articulated: genie has no generic joint checker we rely on -> card only
         v = "/Workspace/Objects/" + obj_name(placement_for(layout, b["art"]).prim) if b.get("art") else "/Workspace/Objects"
         out = [({"Follow": f"{v}|[0.4,0.4,0.4]|{g}"}, 900, "Go to the door handle.")]

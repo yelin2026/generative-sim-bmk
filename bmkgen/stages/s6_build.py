@@ -33,7 +33,7 @@ needs_isaac = False
 SIM_VERSION = True                  # the input hash includes the genie_sim / G2 control version (bmkgen/sim_version.py)
 PROJECT_KEYS: list = ["robot", "scene", "external", "path_map"]
 PROVIDED = (("asset", "hold"), ("scene", "hold"))   # bmkgen/provided.py -> manifest hold_provided
-CODE_DEPS: list = ["genie_task.py", "primitives.py", "schema.py"]
+CODE_DEPS: list = ["genie_task.py", "primitives.py", "schema.py", "cap_tasks.py"]
 
 
 def provided(ctx) -> bool:

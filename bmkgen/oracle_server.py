@@ -366,7 +366,16 @@ def step(req):
             info.update(touching=tg.get("gripper_contacts"), grip_q=S.get("gripper_states"))
         if adv:
             st["base_goal"] = w["goal"]
-    elif w["kind"] == "grip":
+    elif w["kind"] == "answer":               # capability templates: submit the layout's expected answer, then go on
+        if a.targets_file:
+            with open(os.path.join(os.path.dirname(a.targets_file), "answers.jsonl"), "a") as f:
+                f.write(json.dumps({"key": w["key"], "value": w["value"]}, ensure_ascii=False) + "\n")
+        log(event="answer", key=w["key"], value=w["value"])
+        n = a.hold_chunk
+        if st["jhold"] is not None:
+            arms(res, [st["jhold"]], n)
+        base_hold(res, tg, n)
+        adv = True
         st["grip"] = a.closed if w["grip"] == "closed" else a.open
         if w.get("both"):
             st["grip_other"] = st["grip"]

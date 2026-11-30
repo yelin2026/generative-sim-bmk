@@ -322,6 +322,9 @@ class HostPlanner:
         i = 0
         while i < len(steps):
             s = steps[i]
+            if s["op"] in ("answer", "push"):     # push: planned by primitives.expand only (verify_expand checks it)
+                i += 1
+                continue
             if s["op"] == "navigate":
                 bad = self.drive_check(stance, s, q)
                 if bad:
@@ -571,6 +574,8 @@ class HostPlanner:
                 Q, alive = self.chain_pts(Q, alive, pts + [gd], R)
                 hand = gd
                 err = f"{op}: IK / limits"
+            elif op == "push":                  # held-tool push: checked by primitives.expand (verify_expand)
+                continue
             elif op == "follow_joint":
                 Q, alive, hand = self.arc(Q, alive, hand, R, s, gstep, stance)
                 err = "door arc: no orientation solves"

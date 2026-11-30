@@ -61,7 +61,7 @@ from . import s1b_physics
 needs_isaac = False
 SIM_VERSION = True                  # the input hash includes the genie_sim / G2 control version (bmkgen/sim_version.py)
 PROJECT_KEYS: list = ["assets", "robot"]
-CODE_DEPS: list = ["nav.py", "kin.py", "reach_check.py", "primitives.py", "genie_task.py", "irm.py"]
+CODE_DEPS: list = ["nav.py", "kin.py", "reach_check.py", "primitives.py", "genie_task.py", "irm.py", "cap_tasks.py"]
 
 PKG = Path(__file__).resolve().parents[1]
 FIXTURE = PKG / "tests" / "fixtures" / "kosmo_tasks.json"
@@ -236,6 +236,8 @@ class World:
             pass
         # planner model (bmkgen/primitives.py expand): one arm, waist pinned at the init body_state
         self.cfg = dict(PLAN_DEFAULTS, **((getattr(ctx.p, "raw", None) or {}).get("layout") or {}))
+        if self.cfg.get("per_task"):     # layouts per task (project layout.per_task; default rules.LAYOUTS_PER_TASK = 5)
+            rules.LAYOUTS_PER_TASK = int(self.cfg["per_task"])
         if os.environ.get("BMKGEN_S5_VERIFY"):
             self.cfg["verify_expand"] = os.environ["BMKGEN_S5_VERIFY"] not in ("0", "false", "")
         self.rc, self.body_fixed, self.plan_arms = None, None, None
@@ -583,6 +585,17 @@ class Sampler:
         self.w, self.t, self.rng = world, task, rng
         self.b = task.bindings
         self.hints = self.b.get("surface_hints", {})
+        self._prims = set()
+
+    def uprim(self, aid) -> str:
+        """unique /World/Objects prim for an asset (the same asset placed twice got the same prim before)"""
+        base = f"/World/Objects/{_name(aid)}"
+        p, k = base, 1
+        while p in self._prims:
+            k += 1
+            p = f"{base}_{k}"
+        self._prims.add(p)
+        return p
 
     def surf(self, key):
         return self.w.surface(self.b[key], self.hints)
@@ -601,7 +614,7 @@ class Sampler:
         q = c[int(self.rng.integers(len(c)))]
         return (q["xy"][0], q["xy"][1], q["yaw"])
 
-    def place_objs(self, s: Surface, stance, aids, removed=(), taken=None) -> List[Placement]:
+    def place_objs(self, s: Surface, stance, aids, removed=(), taken=None, prims=None) -> List[Placement]:
         region = self.w.free_region(s, removed)
         zone = _sector(stance[:2], stance[2])
         out, taken = [], list(taken or [])
@@ -616,7 +629,7 @@ class Sampler:
                 raise SampleError(f"no free spot for {aid} on {s.name}")
             yaw = float(self.rng.uniform(-180, 180))
             z = self.w.plane_z(s, p) - a.lo[2] + 0.002
-            prim = f"/World/Objects/{_name(aid)}"
+            prim = prims[len(out)] if prims else self.uprim(aid)
             out.append(Placement(prim, aid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(yaw, 2), s.name))
             taken.append((p, r))
         return out
@@ -660,6 +673,9 @@ class Sampler:
 
     # ---------------------------------------------------------------- templates
     def sample(self) -> Layout:
+        from .. import cap_tasks
+        if cap_tasks.is_cap(self.t.template):
+            return cap_tasks.sample(self)
         fn = getattr(self, "_" + self.t.template, None)
         if fn is None:
             raise SampleError(f"template {self.t.template} not supported by s5")
@@ -1328,12 +1344,16 @@ def judge_t0(w: World, task: TaskSpec, L: Layout) -> dict:
         return False
 
     held = []
-    for cp in task.checkpoints or []:
+    # sequential cards: a later checkpoint (put it back where it was) may hold at t=0, its gate keeps it from counting;
+    # the goal of such a card is that checkpoint (step_ok) - leaves are not re-checked
+    skip = set(task.bindings.get("t0_skip_steps") or [])
+    cps = [cp for cp in task.checkpoints or [] if cp.get("id") not in skip]
+    for cp in cps:
         if ev(cp.get("expr", {})):
             held.append(cp.get("id"))
     if task.success and ev(task.success):
         held.append("goal")
-    for cp in task.checkpoints or []:
+    for cp in cps:
         ev(cp.get("expr", {}), True, M)
     if task.success:
         ev(task.success, True, M)
@@ -1358,6 +1378,11 @@ def _judge_env(w, task, L):
     for i, a in enumerate(b.get("objs", []), 1):
         if a in by_asset:
             objs[f"d{i}"] = by_asset[a][0]
+    byprim = {p.prim: p for p in L.placements}
+    for role, prim in (L.params.get("card_objs") or {}).items():      # capability templates: explicit roles
+        if prim in byprim:
+            p = byprim[prim]
+            objs[role] = {"xy": np.asarray(p.xyz[:2], float), "z": float(p.xyz[2]), "yaw": math.radians(p.yaw_deg), "asset": p.asset_id}
     return {"objs": objs, "geo": L.params.get("geo", {}), "w": w}
 
 

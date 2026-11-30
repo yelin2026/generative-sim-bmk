@@ -22,7 +22,7 @@ llm:
     credentials: ~/.config/gcloud/application_default_credentials.json   # gcloud auth application-default login
     project: null                                           # null: the ADC file's quota_project_id
     location: global
-accept_host: gpu8                                           # bmkgen.cli accept --host default (local = local container)
+accept_host: gpu4                                           # bmkgen.cli accept --host default (local = local container)
 hosts:
   gpu8:                                                     # 8-GPU cloud host, ctr containers on a shared geniesim4 rootfs
     ssh: root@47.85.126.110

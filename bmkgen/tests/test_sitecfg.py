@@ -56,7 +56,7 @@ def test_defaults_are_the_old_constants(site):
     assert sitecfg.host("p110") == sitecfg.host("gpu8") and sitecfg.canon_host("mm-dev4") == "gpu4"   # old names: aliases
     assert sitecfg.batch_gpus() == {"gpu8": "0 2 3 6 7", "gpu4": "0 1 2 3"}           # sim_batch DEFAULT_GPUS before
     assert sitecfg.batch_max_slots() == {"gpu4": 3}                               # DEFAULT_HOST_SLOTS before
-    assert sitecfg.forbidden_gpus("gpu8") == ["1", "4", "5"] and sitecfg.accept_host() == "gpu8"
+    assert sitecfg.forbidden_gpus("gpu8") == ["1", "4", "5"] and sitecfg.accept_host() == "gpu4"   # P110 (gpu8) retired 2026-11-30
     assert sitecfg.get("llm.gcp.credentials") == str(site / ".config/gcloud/application_default_credentials.json")
 
 

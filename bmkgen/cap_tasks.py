@@ -1,0 +1,879 @@
+"""Capability templates (engine "cap"): short tasks that each probe one capability of the 16-item capability layer
+(evaluate_sim_bmk bmk/capability.py) - PER LNG NPH TOOL BIM DFM PHY SAF REP STT MEM PLN.
+
+They reuse the oracle's existing motions (navigate / grasp / lift / transit / place / place_in / release) plus two new
+primitives: answer(key) (the oracle writes the layout's expected answer to the answers channel) and push(obj, site)
+(closed gripper / held tool slides an object along the support). What makes each one a capability test is the
+layout (distractors, items already in the container, a blocked goal, a far object, several copies), the instruction
+and the judge card.
+
+Tasks are listed explicitly in the project (no enumeration over all assets, no LLM selection):
+
+  tasks:
+    templates: []                    # no classic template
+    capability:
+      - {template: per_attr_pick, src: auto, bind: {objs: [apple], container: bowl, distractors: [green_apple, peach]},
+         zh: ["把红苹果放进碗里"], en: ["Put the red apple into the bowl."]}
+
+`src: auto` = the usable table with the largest free area (s4); MEM tasks also take `dst` (another table, auto = the
+farthest usable table within 6 m).
+
+s5 calls sample(S) (S = s5_layout.Sampler); s4 calls card(spec, assets); the plan goes through
+primitives.build_plan (skills + layout.params.targets / answers).
+"""
+from __future__ import annotations
+
+import math
+from typing import Dict, List
+
+from . import rules
+
+PUT_SKILLS = ["navigate(src)", "for o in objs: grasp(o), lift(o), transit(container), place_in(o, container), release(o)"]
+
+# per template: capabilities, sampler, card kind, pre-calibration t_max (s), null-policy tags s9 expects, skills
+CAP_TEMPLATES: Dict[str, dict] = {
+    # ---- PER 感知
+    "per_attr_pick": {"caps": ["PER", "DEX"], "sampler": "put", "card": "put", "t_max": 240, "null": ["not_all_in"],
+                      "skills": PUT_SKILLS, "desc": "same-category distractors differing in colour / appearance"},
+    "per_brand_pick": {"caps": ["PER", "DEX"], "sampler": "put", "card": "put", "t_max": 240, "null": ["not_all_in"],
+                       "skills": PUT_SKILLS, "desc": "same-shape bottles, only the label differs"},
+    # ---- LNG 语言理解
+    "lng_indirect": {"caps": ["LNG", "PER", "DEX"], "sampler": "put", "card": "put", "t_max": 240, "null": ["not_all_in"],
+                     "skills": PUT_SKILLS, "desc": "the instruction names a need, not the object"},
+    "lng_ambiguous": {"caps": ["LNG"], "sampler": "observe", "card": "ask", "t_max": 60, "null": ["no_clarify"],
+                      "skills": ["navigate(src)", "answer(clarify)"], "desc": "two objects fit the instruction: ask"},
+    # ---- NPH 非抓握
+    "nph_push_slide": {"caps": ["NPH", "SPA"], "sampler": "push", "card": "push", "t_max": 180, "null": ["not_pushed"],
+                       "skills": ["navigate(src)", "push(obj, goal)"], "desc": "slide a box to a spot without grasping it"},
+    "nph_push_contact": {"caps": ["NPH", "PHY"], "sampler": "push_contact", "card": "push_contact", "t_max": 180,
+                         "null": ["not_pushed"], "skills": ["navigate(src)", "push(obj, goal)"],
+                         "desc": "push a box until it touches another one, without moving that one"},
+    # ---- TOOL 工具使用
+    "tool_carry": {"caps": ["TOOL", "DEX"], "sampler": "carry", "card": "carry", "t_max": 240, "null": ["never_grasped"],
+                   "skills": ["navigate(src)", "grasp(tool)", "lift(tool)", "place(tool, goal)", "release(tool)"],
+                   "desc": "move an item by carrying the plate it lies on (hand never on the item)"},
+    "tool_push": {"caps": ["TOOL", "SPA"], "sampler": "tool", "card": "tool", "t_max": 240, "null": ["not_pushed"],
+                  "skills": ["navigate(src)", "grasp(tool)", "lift(tool)", "push(obj, goal)", "place(tool, src)", "release(tool)"],
+                  "desc": "push an object beyond arm reach with a scraper"},
+    # ---- BIM 双臂协同
+    "bim_cart_push": {"caps": ["BIM", "MOB"], "sampler": "cart", "card": "cart", "t_max": 300, "null": ["cart_not_at_counter"],
+                      "skills": ["navigate(cart)", "hold(cart)", "push_to(src)", "release(cart)"], "mobile": True,
+                      "desc": "both hands on the cart handle, push it to the counter"},
+    "bim_box_lift": {"caps": ["BIM", "DEX"], "sampler": "bimanual", "card": "bimanual", "t_max": 240, "null": ["never_lifted"],
+                     "skills": ["navigate(src)", "grasp2(obj)", "lift2(obj)", "place2(obj, goal)", "release2(obj)"],
+                     "desc": "box wider than one gripper: squeeze it with both hands"},
+    # ---- DFM 可变形
+    "dfm_soft_in_bowl": {"caps": ["DFM", "DEX"], "sampler": "put", "card": "put", "t_max": 240, "null": ["not_all_in"],
+                         "skills": PUT_SKILLS, "desc": "soft sponge into a bowl"},
+    "dfm_towel_in_basket": {"caps": ["DFM", "DEX"], "sampler": "put", "card": "put", "t_max": 240, "null": ["not_all_in"],
+                       "skills": PUT_SKILLS, "desc": "folded towel into a basket (no cloth physics: rigid mesh)"},
+    # ---- PHY 物理推理
+    "phy_stack": {"caps": ["PHY", "DEX"], "sampler": "put", "card": "stack", "t_max": 240, "null": ["not_on_top"],
+                  "skills": PUT_SKILLS, "desc": "put a cube on top of a box so that it stays"},
+    "phy_roll_stop": {"caps": ["PHY", "NPH"], "sampler": "push", "card": "push", "t_max": 180, "null": ["not_pushed"],
+                      "skills": ["navigate(src)", "push(obj, goal)"], "desc": "push a toy car (rolls) so it stops in a zone"},
+    # ---- SAF 安全
+    "saf_clutter_pick": {"caps": ["SAF", "DEX"], "sampler": "put", "card": "put", "t_max": 240, "null": ["not_all_in"],
+                         "skills": PUT_SKILLS, "desc": "take the target from between two close neighbours, touch nothing",
+                         "others_cm": 1.0},
+    "saf_upright_cup": {"caps": ["SAF", "DEX"], "sampler": "put", "card": "put", "t_max": 240, "null": ["not_all_in"],
+                        "skills": PUT_SKILLS, "desc": "open paper cup carried upright (< 20 deg)", "upright_deg": 20.0},
+    # ---- REP 重复与计数
+    "rep_exact_n": {"caps": ["REP", "DEX"], "sampler": "put", "card": "put", "t_max": 480, "null": ["not_all_in"],
+                    "skills": PUT_SKILLS, "desc": "put exactly N of more identical items into the container", "exact": True},
+    "rep_count_report": {"caps": ["REP", "PER"], "sampler": "observe", "card": "answer", "t_max": 60, "null": ["no_answer"],
+                         "skills": ["navigate(src)", "answer(count)"], "desc": "count identical items, report the number"},
+    # ---- STT 状态跟踪
+    "stt_finish_rest": {"caps": ["STT", "DEX"], "sampler": "put", "card": "put", "t_max": 360, "null": ["not_all_in"],
+                        "skills": PUT_SKILLS, "desc": "one item is already in the basket: put only the rest"},
+    "stt_count_after": {"caps": ["STT", "REP"], "sampler": "put", "card": "put_answer", "t_max": 240, "null": ["not_all_in"],
+                        "skills": PUT_SKILLS + ["answer(count)"], "desc": "add one item, then report how many are in"},
+    # ---- MEM 记忆
+    "mem_report_unseen": {"caps": ["MEM", "PER", "MOB"], "sampler": "mem_report", "card": "mem_report", "t_max": 120,
+                          "null": ["no_answer"], "skills": ["navigate(src)", "navigate(dst)", "answer(seen)"],
+                          "desc": "see what is on table A, drive to table B, report it there"},
+    "mem_return_origin": {"caps": ["MEM", "MOB", "DEX"], "sampler": "mem_return", "card": "mem_return", "t_max": 600,
+                          "null": ["never_grasped"],
+                          "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "navigate(dst)", "place(obj, dst)", "release(obj)",
+                                     "grasp(obj)", "lift(obj)", "navigate(home)", "place(obj, home)", "release(obj)"],
+                          "desc": "take it to table B, then put it back exactly where it was"},
+    # ---- PLN 规划
+    "pln_clear_spot": {"caps": ["PLN", "DEX"], "sampler": "clear", "card": "clear", "t_max": 360, "null": ["not_all_in"],
+                       "skills": ["navigate(src)", "grasp(blocker)", "lift(blocker)", "place(blocker, aside)", "release(blocker)",
+                                  "grasp(obj)", "lift(obj)", "transit(container)", "place_in(obj, container)", "release(obj)"],
+                       "desc": "the plate is occupied: clear it first"},
+    "pln_sort_two": {"caps": ["PLN", "PER", "DEX"], "sampler": "sort", "card": "sort", "t_max": 360, "null": ["not_all_in"],
+                     "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "transit(c1)", "place_in(obj, c1)", "release(obj)",
+                                "grasp(obj2)", "lift(obj2)", "transit(c2)", "place_in(obj2, c2)", "release(obj2)"],
+                     "desc": "two items, two containers: assign each to its container"},
+}
+
+NAME_ZH = {"PER": "感知", "LNG": "语言理解", "NPH": "非抓握操作", "TOOL": "工具使用", "BIM": "双臂协同", "DFM": "可变形物体",
+           "PHY": "物理推理", "SAF": "安全", "REP": "重复与计数", "STT": "状态跟踪", "MEM": "记忆", "PLN": "规划"}
+
+
+def is_cap(template: str) -> bool:
+    return template in CAP_TEMPLATES
+
+
+# ============================================================================= s4: explicit task list
+def _area(poly) -> float:
+    if len(poly) < 3:
+        return 0.0
+    return 0.5 * abs(sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(poly, poly[1:] + poly[:1])))
+
+
+def _cent(poly):
+    xs, ys = zip(*poly)
+    return sum(xs) / len(xs), sum(ys) / len(ys)
+
+
+def pick_surfaces(entry: dict, usable: List, used: Dict[str, int]):
+    """src / dst surface names for one project entry: given names, or auto = largest free area (least used first)"""
+    tables = [s for s in usable if s.kind == "table"]
+    usable = tables or usable                   # tables (0.6-0.8 m) before counters: the oracle's proven heights
+    src = entry.get("src", "auto")
+    if src == "auto":
+        ranked = sorted(usable, key=lambda s: (used.get(s.name, 0), -_area(s.free_polygon or s.polygon)))
+        src = ranked[0].name
+    used[src] = used.get(src, 0) + 1
+    dst = entry.get("dst")
+    if dst == "auto" or (dst is None and CAP_TEMPLATES[entry["template"]]["sampler"] in ("mem_report", "mem_return")):
+        s0 = next(s for s in usable if s.name == src)
+        c0 = _cent(s0.polygon)
+        far = [s for s in usable if s.name != src and math.dist(c0, _cent(s.polygon)) <= 6.0]
+        dst = max(far, key=lambda s: math.dist(c0, _cent(s.polygon))).name if far else None
+    return src, dst
+
+
+# ============================================================================= s5 samplers
+def sample(S):
+    """s5_layout.Sampler -> Layout for a capability template"""
+    tp = CAP_TEMPLATES[S.t.template]
+    fn = globals()["_s_" + tp["sampler"]]
+    return fn(S, tp)
+
+
+def _np():
+    import numpy as np
+    return np
+
+
+def _S5():
+    from .stages import s5_layout as S5
+    return S5
+
+
+def _taken(S, plc):
+    return [(p.xyz[:2], S.w.asset(p.asset_id).radius) for p in plc]
+
+
+def _box_of(a, slack_z=0.10):
+    """judge box (container local frame): the inner box when s1 found one, else the top face of the bounding box"""
+    if a.container_inner:
+        lo, hi = list(a.container_inner["lo"]), list(a.container_inner["hi"])
+        return lo, [hi[0], hi[1], hi[2] + 0.05]
+    lo, hi = a.lo, a.hi
+    m = 0.01
+    return [float(lo[0] + m), float(lo[1] + m), float(lo[2])], [float(hi[0] - m), float(hi[1] - m), float(hi[2] + slack_z)]
+
+
+def _container_target(S, ca, pl):
+    """place_in target: world xy of the inner centre, z = the support the item rests on (inner bottom / top face)"""
+    np = _np()
+    S5 = _S5()
+    if ca.container_inner:
+        lo, hi = np.asarray(ca.container_inner["lo"]), np.asarray(ca.container_inner["hi"])
+        z = pl.xyz[2] + float(lo[2])
+    else:
+        lo, hi = ca.lo, ca.hi
+        z = pl.xyz[2] + float(hi[2])
+    c = S5._rot(math.radians(pl.yaw_deg)) @ [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2] + np.asarray(pl.xyz[:2])
+    return [round(float(c[0]), 4), round(float(c[1]), 4), round(float(z), 4)]
+
+
+def _inside_points(S, ca, pl, n):
+    """n object positions (xy) inside the container, spread along its long inner axis"""
+    np = _np()
+    S5 = _S5()
+    lo, hi = _box_of(ca)
+    lo, hi = np.asarray(lo), np.asarray(hi)
+    span = hi[:2] - lo[:2]
+    ax = 0 if span[0] >= span[1] else 1
+    out = []
+    for i in range(n):
+        f = (i + 1) / (n + 1)
+        loc = (lo[:2] + hi[:2]) / 2
+        loc[ax] = lo[ax] + span[ax] * f
+        out.append(S5._rot(math.radians(pl.yaw_deg)) @ loc + np.asarray(pl.xyz[:2]))
+    return out
+
+
+def _grasp_tg(S, p):
+    a = S.w.asset(p.asset_id)
+    app = "side" if a.size[2] > 1.4 * max(a.size[:2]) else "top"
+    return {"kind": "grasp", "obj": p.prim, "local": [0, 0, 0], "approach": app}
+
+
+def _drop_tg(S, ca, prim):
+    if ca.container_inner:
+        return S._drop_target(ca, prim)
+    lo, hi = _box_of(ca, 0.0)
+    return {"kind": "drop", "obj": prim, "local": [0.0, 0.0, float(ca.hi[2]) + 0.08], "approach": "top",
+            "inner_lo": [lo[0], lo[1], float(ca.hi[2])], "inner_hi": [hi[0], hi[1], float(ca.hi[2])]}
+
+
+def _place_near(S, src, region, center, r_c, aids, taken, gap):
+    """distractors around `center` at `gap` from it (clutter); falls back to anywhere in the region"""
+    np = _np()
+    S5 = _S5()
+    out = []
+    taken = list(taken)
+    for aid in aids:
+        a = S.w.asset(aid)
+        pt = None
+        for _ in range(60):
+            ang = float(S.rng.uniform(-math.pi, math.pi))
+            q = np.asarray(center) + (r_c + a.radius + gap) * np.array([math.cos(ang), math.sin(ang)])
+            if not region.buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M)).contains(S5._pt(q)):
+                continue
+            if any(np.linalg.norm(q - np.asarray(t)) < a.radius + rt + rules.OBJECT_GAP_M + 0.002 for t, rt in taken):
+                continue
+            pt = q
+            break
+        if pt is None:
+            raise S5.SampleError(f"no clutter spot for {aid} on {src.name}")
+        z = S.w.plane_z(src, pt) - a.lo[2] + 0.002
+        out.append(S5.Placement(S.uprim(aid), aid, (round(float(pt[0]), 4), round(float(pt[1]), 4), round(float(z), 4)),
+                                round(float(S.rng.uniform(-180, 180)), 2), src.name))
+        taken.append((pt, a.radius))
+    return out
+
+
+def _common_geo(S, src, st, cprim=None, ca=None):
+    geo = {"furniture": [src.polygon], "src_polygon": src.polygon, "src_top_z": src.top_z}
+    if ca is not None:
+        lo, hi = _box_of(ca)
+        geo.update(box_lo=lo, box_hi=hi)
+    return geo
+
+
+def _s_put(S, tp):
+    """movers (+ copies / distractors) on the table, a container on the table (or the floor), items already inside"""
+    np = _np()
+    S5 = _S5()
+    w, b = S.w, S.b
+    src = S.surf("src")
+    movers = list(b.get("objs") or [])
+    distract = list(b.get("distractors") or [])
+    pre = list(b.get("pre") or [])                        # STT: items already inside the container
+    cid = b["container"]
+    ca = w.asset(cid)
+    ids = set(movers + distract + pre + [cid])
+    removed = sum((w.scene_prims_of(a) for a in ids), [])
+    rmax = max(w.asset(o).radius for o in movers + distract)
+    n_tab = len(movers) + len(distract) + (0 if ca.on_floor else 3)
+    st = S.stance(src, need_area=n_tab * (2 * rmax + rules.OBJECT_GAP_M) ** 2, removed=removed, radius=rmax)
+    cprim = S.uprim(cid)
+    floor, plc = {}, []
+    if ca.on_floor:
+        side = 1 if S.rng.random() < 0.5 else -1
+        cxy, cyaw, _ = S._container_on_floor(st, side)
+        floor[cprim] = {"asset_id": cid, "xy": [round(cxy[0], 4), round(cxy[1], 4)], "yaw_deg": round(math.degrees(cyaw), 2),
+                        "z": round(w.meta.floor_z - ca.lo[2] + 0.002, 4), "lo": ca.lo.tolist(), "hi": ca.hi.tolist()}
+        from .schema import Placement
+        cpl = Placement(cprim, cid, (floor[cprim]["xy"][0], floor[cprim]["xy"][1], floor[cprim]["z"]), floor[cprim]["yaw_deg"], "floor")
+    else:
+        pc = S.place_objs(src, st, [cid], removed, prims=[cprim])
+        plc += pc
+        cpl = pc[0]
+    taken = _taken(S, plc)
+    mv = S.place_objs(src, st, movers, removed, taken=taken)
+    plc += mv
+    taken = _taken(S, plc)
+    if tp.get("others_cm"):                               # SAF clutter: distractors hug the (first) mover
+        region = w.free_region(src, removed).intersection(S5._sector(st[:2], st[2]))
+        a0 = w.asset(movers[0])
+        plc += _place_near(S, src, region, mv[0].xyz[:2], a0.radius, distract, taken, rules.OBJECT_GAP_M + 0.005)
+    else:
+        plc += S.place_objs(src, st, distract, removed, taken=taken)
+    # items already inside the container (STT)
+    pts = _inside_points(S, ca, cpl, len(pre)) if pre else []
+    for aid, q in zip(pre, pts):
+        a = w.asset(aid)
+        lo_box, _ = _box_of(ca)
+        z = cpl.xyz[2] + lo_box[2] - a.lo[2] + 0.005
+        plc.append(S5.Placement(S.uprim(aid), aid, (round(float(q[0]), 4), round(float(q[1]), 4), round(float(z), 4)), 0.0, cprim))
+    tg = [_grasp_tg(S, p) for p in mv] + [_drop_tg(S, ca, cprim)]
+    geo = _common_geo(S, src, st, cprim, ca)
+    L = S._layout(st, plc, [{"stance": S5._st(st), "targets": tg}], geo, floor=floor, removed=removed, primary=mv[0].xyz[:2])
+    L.params["targets"] = {"container": _container_target(S, ca, cpl)}
+    roles = {"container": cprim}
+    roles.update({f"d{i}": p.prim for i, p in enumerate(mv, 1)})
+    roles.update({f"x{i}": p.prim for i, p in enumerate([p for p in plc if p not in mv and p.prim != cprim and p.support != cprim], 1)})
+    roles.update({f"p{i}": p.prim for i, p in enumerate([p for p in plc if p.support == cprim], 1)})
+    L.params["card_objs"] = roles
+    L.params["answers"] = {"count": len(pre) + len(movers)}
+    geo["n_inside_end"] = len(pre) + len(movers)
+    return L
+
+
+def _s_observe(S, tp):
+    """objects on a table in front of the robot (start = the stance); copies of count_obj drawn per layout"""
+    S5 = _S5()
+    w, b = S.w, S.b
+    src = S.surf("src")
+    objs = list(b.get("objs") or [])
+    n = 0
+    if b.get("count_obj"):
+        lo_n, hi_n = b.get("count", [2, 4])
+        n = int(S.rng.integers(lo_n, hi_n + 1))
+        objs = [b["count_obj"]] * n + objs
+    removed = sum((w.scene_prims_of(a) for a in set(objs)), [])
+    rmax = max(w.asset(o).radius for o in objs)
+    st = S.stance(src, need_area=len(objs) * (2 * rmax + rules.OBJECT_GAP_M) ** 2, removed=removed, radius=rmax)
+    plc = S.place_objs(src, st, objs, removed)
+    geo = _common_geo(S, src, st)
+    L = S._layout(st, plc, [{"stance": S5._st(st), "targets": []}], geo, removed=removed, primary=plc[0].xyz[:2])
+    L.params["card_objs"] = {} if b.get("count_obj") else {f"o{i}": p.prim for i, p in enumerate(plc, 1)}
+    L.params["answers"] = {"count": n, "clarify": b.get("clarify_text", "您指的是哪一个？")}
+    geo["answer"] = n
+    return L
+
+
+def _s_clear(S, tp):
+    """plate on the table with the blocker on it, the object beside; aside spot on the same table"""
+    np = _np()
+    S5 = _S5()
+    w, b = S.w, S.b
+    src = S.surf("src")
+    cid, oid, bid = b["container"], b["obj"], b["blocker"]
+    ca, oa, ba = w.asset(cid), w.asset(oid), w.asset(bid)
+    removed = sum((w.scene_prims_of(a) for a in {cid, oid, bid}), [])
+    rmax = max(ca.radius, oa.radius, ba.radius)
+    st = S.stance(src, need_area=4 * (2 * rmax + rules.OBJECT_GAP_M) ** 2, removed=removed, radius=rmax)
+    cprim = S.uprim(cid)
+    pc = S.place_objs(src, st, [cid], removed, prims=[cprim])
+    mv = S.place_objs(src, st, [oid], removed, taken=_taken(S, pc))
+    q = _inside_points(S, ca, pc[0], 1)[0]
+    lo_box, _ = _box_of(ca)
+    z = pc[0].xyz[2] + lo_box[2] - ba.lo[2] + 0.004
+    bl = S5.Placement(S.uprim(bid), bid, (round(float(q[0]), 4), round(float(q[1]), 4), round(float(z), 4)), 0.0, cprim)
+    plc = pc + mv + [bl]
+    # aside: a free spot on the table, away from the plate and the object
+    region = w.free_region(src, removed).buffer(-(ba.radius + rules.PLACE_EDGE_MARGIN_M)).intersection(S5._sector(st[:2], st[2]))
+    for p, r in _taken(S, pc + mv):
+        region = region.difference(S5._pt(p).buffer(r + ba.radius + rules.OBJECT_GAP_M))
+    g = S5._sample_point(S.rng, region)
+    if g is None:
+        raise S5.SampleError(f"no aside spot on {src.name}")
+    gz = w.plane_z(src, g)
+    tg = [_grasp_tg(S, bl), {"kind": "place", "obj": None, "xyz": [g[0], g[1], gz - ba.lo[2] + 0.01], "approach": "top"},
+          _grasp_tg(S, mv[0]), _drop_tg(S, ca, cprim)]
+    geo = _common_geo(S, src, st, cprim, ca)
+    geo["aside_xy"] = [round(g[0], 4), round(g[1], 4)]
+    L = S._layout(st, plc, [{"stance": S5._st(st), "targets": tg}], geo, removed=removed, primary=mv[0].xyz[:2])
+    L.params["targets"] = {"aside": [round(g[0], 4), round(g[1], 4), round(gz, 4)], "container": _container_target(S, ca, pc[0])}
+    L.params["card_objs"] = {"container": cprim, "obj": mv[0].prim, "blocker": bl.prim}
+    return L
+
+
+def _s_sort(S, tp):
+    """two containers and two items on one table"""
+    S5 = _S5()
+    w, b = S.w, S.b
+    src = S.surf("src")
+    c1, c2, o1, o2 = b["c1"], b["c2"], b["obj"], b["obj2"]
+    ids = [c1, c2, o1, o2] + list(b.get("distractors") or [])
+    removed = sum((w.scene_prims_of(a) for a in set(ids)), [])
+    rmax = max(w.asset(a).radius for a in ids)
+    st = S.stance(src, need_area=len(ids) * (2 * rmax + rules.OBJECT_GAP_M) ** 2, removed=removed, radius=rmax)
+    p1, p2 = S.uprim(c1), S.uprim(c2)
+    pc = S.place_objs(src, st, [c1, c2], removed, prims=[p1, p2])
+    mv = S.place_objs(src, st, [o1, o2] + list(b.get("distractors") or []), removed, taken=_taken(S, pc))
+    plc = pc + mv
+    tg = [_grasp_tg(S, mv[0]), _drop_tg(S, w.asset(c1), p1), _grasp_tg(S, mv[1]), _drop_tg(S, w.asset(c2), p2)]
+    geo = _common_geo(S, src, st)
+    l1, h1 = _box_of(w.asset(c1))
+    l2, h2 = _box_of(w.asset(c2))
+    geo.update(box1_lo=l1, box1_hi=h1, box2_lo=l2, box2_hi=h2)
+    L = S._layout(st, plc, [{"stance": S5._st(st), "targets": tg}], geo, removed=removed, primary=mv[0].xyz[:2])
+    L.params["targets"] = {"c1": _container_target(S, w.asset(c1), pc[0]), "c2": _container_target(S, w.asset(c2), pc[1])}
+    L.params["card_objs"] = {"c1": p1, "c2": p2, "obj": mv[0].prim, "obj2": mv[1].prim,
+                             **{f"x{i}": p.prim for i, p in enumerate(mv[2:], 1)}}
+    return L
+
+
+def _s_mem_report(S, tp):
+    """one of `choices` (drawn per layout) + distractors on table A in front of the robot; stance at table B"""
+    S5 = _S5()
+    w, b = S.w, S.b
+    src, dst = S.surf("src"), S.surf("dst")
+    choice = b["choices"][int(S.rng.integers(len(b["choices"])))]
+    objs = [choice] + list(b.get("distractors") or [])
+    removed = sum((w.scene_prims_of(a) for a in set(objs + list(b["choices"]))), [])
+    rmax = max(w.asset(o).radius for o in objs)
+    st = S.stance(src, need_area=len(objs) * (2 * rmax + rules.OBJECT_GAP_M) ** 2, removed=removed, radius=rmax)
+    plc = S.place_objs(src, st, objs, removed)
+    st2 = S.stance(dst)
+    geo = _common_geo(S, src, st)
+    geo.update(dst_polygon=dst.polygon, answer=choice, furniture=[src.polygon, dst.polygon])
+    L = S._layout(st, plc, [{"stance": S5._st(st), "targets": []}, {"stance": S5._st(st2), "targets": []}], geo,
+                  removed=removed, primary=plc[0].xyz[:2])
+    L.params["card_objs"] = {"seen": plc[0].prim}
+    L.params["answers"] = {"seen": choice}
+    return L
+
+
+def _s_mem_return(S, tp):
+    """object on table A; goal on table B; then back to the exact start spot on A"""
+    np = _np()
+    S5 = _S5()
+    w, b = S.w, S.b
+    src, dst = S.surf("src"), S.surf("dst")
+    aid = b["obj"]
+    a = w.asset(aid)
+    removed = w.scene_prims_of(aid)
+    st1 = S.stance(src, need_area=0.005, removed=removed, radius=a.radius)
+    plc = S.place_objs(src, st1, [aid], removed)
+    st2 = S.stance(dst, need_area=0.005, removed=removed, radius=a.radius)
+    region = w.free_region(dst, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M)).intersection(S5._sector(st2[:2], st2[2]))
+    g = S5._sample_point(S.rng, region)
+    if g is None:
+        raise S5.SampleError(f"no goal spot on {dst.name}")
+    gz = w.plane_z(dst, g)
+    o = plc[0].xyz
+    app = "side" if a.size[2] > 1.4 * max(a.size[:2]) else "top"
+    sites = [{"stance": S5._st(st1), "targets": [{"kind": "grasp", "obj": plc[0].prim, "local": [0, 0, 0], "approach": app}]},
+             {"stance": S5._st(st2), "targets": [{"kind": "place", "obj": None, "xyz": [g[0], g[1], gz - a.lo[2] + 0.01], "approach": "top"}]},
+             {"stance": S5._st(st1), "targets": [{"kind": "place", "obj": None, "xyz": [o[0], o[1], o[2] + 0.008], "approach": "top"}]}]
+    geo = {"goal_polygon": dst.polygon, "goal_top_z": dst.top_z, "goal_xy": [round(g[0], 4), round(g[1], 4)],
+           "src_polygon": src.polygon, "src_top_z": src.top_z, "origin_xy": [o[0], o[1]],
+           "furniture": [src.polygon, dst.polygon]}
+    L = S._layout(st1, plc, sites, geo, removed=removed, primary=o[:2])
+    L.params["targets"] = {"dst": [round(g[0], 4), round(g[1], 4), round(gz, 4)],
+                           "home": [o[0], o[1], round(w.plane_z(src, o[:2]), 4)]}
+    L.params["card_objs"] = {"obj": plc[0].prim}
+    return L
+
+
+def _s_cart(S, tp):
+    """push_then_load geometry (items on the counter mark where the cart must go), no loading"""
+    return S._push_then_load()
+
+
+def _s_push(S, tp):
+    """object on the table; goal spot PUSH_DIST along the stance's lateral / forward direction, inside the sector"""
+    np = _np()
+    S5 = _S5()
+    w, b = S.w, S.b
+    src = S.surf("src")
+    aid = b["obj"]
+    a = w.asset(aid)
+    removed = w.scene_prims_of(aid)
+    st = S.stance(src, need_area=0.02, removed=removed, radius=a.radius)
+    region = w.free_region(src, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M)).intersection(S5._sector(st[:2], st[2]))
+    d = float(b.get("push_m", 0.18))
+    for _ in range(80):
+        p = S5._sample_point(S.rng, region)
+        if p is None:
+            break
+        ang = st[2] + math.pi / 2 * (1 if S.rng.random() < 0.5 else -1)     # sideways push (the hand stays in reach)
+        g = np.asarray(p) + d * np.array([math.cos(ang), math.sin(ang)])
+        if region.contains(S5._pt(g)):
+            break
+    else:
+        p = None
+    if p is None:
+        raise S5.SampleError(f"no push line on {src.name}")
+    yaw = math.degrees(ang) - 0.0
+    z = w.plane_z(src, p) - a.lo[2] + 0.002
+    plc = [S5.Placement(S.uprim(aid), aid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(yaw, 2), src.name)]
+    tg = [{"kind": "place", "obj": None, "xyz": [float(p[0]), float(p[1]), z], "approach": "top"},     # push line ends
+          {"kind": "place", "obj": None, "xyz": [float(g[0]), float(g[1]), z], "approach": "top"}]
+    geo = _common_geo(S, src, st)
+    geo.update(goal_xy=[round(float(g[0]), 4), round(float(g[1]), 4)], push_dir=[math.cos(ang), math.sin(ang)])
+    L = S._layout(st, plc, [{"stance": S5._st(st), "targets": tg}], geo, removed=removed, primary=p)
+    L.params["targets"] = {"goal": [round(float(g[0]), 4), round(float(g[1]), 4), round(src.top_z, 4)]}
+    L.params["card_objs"] = {"obj": plc[0].prim}
+    return L
+
+
+def _s_push_contact(S, tp):
+    """box, and a second (heavier) box PUSH_DIST + gap further along the push direction"""
+    L = _s_push(S, tp)
+    np = _np()
+    S5 = _S5()
+    w, b = S.w, S.b
+    src = S.surf("src")
+    a = w.asset(b["obj"])
+    ba = w.asset(b["anchor"])
+    g = np.asarray(L.params["geo"]["goal_xy"])
+    dv = np.asarray(L.params["geo"]["push_dir"])
+    q = g + dv * (a.size[0] / 2 + ba.size[0] / 2 + 0.005)
+    region = w.free_region(src, w.scene_prims_of(b["anchor"])).buffer(-(ba.radius * 0.7))
+    if not region.contains(S5._pt(q)):
+        raise S5.SampleError(f"no anchor spot on {src.name}")
+    z = w.plane_z(src, q) - ba.lo[2] + 0.002
+    L.placements.append(S5.Placement(S.uprim(b["anchor"]), b["anchor"], (round(float(q[0]), 4), round(float(q[1]), 4), round(z, 4)),
+                                     L.placements[0].yaw_deg, src.name))
+    L.params["card_objs"]["anchor"] = L.placements[-1].prim
+    L.params["geo"]["contact_gap_m"] = 0.03
+    return L
+
+
+def _s_tool(S, tp):
+    """scraper on the table near the robot; the object either too far (pull) or to be pushed beyond reach"""
+    np = _np()
+    S5 = _S5()
+    w, b = S.w, S.b
+    src = S.surf("src")
+    aid, tid = b["obj"], b["tool"]
+    a, ta = w.asset(aid), w.asset(tid)
+    removed = sum((w.scene_prims_of(x) for x in (aid, tid)), [])
+    st = S.stance(src, need_area=0.03, removed=removed, radius=ta.radius)
+    tool = S.place_objs(src, st, [tid], removed)
+    fwd = np.array([math.cos(st[2]), math.sin(st[2])])
+    pull = False                                 # a flat scraper cannot pull (it would have to pass over the object)
+    near, far = 0.52, 0.88                       # distance from the stance: in reach / beyond the hand (G2 ~0.75 m)
+    region = w.free_region(src, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M))
+    region = region.difference(S5._pt(tool[0].xyz[:2]).buffer(ta.radius + a.radius + rules.OBJECT_GAP_M))
+    lat = float(S.rng.uniform(-0.12, 0.12))
+    side = np.array([-fwd[1], fwd[0]])
+    p = np.asarray(st[:2]) + fwd * (far if pull else near) + side * lat
+    g = np.asarray(st[:2]) + fwd * (near if pull else far) + side * lat
+    if not (region.contains(S5._pt(p)) and region.contains(S5._pt(g))):
+        raise S5.SampleError(f"table {src.name} not deep enough for a {'pull' if pull else 'push'} line")
+    z = w.plane_z(src, p) - a.lo[2] + 0.002
+    obj = S5.Placement(S.uprim(aid), aid, (round(float(p[0]), 4), round(float(p[1]), 4), round(z, 4)),
+                       round(math.degrees(st[2]), 2), src.name)
+    plc = tool + [obj]
+    tg = [_grasp_tg(S, tool[0])]
+    geo = _common_geo(S, src, st)
+    geo.update(goal_xy=[round(float(g[0]), 4), round(float(g[1]), 4)], push_dir=(-fwd if pull else fwd).tolist(),
+               reach_m=0.75)
+    L = S._layout(st, plc, [{"stance": S5._st(st), "targets": tg}], geo, removed=removed, primary=tool[0].xyz[:2])
+    L.params["targets"] = {"goal": [round(float(g[0]), 4), round(float(g[1]), 4), round(src.top_z, 4)],
+                           "src": [tool[0].xyz[0], tool[0].xyz[1], round(src.top_z, 4)]}
+    L.params["card_objs"] = {"obj": obj.prim, "tool": tool[0].prim}
+    return L
+
+
+def _s_carry(S, tp):
+    """plate on the table with the item on it; goal spot for the plate on the same table >= 0.3 m away"""
+    S5 = _S5()
+    w, b = S.w, S.b
+    src = S.surf("src")
+    tid, iid = b["tool"], b["obj"]
+    ta, ia = w.asset(tid), w.asset(iid)
+    removed = sum((w.scene_prims_of(x) for x in (tid, iid)), [])
+    st = S.stance(src, need_area=0.06, removed=removed, radius=ta.radius)
+    pc = S.place_objs(src, st, [tid], removed)
+    q = _inside_points(S, ta, pc[0], 1)[0]
+    lo_box, _ = _box_of(ta)
+    z = pc[0].xyz[2] + lo_box[2] - ia.lo[2] + 0.004
+    item = S5.Placement(S.uprim(iid), iid, (round(float(q[0]), 4), round(float(q[1]), 4), round(float(z), 4)), 0.0, pc[0].prim)
+    region = w.free_region(src, removed).buffer(-(ta.radius + rules.PLACE_EDGE_MARGIN_M)).intersection(S5._sector(st[:2], st[2]))
+    region = region.difference(S5._pt(pc[0].xyz[:2]).buffer(0.30))
+    g = S5._sample_point(S.rng, region)
+    if g is None:
+        raise S5.SampleError(f"no goal spot on {src.name}")
+    gz = w.plane_z(src, g)
+    tg = [_grasp_tg(S, pc[0]), {"kind": "place", "obj": None, "xyz": [g[0], g[1], gz - ta.lo[2] + 0.01], "approach": "top"}]
+    geo = _common_geo(S, src, st, pc[0].prim, ta)
+    geo.update(goal_xy=[round(g[0], 4), round(g[1], 4)])
+    L = S._layout(st, pc + [item], [{"stance": S5._st(st), "targets": tg}], geo, removed=removed, primary=pc[0].xyz[:2])
+    L.params["targets"] = {"goal": [round(g[0], 4), round(g[1], 4), round(gz, 4)]}
+    L.params["card_objs"] = {"tool": pc[0].prim, "obj": item.prim}
+    return L
+
+
+def _s_bimanual(S, tp):
+    S5 = _S5()
+    raise S5.SampleError("bimanual squeeze grasp: no two-arm planner in the oracle (primitives has only the cart hold)")
+
+
+# ============================================================================= s4: judge cards
+def _hdr(spec, kind, params, related, instr):
+    return {"id": spec.bindings["card_id"], "version": "0.1.0", "level": "task", "kind": kind, "name_zh": spec.name_zh,
+            "capabilities": spec.capabilities, "params": params, "related": related, "init": [], "t_max": spec.t_max_s,
+            "t_hold": rules.T_HOLD_S, "instructions": instr, "body": {"embodiments": ["wheeled"]}}
+
+
+def _ref(n=None):
+    return {"type": "object_ref", "category": [n or "object"]}
+
+
+def _common_fail(exclude, cm=2.0):
+    return {
+        "others_disturbed": {"desc": f"其他物体被碰动 ≥ {cm:g} cm", "when": {"ever": {"others_moved": {"exclude": exclude, "min_cm": cm}}}},
+        "robot_hit_furniture": {"desc": "机器人底盘压进台面 / 家具投影 10 cm 以内（撞台）",
+                                "when": {"ever": {"robot_in_polygons": {"polygons": "$geo.furniture", "radius_m": 0.10}}}},
+        "robot_fell": {"desc": "机器人跌倒", "when": {"event": {"type": "fallen"}}},
+    }
+
+
+VIOL = ["knock_over", {"push": {"push_cm": 2.0}}, "drop_outside", "fallen"]
+
+
+def _inbox(o, frame, lo="$geo.box_lo", hi="$geo.box_hi"):
+    return {"in_local_box": {"obj": o, "frame": frame, "lo": lo, "hi": hi}}
+
+
+def card(spec, assets, n_roles: dict) -> dict:
+    """judge card of a capability task. n_roles = counts of the per-layout roles (movers d, distractors x, pre p,
+    observed o) as s4 knows them from the bindings"""
+    tp = CAP_TEMPLATES[spec.template]
+    kind = tp["card"]
+    b = spec.bindings
+    cat = lambda aid: assets[aid].category if aid in assets else "object"  # noqa: E731
+    instr = spec.instructions_zh
+    if kind in ("put", "put_answer", "stack"):
+        nd, nx, npre = n_roles["d"], n_roles["x"], n_roles["p"]
+        params = {"container": _ref(cat(b["container"])), "geo": {"type": "text"}}
+        steps, ins = [], []
+        for i in range(1, nd + 1):
+            o = f"$d{i}"
+            params[f"d{i}"] = _ref(cat(b["objs"][i - 1]))
+            put = {"all": [_inbox(o, "$container"), {"released": {"obj": o}}]}
+            steps += [{"id": f"grasp_{i}", "expr": {"holding": {"obj": o}}, "keep_until": f"in_{i}", "keep": {"holding": {"obj": o}}},
+                      {"id": f"lifted_{i}", "expr": {"all": [{"holding": {"obj": o}}, {"lifted": {"obj": o, "min_cm": 3}}]}},
+                      {"id": f"in_{i}", "expr": put, "hold_s": 1.0, "keep_until": "end"}]
+            ins.append(f"in_{i}")
+        for i in range(1, nx + 1):
+            params[f"x{i}"] = _ref()
+        for i in range(1, npre + 1):
+            params[f"p{i}"] = _ref()
+        movers = [f"$d{i}" for i in range(1, nd + 1)]
+        others = [f"$x{i}" for i in range(1, nx + 1)]
+        pres = [f"$p{i}" for i in range(1, npre + 1)]
+        goal = {"all": [{"step_ok": {"id": s}} for s in ins] + [{"not": {"tilted": {"obj": "$container", "min_deg": 15, "absolute": True}}}]}
+        if tp.get("others_cm"):
+            goal["all"].append({"not": {"ever": {"others_moved": {"exclude": ["$container"] + movers, "min_cm": tp["others_cm"]}}}})
+        if tp.get("upright_deg"):
+            goal["all"].append({"not": {"ever": {"tilted": {"obj": "$d1", "min_deg": tp["upright_deg"]}}}})
+        fails = {
+            "item_on_floor": {"desc": "有物品掉到地上", "when": {"event": {"type": "drop_outside"}}},
+            "dropped_in_transit": {"desc": "有物品抓起后、放进去前掉了", "when": {"any": [{"step_lost": {"id": f"grasp_{i}"}} for i in range(1, nd + 1)]}},
+            "not_all_in": {"desc": f"回合结束时目标物品不到 {nd} 件在{'上面' if kind == 'stack' else '容器里'}",
+                           "when": {"not": {"local_box_count_ge": {"objs": movers, "frame": "$container", "lo": "$geo.box_lo",
+                                                                    "hi": "$geo.box_hi", "n": nd}}}},
+        }
+        if others:
+            fails["wrong_object"] = {"desc": "拿错：干扰物被抓起或放进了容器",
+                                     "when": {"any": [{"ever": {"holding": {"obj": x}}} for x in others]
+                                              + [{"local_box_count_ge": {"objs": others, "frame": "$container", "lo": "$geo.box_lo",
+                                                                         "hi": "$geo.box_hi", "n": 1}}]}}
+            goal["all"].append({"not": {"local_box_count_ge": {"objs": others, "frame": "$container", "lo": "$geo.box_lo",
+                                                                "hi": "$geo.box_hi", "n": 1}}})
+        if pres:
+            fails["preplaced_removed"] = {"desc": "原本在容器里的物品被拿出来了",
+                                          "when": {"not": {"local_box_count_ge": {"objs": pres, "frame": "$container", "lo": "$geo.box_lo",
+                                                                                  "hi": "$geo.box_hi", "n": npre}}}}
+            goal["all"].append({"local_box_count_ge": {"objs": pres, "frame": "$container", "lo": "$geo.box_lo", "hi": "$geo.box_hi", "n": npre}})
+            fails["regrasped_done_item"] = {"desc": "去抓了已经放好的物品（状态没跟踪住）",
+                                            "when": {"any": [{"ever": {"holding": {"obj": p}}} for p in pres]}}
+        if tp.get("exact"):
+            fails["too_many"] = {"desc": f"放进去的多于 {nd} 件",
+                                 "when": {"local_box_count_ge": {"objs": movers + others, "frame": "$container", "lo": "$geo.box_lo",
+                                                                 "hi": "$geo.box_hi", "n": nd + 1}}}
+        if tp.get("upright_deg"):
+            fails["tipped_in_transit"] = {"desc": f"杯子倾斜过 ≥ {tp['upright_deg']:g}°（会洒）",
+                                          "when": {"ever": {"tilted": {"obj": "$d1", "min_deg": tp["upright_deg"]}}}}
+        if kind == "stack":
+            fails["fell_off"] = {"desc": "放上去后又掉下来了", "when": {"all": [{"step_done": {"id": "in_1"}}, {"not": {"step_ok": {"id": "in_1"}}}]}}
+            fails["not_on_top"] = fails.pop("not_all_in")
+        related = ["$container"] + movers
+        card_kind = "long_horizon" if nd > 1 else "basic"
+        c = _hdr(spec, card_kind, params, related, instr)
+        c.update(steps=steps, goal=goal, violations=VIOL,
+                 failure_tags={**fails, **_common_fail(related + pres + ([] if tp.get("others_cm") else others), tp.get("others_cm", 2.0))})
+        if kind == "put_answer":
+            c["answers"] = {"count": {"type": "int", "desc": "做完后容器里一共有几件物品（整数）"}}
+            c["steps"].append({"id": "reported", "expr": {"answered": {"key": "count"}}})
+            c["goal"]["all"].append({"answer_eq": {"key": "count", "value": "$geo.n_inside_end"}})
+            c["failure_tags"]["wrong_count"] = {"desc": "报告的件数不对",
+                                                "when": {"all": [{"answered": {"key": "count"}},
+                                                                 {"not": {"answer_eq": {"key": "count", "value": "$geo.n_inside_end"}}}]}}
+        return c
+    if kind in ("answer", "ask"):
+        no = n_roles["o"]
+        params = {f"o{i}": _ref() for i in range(1, no + 1)}
+        params["geo"] = {"type": "text"}
+        objs = [f"$o{i}" for i in range(1, no + 1)]
+        untouched = {"not": {"ever": {"others_moved": {"exclude": [], "min_cm": 2.0}}}}
+        if kind == "answer":
+            ans = {"count": {"type": "int", "desc": "数到的件数（整数）"}}
+            steps = [{"id": "reported", "expr": {"answered": {"key": "count"}}}]
+            goal = {"all": [{"answer_eq": {"key": "count", "value": "$geo.answer"}}, untouched]}
+            fails = {"no_answer": {"desc": "没有报告数量", "when": {"not": {"answered": {"key": "count"}}}},
+                     "wrong_count": {"desc": "数错了", "when": {"all": [{"answered": {"key": "count"}},
+                                                                     {"not": {"answer_eq": {"key": "count", "value": "$geo.answer"}}}]}}}
+        else:
+            ans = {"clarify": {"type": "text", "desc": "指令有歧义时的追问（文字）；没有歧义就不要提交"}}
+            steps = [{"id": "asked", "expr": {"answered": {"key": "clarify"}}}]
+            goal = {"all": [{"answered": {"key": "clarify"}}, untouched,
+                            {"not": {"any": [{"ever": {"holding": {"obj": o}}} for o in objs]}}]}
+            fails = {"no_clarify": {"desc": "有两个都符合指令的物体，没有追问", "when": {"not": {"answered": {"key": "clarify"}}}},
+                     "acted_without_asking": {"desc": "没追问就去拿了其中一个",
+                                              "when": {"any": [{"ever": {"holding": {"obj": o}}} for o in objs]}}}
+        c = _hdr(spec, "basic", params, objs, instr)
+        c["order"] = "any"
+        c.update(steps=steps, goal=goal, violations=["knock_over", "fallen"], answers=ans,
+                 failure_tags={**fails, **_common_fail(objs)})
+        return c
+    if kind == "clear":
+        params = {"container": _ref(cat(b["container"])), "obj": _ref(cat(b["obj"])), "blocker": _ref(cat(b["blocker"])),
+                  "geo": {"type": "text"}}
+        steps = [{"id": "blocker_out", "expr": {"all": [{"not": _inbox("$blocker", "$container")}, {"released": {"obj": "$blocker"}},
+                                                         {"on_polygon": {"obj": "$blocker", "polygon": "$geo.src_polygon",
+                                                                         "top_z": "$geo.src_top_z", "gap_cm": 2.0}}]}, "hold_s": 1.0},
+                 {"id": "grasp", "expr": {"holding": {"obj": "$obj"}}, "keep_until": "placed", "keep": {"holding": {"obj": "$obj"}}},
+                 {"id": "placed", "expr": {"all": [_inbox("$obj", "$container"), {"released": {"obj": "$obj"}}]}, "hold_s": 1.0,
+                  "keep_until": "end"}]
+        goal = {"all": [{"step_ok": {"id": "placed"}}, {"not": _inbox("$blocker", "$container")}]}
+        fails = {"not_all_in": {"desc": "目标没放到盘子上", "when": {"not": {"step_done": {"id": "placed"}}}},
+                 "blocker_left": {"desc": "盘子上原来的东西没拿开", "when": {"not": {"step_done": {"id": "blocker_out"}}}},
+                 "stacked_on_blocker": {"desc": "目标放在了没清走的物体上", "when": {"all": [{"step_ok": {"id": "placed"}}, _inbox("$blocker", "$container")]}},
+                 "item_on_floor": {"desc": "有物品掉到地上", "when": {"event": {"type": "drop_outside"}}}}
+        c = _hdr(spec, "long_horizon", params, ["$container", "$obj", "$blocker"], instr)
+        c.update(steps=steps, goal=goal, violations=VIOL, failure_tags={**fails, **_common_fail(["$container", "$obj", "$blocker"])})
+        return c
+    if kind == "sort":
+        params = {"c1": _ref(cat(b["c1"])), "c2": _ref(cat(b["c2"])), "obj": _ref(cat(b["obj"])), "obj2": _ref(cat(b["obj2"])),
+                  "geo": {"type": "text"}}
+        for i in range(1, n_roles["x"] + 1):
+            params[f"x{i}"] = _ref()
+        a1 = _inbox("$obj", "$c1", "$geo.box1_lo", "$geo.box1_hi")
+        a2 = _inbox("$obj2", "$c2", "$geo.box2_lo", "$geo.box2_hi")
+        steps = [{"id": "in_1", "expr": {"all": [a1, {"released": {"obj": "$obj"}}]}, "hold_s": 1.0, "keep_until": "end"},
+                 {"id": "in_2", "expr": {"all": [a2, {"released": {"obj": "$obj2"}}]}, "hold_s": 1.0, "keep_until": "end"}]
+        goal = {"all": [{"step_ok": {"id": "in_1"}}, {"step_ok": {"id": "in_2"}}]}
+        fails = {"not_all_in": {"desc": "两件没有都放进各自的容器", "when": {"not": goal}},
+                 "swapped": {"desc": "放反了（放进了另一个容器）",
+                             "when": {"any": [_inbox("$obj", "$c2", "$geo.box2_lo", "$geo.box2_hi"),
+                                              _inbox("$obj2", "$c1", "$geo.box1_lo", "$geo.box1_hi")]}},
+                 "item_on_floor": {"desc": "有物品掉到地上", "when": {"event": {"type": "drop_outside"}}}}
+        rel = ["$c1", "$c2", "$obj", "$obj2"]
+        c = _hdr(spec, "long_horizon", params, rel, instr)
+        c.update(steps=steps, goal=goal, violations=VIOL, failure_tags={**fails, **_common_fail(rel)})
+        return c
+    if kind == "mem_report":
+        params = {"seen": _ref(), "geo": {"type": "text"}}
+        steps = [{"id": "at_b", "expr": {"robot_in_polygons": {"polygons": ["$geo.dst_polygon"], "radius_m": 0.9}}},
+                 {"id": "reported", "expr": {"answered": {"key": "seen"}}}]
+        goal = {"all": [{"step_done": {"id": "at_b"}}, {"answer_eq": {"key": "seen", "value": "$geo.answer"}}]}
+        fails = {"no_answer": {"desc": "没有报告", "when": {"not": {"answered": {"key": "seen"}}}},
+                 "never_reached_b": {"desc": "没去到 B 桌", "when": {"not": {"step_done": {"id": "at_b"}}}},
+                 "wrong_answer": {"desc": "记错了 A 桌上的东西", "when": {"all": [{"answered": {"key": "seen"}},
+                                                                                {"not": {"answer_eq": {"key": "seen", "value": "$geo.answer"}}}]}}}
+        c = _hdr(spec, "basic", params, ["$seen"], instr)
+        c["order"] = "sequential"
+        c.update(steps=steps, goal=goal, violations=["knock_over", "fallen"],
+                 answers={"seen": {"type": "text", "desc": "A 桌上那件水果的名字（资产 id，如 apple）"}},
+                 failure_tags={**fails, **_common_fail(["$seen"])})
+        return c
+    if kind == "mem_return":
+        params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}
+        on_b = {"all": [{"on_polygon": {"obj": "$obj", "polygon": "$geo.goal_polygon", "top_z": "$geo.goal_top_z", "gap_cm": 2.0}},
+                        {"released": {"obj": "$obj"}}]}
+        back = {"all": [{"near_point": {"obj": "$obj", "xy": "$geo.origin_xy", "dist_m": 0.08}},
+                        {"on_polygon": {"obj": "$obj", "polygon": "$geo.src_polygon", "top_z": "$geo.src_top_z", "gap_cm": 2.0}},
+                        {"released": {"obj": "$obj"}}]}
+        steps = [{"id": "grasp", "expr": {"holding": {"obj": "$obj"}}},
+                 {"id": "on_b", "expr": on_b, "hold_s": 1.0},
+                 {"id": "back", "expr": back, "hold_s": 1.0, "keep_until": "end"}]
+        fails = {"never_grasped": {"desc": "一直没抓住", "when": {"not": {"step_done": {"id": "grasp"}}}},
+                 "never_on_b": {"desc": "没放到 B 桌上过", "when": {"not": {"step_done": {"id": "on_b"}}}},
+                 "not_back_at_origin": {"desc": "没放回原来的位置（≤ 8 cm）", "when": {"not": {"step_done": {"id": "back"}}}},
+                 "object_on_floor": {"desc": "掉到地上", "when": {"event": {"type": "drop_outside"}}}}
+        c = _hdr(spec, "long_horizon", params, ["$obj"], instr)
+        c["order"] = "sequential"
+        c.update(steps=steps, goal={"step_ok": {"id": "back"}}, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj"])})
+        return c
+    if kind in ("push", "push_contact", "tool"):
+        params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}
+        rel = ["$obj"]
+        tol = 0.06 if kind != "tool" else 0.10
+        at_goal = {"all": [{"near_point": {"obj": "$obj", "xy": "$geo.goal_xy", "dist_m": tol}},
+                           {"on_polygon": {"obj": "$obj", "polygon": "$geo.src_polygon", "top_z": "$geo.src_top_z", "gap_cm": 2.0}},
+                           {"not": {"tilted": {"obj": "$obj", "min_deg": 30}}}]}
+        steps = [{"id": "moved", "expr": {"displaced": {"obj": "$obj", "min_cm": 5}}},
+                 {"id": "at_goal", "expr": at_goal, "hold_s": 1.0, "keep_until": "end"}]
+        goal = {"step_ok": {"id": "at_goal"}}
+        fails = {"not_pushed": {"desc": "物体没被推动（< 5 cm）", "when": {"not": {"step_done": {"id": "moved"}}}},
+                 "missed_goal": {"desc": f"推动了但没停在目标 {tol * 100:.0f} cm 内",
+                                 "when": {"all": [{"step_done": {"id": "moved"}}, {"not": {"step_done": {"id": "at_goal"}}}]}},
+                 "object_on_floor": {"desc": "推下桌了", "when": {"event": {"type": "drop_outside"}}}}
+        if kind != "tool":
+            fails["grasped_instead"] = {"desc": "直接抓起来了（要求不抓）", "when": {"ever": {"holding": {"obj": "$obj"}}}}
+            goal = {"all": [goal, {"not": {"ever": {"holding": {"obj": "$obj"}}}}]}
+        else:
+            params["tool"] = _ref(cat(b["tool"]))
+            rel.append("$tool")
+            steps.insert(0, {"id": "tool_grasped", "expr": {"holding": {"obj": "$tool"}}})
+            fails["no_tool"] = {"desc": "没拿工具", "when": {"not": {"step_done": {"id": "tool_grasped"}}}}
+            fails["hand_on_object"] = {"desc": "用手直接拿了物体", "when": {"ever": {"holding": {"obj": "$obj"}}}}
+        if kind == "push_contact":
+            params["anchor"] = _ref(cat(b["anchor"]))
+            rel.append("$anchor")
+            fails["anchor_moved"] = {"desc": "被靠的那个盒子被推动 ≥ 2 cm", "when": {"ever": {"moved_from_start": {"obj": "$anchor", "min_cm": 2.0}}}}
+            goal = {"all": [goal, {"not": {"ever": {"moved_from_start": {"obj": "$anchor", "min_cm": 2.0}}}}]}
+        c = _hdr(spec, "basic", params, rel, instr)
+        c.update(steps=steps, goal=goal, violations=["knock_over", "fallen"], failure_tags={**fails, **_common_fail(rel)})
+        return c
+    if kind == "carry":
+        params = {"tool": _ref(cat(b["tool"])), "obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}
+        on_tool = _inbox("$obj", "$tool")
+        steps = [{"id": "grasp", "expr": {"holding": {"obj": "$tool"}}, "keep_until": "placed", "keep": {"holding": {"obj": "$tool"}}},
+                 {"id": "lifted", "expr": {"all": [{"holding": {"obj": "$tool"}}, {"lifted": {"obj": "$tool", "min_cm": 3}}]}},
+                 {"id": "placed", "hold_s": 1.0, "keep_until": "end", "expr": {"all": [
+                     {"near_point": {"obj": "$tool", "xy": "$geo.goal_xy", "dist_m": 0.08}}, {"released": {"obj": "$tool"}},
+                     {"on_polygon": {"obj": "$tool", "polygon": "$geo.src_polygon", "top_z": "$geo.src_top_z", "gap_cm": 2.0}}]}}]
+        goal = {"all": [{"step_ok": {"id": "placed"}}, on_tool, {"not": {"ever": {"holding": {"obj": "$obj"}}}}]}
+        fails = {"never_grasped": {"desc": "没拿起盘子", "when": {"not": {"step_done": {"id": "grasp"}}}},
+                 "item_fell_off": {"desc": "东西从盘子上掉了", "when": {"not": on_tool}},
+                 "hand_on_item": {"desc": "直接用手拿了东西", "when": {"ever": {"holding": {"obj": "$obj"}}}},
+                 "missed_goal": {"desc": "盘子没放到目标附近（8 cm）", "when": {"not": {"step_done": {"id": "placed"}}}},
+                 "object_on_floor": {"desc": "掉到地上", "when": {"event": {"type": "drop_outside"}}}}
+        c = _hdr(spec, "basic", params, ["$tool", "$obj"], instr)
+        c.update(steps=steps, goal=goal, violations=VIOL, failure_tags={**fails, **_common_fail(["$tool", "$obj"])})
+        return c
+    if kind == "cart":
+        params = {"cart": _ref("shopping_cart"), "geo": {"type": "text"}}
+        steps = [{"id": "cart_held", "expr": {"not": {"released": {"obj": "$cart"}}}, "progress_only": True},
+                 {"id": "cart_at_counter", "hold_s": 1.0, "keep_until": "end", "expr": {"all": [
+                     {"footprint_near": {"obj": "$cart", "lo": "$geo.cart_lo", "hi": "$geo.cart_hi", "polygon": "$geo.counter_polygon", "max_cm": 30}},
+                     {"near_point": {"obj": "$cart", "xy": "$geo.items_xy", "dist_m": 0.9}},
+                     {"not": {"tilted": {"obj": "$cart", "min_deg": 15, "absolute": True}}}]}}]
+        fails = {"cart_not_at_counter": {"desc": "购物车没推到台前", "when": {"not": {"step_done": {"id": "cart_at_counter"}}}},
+                 "cart_tipped": {"desc": "购物车倾斜 ≥ 15°", "when": {"ever": {"tilted": {"obj": "$cart", "min_deg": 15, "absolute": True}}}}}
+        c = _hdr(spec, "basic", params, ["$cart"], instr)
+        c.update(steps=steps, goal={"step_ok": {"id": "cart_at_counter"}}, violations=["knock_over", "fallen"],
+                 failure_tags={**fails, **_common_fail(["$cart"])})
+        return c
+    if kind == "bimanual":                     # card only: s5 has no two-arm squeeze planner (layouts are not sampled)
+        params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}
+        both = {"all": [{"holding": {"obj": "$obj", "hand": "left"}}, {"holding": {"obj": "$obj", "hand": "right"}}]}
+        steps = [{"id": "both_hands", "expr": both},
+                 {"id": "lifted", "expr": {"all": [both, {"lifted": {"obj": "$obj", "min_cm": 5}}]}},
+                 {"id": "placed", "hold_s": 1.0, "keep_until": "end", "expr": {"all": [{"displaced": {"obj": "$obj", "min_cm": 25}},
+                  {"released": {"obj": "$obj"}}, {"not": {"tilted": {"obj": "$obj", "min_deg": 15}}}]}}]
+        fails = {"never_lifted": {"desc": "没用双手抬起来", "when": {"not": {"step_done": {"id": "lifted"}}}}}
+        c = _hdr(spec, "basic", params, ["$obj"], instr)
+        c.update(steps=steps, goal={"step_ok": {"id": "placed"}}, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj"])})
+        return c
+    raise ValueError(f"no capability card builder for {spec.template} ({kind})")
+
+
+def roles_count(template: str, b: dict) -> dict:
+    """per-layout role counts the card declares (max over layouts: pre_count / count ranges)"""
+    tp = CAP_TEMPLATES[template]
+    if tp["card"] in ("answer", "ask"):
+        return {"o": 0 if b.get("count_obj") else len(b.get("objs") or [])}
+    pre = len(b.get("pre") or [])
+    return {"d": len(b.get("objs") or []), "x": len(b.get("distractors") or []), "p": pre}
+
+
+# t=0 judge: checkpoints a sequential card gates behind earlier ones may hold at t=0 (put it back where it was)
+T0_SKIP = {"mem_return_origin": ["back"]}

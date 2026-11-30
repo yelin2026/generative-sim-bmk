@@ -164,6 +164,9 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
         stances[first_site] = list(layout.stance_xy) + [layout.stance_yaw_deg] if layout.stance_xy else start
     steps: List[dict] = []
     idx: Dict[str, int] = {}
+    moved: Dict[tuple, dict] = {}         # (asset, k) -> pose after a place (a later grasp of it starts there)
+    cur_yaw = [start[2]]                  # base yaw now (an object carried along turns with the base)
+    held: List[Any] = [None, 0.0]         # (asset, k) in hand, base yaw at its grasp
 
     def obj_ref(a):
         if isinstance(a, tuple):                    # loop variable over a list binding
@@ -180,8 +183,11 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
         size = list(am.size_m) if am else [0.05, 0.05, 0.1]
         bot = am.bottom_offset_m if am else size[2] / 2
         grasps = [g.to_dict() for g in (am.grasps if am else [])]
-        return {"obj": obj_name(pl.prim), "asset_id": aid, "xyz": list(pl.xyz), "yaw": pl.yaw_deg, "size": size,
-                "bottom_offset": bot, "center_z": pl.xyz[2] - bot + size[2] / 2, "grasps": grasps,
+        xyz, yaw = list(pl.xyz), pl.yaw_deg
+        if (aid, k) in moved:                           # placed earlier in this plan: grasp it where it was put
+            xyz, yaw = moved[(aid, k)]["xyz"], moved[(aid, k)]["yaw"]
+        return {"obj": obj_name(pl.prim), "asset_id": aid, "xyz": xyz, "yaw": yaw, "size": size,
+                "bottom_offset": bot, "center_z": xyz[2] - bot + size[2] / 2, "grasps": grasps,
                 "round": abs(size[0] - size[1]) < 0.01}
 
     for prim, args in expand_skills(task.skills, b):
@@ -196,6 +202,22 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             if not path or path[-1][:2] != list(st[:2]):
                 path.append(list(map(float, st)))
             steps.append({"op": "navigate", "site": site, "path": path})
+            cur_yaw[0] = float(path[-1][2]) if len(path[-1]) > 2 else cur_yaw[0]
+        elif prim == "answer":              # capability templates: the expected answer of this layout (oracle only)
+            key = args[0]
+            ans = (P.get("answers") or {})
+            if key not in ans:
+                raise ValueError(f"layout {layout.name}: no answer for {key!r} (params.answers)")
+            steps.append({"op": "answer", "key": key, "value": ans[key]})
+        elif prim == "push":                # capability templates: slide an object to layout.params.targets[site]
+            aid, k = obj_ref(args[0])
+            s = obj_step(aid, k)
+            tg = (layout.params.get("targets") or {}).get(args[1])
+            if tg is None:
+                raise ValueError(f"layout {layout.name}: no push target {args[1]!r} (params.targets)")
+            s.update(op="push", goal=[float(v) for v in tg], support_z=float(s["xyz"][2]) - float(s["bottom_offset"]))
+            steps.append(s)
+            moved[(aid, k)] = {"xyz": [tg[0], tg[1], s["xyz"][2]], "yaw": s["yaw"]}
         elif prim == "grasp":
             if args[0] == "handle":
                 art = b.get("art")
@@ -225,6 +247,7 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                 s = obj_step(aid, k)
                 s["op"] = "grasp"
                 steps.append(s)
+                held[0], held[1] = (aid, k), cur_yaw[0]
         elif prim == "lift":
             steps.append({"op": "lift", "dz": LIFT_M, "carry": [-CARRY_BACK_M, 0.0, CARRY_UP_M]})
         elif prim == "retreat":
@@ -243,6 +266,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                 tgt = site_target(layout, scene, b, site)
                 if (P.get("targets") or {}).get(site) is None:
                     tgt[2] = surface(scene, b[site]).top_z
+            elif (layout.params.get("targets") or {}).get(site) is not None:     # s5 put a target under this site key
+                tgt = list(layout.params["targets"][site])
             elif (P.get("targets") or {}).get("container") is not None or (P.get("targets") or {}).get("load") is not None:
                 tgt = list((P["targets"].get("container") or P["targets"]["load"]))       # s5 drop point (parked cart)
             else:
@@ -257,6 +282,12 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             steps.append({"op": prim, "obj": aid, "target": tgt, "bottom_offset": am.bottom_offset_m if am else 0.0,
                           "release_dz": RELEASE_DZ_M if prim == "place" else 0.03,
                           "drop": PLACE_DROP_M, "above": PLACE_ABOVE_M})
+            if held[0] is not None:
+                pl0 = placement_for(layout, *held[0])
+                yaw0 = moved.get(held[0], {}).get("yaw", pl0.yaw_deg)
+                bot = am.bottom_offset_m if am else 0.0
+                moved[held[0]] = {"xyz": [tgt[0], tgt[1], tgt[2] + bot + steps[-1]["release_dz"]],
+                                  "yaw": yaw0 + (cur_yaw[0] - held[1])}
         elif prim == "release":
             steps.append({"op": "release", "retreat": RETREAT_M})
             if args and args[0] == "cart" and "load" in stances:      # push_then_load: walk from the push end to the loading stance
@@ -969,6 +1000,70 @@ def _grasp_candidates(step, stance):
     return out
 
 
+PUSH_CLEAR_M = 0.04          # fingertip / tool edge starts this far behind the object's face
+PUSH_STOP_M = 0.012          # ... and stops this far short of the goal (the object keeps sliding a little)
+PUSH_ABOVE_M = 0.10          # pre-push / post-push height above the contact line
+
+
+def _ext_along(size, yaw_rad, d):
+    """half extent of a box (size x, y, yaw) along the unit 2-vector d"""
+    c, s_ = math.cos(yaw_rad), math.sin(yaw_rad)
+    ax, ay = (c, s_), (-s_, c)
+    return abs(d[0] * ax[0] + d[1] * ax[1]) * size[0] / 2 + abs(d[0] * ay[0] + d[1] * ay[1]) * size[1] / 2
+
+
+def push_points(s, stance, tool=None, hand=None):
+    """base-frame hand points (pre, contact start, contact end, post) of a push step. Without a tool the closed
+    fingertips push at the object's mid-height (<= 3 cm); with a held tool its leading edge (tool box from the grasp
+    offset) runs 8 mm above the support"""
+    import numpy as np
+    o = np.array(_yaw_to_base(stance, s["xyz"]))
+    g = np.array(_yaw_to_base(stance, s["goal"]))
+    d = g[:2] - o[:2]
+    dist = float(np.linalg.norm(d))
+    if dist < 0.02:
+        raise PlanError("push: goal is at the object")
+    d = d / dist
+    yaw_o = math.radians(float(s.get("yaw", 0.0)) - float(stance[2]))
+    h = _ext_along(s["size"], yaw_o, d)
+    sup = float(s["support_z"]) - BASE_Z_M
+    c0 = o[:2] - d * (h + PUSH_CLEAR_M)
+    c1 = g[:2] - d * (h + PUSH_STOP_M)
+    if tool is None:
+        z = sup + min(0.5 * float(s["size"][2]), 0.03) + FINGER_TIP_M
+        lead = np.zeros(2)
+    else:
+        org = np.asarray(hand, float) - np.asarray(tool["off"], float)          # tool origin (base frame)
+        lead_pt = org[:2] + d * _ext_along(tool["size"], math.radians(tool["yaw_b"]), d)
+        lead = lead_pt - np.asarray(hand, float)[:2]
+        z = sup + 0.008 + float(tool["off"][2]) + float(tool["bottom_offset"])
+    a0 = np.array([c0[0] - lead[0], c0[1] - lead[1], z])
+    a1 = np.array([c1[0] - lead[0], c1[1] - lead[1], z])
+    return a0 + [0, 0, PUSH_ABOVE_M], a0, a1, a1 + [0, 0, PUSH_ABOVE_M]
+
+
+def _plan_push(arm, s, stance, q, log=print):
+    """fingertip push: close the gripper, joint-space to above the contact start, down, slide, up, open"""
+    import numpy as np
+    pre, a0, a1, post = push_points(s, stance)
+    d = (a1 - a0)[:2] / max(1e-9, float(np.linalg.norm((a1 - a0)[:2])))
+    errs = []
+    for xdir in (d, -d, np.array([-d[1], d[0]]), np.array([d[1], -d[0]])):
+        Rc = frame([0, 0, -1.0], [float(xdir[0]), float(xdir[1]), 0.0])
+        for path in arm.branches(a0, Rc, [pre], q)[:6]:
+            try:
+                approach = arm.interp(q, path[0])
+                mv = arm.chain(path[-1], [a0, a1], Rc)
+                up = arm.chain(mv[-1], [a1, post], Rc)
+            except PlanError as e:
+                errs.append(str(e)[:80])
+                continue
+            log(f"[primitives] push {s.get('obj')}: {np.linalg.norm(a1 - a0):.2f} m")
+            return ([_grip("closed", 4), _jt(approach, "approach"), _jt(path, "push_down", slow=True),
+                     _jt(mv, "push", slow=True), _jt(up, "push_up", slow=True), _grip("open", 2)], up[-1])
+    raise PlanError(f"push {s.get('obj')}: no IK branch for the push line " + "; ".join(errs[:3]))
+
+
 def expand(plan: dict, log=print) -> List[dict]:
     """plan -> executor steps (drive / jt / grip). Raises PlanError when no grasp branch carries a block through."""
     import numpy as np
@@ -986,6 +1081,15 @@ def expand(plan: dict, log=print) -> List[dict]:
             out += [_drive(w, 0.03) for w in s["path"]]
             out[-1]["tol"] = 0.015
             stance = list(s["path"][-1])
+            i += 1
+            continue
+        if s["op"] == "push":                 # capability templates: closed-gripper fingertip push (no grasp)
+            block, q = _plan_push(arm, s, stance, q, log)
+            out += block
+            i += 1
+            continue
+        if s["op"] == "answer":               # capability templates: write the answer (oracle_server "answer" step)
+            out.append({"kind": "answer", "key": s["key"], "value": s["value"]})
             i += 1
             continue
         if s["op"] == "hold":                 # cart: both arms hold, push, release (_plan_cart)
@@ -1233,6 +1337,15 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
         elif op == "push_to":
             out += [_drive(w, 0.03) for w in s["path"]]
             stance = list(s["path"][-1]) if s["path"] else stance
+        elif op == "push":                   # held tool (TOOL templates): its leading edge slides the object
+            tool = {"off": off, "size": obj["size"], "bottom_offset": obj["bottom_offset"],
+                    "yaw_b": float(gstep.get("yaw", 0.0)) - float(stance[2])}
+            pre, a0, a1, post = push_points(s, stance, tool=tool, hand=hand)
+            seg = arm.chain(q, [hand, pre, a0], Rc)
+            mv = arm.chain(seg[-1], [a0, a1], Rc)
+            up = arm.chain(mv[-1], [a1, post], Rc)
+            out += [_jt(seg, "tool_down", slow=True), _jt(mv, "push", slow=True), _jt(up, "tool_up", slow=True)]
+            q, hand = up[-1], np.asarray(post, float)
         elif op == "release":
             if g0op == "grasp_handle":           # back off along the gripper axis, keeping the orientation
                 _, Rn = arm.fk(q)

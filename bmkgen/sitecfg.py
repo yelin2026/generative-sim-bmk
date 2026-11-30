@@ -56,7 +56,7 @@ DEFAULTS: Dict[str, Any] = {
                 "project": None,                                        # None: the ADC file's quota_project_id
                 "location": "global"},
     },
-    "accept_host": "gpu8",                                              # bmkgen.cli accept --host default; "local" (or a host
+    "accept_host": "gpu4",                                              # bmkgen.cli accept --host default; "local" (or a host
                                                                         # missing from hosts) = s7-s9 in the local container
     "hosts": {                                                          # remote sim hosts by the name used in --host / layout.host
         "gpu8": {                                                       # 8-GPU cloud host, ctr containers on a shared geniesim4 rootfs

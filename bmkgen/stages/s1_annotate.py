@@ -46,7 +46,7 @@ CODE_DEPS: list = ["geom.py", "phys_ranges.py"]
 
 DEFAULT_GRIPPER_MAX_W = 0.10
 CATEGORIES = ["fruit", "bottle", "can", "box", "kettle", "cup", "cart", "basket", "appliance", "cabinet", "other"]
-CONTAINERS = ("cart", "basket")
+CONTAINERS = ("cart", "basket", "bowl", "plate", "tray", "trash_can", "bin", "storage_bin")   # bowl..bin: capability templates (11-30)
 MATERIALS = [k for k in rules.FRICTION_BY_MATERIAL if k != "default"]
 MATERIAL_OF = {"fruit": "fruit", "bottle": "plastic", "can": "metal", "box": "paper", "kettle": "metal", "cup": "glass",
                "cart": "metal", "basket": "plastic", "appliance": "metal", "cabinet": "metal"}
