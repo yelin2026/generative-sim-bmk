@@ -30,7 +30,7 @@ pip 装不了、需要事先准备的东西：
 | genie_sim 资产目录（含 kosmo 场景、G2 机器人 USD、物体） | 场景和物体 | 站点键 `paths.assets_root`，容器里是 `/geniesim_assets`；输出目录也放在它下面，宿主机和容器都能看到 |
 | geniesim4 镜像（Isaac Sim 6.2 + genie_sim 运行环境） | 仿真阶段 | 工作站：一个正在运行的 docker 容器（默认名 `geniesim4`，用户 `isaac-sim`，挂载上面两个目录）；没有 docker 的机器（MaxMerlin devbox）：解开的 rootfs + `geniesim-host-env.sh`，见 `tools/devbox_isaac.sh` |
 | evaluate_sim_bmk（git 子模块 `evaluate_sim_bmk/`，[github.com/yelin2026/evaluate_sim_bmk](https://github.com/yelin2026/evaluate_sim_bmk)）及其镜像副本 | bmk 规格格式、校验器、判定 hook、runner | `paths.bmk_repo`（默认就是子模块）；容器里运行的副本 `paths.bmk_mirror`（默认 `<genie_sim>/output/evaluate_sim_bmk`） |
-| Google Cloud ADC（Vertex AI 上的 Gemini） | s1 / s3 / s8 修复里的大模型提议 | `gcloud auth application-default login --no-launch-browser`；没有凭据时大模型自动关闭，相应条目进审核队列 |
+| 大模型（默认 Gemini，可换任意模型，见第 6 节） | s1 / s3 / s8 修复里的大模型提议 | 默认 Gemini：`gcloud auth application-default login --no-launch-browser`（Vertex AI），或设 `GEMINI_API_KEY`；没有凭据时大模型自动关闭，相应条目进审核队列 |
 | 可选：P110 云 GPU 主机、mm-dev4 devbox 的 ssh 访问 | 批量跑 s7 / s8 / s9（`accept`）、s5 远程采样 | 只在 MaxInsights 内部可用；新机器可以全部在本机容器里跑 |
 | 可选：CUDA 12.x nvcc | cuRobo GPU 逆解（`requirements-curobo.txt`） | 目前只有 `tools/bench_reach.py` 和测试用到，没有它不影响流水线 |
 
@@ -101,9 +101,9 @@ scene:
   usd: "{assets_root}/background/my_scene/scene.usda"
   collision_usd: "{assets_root}/background/my_scene/collision.usdc"
   genie_scene_dir: background/my_scene/genie_g2   # genie_sim 的 scene_info_dir（相对资产根）
-  # scene_meta: <已交付的 scene_meta.json>        # 有它就跳过 s2
-assets:                                           # USD 或 obj / glb / stl / ply；可带 meta 跳过 s1 的推断
-  - {id: mug, path: "{assets_root}/objects/.../mug/Aligned.usda"}
+  # provided: {scene_meta: <scene_meta.json>, hold: {stable: true}}   # 场景自带的信息（第 7 节）
+assets:                                           # USD 或 obj / glb / stl / ply
+  - {id: mug, path: "{assets_root}/objects/.../mug/Aligned.usda"}   # 可加 provided: {...}（第 7 节）
 robot:                                            # G2 移动版保持不变
   id: g2_crsb_90d
   platform: g2_crsb_90d
@@ -112,7 +112,7 @@ robot:                                            # G2 移动版保持不变
   usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
   mobile: true
 tasks: {templates: [pick_place, put_in_container, open_articulated], max_tasks: 40, require_mobile_share: 0.6}
-llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen]}   # 或 backend: off
+# llm: {backend: openai, model: deepseek-chat}   # 不写就用站点设置（默认 Gemini gemini-4-argon）；换模型见第 6 节
 isaac: {cmd: tools/run_in_isaac.sh}
 ```
 
@@ -121,11 +121,92 @@ isaac: {cmd: tools/run_in_isaac.sh}
 - `layout.host` / `physics.host` 不写就是本机；`mm-dev4` 只在 MaxInsights 内部可用。
 - 新任务模板、新机器人：USAGE 第 5 节。
 
-## 6. 常见问题（来自 docs/NEXT.md 和 USAGE 里记录的事故）
+## 6. 大模型：默认 Gemini，也可以换成别的模型
+
+大模型只做提议（物体类别、材质投票、场景面命名、机器人参数查证、参考解失败时的参数修改），由代码校验后才采用；没有大模型也能跑完（`--llm off`），相应条目进审核队列。
+
+| `llm.backend` | 用什么 | 凭据 | 默认模型 |
+|---|---|---|---|
+| `gemini`（默认） | Google Gemini，Vertex AI 或 Gemini API | ADC 文件（`gcloud auth application-default login`），或环境变量 `GEMINI_API_KEY` / `GOOGLE_API_KEY` | `gemini-4-argon`，失败时换 `gemini-4-hydrogen` |
+| `openai` | 任何 OpenAI 兼容接口：OpenAI、DeepSeek、通义千问（DashScope）、Kimi、智谱、OpenRouter，以及本机 vLLM / Ollama / LM Studio | `llm.openai.api_key_env` 指定的环境变量（默认 `OPENAI_API_KEY`；本机服务可以不要） | 无，必须写 `model` |
+| `api` | Anthropic API（Claude） | `ANTHROPIC_API_KEY` | `claude-opus-5-5` |
+| `claude_code` | 本机 Claude Code 命令行（`claude -p`） | Claude Code 自己的登录 | `claude-opus-5-5` |
+| `off` | 不用大模型 | — | — |
+
+**在哪里设**（优先级从高到低，模型只从写了同一个 backend 的那一级继承）：
+
+1. 环境变量，临时换一次：`BMKGEN_LLM_BACKEND`、`BMKGEN_LLM_MODEL`、`BMKGEN_LLM_FALLBACK`（逗号分隔）
+2. 项目文件的 `llm:`
+3. 站点文件的 `llm:`（一台机器上所有项目共用，推荐写这里）
+4. 上表里各 backend 的默认模型
+
+```yaml
+# 站点文件 ~/.config/bmkgen/site.yaml 里，换成 DeepSeek：
+llm:
+  backend: openai
+  model: deepseek-chat
+  openai: {base_url: "https://api.deepseek.com/v1", api_key_env: DEEPSEEK_API_KEY}
+
+# 通义千问（看图要用 VL 模型）：
+#   model: qwen-vl-max
+#   openai: {base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1", api_key_env: DASHSCOPE_API_KEY}
+# 本机 vLLM：
+#   model: Qwen2.5-VL-72B-Instruct
+#   openai: {base_url: "http://localhost:8000/v1"}
+```
+
+```bash
+BMKGEN_LLM_BACKEND=openai BMKGEN_LLM_MODEL=gpt-5 .venv/bin/python -m bmkgen.cli run projects/my_scene.yaml   # 只这一次
+.venv/bin/python -m bmkgen.sitecfg check      # 显示当前用哪个 backend / 模型，凭据在不在
+```
+
+注意：
+
+- s1、s1b、s2 要看渲染图，`openai` 下请选支持图像输入的模型。
+- `openai` 没有联网搜索，s3 查机器人参数时不带搜索直接问。
+- 结构化输出默认用 `json_schema`，接口不支持时自动退到 `json_object`；也可以写 `llm.openai.json_mode: prompt`（只在提示里给 schema）。`llm.openai.extra` 会原样并进每个请求（例如 `{temperature: 0}`）。
+- 每次回答按（模型、提示、图片）缓存在 `<out>/llm_cache/`，所以换模型会重新提问；换成非默认模型时，用到大模型的阶段会重跑。
+
+## 7. 资产自带的信息：直接用，跳过对应环节
+
+资产、场景或机器人如果已经带了某个环节的结果，流水线直接用这些信息，跳过相应的计算；没给的部分照常自动算出来。可以只给一部分，比如只给质量和抓取点，其余字段仍然自动算。
+
+**放在哪里**（后者覆盖前者，按字段合并）：
+
+1. 和资产文件放在一起的 `<文件名>.bmk_provided.json`，或同目录下的 `bmk_provided.json`。里面的相对路径相对这个 JSON 文件。
+2. 项目文件里该资产 / `scene:` / `robot:` 下的 `provided:`，可以直接写内容，也可以写一个 JSON 文件的路径。
+
+| 环节 | 写在哪一节 | 可以给什么 | 给了以后 |
+|---|---|---|---|
+| s0 资产归一化 | 资产 `normalized` | `usd`（已经 Z 朝上、米制、刚体根节点、带碰撞体），以及 `size_m`、`origin`、`bottom_offset_m`、`collider`、`mass_kg`、`com`、摩擦、`joints` 等 | 给了 `usd` 就原样使用，不再包一层、不再生成碰撞体；其余字段直接采用 |
+| s3 机器人能力卡 | 机器人 `card` | 完整的 RobotCard（路径或内容，含手臂、夹爪、可达图） | 跳过 s3 |
+| s1 物体标注 | 资产 `annotation` | `category`、`name_zh`、`aliases`、`grasps`、`stable_poses`、`container_inner`、`com`、`mass_kg`、摩擦、`restitution` | 给了类别 / 名称就不问大模型；给了抓取点就不采样；给了稳定姿态 / 腔体就不计算；质量、两个摩擦系数和恢复系数都给了就不做材质投票 |
+| s1b 物理卡与 USD 覆盖层 | 资产 `physics` | `params`（每个参数一个值，或 `{value, range}`）、`verified: true`、`usd`（现成的物理覆盖层） | 参数直接采用；`verified` 或给了 `usd` 时这个资产不做 Isaac 物理测试；给了 `usd` 就用它当覆盖层 |
+| s2 场景解析 | 场景 `scene_meta` | SceneMeta（路径或内容，至少有台面） | 跳过 s2 |
+| s7 静置物理 | 场景和资产的 `hold` | `{stable: true}` | 场景和某个 layout 里摆的所有物体都声明了稳定，这个 layout 就不跑静置回合（报告记为 provided） |
+
+例：`objects/mug/Aligned.bmk_provided.json`
+
+```json
+{
+  "annotation": {"category": "cup", "name_zh": "马克杯",
+                 "grasps": [{"pos": [0.045, 0, 0.05], "approach": [0, 0, -1], "closing": [1, 0, 0],
+                             "width_m": 0.012, "kind": "top", "score": 1.0}]},
+  "physics": {"params": {"mass_kg": 0.32, "static_friction": 0.6, "dynamic_friction": 0.5}, "verified": true},
+  "hold": {"stable": true}
+}
+```
+
+- 每个产物里的 `source` 字段会把这些值标成 `provided`，报告和审核项能看出哪些是资产给的、哪些是算的。
+- 给出的内容（包括引用文件的内容）算进阶段的缓存键：改了 JSON，对应阶段会重跑；什么都没给时缓存键和以前一样。
+- 旧写法仍然有效：`assets[].meta`（等同 `normalized`）、`scene.scene_meta`、`robot.card`。
+- 字段格式见 `bmkgen/provided.py` 开头的说明和 `bmkgen/schema.py`（AssetMeta、SceneMeta、RobotCard、Grasp）。
+
+## 8. 常见问题（来自 docs/NEXT.md 和 USAGE 里记录的事故）
 
 | 现象 | 原因 / 处理 |
 |---|---|
-| `[llm] Gemini unavailable ...; LLM off` | ADC 过期或没有：`gcloud auth application-default login --no-launch-browser`；站点 `llm.gcp` 指定凭据文件和项目 |
+| `[llm] Gemini unavailable ...; LLM off` | ADC 过期或没有：`gcloud auth application-default login --no-launch-browser`，或设 `GEMINI_API_KEY`；站点 `llm.gcp` 指定凭据文件和项目；也可以换模型（第 6 节） |
 | 仿真阶段停在 “needs confirmation” | 第一次跑或回合清单变了：看 `<out>/run_manifest.json`，加 `--yes` |
 | `state.json` 解析失败（磁盘满 / 同步中断截断过） | `python -m bmkgen.cli state rebuild <项目>`；`accept` 启动时会自动做 |
 | 改了缓存键方案 / 合并了只改搬运层的代码后整条流水线要重跑 | 产物没变时 `python -m bmkgen.cli state adopt <项目> <阶段...>`（会掩盖真实的代码变化，只在确认无关时用） |
