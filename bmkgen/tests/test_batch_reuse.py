@@ -16,7 +16,7 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 def _batch_mod():
-    spec = importlib.util.spec_from_file_location("p110_batch_t", REPO / "tools" / "p110_batch.py")
+    spec = importlib.util.spec_from_file_location("sim_batch_t", REPO / "tools" / "sim_batch.py")
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m
@@ -139,13 +139,13 @@ def test_multi_host_args(monkeypatch, tmp_path):
             return 0
     monkeypatch.setattr(m, "Batch", B)
     monkeypatch.setattr(m, "load_project", lambda p: {"out": str(tmp_path)})
-    assert m.main(["run", "x.yaml", "--host", "p110,mm-dev4", "--slots", "3", "--host-gpus", "mm-dev4=0 1",
-                   "--host-slots", "mm-dev4=4"]) == 0
+    assert m.main(["run", "x.yaml", "--host", "gpu8,gpu4", "--slots", "3", "--host-gpus", "gpu4=0 1",
+                   "--host-slots", "gpu4=4"]) == 0
     a = seen["a"]
-    assert a.host_gpus_map == {"p110": "0 2 3 6 7", "mm-dev4": "0 1"} and a.host_slots_map == {"mm-dev4": 4}
+    assert a.host_gpus_map == {"gpu8": "0 2 3 6 7", "gpu4": "0 1"} and a.host_slots_map == {"gpu4": 4}
     assert a.parallel == 5 * 3 + 2 * 4
     with pytest.raises(SystemExit):
-        m.main(["run", "x.yaml", "--host", "p110,mm-dev4", "--host-gpus", "p110=0 1"])     # P110 GPU 1 is not ours
+        m.main(["run", "x.yaml", "--host", "p110,mm-dev4", "--host-gpus", "p110=0 1"])     # old host names (aliases); GPU 1 of the 8-GPU host is not ours
     with pytest.raises(SystemExit):
         m.main(["run", "x.yaml", "--host", "p110,mm-dev4", "--mode", "container"])
 

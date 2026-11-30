@@ -33,7 +33,7 @@ def _jl(p) -> Optional[dict]:
 
 
 def _rank(out: Path, t: str, lay: str):
-    """as tools/p110_batch.layout_rank: s5 rank / score, else the layout index"""
+    """as tools/sim_batch.layout_rank: s5 rank / score, else the layout index"""
     m = re.search(r"(\d+)$", lay)
     idx = int(m.group(1)) if m else 0
     d = _jl(out / "artifacts" / "s5_layout" / t / f"{lay}.json") or {}

@@ -1,5 +1,5 @@
 """acceptance wall-clock speed-ups (2026-11-29): abort-on-miss (bmkgen/grasp_miss.py), parallel probes and the early s9
-null phase (tools/p110_batch.py, bmkgen/stages/s9_judge.py)"""
+null phase (tools/sim_batch.py, bmkgen/stages/s9_judge.py)"""
 import importlib.util
 import json
 import random
@@ -11,7 +11,7 @@ from bmkgen import grasp_miss as GM
 from bmkgen.stages import s9_judge
 
 TOOLS = Path(__file__).resolve().parents[2] / "tools"
-spec = importlib.util.spec_from_file_location("p110_batch_speed", TOOLS / "p110_batch.py")
+spec = importlib.util.spec_from_file_location("sim_batch_speed", TOOLS / "sim_batch.py")
 PB = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(PB)
 

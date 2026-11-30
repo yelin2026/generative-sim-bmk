@@ -239,10 +239,10 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
         time.sleep(3)
     # clean login environment: this process imported isaacsim (pipeline._in_isaac), which puts Kit's pip_prebundle
     # (old `coverage`) on the inherited PYTHONPATH; genie then dies importing numba (2026-11-26)
-    # GENIESIM_ROOTFS: MaxMerlin devbox host mode (tools/devbox_isaac.sh); its login profile restores the image env.
-    # BMKGEN_GPU / ROS_DOMAIN_ID: the slot plan of tools/devbox_run.sh / p110_run.sh (one GPU and ROS domain per slot)
+    # GENIESIM_ROOTFS: 4-GPU devbox host mode (tools/devbox_isaac.sh); its login profile restores the image env.
+    # BMKGEN_GPU / ROS_DOMAIN_ID: the slot plan of tools/devbox_run.sh / sim_host_run.sh (one GPU and ROS domain per slot)
     # BMKGEN_GENIE_ROOT: the batch's genie_sim version dir on a host without containers (tools/bmkgen_bench.sh puts its
-    # packages first on PYTHONPATH and runs there; P110 mounts it at /workspace instead)
+    # packages first on PYTHONPATH and runs there; 8-GPU host mounts it at /workspace instead)
     env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "TERM", "GENIESIM_ROOTFS", "BMKGEN_GPU", "ROS_DOMAIN_ID",
                                       "BMKGEN_GENIE_ROOT") if k in os.environ}
     env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"

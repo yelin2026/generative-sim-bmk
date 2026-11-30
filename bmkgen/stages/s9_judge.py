@@ -18,7 +18,7 @@ Output: artifacts/s9_judge/tasks/<task_id>.json (per task) and report.json (merg
   artifacts/s9_judge/cards/<task_id>.yaml, validates it (bmk.cli validate) and records artifacts/s9_judge/t_max.json;
   apply_t_max() (host side, run by the pipeline after s9, or `bmkgen.cli tmax <project>`) writes the validated t_max into
   the s4 card the manifest points at, manifest_g2m.json t_max_steps and each layout's genie problems.json final StepOut.
-  Null phase first (oracle.s9_phase = "nulls", tools/p110_batch.py unit "N", 2026-11-29): the null policies do not
+  Null phase first (oracle.s9_phase = "nulls", tools/sim_batch.py unit "N", 2026-11-29): the null policies do not
   depend on the s8 results (they run with the card's current t_max on the first selected layout), so the batch starts
   them as soon as the task has one oracle success and its first layout ran, while the other layouts' s8 still run. That
   run only writes artifacts/s9_judge/nulls/<task_id>.json (target layout, policies, card sha256, sim version, the batch's

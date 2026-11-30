@@ -6,9 +6,9 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
 export PATH="$HOME/.local/bin:$PATH"
 export GENIESIM_PY_CMD="$HERE/bmkgen_python"
-# BMKGEN_GENIE_ROOT: the batch's genie_sim version dir on a host without containers (mm-dev4, where /workspace is a
+# BMKGEN_GENIE_ROOT: the batch's genie_sim version dir on a host without containers (4-GPU devbox, where /workspace is a
 # symlink to the shared copy): its packages go first on PYTHONPATH (ahead of the editable /workspace/source/*/src
-# entries of the image's site-packages) and genie runs from there. P110 mounts the version dir at /workspace instead.
+# entries of the image's site-packages) and genie runs from there. 8-GPU host mounts the version dir at /workspace instead.
 G=${BMKGEN_GENIE_ROOT:-/workspace}
 if [ "$G" != /workspace ]; then
   [ -e "$G/BMKGEN_SIM_VERSION.json" ] || { echo "[bmkgen_bench] BMKGEN_GENIE_ROOT=$G is not a genie_sim version dir" >&2; exit 2; }

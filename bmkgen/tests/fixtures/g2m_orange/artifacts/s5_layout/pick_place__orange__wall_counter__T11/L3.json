@@ -85,7 +85,7 @@
  "seed": 0,
  "parent": null,
  "checks": {
-  "source": "hand-made (build_move_orange.py), 5/5 on P110"
+  "source": "hand-made (build_move_orange.py), 5/5 on the 8-GPU host"
  },
  "usd": ""
 }

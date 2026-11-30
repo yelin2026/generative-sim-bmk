@@ -17,7 +17,7 @@ def _ctx(tmp_path, out_name="proj"):
     art = tmp_path / "art"
     (art / "s1_annotate" / "cola").mkdir(parents=True)
     (art / "s1_annotate" / "cola" / "asset.usda").write_text("#usda 1.0\n")
-    p = SimpleNamespace(raw={"physics": {"host": "mm-dev4"}}, assets=[{"id": "cola", "path": str(tmp_path / "cola_src")}])
+    p = SimpleNamespace(raw={"physics": {"host": "gpu4"}}, assets=[{"id": "cola", "path": str(tmp_path / "cola_src")}])
     return SimpleNamespace(out=out, art=art, p=p)
 
 
@@ -49,10 +49,10 @@ def test_run_maps_paths_and_checks_completeness(tmp_path, monkeypatch):
     monkeypatch.setattr(R, "_ssh", ssh)
     monkeypatch.setattr(R, "_fetch", fetch)
     monkeypatch.setattr(R, "_cleanup", lambda h, d: cmds.append(f"cleanup {d}"))
-    res = R.run(ctx, _jobs(), {"host": "mm-dev4"}, log=lambda *_: None)
+    res = R.run(ctx, _jobs(), {"host": "gpu4"}, log=lambda *_: None)
     rd = cmds[0].split("mkdir -p ")[1].split(" ")[0]
     # job dir: a sibling of the out dir at the same depth on the mirror (relative asset references keep working)
-    assert rd.startswith(f"{sitecfg.host('mm-dev4')['sim_root']}/genie_sim_assets/bmkgen_out/proj__s1b_")   # site sim_root
+    assert rd.startswith(f"{sitecfg.host('gpu4')['sim_root']}/genie_sim_assets/bmkgen_out/proj__s1b_")   # site sim_root
     job = json.loads(sent["artifacts/s1b_physics/_job_0.json"])
     assert job["assets"][0]["usd"].startswith("/geniesim_assets/bmkgen_out/" + Path(rd).name + "/artifacts/")
     assert job["rig"]["usd"] == "/geniesim_assets/robot/r.usda"                      # mirrored asset: unchanged
@@ -61,17 +61,17 @@ def test_run_maps_paths_and_checks_completeness(tmp_path, monkeypatch):
     assert "timeout -k 10" in cmds[1] and "_results_$1.json ] && return 0" in cmds[1] and cmds[-1].startswith("cleanup ")
     results["assets"] = {"cola": {"tests": {"settle": {"pass": False}, "incline": {"pass": False}}}}
     cmds.clear()
-    assert R.run(ctx, _jobs(), {"host": "mm-dev4"}, log=lambda *_: None) == [None]   # nothing passed: broken scene
+    assert R.run(ctx, _jobs(), {"host": "gpu4"}, log=lambda *_: None) == [None]   # nothing passed: broken scene
     results["assets"] = {}                                                            # process died before cola
     cmds.clear()
-    assert R.run(ctx, _jobs(), {"host": "mm-dev4"}, log=lambda *_: None) == [None]
+    assert R.run(ctx, _jobs(), {"host": "gpu4"}, log=lambda *_: None) == [None]
 
 
 def test_out_dir_outside_assets_root(tmp_path):
     ctx = _ctx(tmp_path)
     ctx.out = tmp_path / "elsewhere"
     with pytest.raises(RuntimeError):
-        R.run(ctx, _jobs(), {"host": "mm-dev4"}, log=lambda *_: None)
+        R.run(ctx, _jobs(), {"host": "gpu4"}, log=lambda *_: None)
 
 
 def test_digest_mismatch_aborts(tmp_path):

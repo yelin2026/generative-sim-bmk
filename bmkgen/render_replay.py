@@ -1,6 +1,6 @@
 """Render recorded episodes (oracle / null policy / model runs) to mp4: state restore only, no physics step.
 
-    python3 -m bmkgen.render_replay <job.json>        # inside the Isaac container (tools/run_in_isaac.sh / tools/p110_run.sh)
+    python3 -m bmkgen.render_replay <job.json>        # inside the Isaac container (tools/run_in_isaac.sh / tools/sim_host_run.sh)
     python3 -m bmkgen.render_replay --one <episode.json>   # one episode in this process (what the job loop runs)
 
 job.json = {"episodes": [episode, ...], "speed": 2.0, "fps": 15, "size": [480, 360]}
@@ -49,7 +49,7 @@ RENDERS_PER_FRAME = 2        # the rgb annotator lags one render behind
 FOLLOW_BACK, FOLLOW_SIDE, FOLLOW_UP = 2.3, 0.7, 1.9   # m behind / to the side / above the base
 FOLLOW_AHEAD, FOLLOW_LOOK_Z = 0.7, 0.85                # look at a point this far in front of the base, at this height
 FOLLOW_SMOOTH_S = 0.8        # time constant of the follow camera (s)
-DEFAULTS = {"speed": 2.0, "fps": 15, "size": [480, 360]}   # ~2 MB per 90 s of video (P110 -> workstation is slow)
+DEFAULTS = {"speed": 2.0, "fps": 15, "size": [480, 360]}   # ~2 MB per 90 s of video (8-GPU host -> workstation is slow)
 
 
 # ----------------------------------------------------------------------------- recorded frames (no Isaac)
@@ -429,13 +429,13 @@ def run_job(job_path: str) -> int:
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
-    if argv[:1] == ["run"]:          # `run <project> --job <job.json>`: the form tools/p110_run.sh parses (project sync)
+    if argv[:1] == ["run"]:          # `run <project> --job <job.json>`: the form tools/sim_host_run.sh parses (project sync)
         argv = argv[2:]
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("job", nargs="?")
     ap.add_argument("--job", dest="job_opt")
     ap.add_argument("--one", help="episode json: render it in this process")
-    a, extra = ap.parse_known_args(argv)        # tools/p110_run.sh appends pipeline flags (--llm ...): ignored
+    a, extra = ap.parse_known_args(argv)        # tools/sim_host_run.sh appends pipeline flags (--llm ...): ignored
     a.job = a.job_opt or a.job
     if a.one:
         ep = json.loads(Path(a.one).read_text())

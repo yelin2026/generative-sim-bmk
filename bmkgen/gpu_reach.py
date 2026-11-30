@@ -1,6 +1,6 @@
 """GPU batched IK + scene clearance for s5 stance checks: NVIDIA cuRobo v0.7.8 (pinned tag, the last release of the
 v0.7 API; cuRobo's newer line is an API rewrite) in its own venv OUTSIDE the repo (site paths.curobo_python, requirements-curobo.txt:
-tools/run_in_isaac.sh tars and tools/p110_run.sh rsyncs the whole repo minus .venv; torch 2.8 cu128, kernels built
+tools/run_in_isaac.sh tars and tools/sim_host_run.sh rsyncs the whole repo minus .venv; torch 2.8 cu128, kernels built
 for sm_90 + PTX with CUDA 12.6 nvcc, JIT-compiled by the driver on the RTX 5090 / sm_120). Without torch / cuRobo / a GPU every call falls back
 to the host model (kin.PoseTracker = reach_check.HostPlanner's IK), so the module imports in the main .venv too.
 

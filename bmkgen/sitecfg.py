@@ -7,7 +7,7 @@ Lookup (first hit wins, later ones are not merged):
   3. none: the built-in DEFAULTS below = today's MaxInsights workstation (sites/maxinsights_ws.yaml holds the same values,
      bmkgen/tests/test_sitecfg.py keeps the two equal), so code that reads the site behaves exactly as before the site existed.
 A site file is deep-merged over DEFAULTS (dicts merge key by key, lists and scalars replace), so a file only needs the
-keys that differ. `hosts: {p110: null}` removes a host. Strings may use {home}, {repo} (this checkout), {genie_sim}, {assets_root} and, inside a
+keys that differ. `hosts: {gpu8: null}` removes a host. Strings may use {home}, {repo} (this checkout), {genie_sim}, {assets_root} and, inside a
 host entry, {sim_root}; ~ is expanded.
 
     python -m bmkgen.sitecfg show            # resolved site (which file, merged values)
@@ -56,10 +56,10 @@ DEFAULTS: Dict[str, Any] = {
                 "project": None,                                        # None: the ADC file's quota_project_id
                 "location": "global"},
     },
-    "accept_host": "p110",                                              # bmkgen.cli accept --host default; "local" (or a host
+    "accept_host": "gpu8",                                              # bmkgen.cli accept --host default; "local" (or a host
                                                                         # missing from hosts) = s7-s9 in the local container
     "hosts": {                                                          # remote sim hosts by the name used in --host / layout.host
-        "p110": {                                                       # cloud GPU host, ctr containers on a shared geniesim4 rootfs
+        "gpu8": {                                                       # 8-GPU cloud host, ctr containers on a shared geniesim4 rootfs
             "ssh": "root@47.85.126.110",
             "kind": "ctr",
             "sim_root": "/mnt/data/yelin/sim",
@@ -72,7 +72,7 @@ DEFAULTS: Dict[str, Any] = {
             "gpus": [0, 2, 3, 6, 7],                                    # GPUs we may use
             "forbidden_gpus": [1, 4, 5],                                # other people's GPUs: refuse even when asked
         },
-        "mm-dev4": {                                                    # MaxMerlin 4-GPU devbox, geniesim4 image in host mode
+        "gpu4": {                                                       # 4-GPU devbox, geniesim4 image in host mode
             "ssh": "mm-dev4",                                           # ~/.ssh/config alias
             "kind": "hostenv",
             "sim_root": "/mnt/training/robot_learning/users/yelin/sim",
@@ -81,7 +81,7 @@ DEFAULTS: Dict[str, Any] = {
             "isaac_python": "{sim_root}/bin/geniesim-host-env.sh python3",
             "host_env": "{sim_root}/bin/geniesim-host-env.sh",
             "tmp_root": "{sim_root}/tmp",                               # s5 / s1b job dirs (created and removed per call)
-            "genie_versions": "{sim_root}/genie_sim_versions",          # genie_sim version dirs (sim_version, p110_run.sh --genie-sync)
+            "genie_versions": "{sim_root}/genie_sim_versions",          # genie_sim version dirs (sim_version, sim_host_run.sh --genie-sync)
             "path_map": [["{assets_root}", "{sim_root}/genie_sim_assets"], ["{genie_sim}", "{sim_root}/codes/genie_sim"]],
             "isaac_path_map": [["{assets_root}", "/geniesim_assets"]],
             "gpus": [0, 1, 2, 3],
@@ -91,6 +91,7 @@ DEFAULTS: Dict[str, Any] = {
             "s5_verify_procs": 48,
         },
     },
+    "host_aliases": {"p110": "gpu8", "mm-dev4": "gpu4"},     # names these hosts had before 2026-11-30 (old project files / commands)
 }
 
 _cache: Optional[Dict[str, Any]] = None
@@ -116,7 +117,7 @@ def _merge(base: Any, over: Any) -> Any:
         out = dict(base)
         for k, v in over.items():
             if v is None and isinstance(base.get(k), dict):
-                out.pop(k, None)                     # `hosts: {p110: null}` drops an inherited entry
+                out.pop(k, None)                     # `hosts: {gpu8: null}` drops an inherited entry
             else:
                 out[k] = _merge(base.get(k), v)
         return out
@@ -167,7 +168,7 @@ def load_file(path: Path) -> Dict[str, Any]:
 
 
 def get(key: Optional[str] = None, default: Any = None) -> Any:
-    """the resolved site, or one value by dotted key ("paths.assets_root", "hosts.p110.ssh")"""
+    """the resolved site, or one value by dotted key ("paths.assets_root", "hosts.gpu8.ssh")"""
     global _cache, _source
     if _cache is None:
         f = site_file()
@@ -194,9 +195,15 @@ def reload() -> Dict[str, Any]:
     return get()
 
 
+def canon_host(name: str) -> str:
+    """the site's name for a host: site host_aliases map old names (e.g. of an older project file) to current ones"""
+    n = str(name or "").strip()
+    return (get("host_aliases") or {}).get(n, n)
+
+
 def host(name: str) -> Dict[str, Any]:
-    """one remote host entry ({} when the site does not know it)"""
-    return dict(get("hosts", {}).get(name) or {})
+    """one remote host entry ({} when the site does not know it); old names through host_aliases"""
+    return dict(get("hosts", {}).get(canon_host(name)) or {})
 
 
 def path(name: str) -> str:
@@ -214,7 +221,8 @@ def remote_defaults() -> Dict[str, dict]:
     for name, h in get("hosts", {}).items():
         if not h.get("bmkgen_python"):
             continue
-        c = {"python": h["bmkgen_python"], "isaac_python": h.get("isaac_python"), "root": h.get("tmp_root"),
+        c = {"ssh": h.get("ssh") or name, "python": h["bmkgen_python"], "isaac_python": h.get("isaac_python"),
+             "root": h.get("tmp_root"),
              "path_map": h.get("path_map") or [], "isaac_path_map": h.get("isaac_path_map") or [],
              "genie_versions": h.get("genie_versions")}
         if h.get("host_env"):
@@ -227,19 +235,17 @@ def remote_defaults() -> Dict[str, dict]:
     return out
 
 
-def shell_env(devbox: str = "mm-dev4") -> Dict[str, str]:
+def shell_env(devbox: Optional[str] = None) -> Dict[str, str]:
     """environment for the shell tools (the variables they already read; unset ones keep the script defaults)"""
     e = {"BMKGEN_CONTAINER": get("container.name", ""), "BMKGEN_CONTAINER_USER": get("container.user", ""),
          "BMKGEN_GENIE_SIM": path("genie_sim")}
-    # p110_run.sh: container mount point -> this machine's dir
+    # sim_host_run.sh: container mount point -> this machine's dir
     e["BMKGEN_CTR_TO_WS"] = " ".join(f"{c}={h}" for h, c in sorted(container_path_map(), key=lambda p: p[1]))
-    d = host(devbox)
+    d = host(devbox or devbox_host() or "")
     if d.get("sim_root"):
         e["BMKGEN_SIM"] = d["sim_root"]
-    if host("p110").get("ssh"):
-        e["BMKGEN_P110"] = host("p110")["ssh"]
     if d.get("ssh"):
-        e["BMKGEN_MMDEV4"] = d["ssh"]
+        e["BMKGEN_DEVBOX_SSH"] = d["ssh"]
     if d.get("gpus"):
         e["BMKGEN_DEVBOX_GPUS"] = " ".join(str(g) for g in d["gpus"])
     return {k: str(v) for k, v in e.items() if v}
@@ -271,12 +277,12 @@ def expand_project(d: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def batch_gpus() -> Dict[str, str]:
-    """tools/p110_batch.py DEFAULT_GPUS: host -> "0 2 3 6 7" """
+    """tools/sim_batch.py DEFAULT_GPUS: host -> "0 2 3 6 7" """
     return {n: " ".join(str(g) for g in h.get("gpus") or []) for n, h in get("hosts", {}).items()}
 
 
 def batch_max_slots() -> Dict[str, int]:
-    """tools/p110_batch.py DEFAULT_HOST_SLOTS: per-host cap of slots per GPU"""
+    """tools/sim_batch.py DEFAULT_HOST_SLOTS: per-host cap of slots per GPU"""
     return {n: int(h["max_slots_per_gpu"]) for n, h in get("hosts", {}).items() if h.get("max_slots_per_gpu")}
 
 
@@ -292,18 +298,19 @@ def devbox_host() -> Optional[str]:
 def accept_host() -> str:
     h = get("accept_host") or "local"
     hs = [x.strip() for x in str(h).split(",") if x.strip()]
-    return h if hs and all(x in get("hosts", {}) for x in hs) else "local"
+    hs = [canon_host(x) for x in hs]
+    return ",".join(hs) if hs and all(x in get("hosts", {}) for x in hs) else "local"
 
 
 def ctr_to_host(name: str) -> List[List[str]]:
-    """container mount point -> that host's dir (p110_run.sh CTR_TO_P110), from container.path_map + the host's
+    """container mount point -> that host's dir (sim_host_run.sh CTR_TO_HOST), from container.path_map + the host's
     path_map: [[/geniesim_assets, <sim_root>/genie_sim_assets], [/workspace, ...]]"""
     hm = {a.rstrip("/"): b for a, b in host(name).get("path_map") or []}
     return [[c, hm[h.rstrip("/")]] for h, c in container_path_map() if h.rstrip("/") in hm]
 
 
 def sim_host_shell(name: str) -> Dict[str, str]:
-    """the settings tools/p110_run.sh needs for BMKGEN_SIMHOST=name (shell variable -> value)"""
+    """the settings tools/sim_host_run.sh needs for BMKGEN_SIMHOST=name (shell variable -> value)"""
     h = host(name)
     if not h or h.get("kind") not in ("ctr", "hostenv"):
         raise KeyError(f"unknown sim host {name!r} (site hosts: {', '.join(get('hosts', {})) or 'none'})")
@@ -312,7 +319,7 @@ def sim_host_shell(name: str) -> Dict[str, str]:
             "RPY": h.get("host_python") or "python3", "CHOWN": h.get("chown") or "",
             "DEF_GPUS": " ".join(str(g) for g in h.get("gpus") or []),
             "FORBIDDEN_GPUS": " ".join(forbidden_gpus(name)),
-            "CTR_TO_P110": " ".join(f"{c}={d}" for c, d in ctr),
+            "CTR_TO_HOST": " ".join(f"{c}={d}" for c, d in ctr),
             "ROOTFS": h.get("rootfs") or "", "IMAGE_CONFIG": h.get("image_config") or "",
             "GENIE_VERSIONS": h.get("genie_versions") or f"{h.get('sim_root', '')}/genie_sim_versions",
             "CTR_TO_WS_SITE": " ".join(f"{c}={hp}" for hp, c in container_path_map())}
@@ -373,10 +380,10 @@ def main(argv=None) -> int:
     c = sub.add_parser("check")
     c.add_argument("-s", "--ssh", action="store_true", help="also test ssh to every host")
     e = sub.add_parser("env")
-    e.add_argument("--devbox", default="mm-dev4")
+    e.add_argument("--devbox", default=None, help="host-mode host (default: the first hostenv host)")
     g = sub.add_parser("get")
     g.add_argument("key")
-    sh = sub.add_parser("sim-host", help="shell assignments for tools/p110_run.sh")
+    sh = sub.add_parser("sim-host", help="shell assignments for tools/sim_host_run.sh")
     sh.add_argument("name")
     a = ap.parse_args(argv)
     if a.cmd == "show":

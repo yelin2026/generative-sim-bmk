@@ -17,7 +17,7 @@ least `min_n` earlier layouts of the same code version gets the probe budget `de
 running batch count too (two tasks with the same pen: the first one's failures shorten the second one's probing).
 
 Records: <bmkgen_out>/_feedback/outcomes.jsonl (shared by the projects of a site; project `feedback.db` overrides),
-one line per oracle layout result, appended by the batch when it ends (tools/p110_batch.py) and by
+one line per oracle layout result, appended by the batch when it ends (tools/sim_batch.py) and by
 `python -m bmkgen.feedback harvest <batch_dir>...` for earlier batches. Code version = hash of the oracle code
 (CODE_FILES) + the genie_sim version id: a fix of the oracle starts with no prior (old failures do not close tasks
 the fix may have repaired).
@@ -188,7 +188,7 @@ def budget(m: dict, ck: str, recs: Iterable[dict], c: dict, exclude_task=None) -
 
 
 class BatchFeedback:
-    """what tools/p110_batch.py asks: per-task probe budget (history + this batch's other tasks), records at the end"""
+    """what tools/sim_batch.py asks: per-task probe budget (history + this batch's other tasks), records at the end"""
 
     def __init__(self, p: dict, out: Path, code_dir: Path = REPO, simver: Optional[str] = None):
         self.c = cfg(p)
@@ -289,7 +289,7 @@ def main(argv=None):
         p["feedback"] = {**(p.get("feedback") or {}), "enabled": True}
         simv = a.simver
         if not simv:
-            vs = sorted(out.parent.glob("*/p110_batch/*/sim_version.json"), key=lambda f: f.stat().st_mtime)
+            vs = sorted([*out.parent.glob("*/batches/*/sim_version.json"), *out.parent.glob("*/p110_batch/*/sim_version.json")], key=lambda f: f.stat().st_mtime)
             simv = (_jl(vs[-1]) or {}).get("id") if vs else None
         fb = BatchFeedback(p, out, REPO, simv)
         for t in sorted(fb.meta):

@@ -85,7 +85,7 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #                     unsupported / handle data missing); default: keep them and flag "plan.unsupported"
 #   workers           sampling processes (0 = cpus - 2). Draws of all tasks run speculatively in parallel and are folded
 #                     per task in seed order (_fill_parallel): the same layouts for any worker count
-#   host              local | an ssh host (bmkgen/s5_remote.py, e.g. mm-dev4): sampling runs there, results come back
+#   host              local | an ssh host (bmkgen/s5_remote.py, e.g. gpu4): sampling runs there, results come back
 #   verify_host       where verify_expand runs (default: host; local = the geniesim4 container here); verify_procs
 #                     expand processes (0 = reach_check.EXPAND_PROCS locally, the host's default remotely)
 #   plan_timeout_s    seconds per genie expand in verify_expand (None = reach_check.PLAN_TIMEOUT_S); a plan that

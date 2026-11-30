@@ -96,7 +96,7 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     <div class="feat"><h3>layout 生成与检查</h3><p>每个任务 5 个摆放（物体位姿、机器人起点和站位）。每个都要通过可达、路径、间距、开局判定、扰动 5 项检查，再用 genie 逆解复核。</p></div>
     <div class="feat"><h3>genie_sim 任务文件</h3><p>生成后可以直接用 <code>geniesim benchmark run</code> 评测策略。只写 <code>bmkgen_*</code> 前缀的文件，不碰已有任务。</p></div>
     <div class="feat"><h3>仿真验证</h3><p>每个 layout 都在 Isaac Sim 里跑三项检查：静置物理（s7）、通用参考解（s8，证明能完成）、判定自检（s9）。s9 要求参考解判成功，站着不动、乱挥手、开局就宣布完成都必须判失败。t_max 按参考解用时标定。</p></div>
-    <div class="feat"><h3>回放视频</h3><p>每个任务的参考解回合（1 个成功 + 全部失败）都会生成 mp4：左边跟拍视角，右边机器人头部相机，标题栏写时间、夹爪开合和判定结果。画面按验收时记录的状态逐帧还原，不重新仿真，所以看到的就是那一回合。<code>&lt;out&gt;/videos/index.html</code> 一页看完；<code>accept</code> 最后一步自动生成。茶馆场景实测：61 个回合全部出片，共 118 MB，每个约 4 分钟（P110 上 4 路并行），夹爪位置还原误差中位数 1.3 cm。只还原机器人、任务物体和带关节的物体，其余场景摆设保持初始位置。</p></div>
+    <div class="feat"><h3>回放视频</h3><p>每个任务的参考解回合（1 个成功 + 全部失败）都会生成 mp4：左边跟拍视角，右边机器人头部相机，标题栏写时间、夹爪开合和判定结果。画面按验收时记录的状态逐帧还原，不重新仿真，所以看到的就是那一回合。<code>&lt;out&gt;/videos/index.html</code> 一页看完；<code>accept</code> 最后一步自动生成。茶馆场景实测：61 个回合全部出片，共 118 MB，每个约 4 分钟（8 卡云 GPU 机 上 4 路并行），夹爪位置还原误差中位数 1.3 cm。只还原机器人、任务物体和带关节的物体，其余场景摆设保持初始位置。</p></div>
     <div class="feat"><h3>物理参数</h3><p>大模型只判断材质和结构（3 次投票）。质量由网格体积 × 材质密度算出，带上下限。Isaac 里按标称值和上下限组合分别测试，求解器设置按物体类别给。</p></div>
     <div class="feat"><h3>变体、冻结与报告</h3><p>每个 layout 生成随机扰动（位姿，物理参数在标定范围内抽样），分成训练集和评测集。最后输出 manifest（所有依赖的 sha256、代码提交号、仿真器版本）、HTML 报告和真机摆放卡。</p></div>
     <div class="feat"><h3>增量与无人值守</h3><p>每个阶段按输入算缓存键，改一处只重跑受影响的阶段。<code>accept</code> 一条命令跑完整验收，按顺序是：工作站阶段 → 云 GPU 批量仿真 → 变体与冻结 → 汇总。可以断点续跑。</p></div>
@@ -144,13 +144,13 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     <tbody>
       <tr><td>bmkgen 流水线环境</td><td>Python 3.10.12；<code>requirements.txt</code> 钉死全部版本（numpy 2.2.6、scipy 1.15.3、shapely 2.1.2、trimesh 5.2.2、usd-core 26.8、google-genai 2.33.0 等）</td><td><code>tools/setup_venv.sh --test</code></td></tr>
       <tr><td>cuRobo 环境（可选）</td><td>cuRobo v0.7.8、torch 2.8.0 cu128、warp 1.8.1、numpy 1.26.4；<code>requirements-curobo.txt</code>，单独一个 venv</td><td><code>tools/setup_venv.sh --curobo &lt;目录&gt;</code>（需 CUDA 12.x nvcc）</td></tr>
-      <tr><td>Isaac Sim 6.2 + genie_sim 运行环境</td><td><b>geniesim4 镜像</b>。工作站上是 docker 容器 <code>geniesim4</code>；P110 上是 containerd 共享 rootfs；mm-dev4 上是宿主机模式 rootfs（MaxMerlin 镜像 <code>usr-geniesim4@2</code>）</td><td>不是 pip 包。拉取或构建镜像，把 genie_sim 源码挂到 <code>/workspace</code>，资产挂到 <code>/geniesim_assets</code></td></tr>
+      <tr><td>Isaac Sim 6.2 + genie_sim 运行环境</td><td><b>geniesim4 镜像</b>。工作站上是 docker 容器 <code>geniesim4</code>；8 卡云 GPU 机 上是 containerd 共享 rootfs；4 卡开发机 上是宿主机模式 rootfs（开发机平台 镜像 <code>usr-geniesim4@2</code>）</td><td>不是 pip 包。拉取或构建镜像，把 genie_sim 源码挂到 <code>/workspace</code>，资产挂到 <code>/geniesim_assets</code></td></tr>
       <tr><td>genie_sim 源码</td><td>站点键 <code>paths.genie_sim</code></td><td>git checkout（s6 往里写 <code>bmkgen_*</code> 任务文件）</td></tr>
       <tr><td>genie_sim 资产</td><td>站点键 <code>paths.assets_root</code>（kosmo 场景、G2 机器人 USD、物体）</td><td>资产包下载或同步</td></tr>
       <tr><td>evaluate_sim_bmk</td><td>站点键 <code>paths.bmk_repo</code>；容器里的副本 <code>paths.bmk_mirror</code></td><td>git checkout，同步到 <code>&lt;genie_sim&gt;/output/</code></td></tr>
       <tr><td>大模型</td><td>Gemini（Vertex AI，ADC）；也可以用 Claude Code CLI、Anthropic API，或者关闭</td><td><code>gcloud auth application-default login --no-launch-browser</code></td></tr>
       <tr><td>硬件</td><td>Linux + NVIDIA GPU（RTX 5090、RTX PRO 6000 验证过），每个仿真回合约 7 GB 显存；s0–s5 主要用 CPU</td><td></td></tr>
-      <tr><td>远程算力（可选，仅内部）</td><td>P110（只能用 GPU 0/2/3/6/7）、mm-dev4（4 卡 devbox）</td><td>ssh 访问，加远程 sim_root 下的镜像和资产副本；见 <code>docs/SITE.md</code></td></tr>
+      <tr><td>远程算力（可选，仅内部）</td><td>8 卡云 GPU 机（只能用 GPU 0/2/3/6/7）、4 卡开发机（4 卡 devbox）</td><td>ssh 访问，加远程 sim_root 下的镜像和资产副本；见 <code>docs/SITE.md</code></td></tr>
     </tbody>
   </table></div>
   <p>和机器相关的设置都在站点文件里：<code>~/.config/bmkgen/site.yaml</code> 或 <code>$BMKGEN_SITE</code>，模板是 <code>sites/example.yaml</code>。MaxInsights 工作站不需要站点文件，内置默认值就是 <code>sites/maxinsights_ws.yaml</code>。</p>
@@ -176,7 +176,7 @@ cp sites/example.yaml ~/.config/bmkgen/site.yaml    # 新机器：填本机的 g
 .venv/bin/python -m bmkgen.cli accept projects/my_scene.yaml --detach           # 或者：无人值守完整验收
 .venv/bin/python -m bmkgen.cli accept projects/my_scene.yaml --resume --detach  # 重启或中断后续跑
 .venv/bin/python -m bmkgen.cli videos projects/my_scene.yaml                    # 回放视频（accept 最后一步会自动做）</code></pre>
-      <p>站点里配了 P110 / mm-dev4 时 <code>accept</code> 走批量（<code>--host p110,mm-dev4</code>），否则在本机容器里跑（<code>--host local</code>）。</p></div></li>
+      <p>站点里配了 8 卡云 GPU 机 / 4 卡开发机 时 <code>accept</code> 走批量（<code>--host gpu8,gpu4</code>），否则在本机容器里跑（<code>--host local</code>）。</p></div></li>
     <li><div><h3>看结果、修问题</h3><p>先看 <code>&lt;out&gt;/videos/index.html</code> 里的回放视频，直观判断任务搭得对不对；再看 <code>&lt;out&gt;/report.html</code>、<code>&lt;out&gt;/accept/&lt;时间&gt;/summary.txt</code>、<code>s8_oracle/&lt;任务&gt;/L*_summary.json</code> 里的失败标签。处理完审核项后用 <code>regress</code> 只重跑受影响的阶段。</p></div></li>
     <li><div><h3>交付</h3><p>交付物包括 <code>&lt;out&gt;/manifest.json</code>、genie_sim 任务文件（清单在 <code>&lt;out&gt;/genie_files.json</code>）、判定卡和真机摆放卡。策略评测直接用 genie_sim benchmark 跑这些任务。</p></div></li>
   </ol>
@@ -231,7 +231,7 @@ cp sites/example.yaml ~/.config/bmkgen/site.yaml    # 新机器：填本机的 g
 
 <section id="results">
   <h2><span class="n">6</span>验收结果（Kosmo 茶水间 · G2 移动版）</h2>
-  <p id="res-status">2026-11-29 全量无人值守验收（<code>accept 20261129_005459</code>，代码 abec8c8，仿真版本 da47934f31d7）。s7–s9 在 P110 的 5 块 GPU、25 个槽位上跑，共 264 个单元，0 个出错。</p>
+  <p id="res-status">2026-11-29 全量无人值守验收（<code>accept 20261129_005459</code>，代码 abec8c8，仿真版本 da47934f31d7）。s7–s9 在 8 卡云 GPU 机 的 5 块 GPU、25 个槽位上跑，共 264 个单元，0 个出错。</p>
   <div class="kpis" id="kpis">
     <div class="kpi"><span class="v">44</span><span class="l">保留的任务（220 个 layout）</span></div>
     <div class="kpi"><span class="v">201 / 218</span><span class="l">参考解成功的 layout（92%）；11-28 为 150/208（72%）</span></div>
@@ -246,9 +246,9 @@ cp sites/example.yaml ~/.config/bmkgen/site.yaml    # 新机器：填本机的 g
       <tr><td>机器人翻倒</td><td class="num">3</td></tr>
     </tbody>
   </table></div>
-  <p>13 个任务有 1–2 个 layout 失败，s9 标为“未全部通过”，进了人工审核队列。可以换掉这些 layout，或者把任务只保留成功的 layout 交付。整轮验收墙钟约 2 小时：s5 541 s，P110 批量 105 分钟（单元中位 389 s，参考解回合中位 268 s），s10 变体 186 s。</p>
+  <p>13 个任务有 1–2 个 layout 失败，s9 标为“未全部通过”，进了人工审核队列。可以换掉这些 layout，或者把任务只保留成功的 layout 交付。整轮验收墙钟约 2 小时：s5 541 s，8 卡云 GPU 机 批量 105 分钟（单元中位 389 s，参考解回合中位 268 s），s10 变体 186 s。</p>
   <div class="tbl"><table>
-    <thead><tr><th>改进</th><th>效果（同样 41 个难 layout，mm-dev4 实测）</th></tr></thead>
+    <thead><tr><th>改进</th><th>效果（同样 41 个难 layout，4 卡开发机 实测）</th></tr></thead>
     <tbody>
       <tr><td>滑落修复第一轮（接近时不推物体、瓶盖不顶手掌）</td><td class="num">参考解成功 26 → 30，掉落 11 → 7</td></tr>
       <tr><td>滑落修复第二轮（抓着物体时降低底盘速度、顶抓前移只沿夹爪板方向、伸手卡住时换路线）</td><td class="num">30 → 32，掉落 7 → 3</td></tr>
@@ -261,7 +261,7 @@ cp sites/example.yaml ~/.config/bmkgen/site.yaml    # 新机器：填本机的 g
       <tr><td>s1 标注</td><td class="num">约 42 s</td></tr>
       <tr><td>s1b 物理测试</td><td class="num">约 95–127 s</td></tr>
       <tr><td>s4 任务</td><td class="num">约 120 s</td></tr>
-      <tr><td>s5 layout（mm-dev4 并行）</td><td class="num">约 500 s</td></tr>
+      <tr><td>s5 layout（4 卡开发机 并行）</td><td class="num">约 500 s</td></tr>
       <tr><td>s7–s9 每个 layout 单元</td><td class="num">约 1.3 × 回合时长；提速后回合墙钟 −27%</td></tr>
     </tbody>
   </table></div>
@@ -274,7 +274,7 @@ cp sites/example.yaml ~/.config/bmkgen/site.yaml    # 新机器：填本机的 g
     <li>铰接物体只支持柜子和微波炉；购物车没有轮子关节，用低摩擦近似；可达图只算运动学。</li>
     <li><b>在 Kosmo 茶水间，本轮保留的 44 个任务全部是 pick_place。</b>s4 共生成 80 个候选任务。推购物车装货（push_then_load）在各张桌子前找不到站位或够不到；开微波炉（open_articulated）只找到 1 个合格 layout（要求 5 个）；货架取货找不到可行站位。这些模板的代码路径都在，换到更宽敞的场景才会产出任务。</li>
     <li>少数 layout 伸手时手臂会卡住，原因还没找到，s5 也没法提前预测；参考解会退回后换路线重试。</li>
-    <li>mm-dev4 有平台设置的进程数上限（7500），<code>/dev/shm</code> 只有 64 MB，只能由 MaxMerlin 管理员调大。代码里已经限制了并发。</li>
+    <li>4 卡开发机 有平台设置的进程数上限（7500），<code>/dev/shm</code> 只有 64 MB，只能由 开发机平台 管理员调大。代码里已经限制了并发。</li>
     <li>没有远程主机时 <code>accept</code> 走本机容器，不支持先探后跑，所有 layout 都会跑。</li>
   </ul>
 </section>

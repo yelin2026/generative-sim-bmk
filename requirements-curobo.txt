@@ -1,6 +1,6 @@
 # Optional: cuRobo v0.7.8 GPU batched IK for s5 stance checks (bmkgen/gpu_reach.py). Without it every call falls back
 # to the CPU planner (same decisions, slower). A SEPARATE venv outside the repo (numpy 1.26 here vs 2.2 in .venv;
-# tools/run_in_isaac.sh / p110_run.sh copy the repo, so no big venv inside it). Pinned to the workstation's
+# tools/run_in_isaac.sh / sim_host_run.sh copy the repo, so no big venv inside it). Pinned to the workstation's
 # /home/yelin/codes/venvs/curobo_bmk (2026-11-28, Python 3.10.12). Set site paths.curobo_python to its python.
 # Install with tools/setup_venv.sh --curobo <dir>, which does:
 #   python3.10 -m venv <dir> && <dir>/bin/pip install -r requirements-curobo.txt

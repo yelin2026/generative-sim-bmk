@@ -1,10 +1,10 @@
-"""Run s1b's Isaac physics tests on another machine over ssh (project `physics.host`, e.g. mm-dev4): the workstation's
-geniesim4 container is often fully loaded; the MaxMerlin devbox has 4 mostly idle GPUs and runs the geniesim4 image in
+"""Run s1b's Isaac physics tests on another machine over ssh (project `physics.host`, e.g. gpu4, the 4-GPU devbox): the workstation's
+geniesim4 container is often fully loaded; the 4-GPU devbox has 4 mostly idle GPUs and runs the geniesim4 image in
 host mode (tools/devbox_isaac.sh: $SIM/bin/geniesim-host-env.sh, /geniesim_assets -> its CPFS assets mirror).
 
     physics:
-      host: mm-dev4          # local (default) | an ssh host of the site file (bmkgen/sitecfg.py hosts)
-      remote: {mm-dev4: {...}}   # optional overrides of that entry (python, root, path_map, host_env)
+      host: gpu4                  # local (default) | an ssh host of the site file (bmkgen/sitecfg.py hosts)
+      remote: {gpu4: {...}}           # optional overrides of that entry (python, root, path_map, host_env)
 
 The s1b job files carry container paths (/geniesim_assets/...). The assets and the robot come from the host's mirror at
 the same paths; the asset containers live in the out dir (artifacts/s1_annotate/<id>/asset.usda -> ../../s0_ingest/<id>/asset.usda
@@ -34,13 +34,13 @@ ASSETS_HOST = sitecfg.path("assets_root").rstrip("/")   # this machine's assets 
 ASSETS_CTR = "/geniesim_assets"
 TIMEOUT_S = 2 * 3600
 STAGGER_S = 10           # seconds between the Kit starts (three simultaneous starts aborted now and then)
-PROC_TIMEOUT_S = 1200     # one Kit process (7 Kosmo assets in 3 processes: 77-86 s each on mm-dev4)
+PROC_TIMEOUT_S = 1200     # one Kit process (7 Kosmo assets in 3 processes: 77-86 s each on the 4-GPU devbox)
 HOST_ENV = {n: h["host_env"] for n, h in sitecfg.get("hosts", {}).items() if h.get("host_env")}   # site hosts.<name>.host_env
 
 
 def remote_cfg(ctx, host: str) -> dict:
-    c = dict(REMOTE_DEFAULTS.get(host, {}))
-    c.setdefault("host_env", HOST_ENV.get(host))
+    c = dict(REMOTE_DEFAULTS.get(sitecfg.canon_host(host), {}))      # old host names through site host_aliases
+    c.setdefault("host_env", HOST_ENV.get(sitecfg.canon_host(host)))
     c.update((((ctx.p.raw.get("physics") or {}).get("remote") or {}).get(host)) or {})
     if not c.get("python") or not c.get("host_env") or not c.get("path_map"):
         raise RuntimeError(f"physics.host {host!r}: no remote config (python, host_env, path_map)")
@@ -64,6 +64,7 @@ def run(ctx, jobs: List[dict], cfg: dict, log=print) -> List[dict]:
     dicts (paths mapped back to the local out dir); raises on any failure (the caller then runs locally)."""
     host = cfg["host"]
     rc = remote_cfg(ctx, host)
+    host = rc.get("ssh") or host                       # the ssh target of that site host
     out = Path(ctx.out).resolve()
     if not str(out).startswith(ASSETS_HOST + "/"):
         raise RuntimeError(f"out dir {out} is not below {ASSETS_HOST} (the job paths could not be mapped)")

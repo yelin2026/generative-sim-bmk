@@ -1,9 +1,8 @@
-# Sourced by the tools/*.sh launchers: when a site file is in use (BMKGEN_SITE or ~/.config/bmkgen/site.yaml), export
-# its values as the environment variables the scripts already read (BMKGEN_CONTAINER[_USER], BMKGEN_SIM, BMKGEN_P110,
-# BMKGEN_MMDEV4, BMKGEN_DEVBOX_GPUS, BMKGEN_CTR_TO_WS, BMKGEN_GENIE_SIM; see bmkgen/sitecfg.py shell_env). Variables already set win.
-# Without a site file nothing happens: the scripts keep their built-in defaults (= sites/maxinsights_ws.yaml).
+# Sourced by the tools/*.sh launchers: export the site's values (site file BMKGEN_SITE / ~/.config/bmkgen/site.yaml, else the
+# built-in site in bmkgen/sitecfg.py) as the environment variables the scripts already read (BMKGEN_CONTAINER[_USER], BMKGEN_SIM,
+# BMKGEN_DEVBOX_SSH, BMKGEN_DEVBOX_GPUS, BMKGEN_CTR_TO_WS, BMKGEN_GENIE_SIM; see bmkgen/sitecfg.py shell_env). Variables already set win.
 #   . "$HERE/tools/site_env.sh"        (HERE = repo root)
-if [ -n "${BMKGEN_SITE:-}" ] || [ -f "$HOME/.config/bmkgen/site.yaml" ]; then
+if true; then   # also without a site file: the built-in site (bmkgen/sitecfg.py DEFAULTS) gives the host paths
   _bmk_py=${BMKGEN_PY:-}
   [ -n "$_bmk_py" ] || { [ -x "$HERE/.venv/bin/python" ] && _bmk_py="$HERE/.venv/bin/python"; } || true
   [ -n "$_bmk_py" ] || _bmk_py=python3

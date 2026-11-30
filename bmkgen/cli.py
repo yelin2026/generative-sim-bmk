@@ -8,7 +8,7 @@
     python -m bmkgen.cli run P.yaml --yes                            # start simulator stages without the confirmation stop
     python -m bmkgen.cli regress P.yaml [--set-baseline]             # rerun what changed, compare with the saved baseline
     python -m bmkgen.cli tmax P.yaml                                 # apply s9's calibrated t_max to cards / manifest / genie
-    python -m bmkgen.cli batch run P.yaml --stages s7 s8 s9          # s7/s8/s9 on P110 slots as a queue (tools/p110_batch.py)
+    python -m bmkgen.cli batch run P.yaml --stages s7 s8 s9          # s7/s8/s9 on the 8-GPU host slots as a queue (tools/sim_batch.py)
     python -m bmkgen.cli accept P.yaml --detach                      # unattended acceptance: s0-s6, batch, s10/s11, summary
     python -m bmkgen.cli accept P.yaml --resume --detach             # continue it after a reboot / kill
     python -m bmkgen.cli state check|rebuild|adopt P.yaml [stages]   # state.json recovery (bmkgen/state_tools.py)
@@ -25,9 +25,9 @@ from pathlib import Path
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    if argv[:1] == ["batch"]:                    # P110 batch driver (tools/p110_batch.py), its own arguments
+    if argv[:1] == ["batch"]:                    # 8-GPU host batch driver (tools/sim_batch.py), its own arguments
         import importlib.util
-        spec = importlib.util.spec_from_file_location("p110_batch", Path(__file__).resolve().parents[1] / "tools" / "p110_batch.py")
+        spec = importlib.util.spec_from_file_location("sim_batch", Path(__file__).resolve().parents[1] / "tools" / "sim_batch.py")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         sys.exit(mod.main(argv[1:]))

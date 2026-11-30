@@ -1,6 +1,6 @@
 """s7 hold episode + s8 oracle episodes in ONE Isaac process (project oracle.s7_s8_one_process, default true).
 
-A layout unit of the batch (tools/p110_batch.py "L": s7_physics, then s8_oracle) used to start Isaac twice: once for the
+A layout unit of the batch (tools/sim_batch.py "L": s7_physics, then s8_oracle) used to start Isaac twice: once for the
 s7 hold episode (stand_still policy, short StepOut, no card) and once for the s8 oracle episodes. With this switch s7
 runs one genie process (--benchmark.num_episode = 1 + s8's episodes, scene reset in between):
   episode 0      stand_still (oracle_server --policy oracle --episode-policies stand_still,oracle), no card, no

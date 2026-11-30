@@ -122,7 +122,7 @@ def test_export_and_verify(fake, tmp_path):
     assert (d / SV.ASSETS_SUB / "robot/G2_crsB_90d/configuration/robot_base.usd").read_text() == "base"
     assert (d / SV.TOOLS_SUB / "sim_version.py").is_file()
     assert SV.export(fake.raw, base=tmp_path / "exp", log=lambda *_: None)["dir"] == str(d)          # reused
-    # host side: the stand-alone script on the dir (as p110_run.sh --genie-sync / the workers run it)
+    # host side: the stand-alone script on the dir (as sim_host_run.sh --genie-sync / the workers run it)
     py = ["python3", str(d / SV.TOOLS_SUB / "sim_version.py"), "verify", str(d), "--expect", base]
     r = subprocess.run(py, capture_output=True, text=True)
     assert r.returncode == 0 and json.loads(r.stdout)["ok"]
@@ -132,7 +132,7 @@ def test_export_and_verify(fake, tmp_path):
     assert subprocess.run(py, capture_output=True).returncode == 0
     live = subprocess.run(py + ["--live-assets", str(fake.a), "--require-live"], capture_output=True, text=True)
     assert live.returncode == 0 and json.loads(live.stdout)["live_assets"]["ok"]
-    _w(fake.a, "robot/G2_crsB_90d/configuration/robot_base.usd", "drifted")    # mm-dev4: shared robot dir differs
+    _w(fake.a, "robot/G2_crsB_90d/configuration/robot_base.usd", "drifted")    # 4-GPU devbox: shared robot dir differs
     assert subprocess.run(py + ["--live-assets", str(fake.a), "--require-live"], capture_output=True).returncode == 4
     _w(d, f"{PKG}/app/controllers/api_core.py", "GAIN = 3.0\n")                # someone edited the version dir
     r = subprocess.run(py, capture_output=True, text=True)
@@ -245,7 +245,7 @@ def test_accept_previous_version_skips_failed(tmp_path):
 
 def test_batch_env_carries_the_version(tmp_path, monkeypatch):
     import importlib.util
-    spec = importlib.util.spec_from_file_location("p110_batch", Path(__file__).resolve().parents[2] / "tools" / "p110_batch.py")
+    spec = importlib.util.spec_from_file_location("sim_batch", Path(__file__).resolve().parents[2] / "tools" / "sim_batch.py")
     PB = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(PB)
     monkeypatch.setenv("BMKGEN_GENIE_VERSION", "stale")

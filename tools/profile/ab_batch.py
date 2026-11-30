@@ -1,5 +1,5 @@
 """A/B batch of oracle episodes: tasks x environment configs over (GPU, slot) workers, one result line per episode.
-Runs under the geniesim env (devbox host mode or the geniesim4 container), e.g. on mm-dev4:
+Runs under the geniesim env (devbox host mode or the geniesim4 container), e.g. on the 4-GPU devbox:
   tools/devbox_isaac.sh tools/profile/ab_batch.py <project> --tasks tasks.txt --configs configs.json \
       --slots 0:0,0:1,1:0 --out /tmp/ab/results.jsonl [--profile]
 tasks.txt: one genie task name per line (first word); configs.json: {"<name>": {<env for the genie process>}, ...};

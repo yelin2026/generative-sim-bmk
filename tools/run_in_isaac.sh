@@ -5,8 +5,8 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 . "$HERE/tools/site_env.sh"   # site file values (bmkgen/sitecfg.py), when one is in use
-# MaxMerlin devbox (no docker; geniesim4 rootfs on CPFS run directly on the host): tools/devbox_isaac.sh
-if ! command -v docker >/dev/null 2>&1 && [ -x "${BMKGEN_SIM:-/mnt/training/robot_learning/users/yelin/sim}/rootfs/usr/bin/python3" ]; then
+# 4-GPU devbox (no docker; geniesim4 rootfs on CPFS run directly on the host): tools/devbox_isaac.sh
+if ! command -v docker >/dev/null 2>&1 && [ -n "${BMKGEN_SIM:-}" ] && [ -x "$BMKGEN_SIM/rootfs/usr/bin/python3" ]; then
   exec "$HERE/tools/devbox_isaac.sh" "$@"
 fi
 C=${BMKGEN_CONTAINER:-geniesim4}

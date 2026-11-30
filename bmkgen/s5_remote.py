@@ -1,12 +1,12 @@
 """Run s5's heavy passes on another machine over ssh (project `layout.host`): the layout sampling (s5_layout
 _fill_parallel, CPU) and the genie IK recheck (reach_check expand, geniesim python). The workstation is shared and often
-at load 60-140; the MaxMerlin devbox mm-dev4 has 256 idle cores.
+at load 60-140; the 4-GPU devbox has 256 idle cores.
 
     layout:
-      host: mm-dev4             # local (default) | an ssh host of the site file (bmkgen/sitecfg.py) or a layout.remote entry
-      verify_host: mm-dev4      # where verify_expand runs (default: host)
+      host: gpu4                     # local (default) | an ssh host of the site file (bmkgen/sitecfg.py) or a layout.remote entry
+      verify_host: gpu4              # where verify_expand runs (default: host)
       remote:                   # optional overrides per host
-        mm-dev4: {workers: 64, verify_procs: 48}
+        gpu4: {workers: 64, verify_procs: 48}
 
 What is shipped (one tar stream through ssh into <root>/bmkgen_s5_<stamp>_<pid>, removed afterwards): the bmkgen
 package, the upstream artifacts s5 reads (s0_ingest metas, s1_annotate, s1b_physics, s2_scene, s3_robot), the IRM
@@ -37,11 +37,11 @@ REPO = Path(__file__).resolve().parents[1]
 from . import sitecfg  # noqa: E402
 
 # Per-host config from the site (bmkgen/sitecfg.py, hosts.<name>: bmkgen_python -> python, isaac_python, tmp_root ->
-# root, path_map, isaac_path_map, genie_versions, s5_workers -> workers, s5_verify_procs -> verify_procs). mm-dev4 (site defaults):
+# root, path_map, isaac_path_map, genie_versions, s5_workers -> workers, s5_verify_procs -> verify_procs). 4-GPU devbox (site defaults):
 # 80 tasks: 64 workers 107 s, 248 workers 159 s. Capped at 64 / 48 (2026-11-28): bursts of hundreds of processes plus
 # Isaac starts hit the devbox pid limit set outside the container (pids.events max 7500; Kit then dies with
 # std::system_error "Resource temporarily unavailable" creating a thread)
-# genie_versions: genie_sim version dirs a batch left there (tools/p110_run.sh --genie-sync); used by verify when the
+# genie_versions: genie_sim version dirs a batch left there (tools/sim_host_run.sh --genie-sync); used by verify when the
 # workstation version is among them, else the shared /workspace copy, if its digest matches
 REMOTE_DEFAULTS = sitecfg.remote_defaults()
 ART_DIRS = ("s0_ingest", "s1_annotate", "s1b_physics", "s2_scene", "s3_robot")
@@ -51,7 +51,7 @@ ONE_THREAD = ("OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMBA_
 
 
 def remote_cfg(w, host: str) -> dict:
-    c = dict(REMOTE_DEFAULTS.get(host, {}))
+    c = dict(REMOTE_DEFAULTS.get(sitecfg.canon_host(host), {}))      # old host names through site host_aliases
     c.update(((w.cfg.get("remote") or {}).get(host)) or {})
     if not c.get("python") or not c.get("root"):
         raise RuntimeError(f"layout.host {host!r}: no remote config (python, root, path_map) in layout.remote or the site file (bmkgen/sitecfg.py hosts)")
@@ -247,6 +247,7 @@ def fill(ctx, w, states: Dict[str, dict], ids: List[str], log=print):
     """sample the tasks `ids` on layout.host; merges the results into states (raises on any failure)"""
     host = w.cfg["host"]
     rc = remote_cfg(w, host)
+    host = rc.get("ssh") or host                       # the ssh target of that site host
     t0 = time.time()
     raw = json.loads(json.dumps(getattr(ctx.p, "raw", None) or {}, default=str))
     raw.setdefault("layout", {})["host"] = "local"
@@ -294,6 +295,7 @@ def verify(ctx, w, plans: Dict[str, dict], scene: Optional[str], log=print) -> D
     reach_check.verify"""
     host = w.cfg.get("verify_host") or w.cfg.get("host")
     rc = remote_cfg(w, host)
+    host = rc.get("ssh") or host                       # the ssh target of that site host
     if not rc.get("isaac_python"):
         raise RuntimeError(f"verify_host {host!r}: no isaac_python configured")
     t0 = time.time()

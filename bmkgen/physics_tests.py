@@ -249,7 +249,7 @@ class Scene:
         SimulationContext.clear_instance()
         uc = omni.usd.get_context()
         # a fresh, empty stage: on a loaded machine the previous stage may still be closing ("Stage opening or closing
-        # already in progress": new_stage() fails and the next test built on top of the old stage, mm-dev4 load 160,
+        # already in progress": new_stage() fails and the next test built on top of the old stage, 4-GPU devbox load 160,
         # 2026-11-28), so retry until new_stage() succeeds and no /World is left
         for _ in range(300):
             if uc.new_stage() is not False:
