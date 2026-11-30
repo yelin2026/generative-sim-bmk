@@ -16,6 +16,7 @@
     python -m bmkgen.cli sim-version P.yaml                          # genie_sim / G2 control version (id, commit, dirty files)
     python -m bmkgen.cli replica-check P.yaml [--n 16] [--out f]     # s5 host planner replica vs genie expand agreement
     python -m bmkgen.cli videos P.yaml [--all] [--tasks ..]          # replay videos of the s8 episodes + videos/index.html
+    python -m bmkgen.cli export P.yaml [--select all] [--variants] [--install]   # evaluation package for evaluate_sim_bmk (bmkgen/export_eval.py)
 """
 import argparse
 import json
@@ -66,6 +67,14 @@ def main(argv=None):
     v.add_argument("project")
     t = sub.add_parser("tmax")
     t.add_argument("project")
+    x = sub.add_parser("export", help="evaluation package for evaluate_sim_bmk (bmkgen/export_eval.py)")
+    x.add_argument("project")
+    x.add_argument("--select", choices=["passed", "all"], default="passed",
+                   help="passed: only layouts whose reference solution succeeded (default); all: every layout")
+    x.add_argument("--variants", action="store_true", help="also the s10 evaluation variants (manifest_variants.json)")
+    x.add_argument("--dest", help="package directory (default <out>/eval_package)")
+    x.add_argument("--no-tar", action="store_true")
+    x.add_argument("--install", action="store_true", help="install into this machine's evaluate_sim_bmk / genie_sim / assets")
     c = sub.add_parser("phys-compare")
     c.add_argument("project")
     c.add_argument("--ref", help="another output dir whose s1b values are added as a column")
@@ -84,6 +93,10 @@ def main(argv=None):
         done = s9_judge.apply_t_max(Ctx(Project.load(a.project), llm_enabled=False))
         print(json.dumps(done, indent=1))
         sys.exit(0)
+    if a.cmd == "export":
+        from . import export_eval
+        info = export_eval.build(a.project, select=a.select, variants=a.variants, dest=a.dest, tar=not a.no_tar)
+        sys.exit(export_eval.install_local(a.project, info) if a.install else 0)
     if a.cmd == "phys-compare":
         from .phys_compare import compare
         from .pipeline import Ctx

@@ -1,0 +1,292 @@
+"""generative-sim-bmk -> evaluate_sim_bmk: the evaluation package (format bmkgen-eval/1).
+
+    python -m bmkgen.cli export projects/my_scene.yaml                 # layouts whose reference solution succeeded
+    python -m bmkgen.cli export P.yaml --select all --variants         # every layout + the s10 evaluation variants
+    python -m bmkgen.cli export P.yaml --install                       # also install into this machine's evaluate_sim_bmk
+
+The pipeline already runs genie_sim with evaluate_sim_bmk's judge hook (bmkgen/sim_launch.py wraps
+bmk/adapters/geniesim_launch.py), so the tasks it builds are evaluate_sim_bmk tasks. What evaluate_sim_bmk's runner
+(tools/bmk.sh run -> tools/kosmo/p110_a2a_batch.sh / p110_a2a_episode.sh) needs on the machine that runs it:
+
+  repo/configs/bmkgen/<project>/manifest.json      one entry per (task, layout), the runner's MANIFEST: task, layout,
+                                                   spec (judge card), contract (asset contract), bindings, platform,
+                                                   instruction, robot start, gripper_force, stepout_scale, objects,
+                                                   ref (this pipeline's reference-solution result); paths relative to
+                                                   the evaluate_sim_bmk checkout
+  repo/configs/bmkgen/<project>/cards/<task_id>.yaml   judge cards (s4, t_max calibrated by s9 when applied)
+  repo/configs/bmkgen/<project>/contract.yaml      asset contract of the generated objects (the judge finds them by it)
+  genie_sim/<rel>                                  genie_sim task files bmkgen_<project>_* (relative to genie_sim root)
+  genie_sim_registry/robot_init_states.block.py    the project's marked block of genie's robot_init_states.py (each
+                                                   task's initial robot state); the installer splices it in like s6 does
+  genie_sim_assets/<out rel>/...                   task scene USDs + object physics / annotation / ingest layers they
+                                                   reference (relative to the assets root = /geniesim_assets)
+  BMK_PACKAGE.json, SHA256SUMS                     description (requires: base assets the scenes reference that are
+                                                   not in the package and must exist there) and checksums
+
+evaluate_sim_bmk installs it with `bash tools/bmk.sh install-bmk <package>` (tools/bmk_package.py) and runs it with
+`MANIFEST=configs/bmkgen/<project>/manifest.json bash tools/bmk.sh run "<deadline>"`.
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import tarfile
+import time
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+FORMAT = "bmkgen-eval/1"
+PKG_DIR = "eval_package"
+# genie_sim task registry: s6 appends one marked block per project (bmkgen/genie_task.update_init_states); genie
+# reads each task's initial robot state from it (base_env: TASK_INFO_DICT), so the block travels with the package
+REGISTRY_REL = "source/geniesim_benchmark/src/geniesim_benchmark/benchmark/config/robot_init_states.py"
+TEXT = (".usda", ".json", ".yaml", ".yml", ".txt")
+_REF = re.compile(r"@([^@\n]+)@")                       # USD asset paths
+_CTR = re.compile(r"(/geniesim_assets/[^\"'@\s,\]\)]+)")   # container paths written in genie configs / USD
+
+
+def _sha(p: Path) -> str:
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def _roots(p) -> Tuple[Path, Path]:
+    """(assets root, genie_sim root) on this machine: the host sides of the project's path_map entries for
+    /geniesim_assets and /workspace (sitecfg puts them there), else the site paths"""
+    assets = genie = None
+    for host, ctr in p.path_map:
+        if ctr.rstrip("/") == "/geniesim_assets":
+            assets = Path(host)
+        elif ctr.rstrip("/") == "/workspace":
+            genie = Path(host)
+    genie = Path(p.external.get("genie_sim") or genie or "")
+    if assets is None:
+        from . import sitecfg
+        assets = Path(sitecfg.load()["paths"]["assets_root"])
+    return assets, genie
+
+
+def _ref_results(art: Path) -> Dict[Tuple[str, str], dict]:
+    """(task_id, layout) -> {"ok", "duration_s"} of the reference solution: s9's per-task record (counts every layout,
+    multi-host safe), else s8's summaries"""
+    res = {}
+    for f in sorted((art / "s9_judge" / "tasks").glob("*.json")):
+        try:
+            d = json.loads(f.read_text())
+        except ValueError:
+            continue
+        for lay, v in (d.get("oracle") or {}).items():
+            res[(f.stem, lay)] = {"ok": bool(v.get("ok")), "duration_s": v.get("duration_s"), "source": "s9"}
+    for f in sorted((art / "s8_oracle").glob("*/*_summary.json")):
+        lay = f.name[:-len("_summary.json")]
+        if (f.parent.name, lay) in res:
+            continue
+        try:
+            d = json.loads(f.read_text())
+        except ValueError:
+            continue
+        res[(f.parent.name, lay)] = {"ok": bool(d.get("ok")), "duration_s": d.get("duration_s"), "source": "s8"}
+    return res
+
+
+class _Closure:
+    """files under the project's out dir that the genie task files reference (followed through USD layers), and the
+    referenced files outside it (base assets the evaluating machine must already have)"""
+
+    def __init__(self, assets: Path, out: Path):
+        self.assets, self.out = assets.resolve(), out.resolve()
+        self.inside: Dict[Path, None] = {}
+        self.outside: Dict[str, None] = {}
+
+    def host(self, ref: str, base: Path) -> Optional[Path]:
+        ref = ref.split("[", 1)[0].strip()      # USD @path[target]@ / anchors
+        if not ref or "://" in ref:
+            return None
+        if ref.startswith("/geniesim_assets/"):
+            return self.assets / ref[len("/geniesim_assets/"):]
+        if os.path.isabs(ref):
+            return Path(ref)
+        return Path(os.path.normpath(str(base.parent / ref)))
+
+    def add(self, p: Path, referrer: str = ""):
+        p = Path(os.path.normpath(str(p)))
+        try:
+            p.relative_to(self.out)
+        except ValueError:
+            try:
+                self.outside[str(p.relative_to(self.assets))] = None
+            except ValueError:
+                self.outside[str(p)] = None
+            return
+        if p in self.inside:
+            return
+        if not p.is_file():
+            raise FileNotFoundError(f"{p} (referenced by {referrer or 'the manifest'}) is missing")
+        self.inside[p] = None
+        if p.suffix in TEXT:
+            self.scan(p)
+
+    def scan(self, f: Path):
+        """USD @asset paths@ (relative to the file or /geniesim_assets/...), container paths, and paths relative to the
+        assets root that start with the out dir (genie eval_tasks: "bmkgen_out/<project>/scenes/...")"""
+        txt = f.read_text(errors="replace")
+        hosts = [self.host(r, f) for r in _REF.findall(txt)]
+        hosts += [self.assets / r[len("/geniesim_assets/"):] for r in _CTR.findall(txt)]
+        try:
+            rel_out = str(self.out.relative_to(self.assets))
+        except ValueError:
+            rel_out = None
+        if rel_out:
+            hosts += [self.assets / r for r in re.findall(r"(?<![\w/])" + re.escape(rel_out) + r"/[^\"'@\s,\]\)]+", txt)]
+        for h in hosts:
+            if h is not None:
+                self.add(h, str(f))
+
+
+def _code_version(repo: Path) -> str:
+    try:
+        return subprocess.run(["git", "-C", str(repo), "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
+                              timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def build(project_path: str, select: str = "passed", variants: bool = False, dest: Optional[str] = None,
+          tar: bool = True, log=print) -> dict:
+    """write <out>/eval_package/ (+ <out>/eval_package_<project>.tar.gz); returns the BMK_PACKAGE.json content"""
+    from .pipeline import Ctx, Project
+    from .stages import s8_oracle as S8
+    from . import rules
+    p = Project.load(project_path)
+    ctx = Ctx(p, llm_enabled=False)
+    out, art = ctx.out, ctx.art
+    assets, genie = _roots(p)
+    name = p.name
+    man = json.loads((out / "manifest_g2m.json").read_text())
+    if variants and (out / "manifest_variants.json").exists():
+        man += json.loads((out / "manifest_variants.json").read_text())
+    ref = _ref_results(art)
+    cfg = S8.ocfg(ctx)
+    gf = cfg.get("gripper_force", rules.GRIPPER_FORCE_DEFAULT)   # as s8 passes it to genie (--benchmark.gripper_drive_max_force)
+    cal = json.loads((art / "s9_judge" / "t_max.json").read_text()) if (art / "s9_judge" / "t_max.json").exists() else {}
+
+    root = Path(dest) if dest else out / PKG_DIR
+    if root.exists():
+        shutil.rmtree(root)
+    rel = Path("configs") / "bmkgen" / name
+    pdir = root / "repo" / rel
+    (pdir / "cards").mkdir(parents=True)
+    contract = out / "contract.yaml"
+    if not contract.exists():
+        raise FileNotFoundError(f"{contract} missing: run s6 first")
+    shutil.copy2(contract, pdir / "contract.yaml")
+
+    clo = _Closure(assets, out)
+    entries, skipped, stale = [], [], []
+    for e in man:
+        r = ref.get((e["task_id"], e["layout"]))
+        if select == "passed" and not (r and r["ok"]):
+            skipped.append(f"{e['task']} (reference solution {'failed' if r else 'not run'})")
+            continue
+        genie_files = [Path(g) for g in e.get("files") or []]
+        if not genie_files or not all(g.is_file() for g in genie_files):
+            skipped.append(f"{e['task']} (genie task files missing)")
+            continue
+        card = Path(e["spec"])
+        dst_card = pdir / "cards" / f"{e['task_id']}.yaml"
+        if not dst_card.exists():
+            shutil.copy2(card, dst_card)
+        c = cal.get(e["task_id"]) or {}
+        if c.get("validated") and c.get("t_max_s") is not None and f"t_max: {float(c['t_max_s'])}" not in card.read_text():
+            stale.append(e["task_id"])
+        for g in genie_files:
+            d = root / "genie_sim" / g.relative_to(genie)
+            d.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(g, d)
+            if g.suffix in TEXT:
+                clo.scan(g)
+        for o in e.get("objects") or []:
+            if o.get("usd"):
+                clo.add(clo.host(o["usd"], out), e["task"])
+        if e.get("scene_usd"):                  # relative to the assets root (genie_task.py), like genie's eval_tasks
+            s = e["scene_usd"]
+            clo.add(clo.host(s, out) if s.startswith("/") else clo.assets / s, e["task"])
+        entries.append({
+            "task": e["task"], "task_id": e["task_id"], "layout": e["layout"], "template": e.get("template"),
+            "card_id": e.get("card_id"), "spec": str(rel / "cards" / f"{e['task_id']}.yaml"),
+            "contract": str(rel / "contract.yaml"), "platform": e["platform"], "bindings": e["bindings"],
+            "robot": e.get("robot"), "arm": e.get("arm"), "instruction": e.get("instruction"),
+            "t_max_steps": e.get("t_max_steps"), "control_hz": e.get("control_hz", 30.0),
+            "gripper_force": gf, "stepout_scale": 1, "objects": e.get("objects"), "scene_usd": e.get("scene_usd"),
+            "ref": r, "split": "eval_variant" if "_s" in e["layout"] else "base",
+            "source": "generative-sim-bmk", "project": name})
+    reg = genie / REGISTRY_REL
+    begin, end = f"# >>> bmkgen {name}", f"# <<< bmkgen {name}"
+    m = re.search(rf"^{re.escape(begin)}(?=[ \t]|$).*?^{re.escape(end)}$", reg.read_text() if reg.exists() else "", re.S | re.M)
+    if not m:
+        raise RuntimeError(f"{reg}: no `{begin}` block (s6 writes it); rerun s6")
+    (root / "genie_sim_registry").mkdir(parents=True)
+    (root / "genie_sim_registry" / "robot_init_states.block.py").write_text(m.group(0) + "\n")
+    if not entries:
+        raise RuntimeError(f"nothing to export from {out} (select={select}): " + "; ".join(skipped[:5]))
+    (pdir / "manifest.json").write_text(json.dumps(entries, indent=1, ensure_ascii=False))
+    for f in clo.inside:
+        d = root / "genie_sim_assets" / f.relative_to(clo.assets)
+        d.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, d)
+
+    base = [x for x in entries if x["split"] == "base"]
+    ok = sum(1 for x in base if (x["ref"] or {}).get("ok"))
+    all_base = [e for e in man if "_s" not in e["layout"]]
+    all_ok = sum(1 for e in all_base if (ref.get((e["task_id"], e["layout"])) or {}).get("ok"))
+    sv = json.loads((out / "sim_version.json").read_text()) if (out / "sim_version.json").exists() else {}
+    REPO = Path(__file__).resolve().parents[1]
+    info = {
+        "format": FORMAT, "project": name, "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "manifest": str(rel / "manifest.json"), "select": select, "variants": variants,
+        "tasks": len({x["task_id"] for x in entries}), "layouts": len(entries),
+        "ref_success": f"{ok}/{len(base)}", "ref_success_all_layouts": f"{all_ok}/{len(all_base)}",
+        "platform": sorted({x["platform"] for x in entries}), "gripper_force": gf,
+        "generator": {"repo": "https://github.com/yelin2026/generative-sim-bmk", "commit": _code_version(REPO)},
+        "sim_version": sv.get("id") or sv, "requires": sorted(clo.outside),
+        "genie_registry": [{"file": REGISTRY_REL, "block": "genie_sim_registry/robot_init_states.block.py",
+                            "begin": begin, "end": end}],
+        "skipped": skipped, "t_max_not_applied": sorted(set(stale))}
+    (root / "BMK_PACKAGE.json").write_text(json.dumps(info, indent=1, ensure_ascii=False))
+    files = sorted(f for f in root.rglob("*") if f.is_file() and f.name != "SHA256SUMS")
+    (root / "SHA256SUMS").write_text("".join(f"{_sha(f)}  {f.relative_to(root)}\n" for f in files))
+    log(f"[export] {name}: {info['tasks']} tasks / {info['layouts']} layouts (reference solution {info['ref_success']}), "
+        f"{len(clo.inside)} scene / asset files, {len(clo.outside)} base assets required -> {root}")
+    if skipped:
+        log(f"[export] skipped {len(skipped)}: " + "; ".join(skipped[:4]) + (" ..." if len(skipped) > 4 else ""))
+    if stale:
+        log(f"[export] s9 calibrated t_max not applied to {len(set(stale))} cards: run `python -m bmkgen.cli tmax {project_path}` and export again")
+    if tar:
+        tgz = out / f"eval_package_{name}.tar.gz"
+        with tarfile.open(tgz, "w:gz") as t:
+            t.add(root, arcname=f"eval_package_{name}")
+        info["tarball"] = str(tgz)
+        log(f"[export] {tgz} ({tgz.stat().st_size / 1e6:.1f} MB)")
+    info["dir"] = str(root)
+    return info
+
+
+def install_local(project_path: str, info: dict, log=print) -> int:
+    """install the package into this machine's evaluate_sim_bmk (site bmk_repo), genie_sim and assets root with
+    evaluate_sim_bmk's own installer (tools/bmk_package.py)"""
+    from .pipeline import Project
+    p = Project.load(project_path)
+    assets, genie = _roots(p)
+    repo = Path(p.external.get("bmk_repo") or "")
+    tool = repo / "tools" / "bmk_package.py"
+    if not tool.exists():
+        log(f"[export] {tool} missing: this evaluate_sim_bmk is older than the package installer; update the submodule")
+        return 2
+    cmd = ["python3", str(tool), "install", info["dir"], "--repo", str(repo), "--genie-sim", str(genie), "--assets", str(assets)]
+    log("[export] " + " ".join(cmd))
+    return subprocess.run(cmd).returncode

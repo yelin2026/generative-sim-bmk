@@ -247,7 +247,7 @@ cp sites/example.yaml ~/.config/bmkgen/site.yaml    # 新机器：填本机的 g
     <thead><tr><th>文件</th><th>内容</th></tr></thead>
     <tbody>
       <tr><td class="k">artifacts/s4_tasks/cards/&lt;任务&gt;.yaml</td><td>判定卡：成功条件（例如可乐落在目标桌面多边形内）和违规条件（翻倒、掉落、超时）。evaluate_sim_bmk 的 bmk hook 用它判成败</td></tr>
-      <tr><td class="k">manifest_g2m.json</td><td>每个可评测任务一条（茶水间 220 条）：任务名、指令、物体、目标多边形、步数上限（如 6600）、contract，以及所有文件的 sha256。评测脚本按它批量跑，并核对文件没被改过</td></tr>
+      <tr><td class="k">manifest_g2m.json</td><td>流水线内部的任务清单，每个（任务, layout）一条（茶水间 220 条）：任务名、指令、物体、目标多边形、步数上限（如 6600）、contract、参考解的规划和路线。路径是建 BMK 机器上的绝对路径，又带着被测策略不该看到的参考解信息，所以不直接交给评测，由 <code>export</code> 转成评测包（见 ⑤）</td></tr>
       <tr><td class="k">manifest.json、contract.yaml</td><td>manifest.json 是冻结信息（代码提交号、仿真器版本、所有文件的 sha256）；contract.yaml 是判定用的物体约定（物体类别、prim 路径、控制频率 30 Hz、额定夹持力等）</td></tr>
     </tbody>
   </table></div>
@@ -269,7 +269,25 @@ cp sites/example.yaml ~/.config/bmkgen/site.yaml    # 新机器：填本机的 g
       <tr><td class="k">placement_cards/</td><td>真机摆放卡：在真实场景里按同样的 layout 摆物体</td></tr>
     </tbody>
   </table></div>
-  <div class="note"><b>怎么接评测</b>：把策略接到 genie_sim，按 <code>manifest_g2m.json</code> 循环跑这些任务，用判定卡判成败，得到成功率；参考解成功率（201/218）是任务本身可完成性的参照。</div>
+  <h3>⑤ 交给评测：evaluate_sim_bmk 跑被测策略</h3>
+  <p>三者分工：<b>genie_sim</b> 是仿真器和任务加载器（<code>geniesim benchmark run &lt;任务&gt;</code> 加载场景和机器人，被测策略通过它的接口控制机器人），不判成败，也不组织批量评测；<b><a href="https://github.com/yelin2026/evaluate_sim_bmk">evaluate_sim_bmk</a></b> 是评测代码：批量起回合、在 genie_sim 里挂判定钩子按判定卡判成败、汇总成功率；<b>本仓库建 BMK 时用的就是 evaluate_sim_bmk 的判定钩子</b>（s7–s9 跑参考解时挂的 <code>bmk/adapters/geniesim_launch.py</code>），所以参考解成功率（茶水间 201/218）和被测策略的成功率是同一把尺子量的。</p>
+  <p>交接物是<b>评测包</b>：</p>
+<pre><code># generative-sim-bmk（建 BMK 的机器）
+.venv/bin/python -m bmkgen.cli export projects/my_scene.yaml     # → &lt;out&gt;/eval_package_my_scene.tar.gz；默认只收参考解成功的 layout
+# evaluate_sim_bmk（跑评测的机器，它的检出目录里）
+bash tools/bmk.sh install-bmk eval_package_my_scene.tar.gz
+MANIFEST=configs/bmkgen/my_scene/manifest.json bash tools/bmk.sh run "2026-12-01 06:00"
+MANIFEST=configs/bmkgen/my_scene/manifest.json bash tools/bmk.sh report my_scene &lt;run_id&gt;   # 每个任务的成功数 + 参考解成功的 layout 数</code></pre>
+  <div class="tbl"><table>
+    <thead><tr><th>包里</th><th>装到</th><th>内容</th></tr></thead>
+    <tbody>
+      <tr><td class="k">repo/configs/bmkgen/&lt;项目&gt;/</td><td>evaluate_sim_bmk 仓库</td><td>评测清单 <code>manifest.json</code>（任务、layout、判定卡、资产契约、绑定、机器人起点、指令、夹爪力、参考解结果；路径相对仓库根目录，不含参考解规划）、判定卡、<code>contract.yaml</code></td></tr>
+      <tr><td class="k">genie_sim/</td><td>站点的 genie_sim</td><td>genie_sim 任务文件 <code>bmkgen_&lt;项目&gt;_*</code>，加上任务登记表 <code>robot_init_states.py</code> 里这个项目的一段（每个任务的机器人初始状态，安装时拼进去）</td></tr>
+      <tr><td class="k">genie_sim_assets/bmkgen_out/&lt;项目&gt;/</td><td>站点的资产目录（容器里 <code>/geniesim_assets</code>）</td><td>任务场景 USD、物体物理覆盖层和它引用的各层（顺着 USD 引用自动收齐）</td></tr>
+      <tr><td class="k">BMK_PACKAGE.json、SHA256SUMS</td><td>—</td><td>包说明（任务数、参考解成功率、版本、评测机器上必须已有的基础资产）和校验和，安装时核对</td></tr>
+    </tbody>
+  </table></div>
+  <p class="legend">生成任务的参考解只在本仓库跑；evaluate_sim_bmk 的五层报告目前只认它自己的 K01–K03，生成任务的 <code>report</code> 出按在线判定汇总的成功率。实测（11-30，feas3 项目，4 卡 GPU 开发机）：9 个 layout 用站着不动的策略在 3 块 GPU 上并行跑，全部正常加载并判超时失败（never_grasped），和 s9 判定自检一致；真被测模型的回合还没在生成任务上跑。</p>
 </section>
 
 <section id="results">

@@ -7,7 +7,7 @@
 > - 排版版本：[docs/REPORT.html](docs/REPORT.html)（GitHub 不渲染 HTML，clone 后用浏览器打开）
 > - 在线版：https://claude.ai/artifact/RyZHKnt7MpjTF4g8AXfEFK （需要分享权限）
 
-`bmkgen`：从仿真资产自动建立并验证机器人操作评测集（BMK）。目标机器人：智元 G2 移动版（crsB 90d）；仿真：genie_sim（Isaac Sim 6.2）；判定与运行器：evaluate_sim_bmk 的 bmk 规格和 hook。
+`bmkgen`：从仿真资产自动建立并验证机器人操作评测集（BMK）。目标机器人：智元 G2 移动版（crsB 90d）；仿真：genie_sim（Isaac Sim 6.2）；判定与运行器：evaluate_sim_bmk 的 bmk 规格和 hook。评测被测策略在 evaluate_sim_bmk 里跑：`bmkgen.cli export` 导出评测包交给它（第 8 节）。
 
 输入一个项目文件（场景 USD + 物体资产 + 机器人），输出：任务和判定卡、每个任务 5 个经过检查的 layout、genie_sim 任务文件、每个 layout 的参考解回合和判定自检结果、训练 / 评测变体、带 sha256 的 manifest、HTML 报告和真机摆放卡。
 
@@ -83,6 +83,8 @@ cp sites/example.yaml ~/.config/bmkgen/site.yaml   # 新机器：写上本机的
 | `<out>/report.html` | 总报告：每个任务的判定卡、layout 和检查结果、参考解 / 判定自检、变体统计、阶段表、待审核项 |
 | `<out>/videos/index.html` | 回放视频总览（视频本体在各回合目录 `runs/<genie 任务>/<时间>_oracle*/bmkgen_video.mp4`，旁边 `bmkgen_video.json` 记录帧数、回放误差、耗时） |
 | `<out>/manifest.json` | 冻结清单：所有依赖文件的 sha256、仿真器版本、代码提交号 |
+| `<out>/manifest_g2m.json` | 流水线内部的任务清单：每个（任务, layout）一条，路径是本机绝对路径，还带参考解的规划和路线（被测策略不该看到），所以不直接交给评测 |
+| `<out>/eval_package_<项目>.tar.gz` | 评测包（`bmkgen.cli export` 生成）：交给 evaluate_sim_bmk 跑被测策略，见第 8 节 |
 | `<out>/placement_cards/<任务>/<layout>.md` | 真机摆放卡 |
 | `<out>/artifacts/<阶段>/...` | 每个阶段的产物（s4 判定卡 `s4_tasks/cards/*.yaml`，s5 layout `s5_layout/<任务>/L*.json`，s8 回合结果 `s8_oracle/<任务>/L*_summary.json`，s9 `s9_judge/report.json`） |
 | `<out>/state.json`、`pipeline.log`、`review.json` | 阶段缓存状态、日志、人工审核队列 |
@@ -202,7 +204,45 @@ BMKGEN_LLM_BACKEND=openai BMKGEN_LLM_MODEL=gpt-5 .venv/bin/python -m bmkgen.cli 
 - 旧写法仍然有效：`assets[].meta`（等同 `normalized`）、`scene.scene_meta`、`robot.card`。
 - 字段格式见 `bmkgen/provided.py` 开头的说明和 `bmkgen/schema.py`（AssetMeta、SceneMeta、RobotCard、Grasp）。
 
-## 8. 常见问题（来自 docs/NEXT.md 和 USAGE 里记录的事故）
+## 8. 评测：交给 evaluate_sim_bmk 跑
+
+建 BMK（本仓库）和评测 BMK（[evaluate_sim_bmk](https://github.com/yelin2026/evaluate_sim_bmk)）分在两个仓库，用的是同一套判定和同一个仿真：
+
+- **genie_sim 是仿真器和任务加载器**：`geniesim benchmark run <任务>` 加载场景、机器人，被测策略通过它的接口控制机器人。它不负责判成败，也不负责批量组织评测。
+- **evaluate_sim_bmk 是评测代码**：批量起回合（`tools/bmk.sh run`）、在 genie_sim 里挂判定钩子按判定卡判成败、汇总成功率和报告。
+- **本仓库建 BMK 时就用 evaluate_sim_bmk 的判定钩子**：s7–s9 跑 genie_sim 时挂的是它的 `bmk/adapters/geniesim_launch.py`（本仓库的 `bmkgen/sim_launch.py` 只在外面加了提速选项）。所以参考解成功率和之后被测策略的成功率是同一把尺子量出来的。
+
+两边的交接物是**评测包**：
+
+```bash
+# 本仓库（建 BMK 的机器）
+.venv/bin/python -m bmkgen.cli tmax projects/my_scene.yaml      # 把 s9 标定的时限写进判定卡（s9 跑完会自动做，一般不用；没写进去 export 会提醒）
+.venv/bin/python -m bmkgen.cli export projects/my_scene.yaml    # → <out>/eval_package_my_scene.tar.gz
+#   默认只收参考解成功的 layout（任务确定能做成）；--select all 全收；--variants 加上 s10 的评测变体
+#   --install：直接装进本机的 evaluate_sim_bmk 子模块、genie_sim 和资产目录
+
+# evaluate_sim_bmk（跑评测的机器，在它的检出目录里；站点配置见它的 docs/INSTALL.md）
+bash tools/bmk.sh install-bmk eval_package_my_scene.tar.gz
+MANIFEST=configs/bmkgen/my_scene/manifest.json bash tools/bmk.sh run "2026-12-01 06:00"     # 缺省被测方 Agent2Act + Gemini，可换
+MANIFEST=configs/bmkgen/my_scene/manifest.json bash tools/bmk.sh report my_scene <run_id>  # summary.md：每个任务的成功数 + 参考解成功的 layout 数
+```
+
+评测包里有什么：
+
+| 包里 | 装到评测机器的 | 内容 |
+|---|---|---|
+| `repo/configs/bmkgen/<项目>/manifest.json` | evaluate_sim_bmk 仓库 | 评测清单（`run` 的 `MANIFEST`）：每个（任务, layout）一条，`task`、`layout`、`spec`（判定卡）、`contract`（资产契约）、`bindings`、`platform`、`robot`、`instruction`、`gripper_force`、`stepout_scale`、`ref`（本仓库参考解在这个 layout 上的结果）、`source: generative-sim-bmk`。路径相对 evaluate_sim_bmk 根目录；不含参考解的规划和路线 |
+| `repo/configs/bmkgen/<项目>/cards/`、`contract.yaml` | 同上 | 判定卡；资产契约（生成物体的类别和 prim 路径，判定器靠它找到物体） |
+| `genie_sim/…` | 站点的 genie_sim | s6 写的 genie_sim 任务文件 `bmkgen_<项目>_*` |
+| `genie_sim_registry/robot_init_states.block.py` | 站点 genie_sim 的 `robot_init_states.py` | s6 在 genie_sim 任务登记表里写的这个项目的一段（每个任务的机器人初始状态）；安装时同名旧段先删再追加 |
+| `genie_sim_assets/bmkgen_out/<项目>/…` | 站点的资产目录（容器里 `/geniesim_assets`） | 任务场景 USD、物体物理覆盖层和它引用的标注 / 归一化层（顺着 USD 引用自动收齐） |
+| `BMK_PACKAGE.json`、`SHA256SUMS` | — | 包说明（任务数、参考解成功率、代码和仿真版本、`requires`：场景引用但不在包里的基础资产，评测机器上必须有）；校验和，安装时核对 |
+
+- 生成任务的参考解只在本仓库跑（s8）。evaluate_sim_bmk 的 `POLICY=ref` 对生成任务只支持站着不动（`REF_ARGS="--task idle"`），用来检查任务能加载、判定能出结果。
+- evaluate_sim_bmk 的五层报告目前只认它自己的 K01–K03；生成任务的 `report` 出按在线判定汇总的成功率（`summary.md` / `summary.json`）。
+- 实测（11-30，feas3 项目，第二台 4 卡 GPU 开发机，host 模式）：导出 3 个任务 9 个 layout（参考解都成功），`install-bmk` 装上后用 `bmk.sh run` 把 9 个 layout 并行跑在 3 块 GPU 上（每块 3 个回合，约 33 分钟），被测方是站着不动的策略：9 个回合都正常加载、判定卡和资产契约生效、录像齐全，全部判超时失败（never_grasped，和 s9 判定自检的预期一致），`report` 汇总 0/9。这次还查出并修好了一个漏项：genie_sim 任务登记表 `robot_init_states.py` 里的项目段现在随包带走（没有它别的机器上回合会起不来）。真被测模型（Agent2Act + Gemini）的回合还没在生成任务上跑过。
+
+## 9. 常见问题（来自 docs/NEXT.md 和 USAGE 里记录的事故）
 
 | 现象 | 原因 / 处理 |
 |---|---|
