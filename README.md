@@ -28,10 +28,10 @@ pip 装不了、需要事先准备的东西：
 | Python 3.10 | 流水线本身（`.venv`） | 工作站用的是 Ubuntu 自带的 3.10.12 |
 | genie_sim 源码（[genie_sim_maxinsights](https://github.com/yelin2026/genie_sim_maxinsights)） | 机器人 URDF / 配置、genie 逆解、benchmark 运行器；s6 往里写 `bmkgen_*` 任务文件 | 嵌套子模块 `evaluate_sim_bmk/genie_sim_maxinsights/`，`--recurse-submodules` 一起拉下来，版本由 evaluate_sim_bmk 钉住（建 BMK 和评测用同一份 genie_sim）；也可以单独 `git clone https://github.com/yelin2026/genie_sim_maxinsights.git`。站点键 `paths.genie_sim`（`sites/example.yaml` 默认指向嵌套子模块），容器里是 `/workspace` |
 | genie_sim 资产目录（含 kosmo 场景、G2 机器人 USD、物体） | 场景和物体 | 站点键 `paths.assets_root`，容器里是 `/geniesim_assets`；输出目录也放在它下面，宿主机和容器都能看到 |
-| geniesim4 镜像（Isaac Sim 6.2 + genie_sim 运行环境） | 仿真阶段 | 工作站：一个正在运行的 docker 容器（默认名 `geniesim4`，用户 `isaac-sim`，挂载上面两个目录）；没有 docker 的机器（MaxMerlin devbox）：解开的 rootfs + `geniesim-host-env.sh`，见 `tools/devbox_isaac.sh` |
+| geniesim4 镜像（Isaac Sim 6.2 + genie_sim 运行环境） | 仿真阶段 | 工作站：一个正在运行的 docker 容器（默认名 `geniesim4`，用户 `isaac-sim`，挂载上面两个目录）；没有 docker 的机器（例如多卡开发机）：解开的 rootfs + `geniesim-host-env.sh`，见 `tools/devbox_isaac.sh` |
 | evaluate_sim_bmk（git 子模块 `evaluate_sim_bmk/`，[github.com/yelin2026/evaluate_sim_bmk](https://github.com/yelin2026/evaluate_sim_bmk)）及其镜像副本 | bmk 规格格式、校验器、判定 hook、runner | `paths.bmk_repo`（默认就是子模块）；容器里运行的副本 `paths.bmk_mirror`（默认 `<genie_sim>/output/evaluate_sim_bmk`） |
 | 大模型（默认 Gemini，可换任意模型，见第 6 节） | s1 / s3 / s8 修复里的大模型提议 | 默认 Gemini：`gcloud auth application-default login --no-launch-browser`（Vertex AI），或设 `GEMINI_API_KEY`；没有凭据时大模型自动关闭，相应条目进审核队列 |
-| 可选：P110 云 GPU 主机、mm-dev4 devbox 的 ssh 访问 | 批量跑 s7 / s8 / s9（`accept`）、s5 远程采样 | 只在 MaxInsights 内部可用；新机器可以全部在本机容器里跑 |
+| 可选：多卡 GPU 仿真机的 ssh 访问 | 批量并行跑 s7 / s8 / s9（`accept`）、s5 远程采样 | 在站点文件 `hosts:` 里配置（ssh 目标、远程目录、可用 GPU，见 docs/SITE.md）；没有也行，全部在本机容器里跑 |
 | 可选：CUDA 12.x nvcc | cuRobo GPU 逆解（`requirements-curobo.txt`） | 目前只有 `tools/bench_reach.py` 和测试用到，没有它不影响流水线 |
 
 ## 2. 安装
@@ -72,7 +72,7 @@ cp sites/example.yaml ~/.config/bmkgen/site.yaml   # 新机器：写上本机的
 - 仿真阶段第一次会写出 `<out>/run_manifest.json`（回合数、预计 GPU 小时）并停下等确认，`--yes` 表示确认。
 - 默认仿真走本机容器（项目 `isaac.cmd: tools/run_in_isaac.sh`）。
 - 回放视频：`.venv/bin/python -m bmkgen.cli videos <项目>`（每个任务 1 个成功回合 + 全部失败回合，`--all` 全部；`accept` 最后一步自动做，`--no-videos` 跳过）。按 s8 记录的状态在 Isaac 里逐帧还原（不重新仿真），左边跟拍、右边机器人头部相机，标题栏是时间、夹爪开合和判定；入口 `<out>/videos/index.html`。
-- 无人值守验收（代替第 2 条）：`.venv/bin/python -m bmkgen.cli accept <项目> --detach`（`--resume --detach` 续跑；见 USAGE 1.1）。站点里有 P110 / mm-dev4 时走它们的批量（`--host p110|mm-dev4|p110,mm-dev4`，工作站默认 p110）；站点没有远程主机时默认 `--host local`，s7–s9 在本机容器里跑。
+- 无人值守验收（代替第 2 条）：`.venv/bin/python -m bmkgen.cli accept <项目> --detach`（`--resume --detach` 续跑；见 USAGE 1.1）。站点里配置了多卡 GPU 仿真机时，s7–s9 在这些机器上批量并行跑（`--host <主机名>`，多台用逗号连起来共用一个队列，例如 `--host gpu8,gpu4`；默认取站点的 `accept_host`）；站点没有远程主机时默认 `--host local`，s7–s9 在本机容器里跑。
 
 ## 4. 输出在哪
 
@@ -118,7 +118,7 @@ isaac: {cmd: tools/run_in_isaac.sh}
 
 - `{assets_root}`、`{genie_sim}`、`{bmk_repo}`、`{bmk_mirror}`、`{home}` 由 `Project.load` 换成本机站点值（docs/SITE.md）；以 `{` 开头的值要加引号。写绝对路径也可以。
 - 先 `--until s5_layout --llm off` 看场景解析（`artifacts/s2_scene/scene_meta.json`）和 layout 是否合理，再开大模型和仿真。
-- `layout.host` / `physics.host` 不写就是本机；`mm-dev4` 只在 MaxInsights 内部可用。
+- `layout.host` / `physics.host` 不写就是本机；写站点里某台多卡 GPU 仿真机的名字，s5 采样 / s1b 物理测试就放到那台机器上跑。
 - 新任务模板、新机器人：USAGE 第 5 节。
 
 ## 6. 大模型：默认 Gemini，也可以换成别的模型
@@ -212,13 +212,13 @@ BMKGEN_LLM_BACKEND=openai BMKGEN_LLM_MODEL=gpt-5 .venv/bin/python -m bmkgen.cli 
 | 改了缓存键方案 / 合并了只改搬运层的代码后整条流水线要重跑 | 产物没变时 `python -m bmkgen.cli state adopt <项目> <阶段...>`（会掩盖真实的代码变化，只在确认无关时用） |
 | 批量里没有我刚改的代码 | 批量只取 git HEAD（`git archive`）；未提交的改动用 `--patch-dir` 带上，见 USAGE 1.1 |
 | 停掉一次 `accept`（`--detach` 启动的） | `python -m bmkgen.cli accept <项目> --stop`：停整个进程组（含 s5 / s1b 工作进程）和远程批量；只 kill accept 的 pid 会留下孤儿工作进程。之后 `--resume --detach` 续跑 |
-| Isaac 启动崩溃：`Resource temporarily unavailable` / `can't start new thread` / `vkCreateDevice failed` | 机器的 pid / 线程上限被打满（mm-dev4 上同时有别的批量，load > 150）：减少槽位（`--slots`、`--host-slots`），s5 远程进程数已限到 64 / 48 |
+| Isaac 启动崩溃：`Resource temporarily unavailable` / `can't start new thread` / `vkCreateDevice failed` | 机器的 pid / 线程上限被打满（例如多卡开发机上同时有别的批量，load > 150）：减少槽位（`--slots`、`--host-slots`），s5 远程进程数已限到 64 / 48 |
 | Isaac 不出图 / 找不到图形设备 | 不要设 `CUDA_VISIBLE_DEVICES`；多卡机器用 `BMKGEN_GPU=<卡号>`（`sim_launch.patch_gpu`） |
 | devbox 重启后 `/isaac-sim missing` | `sudo $SIM/bin/geniesim-host-links.sh` |
 | s5 / s1b 远程跑完又在本机重跑 | 远程镜像（资产 / genie_sim 副本）和本机内容不一致，按设计退回本机；先同步镜像 |
 | 新机器上物体掉穿桌面 | 选择性同步漏了 USD 引用的 out 目录文件（s1b `physics.usda` → `asset.usda`），已修；仍出现时检查同步列表 |
 | `bmkgen.cli status` 的 s7–s9 行只反映最后一个批量单元 | 已知限制；逐 layout 结果和 `s9_judge/report.json` 是完整的 |
 | `review.json` 偶尔丢条目 | 并发写的已知问题，未修 |
-| `videos` 里某个回合“无视频（状态记录不在本机 / P110）” | 该回合的 `states.jsonl` 已被清理；重跑那个 layout 的 s8 后再 `videos` |
-| P110 报 “GPU belongs to other people” | P110 只能用 GPU 0/2/3/6/7（站点 `hosts.p110.gpus` / `forbidden_gpus`） |
+| `videos` 里某个回合“无视频（状态记录不在本机 / 仿真机）” | 该回合的 `states.jsonl` 已被清理；重跑那个 layout 的 s8 后再 `videos` |
+| 仿真机报 “GPU belongs to other people” | 这台机器只允许用站点里列出的 GPU（`hosts.<主机名>.gpus` / `forbidden_gpus`），别的卡是别人的 |
 | 开局或开车途中机器人翻倒 | 历史参考解约 2–3%，不是 bug 时重跑；`settle_stall_s` 不要再缩短（0.5 s 试过会翻） |
