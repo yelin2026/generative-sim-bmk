@@ -5,7 +5,7 @@
 ## 1. 运行
 
 ```bash
-cd create_bmk     # 仓库根；安装和本机配置见 README.md
+cd generative-sim-bmk     # 仓库根；安装和本机配置见 README.md
 .venv/bin/python -m bmkgen.cli run projects/kosmo_teahouse.yaml            # 全流程；已缓存 / 已提供的阶段自动跳过
 .venv/bin/python -m bmkgen.cli run projects/kosmo_teahouse.yaml --until s5_layout   # 只跑到 layout（不需要 GPU）
 .venv/bin/python -m bmkgen.cli run projects/kosmo_teahouse.yaml --yes      # 仿真阶段不停下来等确认
@@ -171,7 +171,7 @@ bmkgen 明确记录并固定它用哪个 genie_sim / G2 控制版本仿真（`bm
 
 1. **大模型只判断材质（s1）**：同一个问题问 `physics.llm_votes` 次（并行，和类别问题同时发出），只回答材质类别（`rules.PHYS_MATERIALS`：塑料、玻璃、钢、铝、金属、纸、木、橡胶、陶瓷、水果）、结构（实心 / 装液体 / 空壳 / 框架 / 电器）和装液比例。质量 = 网格体积（水密网格体积，否则凸包）× 材质密度；空壳和装液体按凸包面积 × 壁厚算壳重；框架和电器用体积占比（`rules.PHYS_VOLUME_FRACTION`）。多数答案给标称值，各次答案和材质密度范围给上下限；一致率和相对范围写进 `AssetMeta.phys`，一致率低于 0.6 或范围超过标称值时进审核。资产自带的数值照旧优先；估计仍然算，用来给自带值定相对范围。对比命令：`python -m bmkgen.cli phys-compare <项目> [--ref <另一个输出目录>]` → `artifacts/s1_annotate/phys_compare.md`。
 2. **参数给范围（s1b、s8、s10）**：物理卡里每个参数有 `range: [下限, 上限]`。s1b 先按标称值测试并调参，再把 `rules.PHYS_RANGE_TESTS`（静置、夹持、搬运、放置、推车）在下限组合和上限组合各跑一次；不通过就把那一侧向标称值收一半，最多 2 次，仍不通过就把那一侧定在标称值并进审核。s8 只在每个任务的第一个 layout 上多跑两回合参考解（质量、摩擦取下限 / 上限；同一个 Isaac 进程里接着跑；genie 换回合不重新加载场景，所以由 `bmkgen/sim_launch.py` 的 `BMKGEN_PHYS_EPISODES` 在每回合开始时在线改属性值（不加新的 API，下一回合恢复），日志 `phys episode k` 里有 PhysX 读回的质量）；失败进审核，s10 抽样时把那一侧截到标称值。s10 每个变体在范围内抽样（质量按对数均匀，摩擦均匀，动 / 静摩擦比不变），写进 `Layout.params.physics` 和评测变体的 genie 场景。
-3. **求解器设置（s1b、s7）**：按物体类别（小刚体、大刚体、带轮容器、铰接体、机器人）取 `rules.SOLVER_BY_CLASS`（位置 / 速度迭代次数、连续碰撞检测、最大穿透恢复速度、接触偏移和静止偏移；数值和 maxinsights 的 `kosmo/physics/physics_overrides.usda` 一致），写进物理卡和 `physics.usda`，genie 任务场景通过引用拿到。机器人一项只记录（G2 的 USD 是 32 / 1，create_bmk 不改机器人 USD）。s1b 的测试改用项目实际的物理频率（genie 任务的 `physics_step`，G2 移动版是 60 Hz，原来固定 120 Hz）并记录底座模式；铰接体加“预热静置”测试（自由放在桌上，0.5 s 预热 + 1.5 s 静置，把手关节转动不超过 1°）。s7 报告记录 genie 任务的频率、底座模式和实测频率，和项目不一致时判失败。回归测试：`BMKGEN_ISAAC_CMD=tools/devbox_isaac.sh pytest bmkgen/tests/test_phys_ranges.py -k warmup`（K01 L0 场景里台面上的微波炉，200 Hz，机器人移除）：铰接体设置下门不动；PhysX 默认 1 次速度迭代时门会动（0.43°），但单独场景复现不出 genie 回合里的 32.7°，所以测试只断言前者小于后者。单独运行：`tools/devbox_isaac.sh -m bmkgen.physics_tests --warmup <场景> --obj /World/Objects/Microwave --hz 200 --vel-iters 1`。
+3. **求解器设置（s1b、s7）**：按物体类别（小刚体、大刚体、带轮容器、铰接体、机器人）取 `rules.SOLVER_BY_CLASS`（位置 / 速度迭代次数、连续碰撞检测、最大穿透恢复速度、接触偏移和静止偏移；数值和 maxinsights 的 `kosmo/physics/physics_overrides.usda` 一致），写进物理卡和 `physics.usda`，genie 任务场景通过引用拿到。机器人一项只记录（G2 的 USD 是 32 / 1，generative-sim-bmk 不改机器人 USD）。s1b 的测试改用项目实际的物理频率（genie 任务的 `physics_step`，G2 移动版是 60 Hz，原来固定 120 Hz）并记录底座模式；铰接体加“预热静置”测试（自由放在桌上，0.5 s 预热 + 1.5 s 静置，把手关节转动不超过 1°）。s7 报告记录 genie 任务的频率、底座模式和实测频率，和项目不一致时判失败。回归测试：`BMKGEN_ISAAC_CMD=tools/devbox_isaac.sh pytest bmkgen/tests/test_phys_ranges.py -k warmup`（K01 L0 场景里台面上的微波炉，200 Hz，机器人移除）：铰接体设置下门不动；PhysX 默认 1 次速度迭代时门会动（0.43°），但单独场景复现不出 genie 回合里的 32.7°，所以测试只断言前者小于后者。单独运行：`tools/devbox_isaac.sh -m bmkgen.physics_tests --warmup <场景> --obj /World/Objects/Microwave --hz 200 --vel-iters 1`。
 
 ## 5. 扩展
 

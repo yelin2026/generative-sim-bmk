@@ -1,4 +1,4 @@
-<title>create_bmk 开发包设计</title>
+<title>generative-sim-bmk 开发包设计</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;700&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
@@ -51,7 +51,7 @@ footer { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line)
 
 <div class="wrap">
 <header>
-  <div class="eyebrow">create_bmk · 架构与接口设计 · 待评审</div>
+  <div class="eyebrow">generative-sim-bmk · 架构与接口设计 · 待评审</div>
   <h1>从仿真资产自动建立并验证 BMK 的开发包</h1>
   <p class="muted prose">仓库：GPU 工作站 <code>/home/yelin/codes/create_bmk</code>（git，分支 main）。当前状态：骨架、数据模型、经验规则、大模型层、审核队列、流水线框架已写好并通过冒烟测试；12 个阶段只有接口说明，等评审后实现。</p>
 </header>
@@ -248,7 +248,7 @@ flowchart LR
 
 <section class="prose">
   <h2>运行方式和仓库结构</h2>
-<pre>create_bmk/
+<pre>generative-sim-bmk/
   bmkgen/            schema.py rules.py llm.py review.py pipeline.py cli.py
                      templates.py kin.py geom.py primitives.py
                      stages/s0_ingest.py … s11_freeze.py   tests/
@@ -268,7 +268,7 @@ tools/run_in_isaac.sh -m bmkgen.cli status projects/kosmo_teahouse.yaml       # 
     <div class="card q"><h3>1. 大模型凭据</h3><p>工作站和容器里都还没装 Anthropic SDK，也没有 API key。需要一个 key（建议和 Opus 测试的额度分开）。没有的话，开发包照样能跑，只是大模型那几步会全部进人工审核。</p></div>
     <div class="card q"><h3>2. 需要移动的任务</h3><p>G1 在仿真里还不能走。跨台面的 pick_place 和 push_then_load，参考解只能“瞬移底座 + 步态动画”，证明不了真实可行。先只生成固定底座能完成的任务，还是两类都生成、只把移动类标成“待行走策略”？</p></div>
     <div class="card q"><h3>3. 支持哪些机器人</h3><p>先做宇树 G1（Dex1 夹爪）。智元 G2 要不要第一版就支持？能力卡和关节链读取是通用的，但执行器和接口要各适配一次。</p></div>
-    <div class="card q"><h3>4. 判定和运行器</h3><p>判定卡沿用 evaluate_sim_bmk 的 bmk 规格格式，并调用它的校验和运行器（项目里配置路径），还是 create_bmk 自带一套精简判定器？前者能和现有评测、报告直接衔接。</p></div>
+    <div class="card q"><h3>4. 判定和运行器</h3><p>判定卡沿用 evaluate_sim_bmk 的 bmk 规格格式，并调用它的校验和运行器（项目里配置路径），还是 generative-sim-bmk 自带一套精简判定器？前者能和现有评测、报告直接衔接。</p></div>
     <div class="card q"><h3>5. 无标注的铰接物体</h3><p>只有一个整体 mesh 的柜子、微波炉，代码无法可靠地切出门并装关节。计划是检测出来后进人工审核，不自动绑关节。可以接受吗？</p></div>
     <div class="card q"><h3>6. 第一版验收标准</h3><p>建议：在茶水间场景上从原始资产自动生成不少于 10 个 BMK，参考解和判定自检全部通过，并能复现开微波炉、拿橘子两个手工 BMK 的效果。</p></div>
   </div>

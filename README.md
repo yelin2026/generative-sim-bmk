@@ -1,5 +1,7 @@
 # [generative-sim-bmk](https://github.com/yelin2026/generative-sim-bmk)
 
+> 旧名 create_bmk：MaxInsights 工作站上的目录（`/home/yelin/codes/create_bmk`）和冻结 manifest 里的 `code.create_bmk` 字段还用这个名字，指的都是本仓库。Python 包名是 `bmkgen`。
+
 > **先看这里：使用说明报告**（主要功能、主要方法、环境镜像包、使用步骤、验收结果）
 > - 在 GitHub 上直接看：[docs/OVERVIEW.md](docs/OVERVIEW.md)
 > - 排版版本：[docs/REPORT.html](docs/REPORT.html)（GitHub 不渲染 HTML，clone 后用浏览器打开）
@@ -37,15 +39,15 @@ pip 装不了、需要事先准备的东西：
 代码仓库的层级（两个 git 子模块，嵌套一层）：
 
 ```
-create_bmk/                          github.com/yelin2026/generative-sim-bmk
+generative-sim-bmk/                  github.com/yelin2026/generative-sim-bmk
 └── evaluate_sim_bmk/                子模块，https://github.com/yelin2026/evaluate_sim_bmk（判定 hook、runner、bmk 规格）
     └── genie_sim_maxinsights/       子模块，https://github.com/yelin2026/genie_sim_maxinsights（genie_sim 源码）
 ```
 
-genie_sim 只放一份，放在 evaluate_sim_bmk 下面：evaluate_sim_bmk 本身就要钉住它评测用的 genie_sim 版本，create_bmk 再钉住 evaluate_sim_bmk，这样建 BMK 和评测 BMK 用的一定是同一个 genie_sim，也不会下载两份。要升级 genie_sim：先在 evaluate_sim_bmk 里更新子模块并提交，再在 create_bmk 里更新 evaluate_sim_bmk 的指向。
+genie_sim 只放一份，放在 evaluate_sim_bmk 下面：evaluate_sim_bmk 本身就要钉住它评测用的 genie_sim 版本，generative-sim-bmk 再钉住 evaluate_sim_bmk，这样建 BMK 和评测 BMK 用的一定是同一个 genie_sim，也不会下载两份。要升级 genie_sim：先在 evaluate_sim_bmk 里更新子模块并提交，再在 generative-sim-bmk 里更新 evaluate_sim_bmk 的指向。
 
 ```bash
-git clone --recurse-submodules git@github.com:yelin2026/generative-sim-bmk.git create_bmk && cd create_bmk
+git clone --recurse-submodules git@github.com:yelin2026/generative-sim-bmk.git && cd generative-sim-bmk
 # 已经 clone 过（没带子模块）：git submodule update --init --recursive
 # 拉下来的是 evaluate_sim_bmk/（评测代码）和它里面的 evaluate_sim_bmk/genie_sim_maxinsights/（genie_sim 源码）
 tools/setup_venv.sh --test            # 建 .venv，pip install -r requirements.txt，跑全部单元测试（约 1 分钟）

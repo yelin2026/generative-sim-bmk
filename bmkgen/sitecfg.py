@@ -7,7 +7,7 @@ Lookup (first hit wins, later ones are not merged):
   3. none: the built-in DEFAULTS below = today's MaxInsights workstation (sites/maxinsights_ws.yaml holds the same values,
      bmkgen/tests/test_sitecfg.py keeps the two equal), so code that reads the site behaves exactly as before the site existed.
 A site file is deep-merged over DEFAULTS (dicts merge key by key, lists and scalars replace), so a file only needs the
-keys that differ. `hosts: {p110: null}` removes a host. Strings may use {home}, {create_bmk} (this checkout), {genie_sim}, {assets_root} and, inside a
+keys that differ. `hosts: {p110: null}` removes a host. Strings may use {home}, {repo} (this checkout), {genie_sim}, {assets_root} and, inside a
 host entry, {sim_root}; ~ is expanded.
 
     python -m bmkgen.sitecfg show            # resolved site (which file, merged values)
@@ -39,7 +39,7 @@ DEFAULTS: Dict[str, Any] = {
     "paths": {
         "genie_sim": "/home/yelin/codes/genie_sim",                     # genie_sim checkout (= /workspace in the container)
         "assets_root": "/home/yelin/codes/genie_sim_assets",            # genie_sim assets (= /geniesim_assets in the container)
-        "bmk_repo": "{create_bmk}/evaluate_sim_bmk",                 # evaluate_sim_bmk submodule (bmk spec, judge hook, runner)
+        "bmk_repo": "{repo}/evaluate_sim_bmk",                       # evaluate_sim_bmk submodule (bmk spec, judge hook, runner)
         "bmk_mirror": "{genie_sim}/output/evaluate_sim_bmk",       # the copy the container runs
         "curobo_python": "/home/yelin/codes/venvs/curobo_bmk/bin/python",   # optional cuRobo venv (requirements-curobo.txt)
         "scene_cache": "~/.cache/bmkgen/scene_cloud",
@@ -140,7 +140,7 @@ def resolve(raw: Dict[str, Any]) -> Dict[str, Any]:
     """expand {vars} and ~ of a merged site dict"""
     home = str(Path.home())
     paths0 = raw.get("paths") or {}
-    base = {"home": home, "create_bmk": str(REPO)}
+    base = {"home": home, "repo": str(REPO), "create_bmk": str(REPO)}   # create_bmk: old name of {repo}
     base["genie_sim"] = _expand(paths0.get("genie_sim", ""), base)
     base["assets_root"] = _expand(paths0.get("assets_root", ""), base)
     out = {k: _expand(v, base) for k, v in raw.items() if k != "hosts"}

@@ -1,12 +1,12 @@
 # Site file of the MaxInsights GPU workstation (2026-11-28): the values bmkgen used before the site file existed.
 # bmkgen/sitecfg.py carries the same values as built-in defaults (bmkgen/tests/test_sitecfg.py keeps them equal).
 # Use: export BMKGEN_SITE=sites/maxinsights_ws.yaml   (or copy to ~/.config/bmkgen/site.yaml)
-# {home} {create_bmk} {genie_sim} {assets_root} and, inside a host entry, {sim_root} are expanded; so is a leading ~.
+# {home} {repo} {genie_sim} {assets_root} and, inside a host entry, {sim_root} are expanded; so is a leading ~.
 name: maxinsights_ws
 paths:
   genie_sim: /home/yelin/codes/genie_sim                    # genie_sim checkout (= /workspace in the container)
   assets_root: /home/yelin/codes/genie_sim_assets           # genie_sim assets (= /geniesim_assets in the container)
-  bmk_repo: "{create_bmk}/evaluate_sim_bmk"                # evaluate_sim_bmk submodule (bmk spec, judge hook, runner)
+  bmk_repo: "{repo}/evaluate_sim_bmk"                # evaluate_sim_bmk submodule (bmk spec, judge hook, runner)
   bmk_mirror: "{genie_sim}/output/evaluate_sim_bmk"     # the copy the container runs
   curobo_python: /home/yelin/codes/venvs/curobo_bmk/bin/python   # optional cuRobo venv (requirements-curobo.txt)
   scene_cache: ~/.cache/bmkgen/scene_cloud

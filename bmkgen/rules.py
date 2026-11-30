@@ -255,7 +255,7 @@ SOLVER_BY_CLASS = {
     "large_rigid": {"pos_iters": 16, "vel_iters": 2, "ccd": False, "max_depenetration": 1.0,
                     "contact_offset": None, "rest_offset": None},
     # robot: what the robot USD runs with, recorded in the physics card and kept in the s1b gripper rig (genie loads
-    # its own robot USD; create_bmk does not edit it). G2 robot_full_body_collision.usda: articulation root /genie has
+    # its own robot USD; generative-sim-bmk does not edit it). G2 robot_full_body_collision.usda: articulation root /genie has
     # no iteration counts (PhysX defaults 32 / 1), /genie/base_link authors 32 / 1 (checked 2026-11-28).
     "robot": {"pos_iters": 32, "vel_iters": 1, "ccd": False, "max_depenetration": None,
               "contact_offset": None, "rest_offset": None},

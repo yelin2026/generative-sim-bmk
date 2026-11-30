@@ -1,7 +1,7 @@
 """s11_freeze: 资产冻结、报告与真机摆放卡
 Input : everything under <out>
 Output: <out>/manifest.json  sha256 of every dependency (assets, scene layers, task USDs / genie configs, cards,
-                             contract, plans) + simulator version + code commits (create_bmk, bmk repo)
+                             contract, plans) + simulator version + code commits (generative-sim-bmk under the key create_bmk, bmk repo)
         <out>/report.html    per task: card summary, layouts with check results, oracle / judge self-check
                              results, variant stats; pipeline stage table; open review items
         <out>/placement_cards/<task>/<layout>.md   real-robot alignment: object positions relative to scene
@@ -189,7 +189,7 @@ th,td{padding:9px 12px;border-bottom:1px solid var(--l);text-align:left;vertical
 .b{padding:1px 8px;border-radius:999px;font-size:12px}.ok{background:var(--oks);color:var(--ok)}.bad{background:var(--bads);color:var(--bad)}.n{color:var(--m)}"""
     page = f"""<title>{html.escape(ctx.p.name)} BMK 报告</title><style>{css}</style><div class="w">
 <header><div class="m">bmkgen · {html.escape(ctx.p.name)} · {man['created']}</div><h1>BMK 生成报告</h1>
-<p class="m">代码 create_bmk {man['code']['create_bmk']} · bmk {man['code']['bmk_repo']} · 冻结文件 {len(man['files'])} 个 · 真机摆放卡 {n_cards} 张</p></header>
+<p class="m">代码 generative-sim-bmk {man['code']['create_bmk']} · bmk {man['code']['bmk_repo']} · 冻结文件 {len(man['files'])} 个 · 真机摆放卡 {n_cards} 张</p></header>
 <section><h2>任务</h2><div class="t"><table><tr><th>任务</th><th>指令</th><th>layout</th><th>物理检查</th><th>参考解</th><th>判定自检</th><th>变体</th></tr>{''.join(rows)}</table></div></section>
 <section><h2>流水线阶段</h2><div class="t"><table><tr><th>阶段</th><th>状态</th><th>秒</th><th>错误</th></tr>{st_rows}</table></div></section>
 <section><h2>待审核（{len(items)}）</h2><ul>{rv}</ul></section></div>"""

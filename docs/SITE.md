@@ -8,7 +8,7 @@
 2. `~/.config/bmkgen/site.yaml`
 3. 都没有：用 `bmkgen/sitecfg.py` 里的内置默认值 = MaxInsights 工作站当前的值（和 `sites/maxinsights_ws.yaml` 相同，`test_sitecfg.py` 保证两者一致），所以工作站上不放站点文件时行为和以前完全一样。
 
-站点文件按键深合并到默认值上（字典逐键合并，列表和标量整体替换），只需写和默认不同的键；`hosts: {p110: null}` 删除一个继承来的主机。字符串里可以用 `{home}`、`{create_bmk}`（本仓库根目录）、`{genie_sim}`、`{assets_root}`，主机条目里还可以用 `{sim_root}`；开头的 `~` 会展开。
+站点文件按键深合并到默认值上（字典逐键合并，列表和标量整体替换），只需写和默认不同的键；`hosts: {p110: null}` 删除一个继承来的主机。字符串里可以用 `{home}`、`{repo}`（本仓库 generative-sim-bmk 的根目录）、`{genie_sim}`、`{assets_root}`，主机条目里还可以用 `{sim_root}`；开头的 `~` 会展开。
 
 ```bash
 python -m bmkgen.sitecfg show        # 用的是哪个文件、合并后的值
@@ -26,9 +26,9 @@ shell 脚本（`tools/run_in_isaac.sh`、`devbox_isaac.sh`、`devbox_run.sh`）�
 
 | 键 | 含义 | 工作站的值 |
 |---|---|---|
-| `paths.genie_sim` | genie_sim 源码（容器里 `/workspace`）；新机器用嵌套子模块 `{create_bmk}/evaluate_sim_bmk/genie_sim_maxinsights`（[genie_sim_maxinsights](https://github.com/yelin2026/genie_sim_maxinsights)） | `/home/yelin/codes/genie_sim`（工作站多个窗口共用的开发副本） |
+| `paths.genie_sim` | genie_sim 源码（容器里 `/workspace`）；新机器用嵌套子模块 `{repo}/evaluate_sim_bmk/genie_sim_maxinsights`（[genie_sim_maxinsights](https://github.com/yelin2026/genie_sim_maxinsights)） | `/home/yelin/codes/genie_sim`（工作站多个窗口共用的开发副本） |
 | `paths.assets_root` | genie_sim 资产根（容器里 `/geniesim_assets`）；s1b 远程用它定位输出目录 | `/home/yelin/codes/genie_sim_assets` |
-| `paths.bmk_repo` | evaluate_sim_bmk 仓库 | `{create_bmk}/evaluate_sim_bmk`（git 子模块） |
+| `paths.bmk_repo` | evaluate_sim_bmk 仓库 | `{repo}/evaluate_sim_bmk`（git 子模块） |
 | `paths.bmk_mirror` | 容器里运行的 bmk 副本 | `{genie_sim}/output/evaluate_sim_bmk` |
 | `paths.curobo_python` | 可选 cuRobo 环境的 python | `/home/yelin/codes/venvs/curobo_bmk/bin/python` |
 | `paths.scene_cache` | 场景点云缓存 | `~/.cache/bmkgen/scene_cloud` |
