@@ -376,6 +376,7 @@ def step(req):
             arms(res, [st["jhold"]], n)
         base_hold(res, tg, n)
         adv = True
+    elif w["kind"] == "grip":
         st["grip"] = a.closed if w["grip"] == "closed" else a.open
         if w.get("both"):
             st["grip_other"] = st["grip"]
