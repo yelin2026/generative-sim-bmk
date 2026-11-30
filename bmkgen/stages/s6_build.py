@@ -99,7 +99,7 @@ def run(ctx) -> dict:
     man = genie_task.build_all(ctx, tasks, keep, scene, assets, card)
     if mark_hold_provided(ctx, man):
         (ctx.out / "manifest_g2m.json").write_text(json.dumps(man, indent=1, ensure_ascii=False))
-    # which genie_sim / G2 control version these tasks are built for (and s7..s9 must run with: p110_batch exports it)
+    # which genie_sim / G2 control version these tasks are built for (and s7..s9 must run with: sim_batch exports it)
     sv = sim_version.short(sim_version.describe(ctx.p.raw, ctx.local, fresh=True))
     (ctx.out / "sim_version.json").write_text(json.dumps(sv, indent=1))
     # the Isaac stages run as isaac-sim in the container and write into <out>; the runner uses the bmk mirror

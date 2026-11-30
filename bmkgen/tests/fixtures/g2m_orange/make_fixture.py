@@ -42,7 +42,7 @@ def generate(manifest_path):
                        size_m=(0.074, 0.074, 0.064), origin="center", bottom_offset_m=0.0325, mass_kg=0.174,
                        static_friction=0.5, dynamic_friction=0.4, restitution=0.08,
                        grasps=[Grasp((0.0, 0.0, -0.024), (0.0, 0.0, -1.0), (0.0, 1.0, 0.0), 0.074, kind="top", source="human")],
-                       source={"*": "provided", "grasps": "human"}, notes=["P110-measured top grasp (README_move_orange.md)"])
+                       source={"*": "provided", "grasps": "human"}, notes=["8-GPU host-measured top grasp (README_move_orange.md)"])
     orange.save(ART / "s1_annotate" / "orange.json")
     surfs = [Surface("wall_counter", WALL_Z, WALL, WALL, "counter", source="human")]
     for e in man:
@@ -77,7 +77,7 @@ def generate(manifest_path):
                        "stances": {"src": P["grasp_stance"], "dst": P["stand"]},
                        "paths": {"dst": P["route"][1:]},
                        "targets": {"dst": [P["place_xy"][0], P["place_xy"][1], e["bindings"]["geo"]["goal_top_z"]]}},
-               seed=0, checks={"source": "hand-made (build_move_orange.py), 5/5 on P110"}
+               seed=0, checks={"source": "hand-made (build_move_orange.py), 5/5 on the 8-GPU host"}
                ).save(ART / "s5_layout" / TASK_ID / f"{e['layout']}.json")
     print("fixture ->", ART)
 

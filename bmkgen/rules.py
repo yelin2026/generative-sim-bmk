@@ -307,7 +307,7 @@ LIFT_START_TOL_M = 0.003
 # CARRY_DRIVE_STEP_M 0.4 m / CARRY_DRIVE_YAW_DEG 30 per 1 s inference the base peaked at 0.75 m/s and 60-96 deg/s
 # (median over 119 carrying runs, successes and drops alike) and left the planned polyline by 12 cm (median) /
 # 20-25 cm (p90) while the planner keeps the swept object + arm only CARRY_SCENE_CLEAR_M (4 cm) off the scene.
-# Holding an object: half the translation and 40 % of the turn per inference. Same 41 layouts on mm-dev4 (11-29):
+# Holding an object: half the translation and 40 % of the turn per inference. Same 41 layouts on the 4-GPU devbox (11-29):
 # 0.4 / 30: oracle ok 30, lost:grasp 7, carrying peaks 0.75 m/s / 62 deg/s (median); 0.2 / 12: ok 32, lost:grasp 3
 # (0.42 m/s / 28 deg/s; 2 of the 3 were the episode ending at the card t_max right at the release); 0.3 / 18: ok 30,
 # lost:grasp 6. The card t_max (3600 steps) binds: successful oracles use 2250-2670 steps (median), 0.2 / 12 adds
@@ -360,7 +360,7 @@ GRASP_COLLIDER_STROKE_M = 0.012   # scan this far beyond each finger contact alo
 SUPPORT_MAX_SHIFT_M = 0.05       # a uniform collider offset up to this moves the surface to the simulator height; more: cells cut
 
 # ---------------------------------------------------------------- small / low objects dropped at the lift (stage s8 oracle, 2026-11-29)
-# feas3_fine / feas4_deformable acceptance (code 449b6d6 + feas patch, batches 20261129_141057 / _141055 on mm-dev4):
+# feas3_fine / feas4_deformable acceptance (code 449b6d6 + feas patch, batches 20261129_141057 / _141055 on the 4-GPU devbox):
 # 13 of 14 lost:grasp runs lost the object 1.8-6.6 s after the grip closed, while the arm lifted, base at rest (hook
 # states.jsonl: base speed 0.00, object never rose) - none in the drive. Not friction / grip force: the pads never
 # held the object. The support clamp (gripper centre >= support + FINGER_TIP_BELOW_CENTER_M + GRASP_SUPPORT_CLEAR_M =

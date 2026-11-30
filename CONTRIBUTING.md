@@ -31,5 +31,5 @@ make test                      # = .venv/bin/python -m pytest -q -p no:cacheprov
 
 - 多个窗口 / 多人同时在一个仓库里工作：只 `git add` 自己改的文件（不要 `git add -A` / `git commit -a`），提交前 `git status` 和 `git diff --cached` 看一遍。
 - 较大的改动用自己的 worktree 和分支（`git worktree add ../generative-sim-bmk_<名> -b <分支> <基线>`），做完由负责人合并；不要在别人的 worktree 里改文件。
-- 批量（`p110_batch` / `accept`）只取已提交的代码（`git archive HEAD`），要带上未提交的改动用 `--patch-dir`。
+- 批量（`sim_batch` / `accept`）只取已提交的代码（`git archive HEAD`），要带上未提交的改动用 `--patch-dir`。
 - 提交信息说清改了什么、为什么、怎么验证的（测试、仿真回合数和结果）。

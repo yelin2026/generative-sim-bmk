@@ -36,8 +36,8 @@ def test_defaults_equal_workstation_file(site):
 def test_defaults_are_the_old_constants(site):
     """the values s5_remote / s1b_remote / llm / the tests hard-coded before 2026-11-28"""
     rd = sitecfg.remote_defaults()
-    assert set(rd) == {"mm-dev4"}
-    m = rd["mm-dev4"]
+    assert set(rd) == {"gpu4"}
+    m = rd["gpu4"]
     assert m["python"] == f"{SIM}/venvs/bmkgen/bin/python"
     assert m["isaac_python"] == f"{SIM}/bin/geniesim-host-env.sh python3"
     assert m["root"] == f"{SIM}/tmp"
@@ -52,10 +52,11 @@ def test_defaults_are_the_old_constants(site):
     assert sitecfg.get("container.name") == "geniesim4"
     assert sitecfg.container_path_map() == [["/home/yelin/codes/genie_sim_assets", "/geniesim_assets"],
                                             ["/home/yelin/codes/genie_sim", "/workspace"]]
-    assert sitecfg.host("p110")["ssh"] == "root@47.85.126.110" and sitecfg.host("p110")["gpus"] == [0, 2, 3, 6, 7]
-    assert sitecfg.batch_gpus() == {"p110": "0 2 3 6 7", "mm-dev4": "0 1 2 3"}       # p110_batch DEFAULT_GPUS before
-    assert sitecfg.batch_max_slots() == {"mm-dev4": 3}                               # DEFAULT_HOST_SLOTS before
-    assert sitecfg.forbidden_gpus("p110") == ["1", "4", "5"] and sitecfg.accept_host() == "p110"
+    assert sitecfg.host("gpu8")["ssh"] == "root@47.85.126.110" and sitecfg.host("gpu8")["gpus"] == [0, 2, 3, 6, 7]
+    assert sitecfg.host("p110") == sitecfg.host("gpu8") and sitecfg.canon_host("mm-dev4") == "gpu4"   # old names: aliases
+    assert sitecfg.batch_gpus() == {"gpu8": "0 2 3 6 7", "gpu4": "0 1 2 3"}           # sim_batch DEFAULT_GPUS before
+    assert sitecfg.batch_max_slots() == {"gpu4": 3}                               # DEFAULT_HOST_SLOTS before
+    assert sitecfg.forbidden_gpus("gpu8") == ["1", "4", "5"] and sitecfg.accept_host() == "gpu8"
     assert sitecfg.get("llm.gcp.credentials") == str(site / ".config/gcloud/application_default_credentials.json")
 
 
@@ -63,7 +64,7 @@ def test_remote_modules_read_the_site(site):
     from bmkgen import s1b_remote, s5_remote
     assert s5_remote.REMOTE_DEFAULTS == sitecfg.remote_defaults()
     assert s1b_remote.ASSETS_HOST == "/home/yelin/codes/genie_sim_assets"
-    assert s1b_remote.HOST_ENV == {"mm-dev4": f"{SIM}/bin/geniesim-host-env.sh"}
+    assert s1b_remote.HOST_ENV == {"gpu4": f"{SIM}/bin/geniesim-host-env.sh"}
 
 
 def test_user_file_merges_over_defaults(site):
@@ -73,7 +74,7 @@ def test_user_file_merges_over_defaults(site):
         "name": "colleague",
         "paths": {"genie_sim": "{home}/gs", "assets_root": "/data/assets"},
         "container": {"name": "gs_isaac"},
-        "hosts": {"p110": None, "box": {"ssh": "me@box", "sim_root": "/srv/sim",
+        "hosts": {"gpu8": None, "box": {"ssh": "me@box", "sim_root": "/srv/sim",
                                         "bmkgen_python": "{sim_root}/venv/bin/python", "tmp_root": "{sim_root}/tmp",
                                         "path_map": [["{assets_root}", "{sim_root}/assets"]]}},
     }))
@@ -83,9 +84,9 @@ def test_user_file_merges_over_defaults(site):
     assert sitecfg.path("bmk_mirror") == f"{site}/gs/output/evaluate_sim_bmk"     # default follows genie_sim
     assert sitecfg.get("container.name") == "gs_isaac" and sitecfg.get("container.user") == "isaac-sim"
     assert sitecfg.container_path_map() == [["/data/assets", "/geniesim_assets"], [f"{site}/gs", "/workspace"]]
-    assert "p110" not in sitecfg.get("hosts") and "mm-dev4" in sitecfg.get("hosts")
+    assert "gpu8" not in sitecfg.get("hosts") and "gpu4" in sitecfg.get("hosts")
     rd = sitecfg.remote_defaults()["box"]
-    assert rd == {"python": "/srv/sim/venv/bin/python", "root": "/srv/sim/tmp",
+    assert rd == {"ssh": "me@box", "python": "/srv/sim/venv/bin/python", "root": "/srv/sim/tmp",
                   "path_map": [["/data/assets", "/srv/sim/assets"]], "isaac_path_map": []}
 
 
@@ -108,7 +109,7 @@ def test_example_site_parses(site, monkeypatch):
 def test_shell_env(site):
     e = sitecfg.shell_env()
     assert e["BMKGEN_CONTAINER"] == "geniesim4" and e["BMKGEN_SIM"] == SIM
-    assert e["BMKGEN_P110"] == "root@47.85.126.110" and e["BMKGEN_MMDEV4"] == "mm-dev4"
+    assert e["BMKGEN_DEVBOX_SSH"] == "mm-dev4" and "BMKGEN_P110" not in e      # ssh alias of the 4-GPU devbox (site data)
     assert e["BMKGEN_CTR_TO_WS"] == "/geniesim_assets=/home/yelin/codes/genie_sim_assets /workspace=/home/yelin/codes/genie_sim"
     out = subprocess.run([sys.executable, "-m", "bmkgen.sitecfg", "env"], cwd=REPO, capture_output=True, text=True,
                          env={**os.environ, "HOME": str(site)}, check=True).stdout
@@ -122,27 +123,27 @@ def test_site_file_is_not_a_stage_input_change(site):
     assert all(f.suffix == ".py" for f in files)
 
 
-P110_RUN_BEFORE = {   # tools/p110_run.sh host block before the site (integ 507d43a)
-    "p110": {"P": "root@47.85.126.110", "SIM": "/mnt/data/yelin/sim", "KIND": "ctr", "RPY": "/mnt/data/conda/bin/python3.10",
+SIM_HOST_RUN_BEFORE = {   # tools/sim_host_run.sh host block before the site (integ 507d43a)
+    "gpu8": {"P": "root@47.85.126.110", "SIM": "/mnt/data/yelin/sim", "KIND": "ctr", "RPY": "/mnt/data/conda/bin/python3.10",
              "CHOWN": "1234:1234", "DEF_GPUS": "0 2 3 6 7", "FORBIDDEN_GPUS": "1 4 5",
-             "CTR_TO_P110": "/geniesim_assets=/mnt/data/yelin/sim/genie_sim_assets /workspace=/mnt/data/yelin/sim/genie_sim",
+             "CTR_TO_HOST": "/geniesim_assets=/mnt/data/yelin/sim/genie_sim_assets /workspace=/mnt/data/yelin/sim/genie_sim",
              "ROOTFS": "/mnt/data/yelin/geniesim4/rootfs", "IMAGE_CONFIG": "/mnt/data/yelin/geniesim4/config.json",
              "GENIE_VERSIONS": "/mnt/data/yelin/sim/genie_sim_versions"},
-    "mm-dev4": {"P": "mm-dev4", "SIM": SIM, "KIND": "hostenv", "RPY": "python3", "CHOWN": "", "DEF_GPUS": "0 1 2 3",
+    "gpu4": {"P": "mm-dev4", "SIM": SIM, "KIND": "hostenv", "RPY": "python3", "CHOWN": "", "DEF_GPUS": "0 1 2 3",
                 "FORBIDDEN_GPUS": "",
-                "CTR_TO_P110": f"/geniesim_assets={SIM}/genie_sim_assets /workspace={SIM}/codes/genie_sim",
+                "CTR_TO_HOST": f"/geniesim_assets={SIM}/genie_sim_assets /workspace={SIM}/codes/genie_sim",
                 "GENIE_VERSIONS": f"{SIM}/genie_sim_versions"},
 }
 
 
-def test_sim_host_shell_matches_p110_run(site):
-    for name, want in P110_RUN_BEFORE.items():
+def test_sim_host_shell_matches_sim_host_run(site):
+    for name, want in SIM_HOST_RUN_BEFORE.items():
         got = sitecfg.sim_host_shell(name)
         assert {k: got[k] for k in want} == want, name
         assert got["CTR_TO_WS_SITE"] == "/geniesim_assets=/home/yelin/codes/genie_sim_assets /workspace=/home/yelin/codes/genie_sim"
     with pytest.raises(KeyError):
         sitecfg.sim_host_shell("nope")
-    info = subprocess.run(["bash", str(REPO / "tools" / "p110_run.sh"), "--info"], capture_output=True, text=True,
+    info = subprocess.run(["bash", str(REPO / "tools" / "sim_host_run.sh"), "--info"], capture_output=True, text=True,
                           env={**os.environ, "HOME": str(site), "BMKGEN_SIMHOST": "mm-dev4", "BMKGEN_PY": sys.executable},
                           check=True).stdout
     assert f"SIM={SIM}" in info and "GPUS=0 1 2 3" in info and "P=mm-dev4" in info

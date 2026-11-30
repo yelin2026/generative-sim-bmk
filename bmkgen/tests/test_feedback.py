@@ -1,5 +1,5 @@
 """outcome feedback (bmkgen/feedback.py): per-task probe budget from earlier oracle outcomes of the same object asset /
-goal support and oracle code version, and its use in the batch gate (tools/p110_batch.py)"""
+goal support and oracle code version, and its use in the batch gate (tools/sim_batch.py)"""
 import importlib.util
 import json
 import time
@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from bmkgen import feedback as FB
 
 TOOLS = Path(__file__).resolve().parents[2] / "tools"
-spec = importlib.util.spec_from_file_location("p110_batch_fb", TOOLS / "p110_batch.py")
+spec = importlib.util.spec_from_file_location("sim_batch_fb", TOOLS / "sim_batch.py")
 PB = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(PB)
 
@@ -116,7 +116,7 @@ def test_harvest_batch_window(tmp_path, monkeypatch):
     pf = tmp_path / "p.yaml"
     import yaml
     pf.write_text(yaml.safe_dump(p))
-    bd = out / "p110_batch" / "b1"
+    bd = out / "batches" / "b1"
     (bd / "units").mkdir(parents=True)
     _write_s8(out, "pp__pen__a__t", "L0", summ(ff="grasp"))
     _write_s8(out, "pp__pen__a__t", "L1", summ(ok=True, end="success"))

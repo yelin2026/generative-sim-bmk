@@ -15,8 +15,8 @@ theirs, uncommitted): its committed content is exported, it is not part of the d
 Uses (see docs/USAGE.md 1.3):
   - pipeline._hash_inputs / reuse_key: stages with SIM_VERSION = True (s5..s9) hash the id, so a control update reruns
     exactly those stages; the stages record it in their summaries (sim_version.json, s5 summary, s7 / s8 / s9 files)
-  - tools/p110_batch.py: export() at batch start (git archive of the committed tree + the robot dir, refuses dirty
-    version paths unless --allow-dirty-genie), tools/p110_run.sh --genie-sync puts it into $SIM/genie_sim_versions/<id>
+  - tools/sim_batch.py: export() at batch start (git archive of the committed tree + the robot dir, refuses dirty
+    version paths unless --allow-dirty-genie), tools/sim_host_run.sh --genie-sync puts it into $SIM/genie_sim_versions/<id>
     on each sim host and verify() checks the digest there before anything runs
   - bmkgen.accept: a changed id against the previous acceptance triggers the regression probe (bmkgen/sim_regress.py)
 Standalone (python 3.10, stdlib only: runs with the sim host's system python on a version dir):
@@ -42,7 +42,7 @@ PKG_REL = "source/geniesim_benchmark/src/geniesim_benchmark"
 EXPORT_TREES = ["VERSION", "source/geniesim", "source/geniesim_benchmark", "source/geniesim_cli", "source/geniesim_ros"]
 REGISTRY = [PKG_REL + "/benchmark/config/robot_init_states.py"]
 META = "BMKGEN_SIM_VERSION.json"          # in the version dir root (= /workspace of the batch's sims)
-ASSETS_SUB = ".bmkgen_assets"              # <version dir>/.bmkgen_assets/<robot dir rel> (P110: bind-mounted over the shared one)
+ASSETS_SUB = ".bmkgen_assets"              # <version dir>/.bmkgen_assets/<robot dir rel> (8-GPU host: bind-mounted over the shared one)
 TOOLS_SUB = ".bmkgen_tools"                # <version dir>/.bmkgen_tools/sim_version.py (verify on the host)
 CACHE = Path(os.environ.get("BMKGEN_GENIE_EXPORTS") or Path.home() / ".cache" / "bmkgen" / "genie_versions")
 _SKIP_DIRS = {"__pycache__", ".git"}
@@ -303,7 +303,7 @@ def export(raw: dict, allow_dirty: bool = False, base: Optional[Path] = None, lo
 # ----------------------------------------------------------------------------- verify (sim host)
 def verify(vdir: str, expect: Optional[str] = None, live_assets: Optional[str] = None) -> dict:
     """digest of a version dir (genie trees + its robot copy) against its META / expect; live_assets: also the robot
-    dir under this assets root (mm-dev4: the shared copy the sims really load, no bind mount there)"""
+    dir under this assets root (4-GPU devbox: the shared copy the sims really load, no bind mount there)"""
     m = json.loads((Path(vdir) / META).read_text())
     sp = m["spec"]
     c = compute(vdir, os.path.join(vdir, ASSETS_SUB), sp)

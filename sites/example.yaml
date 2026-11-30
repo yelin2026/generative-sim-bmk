@@ -20,9 +20,9 @@ llm:
     project: null                                         # your Vertex project (null: ADC quota_project_id)
 # accept_host: local                                    # default here: no remote host -> s7-s9 in the local container
 hosts:
-  p110: null                                              # drop the workstation's remote hosts
-  mm-dev4: null
-  # my-gpu-box:                                           # a remote host for p110_batch-style runs (phase 2) / s5 / s1b
+  gpu8: null                                              # drop the workstation's remote hosts
+  gpu4: null
+  # my-gpu-box:                                           # a remote multi-GPU host for batch runs (sim_batch) / s5 / s1b
   #   ssh: me@gpu-box
   #   kind: hostenv                                       # ctr (containerd + rootfs) | hostenv (image rootfs on the host)
   #   sim_root: /data/me/sim

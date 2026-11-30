@@ -15,25 +15,25 @@ cd generative-sim-bmk     # 仓库根；安装和本机配置见 README.md
 .venv/bin/python -m bmkgen.cli tmax projects/kosmo_teahouse.yaml           # 把 s9 标定的 t_max 写进判定卡 / manifest / genie StepOut（s9 跑完会自动做）
 ```
 
-- 流水线在工作站本机跑（`.venv`）；需要仿真的阶段（s7 物理检查、s8 参考解、s9 判定自检）自动切到 Isaac：工作站的 geniesim4 容器（`isaac.cmd: tools/run_in_isaac.sh`），或 P110（`BMKGEN_ISAAC_CMD=tools/p110_run.sh`）。
+- 流水线在工作站本机跑（`.venv`）；需要仿真的阶段（s7 物理检查、s8 参考解、s9 判定自检）自动切到 Isaac：工作站的 geniesim4 容器（`isaac.cmd: tools/run_in_isaac.sh`），或 8 卡云 GPU 机（`BMKGEN_ISAAC_CMD=tools/sim_host_run.sh`）。
 - 仿真阶段开跑前会写出 `<out>/run_manifest.json`（任务数、layout 数、回合数、预计 GPU 小时），第一次需要 `--yes` 确认；清单不变时不再询问。
 - 每个阶段对输入（上游产物、本阶段代码、`rules.py`、项目配置、大模型开关）算哈希，改一处只重跑受影响的阶段。
 
-### 1.1 无人值守验收与 P110 批量
+### 1.1 无人值守验收与 8 卡云 GPU 机 批量
 
 ```bash
-.venv/bin/python -m bmkgen.cli accept projects/kosmo_teahouse.yaml --detach            # 一条命令：s0–s6 → P110 批量 s7/s8/s9 → s10/s11 → 汇总
+.venv/bin/python -m bmkgen.cli accept projects/kosmo_teahouse.yaml --detach            # 一条命令：s0–s6 → 8 卡云 GPU 机 批量 s7/s8/s9 → s10/s11 → 汇总
 .venv/bin/python -m bmkgen.cli accept projects/kosmo_teahouse.yaml --resume --detach   # 工作站重启 / 进程被杀后接着跑（已完成的步骤跳过，批量按 --batch-dir 续上）
 .venv/bin/python -m bmkgen.cli accept projects/kosmo_teahouse.yaml --stop                # 停掉：整个进程组 + 远程批量（只 kill pid 会留孤儿进程）
-.venv/bin/python tools/p110_batch.py status <out>/p110_accept.yaml                      # 批量进度；stop 同参数 = 按 PID 停掉驱动和我们的 worker
+.venv/bin/python tools/sim_batch.py status <out>/sim_accept.yaml                      # 批量进度；stop 同参数 = 按 PID 停掉驱动和我们的 worker
 .venv/bin/python -m bmkgen.cli state check|rebuild|adopt projects/kosmo_teahouse.yaml   # state.json 坏了 → rebuild；缓存键方案变了 → adopt
 ```
 
-- `accept` 选项：`--regress auto|always|off`、`--regress-max-drop`、`--no-replica-check`、`--allow-dirty-genie`（仿真版本，见 1.3）、`--slots N`（每卡槽位，默认 5：11-28 在 mm-dev4 同一 CPU 负载下每卡 3 / 4 / 5 槽实测 28 / 33 / 44 个参考解单元每卡时，单回合中位 319 / 364 / 339 s）、`--host p110|mm-dev4|p110,mm-dev4|local`（默认站点 `accept_host`，工作站为 p110；`local` = 没有远程主机，s7–s9 用项目的 `isaac.cmd` 在本机容器里跑，不经批量、不先探后跑；主机名、GPU、目录见 docs/SITE.md；两台机器一个队列，`--host-gpus 'mm-dev4=0 1'`、`--host-slots mm-dev4=4` 按机器指定 GPU / 槽位）、`--mode worker|container`、`--no-probe-first`、`--probe-max N`、`--probe-continue success|infra`、`--probe-parallel / --no-probe-parallel`、`--s9-early / --no-s9-early`（见下面“验收提速”）、`--gpus`、`--slot-ids`。日志和汇总在 `<out>/accept/<ts>/{run.log,status.json,summary.txt,summary.json}`。项目文件可加 `accept: {oracle: {...}}` 覆盖验收批量的 oracle 设置（默认 runs 1、三种空策略）。启动时自动恢复：state.json 解析失败就按产物重建；缓存键方案变化时只对上游阶段做一次 adopt（state.json 记 `_hash_scheme`）。重启后续跑只提供命令，不装 cron / systemd。
-- 批量（`tools/p110_batch.py`，也可 `bmkgen.cli batch ...`）默认 **常驻 worker**：每个（GPU，槽位）一个长期容器，批量开始时同步一次代码和产物目录（`p110_run.sh --sync`），容器启动跳过 geniesim 入口脚本每次的 pip 重装（`tools/sim_entry.sh`），单元 = worker 队列里的一个任务文件（`tools/sim_worker.sh`），结束后只取回该 layout 的结果。`--mode container` 是原来的每单元一个容器。端口 / ROS 域 / 槽位锁和原来一样按（GPU，槽位）分配；`--slot-ids "3 4"` 可以和占着 0–2 槽的另一个批量并排跑。
+- `accept` 选项：`--regress auto|always|off`、`--regress-max-drop`、`--no-replica-check`、`--allow-dirty-genie`（仿真版本，见 1.3）、`--slots N`（每卡槽位，默认 5：11-28 在 4 卡开发机 同一 CPU 负载下每卡 3 / 4 / 5 槽实测 28 / 33 / 44 个参考解单元每卡时，单回合中位 319 / 364 / 339 s）、`--host gpu8|4 卡开发机|gpu8,gpu4|local`（默认站点 `accept_host`，工作站为 gpu8；`local` = 没有远程主机，s7–s9 用项目的 `isaac.cmd` 在本机容器里跑，不经批量、不先探后跑；主机名、GPU、目录见 docs/SITE.md；两台机器一个队列，`--host-gpus 'gpu4=0 1'`、`--host-slots gpu4=4` 按机器指定 GPU / 槽位）、`--mode worker|container`、`--no-probe-first`、`--probe-max N`、`--probe-continue success|infra`、`--probe-parallel / --no-probe-parallel`、`--s9-early / --no-s9-early`（见下面“验收提速”）、`--gpus`、`--slot-ids`。日志和汇总在 `<out>/accept/<ts>/{run.log,status.json,summary.txt,summary.json}`。项目文件可加 `accept: {oracle: {...}}` 覆盖验收批量的 oracle 设置（默认 runs 1、三种空策略）。启动时自动恢复：state.json 解析失败就按产物重建；缓存键方案变化时只对上游阶段做一次 adopt（state.json 记 `_hash_scheme`）。重启后续跑只提供命令，不装 cron / systemd。
+- 批量（`tools/sim_batch.py`，也可 `bmkgen.cli batch ...`）默认 **常驻 worker**：每个（GPU，槽位）一个长期容器，批量开始时同步一次代码和产物目录（`sim_host_run.sh --sync`），容器启动跳过 geniesim 入口脚本每次的 pip 重装（`tools/sim_entry.sh`），单元 = worker 队列里的一个任务文件（`tools/sim_worker.sh`），结束后只取回该 layout 的结果。`--mode container` 是原来的每单元一个容器。端口 / ROS 域 / 槽位锁和原来一样按（GPU，槽位）分配；`--slot-ids "3 4"` 可以和占着 0–2 槽的另一个批量并排跑。
 - **代码快照只取已提交的代码**（11-28）：批量开始时从仓库的 git HEAD 导出（`git archive`），工作区里未提交的改动（包括别的窗口的）不会进批量；需要带上的未提交改动放进一个补丁目录（`--patch-dir <目录>` 或环境变量 `BMKGEN_SNAPSHOT_PATCHES`，按文件名顺序 `git apply` 其中的 `*.patch`，打不上就报错）。提交号、工作区是否有未提交改动、补丁名和 sha256 记在 `<batch>/code/SNAPSHOT.json` 和 batch 的 `summary.json`（`code_snapshot`）。
-- **两台机器一个队列**（`--host p110,mm-dev4`）：每台机器各同步一次代码 / 产物 / genie 文件，各起自己的 worker（启动顺序在两台之间交替），单元结果从跑它的机器取回；某个单元存下的参考解轨迹（`<layout>_traj.json`）马上推到另一台。devbox 上 genie_sim 源码树和 maxinsights 镜像是多个窗口共用的：同步用 `rsync -u`，不删除、不覆盖那边更新的文件（P110 照旧精确镜像）。选择性同步现在也带上同步的 USD 引用到的 out 目录文件（s1b `physics.usda` → `s1_annotate/<id>/asset.usda`；以前新机器上物体没有几何体，开局掉穿桌面）。
-- **批次 id 唯一、out 目录文件校验**（11-29）：批次 id = 批次目录名 + 随机后缀（存在 `<batch>/batch_id`，续跑沿用），默认批次目录名带 pid；同一批次目录只能有一个驱动进程（`driver.lock`）；仿真主机上 `$SIM/bmkgen/batches/<id>/owner` 记录归属，别的批次用同一 id 时 `--sync` 拒绝。同步后对仿真按绝对路径读的 out 目录文件（manifest 选中条目的 plan / spec / 判定卡 / 任务 USD 及其引用、`manifest_g2m.json`、`contract.yaml`）在主机上算 sha256，和工作站不同的用 `--checksum` 重发再校验，仍不同就停（以前 mm-dev4 上的 out 镜像是旧的、又按 `-u` 同步时会用旧 plan）。
+- **两台机器一个队列**（`--host gpu8,gpu4`）：每台机器各同步一次代码 / 产物 / genie 文件，各起自己的 worker（启动顺序在两台之间交替），单元结果从跑它的机器取回；某个单元存下的参考解轨迹（`<layout>_traj.json`）马上推到另一台。devbox 上 genie_sim 源码树和 maxinsights 镜像是多个窗口共用的：同步用 `rsync -u`，不删除、不覆盖那边更新的文件（8 卡云 GPU 机 照旧精确镜像）。选择性同步现在也带上同步的 USD 引用到的 out 目录文件（s1b `physics.usda` → `s1_annotate/<id>/asset.usda`；以前新机器上物体没有几何体，开局掉穿桌面）。
+- **批次 id 唯一、out 目录文件校验**（11-29）：批次 id = 批次目录名 + 随机后缀（存在 `<batch>/batch_id`，续跑沿用），默认批次目录名带 pid；同一批次目录只能有一个驱动进程（`driver.lock`）；仿真主机上 `$SIM/bmkgen/batches/<id>/owner` 记录归属，别的批次用同一 id 时 `--sync` 拒绝。同步后对仿真按绝对路径读的 out 目录文件（manifest 选中条目的 plan / spec / 判定卡 / 任务 USD 及其引用、`manifest_g2m.json`、`contract.yaml`）在主机上算 sha256，和工作站不同的用 `--checksum` 重发再校验，仍不同就停（以前 4 卡开发机 上的 out 镜像是旧的、又按 `-u` 同步时会用旧 plan）。
 - **sim 步骤失败时 accept 不再冻结**：sim（批量）非零退出 → 不跑 s10/s11，`summary.txt` / `summary.json` 写明失败原因和批量日志，不用磁盘上旧批量的 s8 结果出汇总。
 - **先探后跑**（`--probe-first`，默认开）：每个任务先跑一个 layout（s5 的排序 / 分数，没有就按 L0、L1…），参考解成功才排其余 layout；参考解真失败（回合跑完没成功）累计 `--probe-max` 个（默认 3）且无成功 → 其余 layout 跳过；s7 没过或基础设施故障（无结果、规划超时、单元崩溃）不算失败，换下一个 layout 探（`--probe-continue infra` 则直接放行）。s9 只给 ≥1 个成功的任务跑。跳过的单元和原因写在 batch 的 `summary.json`。
 - **验收提速（11-30，分支 accept-speedup）**：
@@ -41,14 +41,14 @@ cd generative-sim-bmk     # 仓库根；安装和本机配置见 README.md
   - **s9 空策略提前跑**（`--s9-early`，默认开）：空策略（站着不动 / 开局宣布结束 / 乱挥）不依赖 s8 结果（用判定卡当前的 t_max、在任务的第一个 layout 上跑），任务一有参考解成功、且这个 layout 的单元结束，就排一个 “N” 单元只跑空策略（`oracle.s9_phase=nulls`，结果写 `artifacts/s9_judge/nulls/<任务>.json`），排在首个探测之后、其余 layout 之前。最后的 s9 单元（T）在目标 layout、空策略列表、判定卡 sha256、仿真版本和本批次令牌都一致时直接复用，只做 validate / compile / 参考解汇总 / t_max 标定（几十秒）；任何一项不一致就自己重跑空策略。所有 layout 都结束时 N 还没开始，就跳过 N、由 T 照原样跑。summary.json 的 `s9_early` 记录每个任务 N 的耗时、T 是否复用。
 
 
-### 1.2 单进程提速与计时工具（2026-11-28，mm-dev4 实测）
+### 1.2 单进程提速与计时工具（2026-11-28，4 卡开发机 实测）
 
 s7 / s8 / s9 的回合默认带两项提速（`bmkgen/sim_speed.py`，由 `sim_launch.py` 装上，项目 `oracle:` 可关）：
 
 - `fast_hook`（默认 true，`BMKGEN_FAST_HOOK=1`）：判定钩子每帧（20 Hz）读全部 33 个跟踪物体的位姿和包围盒，其中大多数物体静止不动。现在先读每个物体根和其下刚体的 USD 局部变换作为签名，签名没变就复用上次的位姿 / 包围盒。两者都从同一组 USD 变换算出，帧内容不变。只有 Kit / 物理线程上的调用走缓存：genie 的 benchmark 线程也读位姿，它和 PhysX 写变换是并发的。接触报告里刚体 id → 路径的转换按回合缓存。`BMKGEN_FAST_HOOK=verify` 时每次命中都重新按原方法计算并比对，返回原值，比对结果写进 `<hook 目录>/bmkgen_fast_hook.json`。
 - `settle_stall_s`（默认 0.25，`BMKGEN_SETTLE={"stall_s": 0.25}`）：genie 在移动底盘任务的每次推理前都等机器人“到位”（`PiEnv._wait_robot_settled`），要求手臂误差小于 0.01 rad、底盘离目标小于 2 mm / 0.1°，否则等满 2.0 仿真秒。G2 上约 40% 的等待永远到不了位：手臂被接触顶住、停在离目标 0.034 rad 处，或底盘停在差 0.1–0.2° 的位置。这些等待占回合仿真时间的 50–60%。现在加一个出口：关节和底盘连续 0.25 仿真秒不再动就结束等待。底盘还在开往目标时照常等。只是缩短超时不行：试过 0.5 s，3 个任务里有 1 个在开车途中翻倒。
 
-A/B 结果：24 个 pick_place 任务（茶水间 G2 移动版），每个配置各跑一回合，同一任务的各配置交错执行。mm-dev4 同时有别的批量在跑，负载 100–230，所以只看配对比较。
+A/B 结果：24 个 pick_place 任务（茶水间 G2 移动版），每个配置各跑一回合，同一任务的各配置交错执行。4 卡开发机 同时有别的批量在跑，负载 100–230，所以只看配对比较。
 
 | 配置 | 任务数 | 成功 | 回合墙钟（和） | 墙钟 / 仿真秒 | 每物理步墙钟（中位） |
 |---|---|---|---|---|---|
@@ -71,7 +71,7 @@ A/B 结果：24 个 pick_place 任务（茶水间 G2 移动版），每个配置
 - `abort_on_miss`（默认 true，`bmkgen/grasp_miss.py`）：抓空即停。合爪抓目标物体后，连续 3 次推理手里都是空的（夹爪没有任何接触，并且手指几乎合到底 |q − (−0.909)| ≤ 0.03 rad，或者物体中心离夹爪中心超过“规划抓取偏移 + 8 cm”），并且计划后面再没有别的抓取，就终止规划、进入空闲，由 `early_stop` 把判定器快进到它自己的结束。和已有的 `abort_on_drop`（抓住后脱手）互补：`abort_on_drop` 只在确认抓住后启用，而抓空、物体中心离夹爪远的大物体（笔筒）原来都要把抬起、行驶、放置跑完。服务器日志事件 `abort_missed`。多物体计划只在最后一个抓取之后才会触发，避免后面的抓取改变失败标签。
 - `flail_s`（默认 `rules.FLAIL_S` = 60 s）：s9 的乱挥空策略挥 60 s 后停在当时的姿态并发出空闲信号，`early_stop` 把判定器快进到 t_max。依据：11-26..29 的 105 个乱挥回合全部跑满 240 s，没有一个碰到任何检查点（全是 timeout + never_grasped）。设成 0 就挥满整个回合。
 
-验收 A/B（11-30，同一组任务和 layout：从基线 out 目录复制、替换路径后 adopt s0–s5、重建 s6，见 `/data/yelin/speed_ab/prep_ab.sh`；A = main d39e190，B = accept-speedup；两臂同时跑、同主机同卡，每臂 4 个 worker，只用 P110 GPU 2/3/6/7；同时在跑的还有其他会话的 2–3 路批量）：
+验收 A/B（11-30，同一组任务和 layout：从基线 out 目录复制、替换路径后 adopt s0–s5、重建 s6，见 `/data/yelin/speed_ab/prep_ab.sh`；A = main d39e190，B = accept-speedup；两臂同时跑、同主机同卡，每臂 4 个 worker，只用 8 卡云 GPU 机 GPU 2/3/6/7；同时在跑的还有其他会话的 2–3 路批量）：
 
 | 项目 | 验收墙钟 A → B | 参考解判定一致 | 失败标签一致 | s9 结论 |
 |---|---|---|---|---|
@@ -83,14 +83,14 @@ A/B 结果：24 个 pick_place 任务（茶水间 G2 移动版），每个配置
 | **组合分支 accept-speedup-all 031537f**：feas3_fine（另加 s7 并入 s8 进程、失败标签反馈、乱挥封顶） | 41.2 → 33.9 min（−18%） | 14/14 | 14/14 | 一致（T 复用空策略） |
 | **组合分支 031537f**：feas2_liquid | 60.6 → 48.9 min（−19%） | 35/35 | 34/35 | 7/7 一致，T 全部复用空策略 |
 
-- 组合分支那两行：两个项目 4 个臂同时跑（同时 4 路批量，各 4 个 worker，P110 GPU 2/3/6/7，另有其他会话 slot 1 的批量）。L 单元槽位中位数 feas3 354 → 258 s、feas2 294 → 262 s；抓空即停 feas3 触发 10 个 layout（回合墙钟 −38%）、feas2 3 个（−46%）。feas2 唯一的标签差异仍是 jug L3（A dropped_in_transit / B never_grasped，原因同下条）。
+- 组合分支那两行：两个项目 4 个臂同时跑（同时 4 路批量，各 4 个 worker，8 卡云 GPU 机 GPU 2/3/6/7，另有其他会话 slot 1 的批量）。L 单元槽位中位数 feas3 354 → 258 s、feas2 294 → 262 s；抓空即停 feas3 触发 10 个 layout（回合墙钟 −38%）、feas2 3 个（−46%）。feas2 唯一的标签差异仍是 jug L3（A dropped_in_transit / B never_grasped，原因同下条）。
 - 各项的作用：feas3（失败多）主要靠并行探测——最慢的那个任务（block，第三个探测回合 778–928 s）提前约 430 s 起跑，关键路径从 2017 s 缩到 1588 s。抓空即停在 feas3 触发 10 个 layout，但那些失败多半已被脱手即停截断，回合墙钟只省 4–15%；在 feas2 的 3 个失败 layout 上省了 48%（1017 → 534 s），只是不在关键路径上。feas2（成功多）第一次复测没有提速：N 单元排在更长的 layout 后面，7 个里 6 个没赶在最后一个 layout 前开始，s9 仍有约 1100 s 的尾巴；修复后 N 都提前跑完、T 只剩十几秒，但整体只快 2%：每臂 4 个 worker、35 个 layout 时 worker 一直满载，提前跑只是挪动工作，墙钟由总工作量决定。这种项目要靠减少工作量的改动（抓空即停、乱挥封顶、s7 并入 s8 的进程、少探必败任务）。
 - 失败标签不一致的 3 个都核对过：B 合爪时手里确实是空的（下探阶段手臂卡住，关节误差 0.68–1.22 rad，物体离夹爪 21–60 cm），A 同一 layout 要么同样空手合爪、后来搬运途中碰到物体被判过一次“抓住”（标签 dropped_in_transit），要么那一回合本来就抓住了（物理随机）。抓空即停没有改变成败，但会把“空手后来碰到物体”的回合记成更贴近事实的 never_grasped。
-- 坑：mm-dev4 每卡同时开 5 个槽位时 Kit 启动报 `RuntimeError: Resource temporarily unavailable`（进程上限），单元记成 no_result（两机 feas2 那次 A 臂 6 个、B 臂 1 个），A/B 只能剔除；mm-dev4 同时最多 3 个槽位。`p110_batch stop` / `accept --stop` 之后，远端 worker 有时还活着、占着槽位锁（新批量的 worker 一直 “waits for a free slot”），要按批次 id 手动结束。
+- 坑：4 卡开发机 每卡同时开 5 个槽位时 Kit 启动报 `RuntimeError: Resource temporarily unavailable`（进程上限），单元记成 no_result（两机 feas2 那次 A 臂 6 个、B 臂 1 个），A/B 只能剔除；4 卡开发机 同时最多 3 个槽位。`p110_batch stop` / `accept --stop` 之后，远端 worker 有时还活着、占着槽位锁（新批量的 worker 一直 “waits for a free slot”），要按批次 id 手动结束。
 
 试过、没采用：不经 `app.update()` 直接步进物理（`World.step(render=False)`，省掉 Kit 的渲染遍历）。genie 在物理步回调里写关节驱动目标，PhysX 报 `Concurrent API write ... during fetchResults`，G2 两秒内翻倒。单独测量，关掉视口后 Kit 渲染遍历每步约 1.8 ms，占 genie 每步 16–25 ms 的 7–11%，要拿到这部分得改 genie 的回调时序。
 
-计时工具（`tools/profile/`，在 genie 环境里跑，例如 mm-dev4 上用 `tools/devbox_isaac.sh`）：
+计时工具（`tools/profile/`，在 genie 环境里跑，例如 4 卡开发机 上用 `tools/devbox_isaac.sh`）：
 
 ```bash
 tools/devbox_isaac.sh tools/profile/ab_batch.py <项目> --tasks tasks.txt --configs configs.json --slots 0:0,1:0 --out r.jsonl --profile
@@ -103,7 +103,7 @@ tools/devbox_isaac.sh tools/profile/check_fast_hook.py r.jsonl         # verify 
 - `settle.jsonl`：每次到位等待用了多少仿真秒，以及哪条判据没满足。
 - `BMKGEN_PROF_THREADS=1`：记录哪些线程调用了 PhysX 写接口。
 - `configs.json` 的格式为 `{"名字": {genie 进程的环境变量}}`。
-- 注意：mm-dev4 上别的批量占满线程时，Isaac 起不来（`can't start new thread` / `vkCreateDevice failed`），`ab_batch` 会自动重试。
+- 注意：4 卡开发机 上别的批量占满线程时，Isaac 起不来（`can't start new thread` / `vkCreateDevice failed`），`ab_batch` 会自动重试。
 
 ### 1.3 仿真版本（genie_sim / G2 控制版本，2026-11-28）
 
@@ -112,14 +112,14 @@ bmkgen 明确记录并固定它用哪个 genie_sim / G2 控制版本仿真（`bm
 - **版本号**（`sim version`，12 位）= 内容哈希：genie_sim 里参考解 / 判定 / 规划路径用到的文件（`geniesim_benchmark/**.py`，不含 `benchmark/config/eval_tasks/`、`llm_task/`、`tests/`、`robot_init_states.py`；`geniesim_cli/src/**.py`；项目 `robot.robot_cfg` 指的 json；URDF 所在目录 `robot_cfg/G2_crsB_90D/` 的全部文件）+ genie_sim_assets 里机器人 USD 所在目录（`robot/G2_crsB_90d/`）的全部文件。只看内容：genie_sim 提交了别的东西（agent2act、别人的任务）版本号不变，缓存仍有效。旁边记录 commit、这些路径是否有未提交改动及其哈希。`bmkgen_*` 文件（s6 写进 genie_sim 的任务）从不算在内。`robot_init_states.py` 是任务登记表（每个任务的初始姿态；s6 拼接自己的标记块，别的窗口也往里加未提交的条目），导出它的已提交内容，不计入哈希。
 - `python -m bmkgen.cli sim-version <项目>`：当前版本号、commit、脏文件列表。
 - **缓存键**：s5–s9 的输入哈希含版本号（阶段模块 `SIM_VERSION = True`；s5 的 genie 逆解复核也依赖 genie）。控制代码或机器人文件一改，只重跑 s5–s9（以及它们的下游），s0–s4 不动；`BMKGEN_REUSE` 的逐 layout 复用键也含版本号。版本号记录在 `<out>/sim_version.json`（s6）、s5 `summary.json`、每个 s7 / s8 逐 layout 结果、s9 任务报告、state.json 各阶段的 `sim_version`、s11 `manifest.json`、批量和验收的 `summary.json`。
-- **一个批量一个版本**（`tools/p110_batch.py`，默认 `--genie-version auto`）：批量开始时把版本从已提交的树导出（`git archive HEAD` 导出 `VERSION` + `source/geniesim{,_benchmark,_cli,_ros}`，再加机器人目录）到 `~/.cache/bmkgen/genie_versions/<id>/`；版本路径里有未提交改动时拒绝启动（列出文件），`--allow-dirty-genie` 才带上这些改动并记为 dirty。然后 `tools/p110_run.sh --genie-sync` 把它放到每台仿真机的 `$SIM/genie_sim_versions/<id>/`：先用那台机器自己的 genie_sim / 机器人目录在本地做种子，再按内容（`rsync -c --delete`，保留 `bmkgen_*`）只传差异；在那台机器上校验哈希后原子改名到位；已存在且校验通过的目录直接复用。批量的 genie 任务文件、`robot_init_states.py` 标记块和 bmk 镜像都写进这个目录，别的窗口用的共享 genie_sim 副本不再被写。
-  - P110：worker 容器把版本目录挂到 `/workspace`，把它的机器人副本只读挂到 `/geniesim_assets/robot/G2_crsB_90d`。
-  - mm-dev4（没有挂载）：`BMKGEN_GENIE_ROOT=<版本目录>`，`tools/bmkgen_bench.sh` 把版本目录的 4 个包放在 PYTHONPATH 最前面并在那里启动 genie，`pipeline.genie_path` 把 `/workspace/...` 换成版本目录（bmk 镜像、任务文件、`primitives` 的 genie 逆解）。机器人 USD 仍从共享的 `/geniesim_assets` 读，所以要求共享机器人目录和版本一致，不一致时 worker 不启动（`BMKGEN_GENIE_ALLOW_ASSET_DRIFT=1` 才放行，记录在 `genie_version.json`）。
+- **一个批量一个版本**（`tools/sim_batch.py`，默认 `--genie-version auto`）：批量开始时把版本从已提交的树导出（`git archive HEAD` 导出 `VERSION` + `source/geniesim{,_benchmark,_cli,_ros}`，再加机器人目录）到 `~/.cache/bmkgen/genie_versions/<id>/`；版本路径里有未提交改动时拒绝启动（列出文件），`--allow-dirty-genie` 才带上这些改动并记为 dirty。然后 `tools/sim_host_run.sh --genie-sync` 把它放到每台仿真机的 `$SIM/genie_sim_versions/<id>/`：先用那台机器自己的 genie_sim / 机器人目录在本地做种子，再按内容（`rsync -c --delete`，保留 `bmkgen_*`）只传差异；在那台机器上校验哈希后原子改名到位；已存在且校验通过的目录直接复用。批量的 genie 任务文件、`robot_init_states.py` 标记块和 bmk 镜像都写进这个目录，别的窗口用的共享 genie_sim 副本不再被写。
+  - 8 卡云 GPU 机：worker 容器把版本目录挂到 `/workspace`，把它的机器人副本只读挂到 `/geniesim_assets/robot/G2_crsB_90d`。
+  - 4 卡开发机（没有挂载）：`BMKGEN_GENIE_ROOT=<版本目录>`，`tools/bmkgen_bench.sh` 把版本目录的 4 个包放在 PYTHONPATH 最前面并在那里启动 genie，`pipeline.genie_path` 把 `/workspace/...` 换成版本目录（bmk 镜像、任务文件、`primitives` 的 genie 逆解）。机器人 USD 仍从共享的 `/geniesim_assets` 读，所以要求共享机器人目录和版本一致，不一致时 worker 不启动（`BMKGEN_GENIE_ALLOW_ASSET_DRIFT=1` 才放行，记录在 `genie_version.json`）。
   - 每个 worker 启动前在那台机器上重算哈希（`$SIM/bmkgen/runs/<worker>/genie_version.json`），不一致就以 rc 97 退出。批量目录里有 `sim_version.json` 和 `genie_sync_<host>.log`；续跑的批量沿用它开始时的版本。
   - `--genie-version shared` = 旧行为（各机器的共享副本，不导出、不校验，汇总里会写明）。
-  - 版本目录不会自动删除：代码约 230 MB（含机器人副本 37 MB、bmk 镜像 7 MB），genie 跑过后还有它的 Kit 运行时目录 `.kit`（P110 实测约 0.9 GB）；不用时手动删 `$SIM/genie_sim_versions/<id>`。
-  - 11-28 实测（P110，2 个 layout，GPU 3 / 6 槽 4）：首次建版本目录 39 s（本地做种子 + 只传差异 + 校验），已存在时 2 s；两个 worker 启动前校验通过，容器里 `/workspace` 和 `/geniesim_assets/robot/G2_crsB_90d` 确为版本目录（`/proc/<pid>/mountinfo`），s7 / s8 结果和 state.json 记录同一版本号 `da47934f31d7`，2/2 参考解成功。mm-dev4 只测了 `--genie-sync`（88 s，共享机器人目录一致），没在那里跑 worker。当时工作站、P110、mm-dev4 三份共享 genie_sim 的版本哈希一致。
-- **s5 远程复核**（`layout.host: mm-dev4`）：远端先找 `$SIM/genie_sim_versions/<id>`，没有就用共享 `/workspace`，二者都要和工作站的 genie 哈希一致，否则这一轮复核退回工作站本机容器（genie 逆解就是 s6 建任务用的那个版本）。
+  - 版本目录不会自动删除：代码约 230 MB（含机器人副本 37 MB、bmk 镜像 7 MB），genie 跑过后还有它的 Kit 运行时目录 `.kit`（8 卡云 GPU 机 实测约 0.9 GB）；不用时手动删 `$SIM/genie_sim_versions/<id>`。
+  - 11-28 实测（8 卡云 GPU 机，2 个 layout，GPU 3 / 6 槽 4）：首次建版本目录 39 s（本地做种子 + 只传差异 + 校验），已存在时 2 s；两个 worker 启动前校验通过，容器里 `/workspace` 和 `/geniesim_assets/robot/G2_crsB_90d` 确为版本目录（`/proc/<pid>/mountinfo`），s7 / s8 结果和 state.json 记录同一版本号 `da47934f31d7`，2/2 参考解成功。4 卡开发机 只测了 `--genie-sync`（88 s，共享机器人目录一致），没在那里跑 worker。当时工作站、8 卡云 GPU 机、4 卡开发机 三份共享 genie_sim 的版本哈希一致。
+- **s5 远程复核**（`layout.host: 4 卡开发机`）：远端先找 `$SIM/genie_sim_versions/<id>`，没有就用共享 `/workspace`，二者都要和工作站的 genie 哈希一致，否则这一轮复核退回工作站本机容器（genie 逆解就是 s6 建任务用的那个版本）。
 - **控制更新后的回归检查**（`bmkgen.cli accept`）：验收开始时记下版本号，和上一次没有失败的验收记录的版本比较（`--regress auto`，默认）。版本变了：
   1. 每个保留任务取一个探测 layout（上次参考解成功的里面排名最前的；都没成功就取有上次结果的；都没有就取排名第一的），用新版本在仿真机上跑 s7 + s8，和上次结果比（跑之前把上次的结果复制到 `<accept>/regress/prev/`）。成功率只算可比的 layout（有上次结果、这次不是基础设施故障）；下降超过 `--regress-max-drop` / 项目 `accept: {regress: {max_drop: …}}`（默认 0.2）就停在这里：不跑整批、不跑 s10/s11，`summary.txt` / `summary.json` 写出逐 layout 对比。被回归检查拦下的验收不算“上一次”，下次还会再查。
   2. s5 的主机规划器复刻（`reach_check.HostPlanner`）和 genie 自己的 expand 在一批 layout 上比对（默认 16 个已接受 layout + 2 个任务各 6 个新抽样），报告一致率、复刻判可行而 genie 规划不了的个数（只报告，不拦截；`--no-replica-check` 关掉；单独跑：`python -m bmkgen.cli replica-check <项目> --n 16 --out f.json`）。genie 端用的是工作站容器里的 genie_sim 工作区，报告里写明它的版本号。
@@ -137,8 +137,8 @@ bmkgen 明确记录并固定它用哪个 genie_sim / G2 控制版本仿真（`bm
 | `tasks` | `templates`、`max_tasks`（建议多生成，s5 会丢掉找不到合格 layout 的任务）、`require_mobile_share`、`exclude`、`card_id_start` |
 | `llm` | `backend: gemini`（Vertex，工作站的 ADC 凭据）/ `claude_code` / `api` / `off`；`model`、`fallback_models`；调用限制（`bmkgen/llm.py`）：`max_concurrent`（同时最多几次调用，默认 12）、`call_timeout_s`（单次调用按墙钟计时的上限，默认 60）、`attempts`（主模型尝试几次，默认 2，之后备用模型各一次）、`hedge_s`（每隔这么久没回答就再发一个同样提示词、不同种子的请求，先回答的算，默认 15）、`thinking`（按缓存标签前缀设 Gemini 思考量，默认 `s1_material_: low`）；缓存命中不占名额，立即返回 |
 | `oracle` | `runs`（每个 layout 的参考解次数）、`pick`（只跑部分 layout）、`gpu_free_mb`、`port_base`；仿真提速开关（默认全开，见 `bmkgen/sim_launch.py`）：`no_render`（不建相机渲染、不出图）、`early_stop`（策略不再动且场景静止后，判定器在末帧上快进到它自己的结束）、`abort_on_drop`（参考解抓的物体脱手后停止规划）、`abort_on_miss`（合爪后手里是空的、后面没有别的抓取就停止规划，见 1.2）、`flail_s`（s9 乱挥空策略挥多少秒后停住，默认 60，0 = 挥满）、`overlap_plan`（逆解规划和 Isaac 启动并行）、`persistent`（同一 layout 的 `runs` 次在一个 Isaac 进程里连跑）、`s7_s8_one_process`（默认 true，`bmkgen/episode_plan.py`：s7 的静置回合作为第 0 回合，和 s8 的参考解回合在同一个 Isaac 进程里先后跑，省一次 Kit 启动；第 0 回合一结束就判 s7，不过就停掉进程、s8 照旧跳过；过了的参考解回合存成 `artifacts/s8_oracle/<任务>/<layout>_prerun.json`，s8 直接取用）、`reuse_trajectories`（默认 true，`bmkgen/traj_reuse.py`：参考解成功的回合把抓取候选 / IK 分支关节 / 搬运方式按物体坐标系存成 `artifacts/s8_oracle/<任务>/<layout>_traj.json`；同任务的其他 layout、s10 变体先用它在新位姿上重求 IK 并走规划器原有的检查，不行再正常规划；`summary.reuse` 记录是否复用和规划用时；11-28 离线实测：s10 变体 208 个里 125 个整段复用，规划时间合计 17638 → 10195 s，复用的那些中位 40 → 5 s，可规划数不变（204/204）；不同 layout 之间站位差别大，复用率低（148 个里 11–16 个），真机回合 16 个 layout 0 个复用，和重新规划一样；`reuse_self: false` 不用本 layout 自己的记录；`variants: true` 让 s8 也跑 `manifest_variants.json` 的评测变体）、`physics_extremes`（默认 true：每个任务的第一个 layout 额外跑两回合参考解，物体质量和摩擦取 s1b 范围的下限 / 上限）、`offline_nulls`（s9 的站着不动 / 开局宣布结束用 s7 静置回合的录制状态离线判定）、`fast_hook`（判定钩子只在物体变换变化时重读，帧不变） |
-| `layout` | s5 开关（默认值见 `bmkgen/stages/s5_layout.py` 的 `PLAN_DEFAULTS`）：`workers`（本机采样进程数，0 = CPU 数 - 2）、`host`（`local` 或 ssh 主机，如 `mm-dev4`：整个采样在那台机器上跑，结果写回本机 out 目录，见 `bmkgen/s5_remote.py`）、`verify_host`（genie 逆解复核在哪跑，默认同 `host`；`local` = 本机 geniesim4 容器）、`verify_procs`、`plan_timeout_s`（genie 复核每个计划的超时，默认 `reach_check.PLAN_TIMEOUT_S` = 300 s，也可用环境变量 `BMKGEN_PLAN_TIMEOUT_S`；超时算不可规划、重采样；每个计划的用时记在 layout 的 `checks.verify.detail.sec`；11-28 实测 80 个任务：300 s 时复核 331 + 39 s、180 s 时 210 + 141 s（多一轮重采样），300 s 下能过的 4 个 layout（185–277 s）在 180 s 下被换掉，任务数不变，所以默认仍是 300）、`scene_cache`（场景点云缓存目录，按场景各层文件内容哈希，默认 `~/.cache/bmkgen/scene_cloud`）、`remote: {<主机>: {workers, verify_procs, python, root, path_map}}`、`irm_midline_w`（IRM 中线惩罚，默认关） |
-| `physics` | `llm_votes`（s1 材质问题问几次，默认 3）、`llm_numeric`（默认 false：不再让大模型直接给质量 / 摩擦数值）、`ranges`（默认 true：s1b 在参数上下限复测）、`hz`（覆盖仿真物理频率，默认取 genie 任务的 physics_step）、`host`（默认 local；设成 mm-dev4 时 s1b 的 Isaac 测试在那台机器上以宿主模式运行，见 `bmkgen/s1b_remote.py`；镜像不一致、启动失败、结果不全或全部测试失败时整批退回本机。2026-11-28 实测 mm-dev4 负载 120–250 时 Kit 频繁启动崩溃，每次都退回本机，暂不建议开启）、`sim`、`max_rounds`、`gripper_force` |
+| `layout` | s5 开关（默认值见 `bmkgen/stages/s5_layout.py` 的 `PLAN_DEFAULTS`）：`workers`（本机采样进程数，0 = CPU 数 - 2）、`host`（`local` 或 ssh 主机，如 `4 卡开发机`：整个采样在那台机器上跑，结果写回本机 out 目录，见 `bmkgen/s5_remote.py`）、`verify_host`（genie 逆解复核在哪跑，默认同 `host`；`local` = 本机 geniesim4 容器）、`verify_procs`、`plan_timeout_s`（genie 复核每个计划的超时，默认 `reach_check.PLAN_TIMEOUT_S` = 300 s，也可用环境变量 `BMKGEN_PLAN_TIMEOUT_S`；超时算不可规划、重采样；每个计划的用时记在 layout 的 `checks.verify.detail.sec`；11-28 实测 80 个任务：300 s 时复核 331 + 39 s、180 s 时 210 + 141 s（多一轮重采样），300 s 下能过的 4 个 layout（185–277 s）在 180 s 下被换掉，任务数不变，所以默认仍是 300）、`scene_cache`（场景点云缓存目录，按场景各层文件内容哈希，默认 `~/.cache/bmkgen/scene_cloud`）、`remote: {<主机>: {workers, verify_procs, python, root, path_map}}`、`irm_midline_w`（IRM 中线惩罚，默认关） |
+| `physics` | `llm_votes`（s1 材质问题问几次，默认 3）、`llm_numeric`（默认 false：不再让大模型直接给质量 / 摩擦数值）、`ranges`（默认 true：s1b 在参数上下限复测）、`hz`（覆盖仿真物理频率，默认取 genie 任务的 physics_step）、`host`（默认 local；设成 4 卡开发机 时 s1b 的 Isaac 测试在那台机器上以宿主模式运行，见 `bmkgen/s1b_remote.py`；镜像不一致、启动失败、结果不全或全部测试失败时整批退回本机。2026-11-28 实测 4 卡开发机 负载 120–250 时 Kit 频繁启动崩溃，每次都退回本机，暂不建议开启）、`sim`、`max_rounds`、`gripper_force` |
 | `variants` | `per_layout`、`build_eval`、`oracle_eval`、`physics_ranges`（默认 true：每个变体在 s1b 范围内随机取质量 / 摩擦 / 弹性，写进 genie 任务） |
 | `repair` | `enabled`、`max_rounds` |
 | `external` | `bmk_repo`、`bmk_mirror`、`genie_sim` |
@@ -155,7 +155,7 @@ bmkgen 明确记录并固定它用哪个 genie_sim / G2 控制版本仿真（`bm
 | s1b 物理 | `artifacts/s1b_physics/<id>.json`（物理卡：每个参数的值、来源、`range` 上下限、`solver` 求解器设置、各项测试和上下限复测结果、`physics_hz` / `base_mode`）、`<id>/physics.usda`（覆盖层，genie 任务场景引用它） |
 | s2 场景 | `artifacts/s2_scene/scene_meta.json`：台面 / 货架层板、可放置区、可行走区、家具 |
 | s4 任务 | `artifacts/s4_tasks/tasks.json` + 判定卡 `cards/*.yaml`（bmk 规格，id K10 起）；候选先过 IRM 预筛（源台面能抓、目标台面能放、单站任务有同时够得到的站位，否则丢弃，`tasks.irm_prefilter`；每模板丢弃数在阶段结果 `irm_dropped`） |
-| s5 layout | `artifacts/s5_layout/<task>/L*.json` + `kept_tasks.json`（并行：所有任务的抽样按种子投机并行、按种子顺序合并，结果和进程数无关；`layout.host: mm-dev4` 时采样和 genie 复核都在 devbox 上跑，11-28 实测 80 个任务 3205 s → 497 s）；可达、路径、间距、开局判定、扰动 5 项检查）；默认再在 geniesim4 容器里用 genie 逆解（带场景间隙，和 s8 一样）复核留下的 layout，不通过的重采样（`layout.verify_expand`）。pick_place / fetch_from_shelf 先摆物体再用 IRM（`bmkgen/irm.py`，缓存在 `<out>/irm_cache`）选站位（前 3 名随机取一个），reach / robust 用 IRM 查表；每任务最多 30 次抽样，前 10 次一个都没接受就放弃（`layout.irm`） |
+| s5 layout | `artifacts/s5_layout/<task>/L*.json` + `kept_tasks.json`（并行：所有任务的抽样按种子投机并行、按种子顺序合并，结果和进程数无关；`layout.host: 4 卡开发机` 时采样和 genie 复核都在 devbox 上跑，11-28 实测 80 个任务 3205 s → 497 s）；可达、路径、间距、开局判定、扰动 5 项检查）；默认再在 geniesim4 容器里用 genie 逆解（带场景间隙，和 s8 一样）复核留下的 layout，不通过的重采样（`layout.verify_expand`）。pick_place / fetch_from_shelf 先摆物体再用 IRM（`bmkgen/irm.py`，缓存在 `<out>/irm_cache`）选站位（前 3 名随机取一个），reach / robust 用 IRM 查表；每任务最多 30 次抽样，前 10 次一个都没接受就放弃（`layout.irm`） |
 | s6 生成 | genie_sim 任务文件（`bmkgen_<项目>_*`）、`manifest_g2m.json`、`contract.yaml`、参考解规划 |
 | s7 物理 | 静置回合：漂移、倾斜、开局接触 |
 | s8 参考解 | 通用动作原语 + genie 逆解，回合结果 `*_summary.json` |

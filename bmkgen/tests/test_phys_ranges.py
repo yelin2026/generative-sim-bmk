@@ -359,7 +359,7 @@ KOSMO_SCENE = os.environ.get("BMKGEN_KOSMO_SCENE",
 def test_warmup_regression_isaac(tmp_path):
     """the incident's conditions: the Kosmo microwave free-standing on the counter of the K01 L0 task scene, 200 Hz,
     0.5 s warm-up + 1.5 s hold, robot deactivated. With the articulated solver class the door stays put. PhysX's
-    default 1 velocity iteration moves the door measurably here (0.43 deg, 2026-11-28 on mm-dev4) but this isolated
+    default 1 velocity iteration moves the door measurably here (0.43 deg, 2026-11-28 on the 4-GPU devbox) but this isolated
     scene does not reach the 32.7 deg of the genie episode, so the test asserts the ordering, not a failure."""
     cmd = os.environ["BMKGEN_ISAAC_CMD"]
     root = Path(__file__).resolve().parents[2]

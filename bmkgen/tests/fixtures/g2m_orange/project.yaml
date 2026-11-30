@@ -1,5 +1,5 @@
 # Fixture project: the hand-made G2m task move_orange (evaluate_sim_bmk tools/kosmo/g2m/build_move_orange.py,
-# 5/5 on P110 run 20261125_205833_13877) expressed in bmkgen's schema. Used to develop / regress s6-s9 without s1-s5.
+# 5/5 on the 8-GPU host run 20261125_205833_13877) expressed in bmkgen's schema. Used to develop / regress s6-s9 without s1-s5.
 #   .venv/bin/python -m bmkgen.tests.fixtures.g2m_orange.make_fixture install      # artifacts s1..s5 -> out
 #   .venv/bin/python -m bmkgen.cli run bmkgen/tests/fixtures/g2m_orange/project.yaml --only s6_build --force s6_build
 #   .venv/bin/python -m bmkgen.cli run bmkgen/tests/fixtures/g2m_orange/project.yaml --only s8_oracle --force s8_oracle

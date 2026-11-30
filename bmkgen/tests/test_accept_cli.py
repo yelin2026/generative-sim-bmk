@@ -21,7 +21,7 @@ def test_sim_project_overrides(tmp_path):
     f, out = _project(tmp_path, accept={"oracle": {"runs": 2}})
     out.mkdir()
     y = yaml.safe_load(accept.sim_project(str(f), out).read_text())
-    assert y["isaac"]["cmd"] == "tools/p110_run.sh" and y["confirm_runs"] is False and y["repair"] == {"enabled": False}
+    assert y["isaac"]["cmd"] == "tools/sim_host_run.sh" and y["confirm_runs"] is False and y["repair"] == {"enabled": False}
     assert y["oracle"]["runs"] == 2 and y["oracle"]["timeout_s"] == 900 and y["oracle"]["port_base"] == 19440
     assert "accept" not in y
 
@@ -75,7 +75,7 @@ def test_state_rebuild_and_adopt(tmp_path):
 
 def test_accept_resume_skips_done_steps(tmp_path, monkeypatch):
     f, out = _project(tmp_path)
-    a = SimpleNamespace(project=str(f), slots=1, host="p110", mode="worker", gpus=None, slot_ids=None, probe_first=True,
+    a = SimpleNamespace(project=str(f), slots=1, host="gpu8", mode="worker", gpus=None, slot_ids=None, probe_first=True,
                         probe_max=3, probe_continue="success", resume=False, detach=False)
     acc = accept.Accept(a)
     calls = []

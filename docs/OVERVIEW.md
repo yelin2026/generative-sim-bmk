@@ -38,7 +38,7 @@
 - 缓存：每个阶段对输入（上游产物、本阶段代码及其 import 的模块、引用的规则值、项目配置、大模型开关）算哈希。
 - 经验规则：所有阈值在 `bmkgen/rules.py`，每条注明来源事故。
 - 仿真提速（默认开）：不渲染、策略静止后提前结束、同一 layout 的多次回合共用一个 Isaac 进程、判定钩子只在物体变换变化时重读、底盘到位等待的停滞出口（24 个任务配对 A/B：墙钟 −27%，逐任务判定相同）。
-- 回放视频（`bmkgen/render_replay.py`、`bmkgen/videos.py`）：仿真时不渲染，事后回放出图。按判定钩子记的状态还原：20 Hz 的 `states.jsonl` 提供物体位姿、底盘 x/y/朝向、双臂和夹爪关节，1 Hz 的 `snapshots.jsonl` 补腰、头、轮子、铰接物体（线性插值）。场景按 genie 自己回放器的方式搭（背景在 /World、任务场景在 /Workspace、机器人重设根到 base_link），每帧只写状态、不走物理步，然后用 RTX 渲染两路相机，ffmpeg 编码。每个视频记一个回放误差：渲染出的夹爪中心和记录值的距离（首测平均 1.2 cm）。状态在哪台机器就在哪渲染（本机容器或 P110），视频写进回合目录跟着结果同步回来。
+- 回放视频（`bmkgen/render_replay.py`、`bmkgen/videos.py`）：仿真时不渲染，事后回放出图。按判定钩子记的状态还原：20 Hz 的 `states.jsonl` 提供物体位姿、底盘 x/y/朝向、双臂和夹爪关节，1 Hz 的 `snapshots.jsonl` 补腰、头、轮子、铰接物体（线性插值）。场景按 genie 自己回放器的方式搭（背景在 /World、任务场景在 /Workspace、机器人重设根到 base_link），每帧只写状态、不走物理步，然后用 RTX 渲染两路相机，ffmpeg 编码。每个视频记一个回放误差：渲染出的夹爪中心和记录值的距离（首测平均 1.2 cm）。状态在哪台机器就在哪渲染（本机容器或 8 卡云 GPU 机），视频写进回合目录跟着结果同步回来。
 - 批量：常驻 worker（每个 GPU 槽位一个长期容器），先探后跑（每个任务先跑一个 layout，成功才排其余），两台主机一个队列。
 
 ## 3. 环境与镜像包
@@ -47,12 +47,12 @@
 |---|---|---|
 | bmkgen 流水线环境 | Python 3.10.12，`requirements.txt`（numpy 2.2.6、scipy 1.15.3、shapely 2.1.2、trimesh 5.2.2、usd-core 26.8、google-genai 2.33.0 …） | `tools/setup_venv.sh`（`pip install -r requirements.txt`） |
 | cuRobo 环境（可选） | cuRobo v0.7.8、torch 2.8.0 cu128、warp 1.8.1、numpy 1.26.4，`requirements-curobo.txt` | `tools/setup_venv.sh --curobo <目录>`（需 CUDA 12.x nvcc） |
-| Isaac Sim 6.2 + genie_sim 运行环境 | geniesim4 镜像（工作站 docker 容器 `geniesim4`；P110 上为 containerd 共享 rootfs；mm-dev4 上为宿主机模式 rootfs，镜像 `usr-geniesim4@2`） | 不是 pip 包：按 genie_sim 文档构建 / 拉取镜像，挂载 genie_sim 源码到 `/workspace`、资产到 `/geniesim_assets` |
+| Isaac Sim 6.2 + genie_sim 运行环境 | geniesim4 镜像（工作站 docker 容器 `geniesim4`；8 卡云 GPU 机 上为 containerd 共享 rootfs；4 卡开发机 上为宿主机模式 rootfs，镜像 `usr-geniesim4@2`） | 不是 pip 包：按 genie_sim 文档构建 / 拉取镜像，挂载 genie_sim 源码到 `/workspace`、资产到 `/geniesim_assets` |
 | genie_sim 源码 | `paths.genie_sim` | git checkout（s6 往里写 `bmkgen_*` 任务文件） |
 | genie_sim 资产 | `paths.assets_root`（kosmo 场景、G2 机器人 USD、物体） | 资产包下载 / 同步 |
 | evaluate_sim_bmk | `paths.bmk_repo`，容器里的副本 `paths.bmk_mirror` | git checkout + 同步到 `<genie_sim>/output/` |
 | 大模型 | Gemini（Vertex AI，ADC）；可选 Claude Code CLI / Anthropic API / 关闭 | `gcloud auth application-default login` |
-| 远程算力（内部可选） | P110（8×RTX PRO 6000，可用 GPU 0/2/3/6/7）、mm-dev4（4 GPU devbox） | ssh 访问 + 远程 sim_root 下的镜像 / 资产副本；见 `docs/SITE.md` |
+| 远程算力（内部可选） | 8 卡云 GPU 机（8×RTX PRO 6000，可用 GPU 0/2/3/6/7）、4 卡开发机（4 GPU devbox） | ssh 访问 + 远程 sim_root 下的镜像 / 资产副本；见 `docs/SITE.md` |
 
 机器相关设置全部在站点文件（`~/.config/bmkgen/site.yaml` 或 `$BMKGEN_SITE`，模板 `sites/example.yaml`）。
 
@@ -62,7 +62,7 @@
 2. `tools/setup_venv.sh --test`；新机器写站点文件，`python -m bmkgen.sitecfg check` 全部 ok。
 3. 写项目文件（README 第 5 节；从 `projects/kosmo_teahouse.yaml` 改）。
 4. `python -m bmkgen.cli run <项目> --until s5_layout`：看任务数、layout、`status` 和 `review`。
-5. `python -m bmkgen.cli run <项目> --yes`，或无人值守 `python -m bmkgen.cli accept <项目> --detach`（站点有 P110 / mm-dev4 时走批量，否则本机容器）。
+5. `python -m bmkgen.cli run <项目> --yes`，或无人值守 `python -m bmkgen.cli accept <项目> --detach`（站点有 8 卡云 GPU 机 / 4 卡开发机 时走批量，否则本机容器）。
 6. 看 `<out>/videos/index.html`（每个任务的回放视频，`python -m bmkgen.cli videos <项目>`，accept 自动生成）、`<out>/report.html`、`<out>/accept/<时间>/summary.txt`、`s8_oracle/*/L*_summary.json` 的失败标签；处理审核项后 `regress` 重跑受影响的阶段。
 7. 交付：`<out>/manifest.json` + genie_sim 任务文件（`<out>/genie_files.json` 列出）+ 判定卡 + 摆放卡。
 

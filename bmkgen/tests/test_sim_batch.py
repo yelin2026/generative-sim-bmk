@@ -1,4 +1,4 @@
-"""tools/p110_batch.py without P110: work list, unit plan, ordering, result detection; p110_run.sh syntax"""
+"""tools/sim_batch.py without a sim host: work list, unit plan, ordering, result detection; sim_host_run.sh syntax"""
 import importlib.util
 import json
 import os
@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 TOOLS = Path(__file__).resolve().parents[2] / "tools"
-spec = importlib.util.spec_from_file_location("p110_batch", TOOLS / "p110_batch.py")
+spec = importlib.util.spec_from_file_location("sim_batch", TOOLS / "sim_batch.py")
 PB = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(PB)
 
@@ -69,8 +69,8 @@ def test_plan_order_and_results(tmp_path, monkeypatch):
     assert prog["total"] == 5 and prog["done"] == 1
 
 
-def test_p110_run_syntax():
-    assert subprocess.run(["bash", "-n", str(TOOLS / "p110_run.sh")]).returncode == 0
+def test_sim_host_run_syntax():
+    assert subprocess.run(["bash", "-n", str(TOOLS / "sim_host_run.sh")]).returncode == 0
 
 
 # ---------------------------------------------------------------- probe first, s9 gating, worker loop (2026-11-28)
@@ -189,14 +189,14 @@ def test_batch_id_unique_and_kept(tmp_path):
 
 
 def _sel_block():
-    src = (TOOLS / "p110_run.sh").read_text()
-    a = src.index('eval "$(python3 - "$PCTR" "$CTR_TO_WS" "$CTR_TO_P110" <<\'EOF\'\n')
+    src = (TOOLS / "sim_host_run.sh").read_text()
+    a = src.index('eval "$(python3 - "$PCTR" "$CTR_TO_WS" "$CTR_TO_HOST" <<\'EOF\'\n')
     a = src.index("\n", a) + 1
     return src[a:src.index("\nEOF\n", a)]
 
 
 def test_sync_verify_list(tmp_path):
-    """p110_run.sh lists the out-dir files the sims read by absolute path (plan, the spec it names, contract, the
+    """sim_host_run.sh lists the out-dir files the sims read by absolute path (plan, the spec it names, contract, the
     manifest) for the sha256 check after the sync; results of s7 / s8 / s9 are not on it"""
     ws = tmp_path / "assets"
     out = ws / "bmkgen_out" / "p"

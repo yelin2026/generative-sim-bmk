@@ -21,7 +21,7 @@ Backends (`llm.backend`):
                 llm.gcp.use_api_key, the Gemini API with the key in $GEMINI_API_KEY / $GOOGLE_API_KEY (llm.gcp.api_key_env).
                 Default model gemini-4-argon, fallback gemini-4-hydrogen. Structured output via
                 response_json_schema; web lookups via the Google Search tool. This is what experiments use
-                on the workstation / P110 (user decision 2026-11-26: Claude Code tokens are too expensive there).
+                on the workstation / 8-GPU host (user decision 2026-11-26: Claude Code tokens are too expensive there).
   claude_code - the Claude Code CLI on this machine (`claude -p`), headless. Structured output through
                 --json-schema; images are passed as file paths the CLI may Read; web lookups use its own
                 WebSearch / WebFetch tools. This is the default (user decision 2026-11-26).

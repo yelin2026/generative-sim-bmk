@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
-# Devbox counterpart of tools/p110_run.sh, for tools/p110_batch.py --runner tools/devbox_run.sh (driver started on the
-# MaxMerlin devbox itself). Runs a python module of this repo locally in host mode (tools/devbox_isaac.sh) on a free
+# Devbox counterpart of tools/sim_host_run.sh, for tools/sim_batch.py --runner tools/devbox_run.sh (driver started on the
+# 4-GPU devbox itself). Runs a python module of this repo locally in host mode (tools/devbox_isaac.sh) on a free
 # (GPU, slot): one lock per (GPU, slot) under /tmp/bmkgen_devbox; GPUs tried by free memory, most first.
-# Per slot s on GPU g (same plan as p110_run.sh): ROS_DOMAIN_ID 60+g+8s, oracle TCP ports 20000+100*(5g+s) ..+99,
+# Per slot s on GPU g (same plan as sim_host_run.sh): ROS_DOMAIN_ID 60+g+8s, oracle TCP ports 20000+100*(5g+s) ..+99,
 # BMKGEN_GPU=g (sim_launch.patch_gpu -> SimulationApp active_gpu/physics_gpu=g, multi_gpu off; CUDA_VISIBLE_DEVICES
 # must NOT be used: Isaac's RTX then finds no matching graphics device and renders nothing, 2026-11-28).
 #   tools/devbox_run.sh -m bmkgen.cli run <project> --only s7_physics --force s7_physics
 #   tools/devbox_run.sh --stop <id>...     stop our runs (process group)
 #   tools/devbox_run.sh --list             our live runs: id gpu slot age_s
-# Env: P110_GPUS (default BMKGEN_DEVBOX_GPUS = site devbox gpus, else "0 1 2 3"), P110_SLOTS_PER_GPU (1..5), BMKGEN_DEVBOX_MIN_FREE_MB (14000), BMKGEN_ORACLE.
+# Env: SIM_GPUS (default BMKGEN_DEVBOX_GPUS = site devbox gpus, else "0 1 2 3"), SIM_SLOTS_PER_GPU (1..5), BMKGEN_DEVBOX_MIN_FREE_MB (14000), BMKGEN_ORACLE.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 . "$HERE/tools/site_env.sh"   # site file values (bmkgen/sitecfg.py), when one is in use
-GPUS=${P110_GPUS:-${BMKGEN_DEVBOX_GPUS:-"0 1 2 3"}}   # batch, else site hosts.<devbox>.gpus (site_env.sh)
-SLOTS=${P110_SLOTS_PER_GPU:-1}
+GPUS=${SIM_GPUS:-${P110_GPUS:-${BMKGEN_DEVBOX_GPUS:-"0 1 2 3"}}}   # P110_*: old names; batch, else site hosts.<devbox>.gpus (site_env.sh)
+SLOTS=${SIM_SLOTS_PER_GPU:-${P110_SLOTS_PER_GPU:-1}}
 MIN_FREE=${BMKGEN_DEVBOX_MIN_FREE_MB:-14000}
 ST=/tmp/bmkgen_devbox
 mkdir -p "$ST/locks" "$ST/runs"
-[ "$SLOTS" -ge 1 ] && [ "$SLOTS" -le 5 ] || { echo "[devbox] P110_SLOTS_PER_GPU must be 1..5" >&2; exit 2; }
+[ "$SLOTS" -ge 1 ] && [ "$SLOTS" -le 5 ] || { echo "[devbox] SIM_SLOTS_PER_GPU must be 1..5" >&2; exit 2; }
 case ${1:-} in
   --stop)
     shift

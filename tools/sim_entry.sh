@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Container entry for bmkgen runs on P110 (tools/p110_run.sh, one-shot units and persistent workers), in place of the
-# image's /usr/local/bin/geniesim-entrypoint. The P110 containers all share ONE writable rootfs directory
+# Container entry for bmkgen runs on the 8-GPU host (tools/sim_host_run.sh, one-shot units and persistent workers), in place of the
+# image's /usr/local/bin/geniesim-entrypoint. The 8-GPU host containers all share ONE writable rootfs directory
 # (ctr run --rootfs), so the entrypoint's per-start bootstrap (pip install -e of the 5 geniesim peers into
 # /isaac-sim/.local, the libuipc check) only rewrites what the previous container already installed - 20-40 s per start
 # and an uninstall/reinstall race with the containers that are running. When that install is present this script does

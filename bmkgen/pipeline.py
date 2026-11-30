@@ -83,7 +83,7 @@ class Project:
 
 def to_local(path: str, path_map: List[List[str]]) -> str:
     """project paths are written as host paths; inside the Isaac container translate them with path_map.
-    BMKGEN_GENIE_ROOT (a sim host without containers, mm-dev4: the batch's genie_sim version dir, see
+    BMKGEN_GENIE_ROOT (a sim host without containers, 4-GPU devbox: the batch's genie_sim version dir, see
     bmkgen/sim_version.py) replaces the /workspace prefix, which there is a symlink to the shared genie_sim copy."""
     if not path or not _in_isaac():
         return path
@@ -203,6 +203,14 @@ def _rules_digest(files: List[Path]) -> str:
     return json.dumps({n: repr(getattr(rules, n, "<missing>")) for n in used}, sort_keys=True)
 
 
+RUN_LOCATION_KEYS = ("host", "verify_host", "remote")   # where a stage runs (physics / layout host): results equal
+
+
+def _hash_section(v):
+    """a project section as a stage input: without the keys that only say which machine runs it"""
+    return {k: x for k, x in v.items() if k not in RUN_LOCATION_KEYS} if isinstance(v, dict) else v
+
+
 def _hash_inputs(ctx: Ctx, mod, name: str) -> str:
     h = hashlib.sha256()
     files = _code_closure(Path(mod.__file__), getattr(mod, "CODE_DEPS", []))
@@ -211,7 +219,7 @@ def _hash_inputs(ctx: Ctx, mod, name: str) -> str:
         h.update(f.read_bytes())
     h.update(_rules_digest(files).encode())                # only the rules constants these files reference, by value
     section = getattr(mod, "PROJECT_KEYS", [])
-    h.update(json.dumps({k: ctx.p.raw.get(k) for k in section}, sort_keys=True, default=str).encode())
+    h.update(json.dumps({k: _hash_section(ctx.p.raw.get(k)) for k in section}, sort_keys=True, default=str).encode())
     if getattr(mod, "USES_LLM", False):            # an answer with the LLM on differs from the code fallback
         h.update(f"llm={ctx.llm.backend}".encode())
         m = getattr(ctx.llm, "model", "")
@@ -252,7 +260,7 @@ def reuse_key(ctx, name: str) -> str:
         h.update(str(f.relative_to(PKG.resolve())).encode())
         h.update(f.read_bytes())
     h.update(_rules_digest(files).encode())
-    h.update(json.dumps({k: ctx.p.raw.get(k) for k in getattr(mod, "PROJECT_KEYS", [])}, sort_keys=True, default=str).encode())
+    h.update(json.dumps({k: _hash_section(ctx.p.raw.get(k)) for k in getattr(mod, "PROJECT_KEYS", [])}, sort_keys=True, default=str).encode())
     if getattr(mod, "SIM_VERSION", False):
         h.update(f"sim={_sim_id(ctx)}".encode())
     for up in STAGES[:STAGES.index(name)]:
@@ -414,7 +422,7 @@ def _in_isaac() -> bool:
 
 
 def _run_in_isaac(ctx: Ctx, name: str, project_path: str) -> dict:
-    # BMKGEN_ISAAC_CMD overrides the project for one run (e.g. tools/p110_run.sh: the cloud GPU host P110)
+    # BMKGEN_ISAAC_CMD overrides the project for one run (e.g. tools/sim_host_run.sh: the cloud GPU host 8-GPU host)
     cmd = os.environ.get("BMKGEN_ISAAC_CMD") or ctx.p.isaac.get("cmd")
     if not cmd:
         raise RuntimeError(f"{name} needs Isaac Sim: set isaac.cmd in the project (see tools/run_in_isaac.sh)")

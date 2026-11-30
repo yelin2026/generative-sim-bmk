@@ -36,7 +36,7 @@ from typing import Any, Dict, List, Optional
 
 from . import rules
 
-# ---------------------------------------------------------------- G2 tuned constants (P110 / workstation measured)
+# ---------------------------------------------------------------- G2 tuned constants (8-GPU host / workstation measured)
 PRE_GRASP_M = 0.12            # pre-grasp: back along the approach direction
 TOP_GRASP_FWD_M = 0.01        # top grasp of a round object: 1 cm forward in the base frame so the pads close below the equator
 LIFT_M = rules.LIFT_M         # 0.10

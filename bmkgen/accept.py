@@ -1,7 +1,7 @@
 """Unattended acceptance run (bmkgen.cli accept; replaced tools/accept_unattended.sh, removed 2026-11-29): no Claude, no Mac, nothing asks.
 
-    python -m bmkgen.cli accept projects/kosmo_teahouse.yaml --detach                  # P110, persistent workers
-    python -m bmkgen.cli accept P.yaml --slots 3 --host p110|mm-dev4|p110,mm-dev4 [--host-gpus mm-dev4=0 1] [--host-slots mm-dev4=4]
+    python -m bmkgen.cli accept projects/kosmo_teahouse.yaml --detach                  # 8-GPU host, persistent workers
+    python -m bmkgen.cli accept P.yaml --slots 3 --host gpu8|gpu4|gpu8,gpu4 [--host-gpus gpu4=0 1] [--host-slots gpu4=4]
                                [--mode container] [--no-probe-first] --detach
     python -m bmkgen.cli accept P.yaml --resume --detach      # after a workstation reboot / a killed driver: continue the
                                                               # newest acceptance (finished steps skipped, batch resumed)
@@ -15,9 +15,9 @@ Steps (each logged; a failed step is recorded and the next one still runs when i
      each kept task's probe layout with the new version, compared with the previous oracle results; a success-rate drop
      above --regress-max-drop / accept.regress.max_drop (default 0.2) stops the acceptance here (no batch, no s10/s11,
      the comparison in the summary); plus the s5 host planner replica vs genie expand agreement (report only)
-  2. s7 physics, s8 oracle, s9 judge self-check on the sim host (tools/p110_batch.py with the batch options below), on
-     <out>/p110_accept.yaml = the project + accept overrides (project section `accept: {oracle: {...}}` merged over the
-     defaults ACCEPT_ORACLE; isaac.cmd -> tools/p110_run.sh; confirm_runs false; repair off)
+  2. s7 physics, s8 oracle, s9 judge self-check on the sim host (tools/sim_batch.py with the batch options below), on
+     <out>/sim_accept.yaml (older runs: p110_accept.yaml) = the project + accept overrides (project section `accept: {oracle: {...}}` merged over the
+     defaults ACCEPT_ORACLE; isaac.cmd -> tools/sim_host_run.sh; confirm_runs false; repair off)
   3. s10 variants, s11 freeze + report on the workstation
   4. summary: <out>/accept/<ts>/{run.log, status.json, summary.txt, summary.json}
   5. videos: replay videos of the oracle episodes (per task 1 success + every failure) -> <out>/videos/index.html
@@ -45,6 +45,17 @@ ACCEPT_ORACLE = {"runs": 1, "null_policies": ["stand_still", "declare_done", "fl
 STEPS = ["recover", "version", "workstation", "regress", "sim", "freeze", "summary", "videos"]
 
 
+
+ACCEPT_YAML = "sim_accept.yaml"      # older runs wrote p110_accept.yaml
+BATCH_DIR = "batches"                # <out>/batches/<id>/ (older runs: <out>/p110_batch/<id>/)
+
+
+def accept_yaml(out: Path) -> Path:
+    """<out>/sim_accept.yaml, or the old p110_accept.yaml of a run made before the rename"""
+    p = Path(out) / ACCEPT_YAML
+    old = Path(out) / "p110_accept.yaml"
+    return old if not p.exists() and old.exists() else p
+
 def _load(path):
     """the project with the site variables expanded (as pipeline.Project.load), so the copies written for the sim
     hosts carry absolute paths"""
@@ -60,7 +71,7 @@ def _merge(a: dict, b: dict) -> dict:
 
 
 def sim_project(project: str, out: Path, local: bool = False) -> Path:
-    """<out>/p110_accept.yaml: the project with the acceptance overrides, isaac through tools/p110_run.sh (local: the
+    """<out>/sim_accept.yaml: the project with the acceptance overrides, isaac through tools/sim_host_run.sh (local: the
     project's own isaac.cmd, default tools/run_in_isaac.sh = the local container)"""
     import yaml
     p = _load(project)
@@ -69,10 +80,10 @@ def sim_project(project: str, out: Path, local: bool = False) -> Path:
     if local:
         p.setdefault("isaac", {}).setdefault("cmd", "tools/run_in_isaac.sh")
     else:
-        p.setdefault("isaac", {})["cmd"] = "tools/p110_run.sh"
+        p.setdefault("isaac", {})["cmd"] = "tools/sim_host_run.sh"
     p["confirm_runs"] = False
     p["repair"] = {"enabled": False}
-    dst = out / "p110_accept.yaml"
+    dst = out / ACCEPT_YAML
     dst.write_text("# written by bmkgen.cli accept from " + str(Path(project).resolve()) + "\n" +
                    yaml.safe_dump(p, sort_keys=False, allow_unicode=True))
     return dst
@@ -189,7 +200,7 @@ class Accept:
             y = sim_project(self.project, self.out, local=True)
             return self.sh([sys.executable, "-m", "bmkgen.cli", "run", y, "--only", "s7_physics", "s8_oracle", "s9_judge", "--yes"])
         y = sim_project(self.project, self.out)
-        cmd = [sys.executable, REPO / "tools" / "p110_batch.py", "run", y, "--stages", "s7", "s8", "s9",
+        cmd = [sys.executable, REPO / "tools" / "sim_batch.py", "run", y, "--stages", "s7", "s8", "s9",
                "--probe-max", self.a.probe_max, "--probe-continue", self.a.probe_continue,
                "--probe-first" if self.a.probe_first else "--no-probe-first",
                "--probe-parallel" if getattr(self.a, "probe_parallel", True) else "--no-probe-parallel",
@@ -198,7 +209,7 @@ class Accept:
         if bd and Path(bd, "progress.json").exists() and not json.loads(Path(bd, "progress.json").read_text()).get("final"):
             cmd += ["--batch-dir", bd]             # resume the unfinished batch of an earlier start
         else:
-            bd = str(self.out / "p110_batch" / time.strftime("%Y%m%d_%H%M%S"))
+            bd = str(self.out / BATCH_DIR / time.strftime("%Y%m%d_%H%M%S"))
             cmd += ["--batch-dir", bd]
         self.status["batch_dir"] = bd
         self.save()
@@ -324,11 +335,11 @@ class Accept:
         self.log(f"regression probe: sim version {prev.get('id')} -> {cur}: {len(picks)} probe layouts ({n_prev} with a "
                  f"previous oracle result)")
         y = sim_project(self.project, self.out, local=self.local)
-        bd = str(self.out / "p110_batch" / (time.strftime("%Y%m%d_%H%M%S") + "_regress"))
+        bd = str(self.out / BATCH_DIR / (time.strftime("%Y%m%d_%H%M%S") + "_regress"))
         if self.local:                    # the probe layouts (BMKGEN_ORACLE pick) in the local container
             cmd = [sys.executable, "-m", "bmkgen.cli", "run", y, "--only", "s7_physics", "s8_oracle", "--yes"]
         else:
-            cmd = [sys.executable, REPO / "tools" / "p110_batch.py", "run", y, "--stages", "s7", "s8", "--no-probe-first",
+            cmd = [sys.executable, REPO / "tools" / "sim_batch.py", "run", y, "--stages", "s7", "s8", "--no-probe-first",
                    "--no-tmax", "--batch-dir", bd, *self._batch_opts()]
         env = dict(os.environ)
         o = json.loads(env.get("BMKGEN_ORACLE") or "{}")
@@ -419,14 +430,14 @@ class Accept:
 def add_args(ap):
     ap.add_argument("project")
     ap.add_argument("--no-videos", action="store_true", help="skip the last step (replay videos, bmkgen.cli videos)")
-    # 5: 11-28 on mm-dev4 (same CPU load, one GPU each): 3 / 4 / 5 slots -> 28 / 33 / 44 oracle units per GPU-hour,
+    # 5: 11-28 on the 4-GPU devbox (same CPU load, one GPU each): 3 / 4 / 5 slots -> 28 / 33 / 44 oracle units per GPU-hour,
     # median episode 319 / 364 / 339 s (within 1.15x of 3 slots)
     ap.add_argument("--slots", type=int, default=int(os.environ.get("SLOTS", "5")), help="slots per GPU (default 5)")
     ap.add_argument("--host", default=sitecfg.accept_host(),
-                    help="a site sim host or several comma-separated (p110 | mm-dev4 | p110,mm-dev4: one batch queue), or "
+                    help="a site sim host or several comma-separated (gpu8 | gpu4 | gpu8,gpu4: one batch queue), or "
                     "local: s7-s9 in the local container, no batch (default: site accept_host, local when the site has no such host)")
-    ap.add_argument("--host-gpus", action="append", default=[], metavar="HOST=GPUS", help="p110_batch --host-gpus")
-    ap.add_argument("--host-slots", action="append", default=[], metavar="HOST=N", help="p110_batch --host-slots")
+    ap.add_argument("--host-gpus", action="append", default=[], metavar="HOST=GPUS", help="sim_batch --host-gpus")
+    ap.add_argument("--host-slots", action="append", default=[], metavar="HOST=N", help="sim_batch --host-slots")
     ap.add_argument("--mode", choices=["worker", "container"], default="worker")
     ap.add_argument("--gpus")
     ap.add_argument("--slot-ids")
@@ -434,9 +445,9 @@ def add_args(ap):
     ap.add_argument("--probe-max", type=int, default=3)
     ap.add_argument("--probe-continue", choices=["success", "infra"], default="success")
     ap.add_argument("--probe-parallel", action=argparse.BooleanOptionalAction, default=True,
-                    help="p110_batch --probe-parallel: idle workers probe a task's next layouts while its first probe runs")
+                    help="sim_batch --probe-parallel: idle workers probe a task's next layouts while its first probe runs")
     ap.add_argument("--s9-early", action=argparse.BooleanOptionalAction, default=True,
-                    help="p110_batch --s9-early: s9 null policies start after a task's first oracle success")
+                    help="sim_batch --s9-early: s9 null policies start after a task's first oracle success")
     ap.add_argument("--regress", choices=["auto", "always", "off"], default="auto",
                     help="regression probe before the batch: auto = when the sim version differs from the previous "
                     "acceptance's (default), always, off")
@@ -444,12 +455,12 @@ def add_args(ap):
                     help="success-rate drop on the probe layouts that stops the acceptance (default accept.regress.max_drop or 0.2)")
     ap.add_argument("--no-replica-check", action="store_true", help="skip the host-replica vs genie expand agreement")
     ap.add_argument("--allow-dirty-genie", action="store_true",
-                    help="p110_batch --allow-dirty-genie: ship uncommitted changes of the genie_sim version paths")
+                    help="sim_batch --allow-dirty-genie: ship uncommitted changes of the genie_sim version paths")
     ap.add_argument("--resume", action="store_true", help="continue the newest acceptance of this project")
     ap.add_argument("--detach", action="store_true", help="start detached (setsid nohup) and return")
     ap.add_argument("--stop", action="store_true",
                     help="stop the newest detached acceptance of this project: its whole process group (pipeline and "
-                         "s5 / s1b workers) and the remote batch (p110_batch stop); --resume continues it later")
+                         "s5 / s1b workers) and the remote batch (sim_batch stop); --resume continues it later")
 
 
 def stop(a) -> int:
@@ -473,9 +484,9 @@ def stop(a) -> int:
     else:
         print(f"{acc.dir}: no pid file (not started with --detach); stop it by its pid")
     if not acc.local:
-        r = subprocess.run([sys.executable, str(REPO / "tools/p110_batch.py"), "stop", str(acc.out / "p110_accept.yaml")],
+        r = subprocess.run([sys.executable, str(REPO / "tools/sim_batch.py"), "stop", str(accept_yaml(acc.out))],
                            cwd=REPO)
-        print(f"p110_batch stop: exit {r.returncode}")
+        print(f"sim_batch stop: exit {r.returncode}")
     acc.log("stopped by accept --stop")
     return 0
 
@@ -499,7 +510,7 @@ def main(argv) -> int:
                              start_new_session=True)
         (acc.dir / "pid").write_text(str(p.pid))     # its own session: pgid == pid (accept --stop kills the group)
         print(f"accept started detached: pid {p.pid}\n  log      {log}\n  summary  {acc.dir / 'summary.txt'}\n"
-              + ("" if acc.local else f"  batch    python tools/p110_batch.py status {acc.out / 'p110_accept.yaml'}\n") +
+              + ("" if acc.local else f"  batch    python tools/sim_batch.py status {accept_yaml(acc.out)}\n") +
               f"  resume   python -m bmkgen.cli accept {a.project} --resume --detach   (after a reboot / kill)")
         return 0
     return Accept(a).run()

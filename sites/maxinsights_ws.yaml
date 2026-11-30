@@ -22,9 +22,9 @@ llm:
     credentials: ~/.config/gcloud/application_default_credentials.json   # gcloud auth application-default login
     project: null                                           # null: the ADC file's quota_project_id
     location: global
-accept_host: p110                                           # bmkgen.cli accept --host default (local = local container)
+accept_host: gpu8                                           # bmkgen.cli accept --host default (local = local container)
 hosts:
-  p110:                                                     # cloud GPU host, ctr containers on a shared geniesim4 rootfs
+  gpu8:                                                     # 8-GPU cloud host, ctr containers on a shared geniesim4 rootfs
     ssh: root@47.85.126.110
     kind: ctr
     sim_root: /mnt/data/yelin/sim
@@ -38,7 +38,7 @@ hosts:
     genie_versions: "{sim_root}/genie_sim_versions"
     gpus: [0, 2, 3, 6, 7]
     forbidden_gpus: [1, 4, 5]                               # other people's GPUs
-  mm-dev4:                                                  # MaxMerlin 4-GPU devbox, geniesim4 image in host mode
+  gpu4:                                                     # 4-GPU devbox, geniesim4 image in host mode
     ssh: mm-dev4                                            # ~/.ssh/config alias
     kind: hostenv
     sim_root: /mnt/training/robot_learning/users/yelin/sim
@@ -58,3 +58,6 @@ hosts:
     max_slots_per_gpu: 3                                    # batch cap per GPU (devbox pid limit)
     s5_workers: 64
     s5_verify_procs: 48
+host_aliases:                                               # names these hosts had before 2026-11-30 (old project files / commands)
+  p110: gpu8
+  mm-dev4: gpu4

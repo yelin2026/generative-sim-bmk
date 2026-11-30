@@ -25,7 +25,7 @@ BMKGEN_PHYS_EPISODES=<json file>  (s8 physics-extreme oracle episodes)
   thread that steps Kit), so right after the reset of episode k its values are set live on /Workspace/Objects/<name> (phys_ranges.live_override: mass of the
   rigid body, friction / restitution of the bound physics materials; attribute values only, no schema changes) and
   the previous episode's changes are restored. The log line "phys episode k" carries the mass PhysX reports.
-BMKGEN_GPU=<index>  (MaxMerlin devbox, tools/devbox_run.sh: several slots share one host with all GPUs visible)
+BMKGEN_GPU=<index>  (4-GPU devbox, tools/devbox_run.sh: several slots share one host with all GPUs visible)
   SimulationApp gets active_gpu = physics_gpu = <index>, multi_gpu = False (genie_sim's AppLauncher passes no GPU
   keys). CUDA_VISIBLE_DEVICES cannot do this: Isaac's RTX then matches no graphics device and renders nothing.
 

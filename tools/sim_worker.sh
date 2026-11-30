@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Persistent bmkgen worker (tools/p110_batch.py --mode worker): one per (GPU, slot), started once per batch by
-# tools/p110_run.sh --worker inside a long-lived container (P110) or under the devbox host env (mm-dev4); runs the
+# Persistent bmkgen worker (tools/sim_batch.py --mode worker): one per (GPU, slot), started once per batch by
+# tools/sim_host_run.sh --worker inside a long-lived container (8-GPU host) or under the devbox host env (4-GPU devbox); runs the
 # batch's units one after another, so container start, the geniesim bootstrap and the code / out-dir sync happen once.
 #   sim_worker.sh <worker dir> <code dir>
 # Queue (worker dir): inbox/<job>.job  line 1 = BMKGEN_ORACLE JSON (port_base is set here from PORT_BASE),
 #                                       lines 2.. = the python arguments, one per line (-m bmkgen.cli run ...)
 #   the oldest job moves to cur/, runs in <code dir> with its output in logs/<job>.log; done/<job>.rc = "rc t_start t_end"
 #   (epoch s) is written atomically when it ends. ready = "t_ready" once the loop runs; heartbeat is touched while idle.
-#   A file "stop" ends the loop after the current job (the driver normally stops workers by PID: p110_run.sh --stop).
+#   A file "stop" ends the loop after the current job (the driver normally stops workers by PID: sim_host_run.sh --stop).
 # Env: PORT_BASE (oracle ports of this slot), ROS_DOMAIN_ID (set by the launcher).
 set -u
 W=$1; CODE=$2

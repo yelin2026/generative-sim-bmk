@@ -26,8 +26,8 @@ tasks:
   templates: [pick_place, put_in_container]
   require_mobile_share: 0.5
   max_tasks: 12
-layout: {host: mm-dev4}
-physics: {host: mm-dev4}
+layout: {host: gpu4}
+physics: {host: gpu4}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:
   cmd: tools/run_in_isaac.sh
