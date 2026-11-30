@@ -37,7 +37,7 @@ Regression (microwave incident, needs Isaac):
 
 The parameter authoring (author_params) and the calibration rule are plain pxr / python and are shared with the host
 side (the physics.usda override layer) and the unit tests; everything Isaac is imported inside the functions.
-Generalized from maxinsights_sim_self kosmo/physics (grasp_test, g2_gripper_test, place_test, cart_test,
+Generalized from evaluate_sim_bmk kosmo/physics (grasp_test, g2_gripper_test, place_test, cart_test,
 microwave_test).
 """
 from __future__ import annotations

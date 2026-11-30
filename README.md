@@ -5,7 +5,7 @@
 > - 排版版本：[docs/REPORT.html](docs/REPORT.html)（GitHub 不渲染 HTML，clone 后用浏览器打开）
 > - 在线版：https://claude.ai/artifact/RyZHKnt7MpjTF4g8AXfEFK （需要分享权限）
 
-`bmkgen`：从仿真资产自动建立并验证机器人操作评测集（BMK）。目标机器人：智元 G2 移动版（crsB 90d）；仿真：genie_sim（Isaac Sim 6.2）；判定与运行器：maxinsights_sim_self 的 bmk 规格和 hook。
+`bmkgen`：从仿真资产自动建立并验证机器人操作评测集（BMK）。目标机器人：智元 G2 移动版（crsB 90d）；仿真：genie_sim（Isaac Sim 6.2）；判定与运行器：evaluate_sim_bmk 的 bmk 规格和 hook。
 
 输入一个项目文件（场景 USD + 物体资产 + 机器人），输出：任务和判定卡、每个任务 5 个经过检查的 layout、genie_sim 任务文件、每个 layout 的参考解回合和判定自检结果、训练 / 评测变体、带 sha256 的 manifest、HTML 报告和真机摆放卡。
 
@@ -24,18 +24,30 @@ pip 装不了、需要事先准备的东西：
 |---|---|---|
 | Linux + NVIDIA GPU（RTX 5090 / RTX PRO 6000 验证过；每个仿真回合约 7 GB 显存） | s1b / s7 / s8 / s9 仿真阶段 | s0–s5 主要是 CPU |
 | Python 3.10 | 流水线本身（`.venv`） | 工作站用的是 Ubuntu 自带的 3.10.12 |
-| genie_sim 源码 checkout | 机器人 URDF / 配置、genie 逆解、benchmark 运行器；s6 往里写 `bmkgen_*` 任务文件 | 站点键 `paths.genie_sim`，容器里是 `/workspace` |
+| genie_sim 源码（[genie_sim_maxinsights](https://github.com/yelin2026/genie_sim_maxinsights)） | 机器人 URDF / 配置、genie 逆解、benchmark 运行器；s6 往里写 `bmkgen_*` 任务文件 | 嵌套子模块 `evaluate_sim_bmk/genie_sim_maxinsights/`，`--recurse-submodules` 一起拉下来，版本由 evaluate_sim_bmk 钉住（建 BMK 和评测用同一份 genie_sim）；也可以单独 `git clone https://github.com/yelin2026/genie_sim_maxinsights.git`。站点键 `paths.genie_sim`（`sites/example.yaml` 默认指向嵌套子模块），容器里是 `/workspace` |
 | genie_sim 资产目录（含 kosmo 场景、G2 机器人 USD、物体） | 场景和物体 | 站点键 `paths.assets_root`，容器里是 `/geniesim_assets`；输出目录也放在它下面，宿主机和容器都能看到 |
 | geniesim4 镜像（Isaac Sim 6.2 + genie_sim 运行环境） | 仿真阶段 | 工作站：一个正在运行的 docker 容器（默认名 `geniesim4`，用户 `isaac-sim`，挂载上面两个目录）；没有 docker 的机器（MaxMerlin devbox）：解开的 rootfs + `geniesim-host-env.sh`，见 `tools/devbox_isaac.sh` |
-| maxinsights_sim_self 仓库及其镜像副本 | bmk 规格格式、校验器、判定 hook、runner | `paths.bmk_repo`；容器里运行的副本 `paths.bmk_mirror`（默认 `<genie_sim>/output/maxinsights_sim_self`） |
+| evaluate_sim_bmk（git 子模块 `evaluate_sim_bmk/`，[github.com/yelin2026/evaluate_sim_bmk](https://github.com/yelin2026/evaluate_sim_bmk)）及其镜像副本 | bmk 规格格式、校验器、判定 hook、runner | `paths.bmk_repo`（默认就是子模块）；容器里运行的副本 `paths.bmk_mirror`（默认 `<genie_sim>/output/evaluate_sim_bmk`） |
 | Google Cloud ADC（Vertex AI 上的 Gemini） | s1 / s3 / s8 修复里的大模型提议 | `gcloud auth application-default login --no-launch-browser`；没有凭据时大模型自动关闭，相应条目进审核队列 |
 | 可选：P110 云 GPU 主机、mm-dev4 devbox 的 ssh 访问 | 批量跑 s7 / s8 / s9（`accept`）、s5 远程采样 | 只在 MaxInsights 内部可用；新机器可以全部在本机容器里跑 |
 | 可选：CUDA 12.x nvcc | cuRobo GPU 逆解（`requirements-curobo.txt`） | 目前只有 `tools/bench_reach.py` 和测试用到，没有它不影响流水线 |
 
 ## 2. 安装
 
+代码仓库的层级（两个 git 子模块，嵌套一层）：
+
+```
+create_bmk/                          github.com/yelin2026/generative-sim-bmk
+└── evaluate_sim_bmk/                子模块，https://github.com/yelin2026/evaluate_sim_bmk（判定 hook、runner、bmk 规格）
+    └── genie_sim_maxinsights/       子模块，https://github.com/yelin2026/genie_sim_maxinsights（genie_sim 源码）
+```
+
+genie_sim 只放一份，放在 evaluate_sim_bmk 下面：evaluate_sim_bmk 本身就要钉住它评测用的 genie_sim 版本，create_bmk 再钉住 evaluate_sim_bmk，这样建 BMK 和评测 BMK 用的一定是同一个 genie_sim，也不会下载两份。要升级 genie_sim：先在 evaluate_sim_bmk 里更新子模块并提交，再在 create_bmk 里更新 evaluate_sim_bmk 的指向。
+
 ```bash
-git clone git@github.com:yelin2026/generative-sim-bmk.git create_bmk && cd create_bmk
+git clone --recurse-submodules git@github.com:yelin2026/generative-sim-bmk.git create_bmk && cd create_bmk
+# 已经 clone 过（没带子模块）：git submodule update --init --recursive
+# 拉下来的是 evaluate_sim_bmk/（评测代码）和它里面的 evaluate_sim_bmk/genie_sim_maxinsights/（genie_sim 源码）
 tools/setup_venv.sh --test            # 建 .venv，pip install -r requirements.txt，跑全部单元测试（约 1 分钟）
 cp sites/example.yaml ~/.config/bmkgen/site.yaml   # 新机器：写上本机的 genie_sim / 资产 / 容器（见 docs/SITE.md）
 .venv/bin/python -m bmkgen.sitecfg check           # 检查路径、容器、ADC 是否就绪

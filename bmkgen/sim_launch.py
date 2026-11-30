@@ -1,5 +1,5 @@
-"""bmkgen launcher for genie_sim's app.py: the maxinsights_sim_self judge hook (bmk/adapters/geniesim_launch.py, unchanged)
-plus bmkgen's speed-ups, all opt-in by environment variable. genie_sim and maxinsights_sim_self files are not modified.
+"""bmkgen launcher for genie_sim's app.py: the evaluate_sim_bmk judge hook (bmk/adapters/geniesim_launch.py, unchanged)
+plus bmkgen's speed-ups, all opt-in by environment variable. genie_sim and evaluate_sim_bmk files are not modified.
 
 tools/bmkgen_python is the GENIESIM_PY_CMD (like maxinsights tools/bmk_python):
   bmkgen_python <.../app/app.py> [args]  -> geniesim_launch patches + the ones below, then app.py
@@ -51,7 +51,7 @@ import time
 from collections import deque
 
 PKG_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BMK_ROOT = os.environ.get("BMKGEN_BMK_ROOT") or "/workspace/output/maxinsights_sim_self"
+BMK_ROOT = os.environ.get("BMKGEN_BMK_ROOT") or "/workspace/output/evaluate_sim_bmk"
 BLACK = None
 
 

@@ -1,7 +1,7 @@
 """s4_tasks: 任务生成
 Input : s1 assets, s2 scene, s3 robot card, project.tasks {templates, include, exclude, max_tasks, require_mobile_share}
 Output: artifacts/s4_tasks/tasks.json (list[TaskSpec]), cards/<task_id>.yaml (judge card in the bmk spec dialect of
-        maxinsights_sim_self: same structure as K01 / K02 / K03), candidates.json (everything that was feasible)
+        evaluate_sim_bmk: same structure as K01 / K02 / K03), candidates.json (everything that was feasible)
   1. enumerate (code): templates.py x graspable assets x surfaces / containers / articulated objects, filtered by
      capability (grasp width vs gripper, articulated category in v1 list, shelf surfaces present, robot.mobile)
   2. select + write language (llm): a diverse set with >= require_mobile_share mobile tasks, zh/en names and

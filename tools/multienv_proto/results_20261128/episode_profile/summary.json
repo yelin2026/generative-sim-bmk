@@ -1,0 +1,44 @@
+{
+ "result_json": "/geniesim_assets/bmkgen_out/_mep_yl/runs/bmkgen_kosmo_teahouse_g2m_pick_place__cola__bar_inner_low_counter__south_booth_table_east_l4/20261128-075730_mep/hook/20261128-075804_bmkgen_kosmo_teahouse_g2m_pick_place__cola__bar_inner_low_counter__south_booth_table_east_l4/result.json",
+ "success": true,
+ "end_reason": "success",
+ "steps_used": 2109,
+ "t_max_steps": 3600,
+ "progress": 1.0,
+ "failure_tags": [],
+ "step_failure_tags": [],
+ "checkpoints": {
+  "grasp": 108.35,
+  "lifted": 110.85,
+  "carried": 201.55,
+  "placed": 268.7
+ },
+ "violations": [],
+ "goal_first_t": 267.7,
+ "hook_errors": [],
+ "control_steps": 2130,
+ "early_stop": {
+  "idle_t": 269.45,
+  "stopped": false
+ },
+ "physics_ticks": 16246,
+ "sim_s": 270.75,
+ "episode_wall_s": 270.1,
+ "run_dir": "/geniesim_assets/bmkgen_out/_mep_yl/runs/bmkgen_kosmo_teahouse_g2m_pick_place__cola__bar_inner_low_counter__south_booth_table_east_l4/20261128-075730_mep",
+ "policy": "oracle",
+ "port": 23400,
+ "sim_exit": 0,
+ "plan_s": 30.1,
+ "wall_s": 306.1,
+ "total_s": 306.1,
+ "task": "bmkgen_kosmo_teahouse_g2m_pick_place__cola__bar_inner_low_counter__south_booth_table_east_l4",
+ "layout": "L4",
+ "tag": "mep",
+ "episode": 0,
+ "episodes": 1,
+ "speed": {
+  "no_render": true,
+  "early_stop": true,
+  "overlap_plan": true
+ }
+}

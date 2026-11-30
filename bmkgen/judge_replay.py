@@ -1,4 +1,4 @@
-"""Offline judge: feed recorded hook states (states.jsonl) through the maxinsights_sim_self judge (bmk), without Isaac.
+"""Offline judge: feed recorded hook states (states.jsonl) through the evaluate_sim_bmk judge (bmk), without Isaac.
 
 Used for
   - early stop (sim_launch.py): once the episode's outcome can no longer change (the policy holds still and the scene
@@ -8,7 +8,7 @@ Used for
   - verification: replay a recorded run and compare with its result.json (verdict()).
 
 The judge only reads WorldState frames, so replay = the online verdict as long as the frames are the same
-(bmk/judge.py docstring). The bmk package comes from the bmk mirror (container: /workspace/output/maxinsights_sim_self).
+(bmk/judge.py docstring). The bmk package comes from the bmk mirror (container: /workspace/output/evaluate_sim_bmk).
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 from typing import Iterable, List, Optional
 
-BMK_ROOT_DEFAULT = "/workspace/output/maxinsights_sim_self"
+BMK_ROOT_DEFAULT = "/workspace/output/evaluate_sim_bmk"
 STATIC_POS_M = 0.002          # static scene: no object / base moved more than this ...
 STATIC_ROT_DEG = 0.5          # ... or turned more than this ...
 STATIC_WINDOW_S = 1.0         # ... over the last second of frames

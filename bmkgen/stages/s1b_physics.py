@@ -46,7 +46,7 @@ Ranges + solver (2026-11-28, bmkgen/phys_ranges.py):
 Notes: needs_isaac is False on purpose: estimation (LLM, Gemini on the host) runs here, then the stage hops into the
 Isaac container by itself for the tests (isaac.cmd -m bmkgen.physics_tests job.json, one Kit start for all assets;
 the calibration loop runs inside). Project section `physics`: {sim: true, gpu_free_mb, gpu_wait_s, gripper_force}.
-Reuses the ideas of maxinsights_sim_self kosmo/physics (BMK1: grasp_test, place_test, g2_gripper_test, cart_test,
+Reuses the ideas of evaluate_sim_bmk kosmo/physics (BMK1: grasp_test, place_test, g2_gripper_test, cart_test,
 microwave_test).
 """
 from __future__ import annotations

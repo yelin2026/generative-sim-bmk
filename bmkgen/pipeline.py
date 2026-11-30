@@ -57,7 +57,7 @@ class Project:
     tasks: Dict[str, Any] = dc.field(default_factory=dict)       # {"templates": [...], "max_tasks": n, "include": [...]}
     llm: Dict[str, Any] = dc.field(default_factory=lambda: {"enabled": True})
     isaac: Dict[str, Any] = dc.field(default_factory=dict)       # {"cmd": "tools/run_in_isaac.sh", "python": "/isaac-sim/python.sh"}
-    external: Dict[str, Any] = dc.field(default_factory=dict)    # {"bmk_repo": maxinsights_sim_self, "bmk_mirror": its mirror in genie_sim/output, "genie_sim": genie_sim root}
+    external: Dict[str, Any] = dc.field(default_factory=dict)    # {"bmk_repo": evaluate_sim_bmk, "bmk_mirror": its mirror in genie_sim/output, "genie_sim": genie_sim root}
     path_map: List[List[str]] = dc.field(default_factory=list)  # [[host_prefix, container_prefix], ...]; project paths are host paths
     raw: Dict[str, Any] = dc.field(default_factory=dict)
 

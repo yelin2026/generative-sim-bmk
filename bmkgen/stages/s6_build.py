@@ -20,6 +20,7 @@ Layout.params conventions: see bmkgen/genie_task.py.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -83,7 +84,9 @@ def run(ctx) -> dict:
     subprocess.run(["chmod", "-R", "a+rwX", str(ctx.out)], check=False)
     repo = ctx.p.external.get("bmk_repo")
     if repo and Path(repo).exists():
-        r = subprocess.run(["bash", "-c", f". {repo}/tools/_env.sh && mss_sync"], capture_output=True, text=True)
+        mirror = ctx.p.external.get("bmk_mirror") or ""
+        env = dict(os.environ, MSS_MIRROR=mirror, MSS_CTR=ctx.ctr(mirror)) if mirror else None
+        r = subprocess.run(["bash", "-c", f". {repo}/tools/_env.sh && mss_sync"], capture_output=True, text=True, env=env)
         ctx.log(f"[s6] mss_sync -> {r.returncode}")
     for k, v in errors.items():
         ctx.review.add(f"s6.{k}", "s6_build", f"layout not built: {v}", source="code")

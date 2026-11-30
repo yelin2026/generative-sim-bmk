@@ -53,6 +53,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 SIMHOST=${BMKGEN_SIMHOST:-p110}
+BMK_MIRROR_NAME=${BMKGEN_BMK_MIRROR_NAME:-evaluate_sim_bmk}   # dir of the evaluate_sim_bmk mirror under genie_sim/output
 # Host settings from the site (bmkgen/sitecfg.py hosts.<SIMHOST>, `python -m bmkgen.sitecfg sim-host <name>`; the built-in
 # defaults are what this script had): P (ssh), SIM (sim_root), KIND (ctr = containerd on a shared geniesim4 rootfs,
 # runs as uid 1234 in there | hostenv = the image's rootfs on the host, e.g. the MaxMerlin devbox: no docker, symlinks
@@ -173,8 +174,8 @@ print(f\"GVX={shlex.quote(m['id'])}; ROBOT={shlex.quote(m['assets'].get('robot')
     "${SSH[@]}" "$P" "set -e; mkdir -p $STG/source $STG/output
       for t in $TREES; do [ -e $GENIE_SHARED/\$t ] || continue
         if [ -d $GENIE_SHARED/\$t ]; then mkdir -p $STG/\$t; rsync -a --exclude='bmkgen_*' --exclude=__pycache__ $GENIE_SHARED/\$t/ $STG/\$t/; else cp -a $GENIE_SHARED/\$t $STG/\$t; fi; done
-      M=$GENIE_SHARED/output/maxinsights_sim_self
-      if [ -d \$M ]; then mkdir -p $STG/output/maxinsights_sim_self; rsync -a --exclude=/out --exclude=/.git --exclude=__pycache__ \$M/ $STG/output/maxinsights_sim_self/; fi
+      M=$GENIE_SHARED/output/$BMK_MIRROR_NAME
+      if [ -d \$M ]; then mkdir -p $STG/output/$BMK_MIRROR_NAME; rsync -a --exclude=/out --exclude=/.git --exclude=__pycache__ \$M/ $STG/output/$BMK_MIRROR_NAME/; fi
       if [ -n '$ROBOT' ] && [ -d $ASSETS_SHARED/$ROBOT ]; then mkdir -p $STG/.bmkgen_assets/$ROBOT; rsync -a $ASSETS_SHARED/$ROBOT/ $STG/.bmkgen_assets/$ROBOT/; fi" \
       || { log "seeding $STG failed"; exit 2; }
     for t in $TREES; do

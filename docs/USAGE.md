@@ -1,6 +1,6 @@
 # bmkgen 使用说明
 
-从仿真资产自动生成并验证机器人操作评测集（BMK）。第一版目标机器人：智元 G2 移动版（crsB 90d），仿真：genie_sim（Isaac Sim 6.2），判定和运行器：maxinsights_sim_self 的 bmk 规格与 hook。
+从仿真资产自动生成并验证机器人操作评测集（BMK）。第一版目标机器人：智元 G2 移动版（crsB 90d），仿真：genie_sim（Isaac Sim 6.2），判定和运行器：evaluate_sim_bmk 的 bmk 规格与 hook。
 
 ## 1. 运行
 

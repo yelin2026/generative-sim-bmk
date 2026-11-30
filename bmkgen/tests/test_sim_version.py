@@ -128,7 +128,7 @@ def test_export_and_verify(fake, tmp_path):
     assert r.returncode == 0 and json.loads(r.stdout)["ok"]
     _w(d, f"{PKG}/benchmark/config/eval_tasks/bmkgen_t_l0.json", "{}")          # task files synced in later: still ok
     _w(d, f"{PKG}/benchmark/config/robot_init_states.py", "TASK_INFO_DICT = {}\n# >>> bmkgen t\n# <<< bmkgen t\n")
-    _w(d, "output/maxinsights_sim_self/bmk/x.py", "m = 1\n")
+    _w(d, "output/evaluate_sim_bmk/bmk/x.py", "m = 1\n")
     assert subprocess.run(py, capture_output=True).returncode == 0
     live = subprocess.run(py + ["--live-assets", str(fake.a), "--require-live"], capture_output=True, text=True)
     assert live.returncode == 0 and json.loads(live.stdout)["live_assets"]["ok"]

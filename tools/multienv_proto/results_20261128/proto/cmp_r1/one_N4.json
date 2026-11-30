@@ -1,0 +1,1 @@
+{"n": 4, "render": 1, "batched": 1, "gpu": 0, "steps": 2400, "hz": 60.0, "step_ms_mean": 18.337, "step_ms_p50": 17.4, "step_ms_p90": 17.98, "ctrl_ms_mean": 0.159, "wall_s": 44.2, "sim_s_per_env": 40.0, "agg_sim_per_wall": 3.62, "arm_moved_rad": 0.151, "base_z": [0.0, 0.0, 0.0, 0.0], "startup_s": 27.2, "pid": 277655}

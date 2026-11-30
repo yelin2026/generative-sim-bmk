@@ -48,7 +48,7 @@ def test_defaults_are_the_old_constants(site):
     assert m["host_env"] == f"{SIM}/bin/geniesim-host-env.sh"
     assert m["genie_versions"] == f"{SIM}/genie_sim_versions"
     assert sitecfg.path("assets_root") == "/home/yelin/codes/genie_sim_assets"
-    assert sitecfg.path("bmk_mirror") == "/home/yelin/codes/genie_sim/output/maxinsights_sim_self"
+    assert sitecfg.path("bmk_mirror") == "/home/yelin/codes/genie_sim/output/evaluate_sim_bmk"
     assert sitecfg.get("container.name") == "geniesim4"
     assert sitecfg.container_path_map() == [["/home/yelin/codes/genie_sim_assets", "/geniesim_assets"],
                                             ["/home/yelin/codes/genie_sim", "/workspace"]]
@@ -80,7 +80,7 @@ def test_user_file_merges_over_defaults(site):
     sitecfg.reload()
     assert sitecfg.site_file() == f
     assert sitecfg.path("genie_sim") == f"{site}/gs"
-    assert sitecfg.path("bmk_mirror") == f"{site}/gs/output/maxinsights_sim_self"     # default follows genie_sim
+    assert sitecfg.path("bmk_mirror") == f"{site}/gs/output/evaluate_sim_bmk"     # default follows genie_sim
     assert sitecfg.get("container.name") == "gs_isaac" and sitecfg.get("container.user") == "isaac-sim"
     assert sitecfg.container_path_map() == [["/data/assets", "/geniesim_assets"], [f"{site}/gs", "/workspace"]]
     assert "p110" not in sitecfg.get("hosts") and "mm-dev4" in sitecfg.get("hosts")
@@ -102,7 +102,7 @@ def test_env_var_wins_and_missing_file_fails(site, monkeypatch):
 def test_example_site_parses(site, monkeypatch):
     monkeypatch.setenv("BMKGEN_SITE", str(REPO / "sites" / "example.yaml"))
     s = sitecfg.reload()
-    assert s["paths"]["genie_sim"] == f"{site}/codes/genie_sim" and s["hosts"] == {}
+    assert s["paths"]["genie_sim"] == f"{REPO}/evaluate_sim_bmk/genie_sim_maxinsights" and s["hosts"] == {}   # nested submodule
 
 
 def test_shell_env(site):
@@ -155,8 +155,8 @@ def test_expand_project(site):
     assert e["out"] == "/home/yelin/codes/genie_sim_assets/bmkgen_out/x" and e["scene"]["note"] == "{not_a_var}"
     assert e["robot"]["urdf"] == "/home/yelin/codes/genie_sim/r.urdf" and e["assets"][0]["path"] == f"{site}/a.usd"
     assert e["path_map"] == sitecfg.container_path_map()
-    assert e["external"] == {"bmk_repo": "/home/yelin/codes/maxinsights_sim_self",
-                             "bmk_mirror": "/home/yelin/codes/genie_sim/output/maxinsights_sim_self",
+    assert e["external"] == {"bmk_repo": str(sitecfg.REPO / "evaluate_sim_bmk"),
+                             "bmk_mirror": "/home/yelin/codes/genie_sim/output/evaluate_sim_bmk",
                              "genie_sim": "/home/yelin/codes/genie_sim"}
     absolute = {"name": "y", "path_map": [["/a", "/b"]], "external": {"bmk_repo": "/r", "bmk_mirror": "/m", "genie_sim": "/g"}}
     assert sitecfg.expand_project(absolute) == absolute                       # absolute projects come back unchanged
@@ -170,8 +170,8 @@ def test_projects_expand_to_the_old_absolute_paths(site):
     assert k["out"] == "/home/yelin/codes/genie_sim_assets/bmkgen_out/kosmo_teahouse_g2m"
     assert k["path_map"] == [["/home/yelin/codes/genie_sim_assets", "/geniesim_assets"], ["/home/yelin/codes/genie_sim", "/workspace"]]
     assert k["robot"]["urdf"].startswith("/home/yelin/codes/genie_sim/source/geniesim_benchmark/")
-    assert k["external"] == {"bmk_repo": "/home/yelin/codes/maxinsights_sim_self",
-                             "bmk_mirror": "/home/yelin/codes/genie_sim/output/maxinsights_sim_self",
+    assert k["external"] == {"bmk_repo": str(sitecfg.REPO / "evaluate_sim_bmk"),
+                             "bmk_mirror": "/home/yelin/codes/genie_sim/output/evaluate_sim_bmk",
                              "genie_sim": "/home/yelin/codes/genie_sim"}
     assert not LEFT.search(json.dumps(k))
     f = Project.load(REPO / "bmkgen" / "tests" / "fixtures" / "g2m_orange" / "project.yaml").raw
@@ -185,7 +185,7 @@ def test_colleague_site_without_hosts(site, monkeypatch):
     from bmkgen.pipeline import Project
     k = Project.load(REPO / "projects" / "kosmo_teahouse.yaml").raw
     assert k["out"] == f"{site}/codes/genie_sim_assets/bmkgen_out/kosmo_teahouse_g2m"
-    assert k["path_map"][1] == [f"{site}/codes/genie_sim", "/workspace"]
+    assert k["path_map"][1] == [f"{REPO}/evaluate_sim_bmk/genie_sim_maxinsights", "/workspace"]
 
 
 def test_site_modules_are_not_stage_inputs():

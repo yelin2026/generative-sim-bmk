@@ -1,0 +1,129 @@
+{
+ "APICore._reset_env": {
+  "n": 1,
+  "total_s": 0.049,
+  "mean_ms": 49.329,
+  "max_ms": 49.3
+ },
+ "APICore.get_obs_bundle": {
+  "n": 8421,
+  "total_s": 134.832,
+  "mean_ms": 16.011,
+  "max_ms": 760.5
+ },
+ "APICore.on_ros_tick": {
+  "n": 16183,
+  "total_s": 0.797,
+  "mean_ms": 0.049,
+  "max_ms": 1.7
+ },
+ "APICore.physics_step": {
+  "n": 16183,
+  "total_s": 168.484,
+  "mean_ms": 10.411,
+  "max_ms": 602.5
+ },
+ "APICore.render_step": {
+  "n": 16246,
+  "total_s": 6.385,
+  "mean_ms": 0.393,
+  "max_ms": 5937.9
+ },
+ "APICore.run_on_physics_loop": {
+  "n": 12580,
+  "total_s": 194.249,
+  "mean_ms": 15.441,
+  "max_ms": 760.5
+ },
+ "APICore.set_joint_positions_batched": {
+  "n": 2056,
+  "total_s": 18.201,
+  "mean_ms": 8.853,
+  "max_ms": 713.7
+ },
+ "BmkJudgeHook._on_tick": {
+  "n": 15699,
+  "total_s": 138.604,
+  "mean_ms": 8.829,
+  "max_ms": 601.4
+ },
+ "BmkJudgeHook.step_callback": {
+  "n": 2055,
+  "total_s": 0.002,
+  "mean_ms": 0.001,
+  "max_ms": 0.0
+ },
+ "CoRobotPolicy.act": {
+  "n": 2055,
+  "total_s": 0.23,
+  "mean_ms": 0.112,
+  "max_ms": 4.5
+ },
+ "CoRobotPolicy.infer": {
+  "n": 91,
+  "total_s": 0.154,
+  "mean_ms": 1.693,
+  "max_ms": 3.7
+ },
+ "DataCourier.sleep": {
+  "n": 2054,
+  "total_s": 0.003,
+  "mean_ms": 0.001,
+  "max_ms": 0.0
+ },
+ "PiEnv._chassis_servo_tick": {
+  "n": 15698,
+  "total_s": 23.162,
+  "mean_ms": 1.475,
+  "max_ms": 28.6
+ },
+ "PiEnv._wait_robot_settled": {
+  "n": 90,
+  "total_s": 149.867,
+  "mean_ms": 1665.191,
+  "max_ms": 2634.6
+ },
+ "PiEnv.apply_chassis_target": {
+  "n": 2055,
+  "total_s": 41.137,
+  "mean_ms": 20.018,
+  "max_ms": 701.8
+ },
+ "PiEnv.get_observation": {
+  "n": 2055,
+  "total_s": 50.147,
+  "mean_ms": 24.402,
+  "max_ms": 405.5
+ },
+ "PiEnv.reset": {
+  "n": 1,
+  "total_s": 1.163,
+  "mean_ms": 1162.7,
+  "max_ms": 1162.7
+ },
+ "PiEnv.step": {
+  "n": 2054,
+  "total_s": 259.34,
+  "mean_ms": 126.261,
+  "max_ms": 2701.2
+ },
+ "SimulationContext.step(kit_update)": {
+  "n": 16246,
+  "total_s": 262.677,
+  "mean_ms": 16.169,
+  "max_ms": 760.7
+ },
+ "StateReader.read": {
+  "n": 5233,
+  "total_s": 85.364,
+  "mean_ms": 16.313,
+  "max_ms": 32.4
+ },
+ "World.step(kit_update)": {
+  "n": 16246,
+  "total_s": 262.749,
+  "mean_ms": 16.173,
+  "max_ms": 760.7
+ },
+ "_wall_s": 295.1
+}

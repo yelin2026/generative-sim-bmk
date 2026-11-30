@@ -1,4 +1,4 @@
-"""s9_judge: 判定自检（maxinsights_sim_self bmk 规格 + 在线判定 hook）
+"""s9_judge: 判定自检（evaluate_sim_bmk bmk 规格 + 在线判定 hook）
 Input : judge cards (s4), <out>/contract.yaml + manifest (s6), oracle summaries (s8)
 Output: artifacts/s9_judge/tasks/<task_id>.json (per task) and report.json (merge of all task files)  {task_id: {"ok", "validate", "compile", "oracle", "null_policies", "t_max_s",
                                                    "t_max_proposed_s"}}

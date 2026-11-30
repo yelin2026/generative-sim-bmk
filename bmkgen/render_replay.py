@@ -9,7 +9,7 @@ episode  = {"hook": <hook dir: states.jsonl, snapshots.jsonl, meta.json, result.
 Each episode runs in its own Kit process (a fresh stage per scene; a crash costs one video), sequentially on the GPU
 slot the job got; a receipt <out>.json sits next to every mp4 (frames, restore error, wall time, or the error).
 
-What is replayed (bmk hook files, maxinsights_sim_self bmk/adapters):
+What is replayed (bmk hook files, evaluate_sim_bmk bmk/adapters):
   states.jsonl     20 Hz: objects pos + quat (wxyz, rigid body pose), robot.base [x, y, yaw_deg], joints "robot.<dof>"
                    (the 14 arm joints + the 2 gripper drive joints), grippers.{left,right}.pos (gripper centre, used to
                    measure the restore error)

@@ -147,7 +147,7 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
       <tr><td>Isaac Sim 6.2 + genie_sim 运行环境</td><td><b>geniesim4 镜像</b>。工作站上是 docker 容器 <code>geniesim4</code>；P110 上是 containerd 共享 rootfs；mm-dev4 上是宿主机模式 rootfs（MaxMerlin 镜像 <code>usr-geniesim4@2</code>）</td><td>不是 pip 包。拉取或构建镜像，把 genie_sim 源码挂到 <code>/workspace</code>，资产挂到 <code>/geniesim_assets</code></td></tr>
       <tr><td>genie_sim 源码</td><td>站点键 <code>paths.genie_sim</code></td><td>git checkout（s6 往里写 <code>bmkgen_*</code> 任务文件）</td></tr>
       <tr><td>genie_sim 资产</td><td>站点键 <code>paths.assets_root</code>（kosmo 场景、G2 机器人 USD、物体）</td><td>资产包下载或同步</td></tr>
-      <tr><td>maxinsights_sim_self</td><td>站点键 <code>paths.bmk_repo</code>；容器里的副本 <code>paths.bmk_mirror</code></td><td>git checkout，同步到 <code>&lt;genie_sim&gt;/output/</code></td></tr>
+      <tr><td>evaluate_sim_bmk</td><td>站点键 <code>paths.bmk_repo</code>；容器里的副本 <code>paths.bmk_mirror</code></td><td>git checkout，同步到 <code>&lt;genie_sim&gt;/output/</code></td></tr>
       <tr><td>大模型</td><td>Gemini（Vertex AI，ADC）；也可以用 Claude Code CLI、Anthropic API，或者关闭</td><td><code>gcloud auth application-default login --no-launch-browser</code></td></tr>
       <tr><td>硬件</td><td>Linux + NVIDIA GPU（RTX 5090、RTX PRO 6000 验证过），每个仿真回合约 7 GB 显存；s0–s5 主要用 CPU</td><td></td></tr>
       <tr><td>远程算力（可选，仅内部）</td><td>P110（只能用 GPU 0/2/3/6/7）、mm-dev4（4 卡 devbox）</td><td>ssh 访问，加远程 sim_root 下的镜像和资产副本；见 <code>docs/SITE.md</code></td></tr>
@@ -159,7 +159,7 @@ a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 <section>
   <h2><span class="n">4</span>使用步骤</h2>
   <ol class="steps">
-    <li><div><h3>准备外部依赖</h3><p>genie_sim 源码、资产目录、正在运行的 geniesim4 容器、maxinsights_sim_self 仓库、Gemini 的 ADC 凭据。</p></div></li>
+    <li><div><h3>准备外部依赖</h3><p>genie_sim 源码、资产目录、正在运行的 geniesim4 容器、evaluate_sim_bmk 仓库、Gemini 的 ADC 凭据。</p></div></li>
     <li><div><h3>装环境并检查</h3>
 <pre><code>git clone git@github.com:yelin2026/generative-sim-bmk.git create_bmk && cd create_bmk
 tools/setup_venv.sh --test                          # 建 .venv、pip install -r requirements.txt、跑单元测试（约 1.5 分钟）
@@ -203,7 +203,7 @@ cp sites/example.yaml ~/.config/bmkgen/site.yaml    # 新机器：填本机的 g
   <div class="tbl"><table>
     <thead><tr><th>文件</th><th>内容</th></tr></thead>
     <tbody>
-      <tr><td class="k">artifacts/s4_tasks/cards/&lt;任务&gt;.yaml</td><td>判定卡：成功条件（例如可乐落在目标桌面多边形内）和违规条件（翻倒、掉落、超时）。maxinsights_sim_self 的 bmk hook 用它判成败</td></tr>
+      <tr><td class="k">artifacts/s4_tasks/cards/&lt;任务&gt;.yaml</td><td>判定卡：成功条件（例如可乐落在目标桌面多边形内）和违规条件（翻倒、掉落、超时）。evaluate_sim_bmk 的 bmk hook 用它判成败</td></tr>
       <tr><td class="k">manifest_g2m.json</td><td>每个可评测任务一条（茶水间 220 条）：任务名、指令、物体、目标多边形、步数上限（如 6600）、contract，以及所有文件的 sha256。评测脚本按它批量跑，并核对文件没被改过</td></tr>
       <tr><td class="k">manifest.json、contract.yaml</td><td>manifest.json 是冻结信息（代码提交号、仿真器版本、所有文件的 sha256）；contract.yaml 是判定用的物体约定（物体类别、prim 路径、控制频率 30 Hz、额定夹持力等）</td></tr>
     </tbody>

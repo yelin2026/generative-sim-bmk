@@ -56,7 +56,7 @@ class FakeJudge:
 @pytest.fixture
 def bmk():
     if not Path(BMK_REPO, "bmk", "state.py").exists():
-        pytest.skip("maxinsights_sim_self (bmk) not available")
+        pytest.skip("evaluate_sim_bmk (bmk) not available")
     JR.bmk_path(BMK_REPO)
 
 

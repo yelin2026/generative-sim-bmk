@@ -1,5 +1,5 @@
 """Per-process speed-ups for bmkgen's genie_sim episodes (opt-in by environment variable, installed by sim_launch.py
-when genie's task_benchmark module loads). genie_sim and maxinsights_sim_self files are not modified: class / module
+when genie's task_benchmark module loads). genie_sim and evaluate_sim_bmk files are not modified: class / module
 attributes of this process are replaced. Measured effect: docs/USAGE.md section 1.2 (2026-11-28, mm-dev4).
 
 BMKGEN_FAST_HOOK=1 | verify

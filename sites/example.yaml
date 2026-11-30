@@ -3,10 +3,10 @@
 # describe the MaxInsights workstation. Remove its remote hosts unless you can reach them.
 name: my_machine
 paths:
-  genie_sim: "{home}/codes/genie_sim"
+  genie_sim: "{create_bmk}/evaluate_sim_bmk/genie_sim_maxinsights"   # nested submodule (git clone --recurse-submodules); or your own checkout
   assets_root: "{home}/codes/genie_sim_assets"
-  bmk_repo: "{home}/codes/maxinsights_sim_self"
-  bmk_mirror: "{genie_sim}/output/maxinsights_sim_self"
+  bmk_repo: "{create_bmk}/evaluate_sim_bmk"   # submodule (git clone --recurse-submodules)
+  bmk_mirror: "{genie_sim}/output/evaluate_sim_bmk"
   curobo_python: "{home}/venvs/curobo_bmk/bin/python"     # optional; missing = CPU fallback
 container:
   name: geniesim4                                         # docker container running the genie_sim / Isaac Sim 6.2 image

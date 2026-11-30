@@ -1,6 +1,6 @@
 """Emit genie_sim (G2 mobile, free_base) task artifacts for one Layout of a TaskSpec.
 
-Generalizes maxinsights_sim_self tools/kosmo/g2m/build_*.py. Per layout i of task T (name N = bmkgen_<project>_<T>_l<i>):
+Generalizes evaluate_sim_bmk tools/kosmo/g2m/build_*.py. Per layout i of task T (name N = bmkgen_<project>_<T>_l<i>):
   GS/config/N.yaml                                     app.physics_step, benchmark{task_name N, platform, sub_task_name N}
   GS/benchmark/config/eval_tasks/N.json                robot{arm, free_base, robot_cfg, robot_init_pose}, scene{scene_usd,
                                                        scene_info_dir}, stages, generalization.init_base, recording_setting

@@ -2,7 +2,7 @@
 # Pinned to the MaxInsights workstation .venv (pip freeze, 2026-11-28). Install:  tools/setup_venv.sh  (or
 #   python3.10 -m venv .venv && .venv/bin/pip install -r requirements.txt)
 # Not installed by pip (see README "Prerequisites"): Isaac Sim 6.2 / the geniesim4 image (container or rootfs),
-# genie_sim source + assets, maxinsights_sim_self. Optional cuRobo (GPU IK for s5): requirements-curobo.txt, own venv.
+# genie_sim source + assets, evaluate_sim_bmk. Optional cuRobo (GPU IK for s5): requirements-curobo.txt, own venv.
 # Optional LLM backend "api": anthropic (not pinned, not used for experiments).
 
 # --- imported by bmkgen -------------------------------------------------------------------------------------------

@@ -50,7 +50,7 @@
 | Isaac Sim 6.2 + genie_sim 运行环境 | geniesim4 镜像（工作站 docker 容器 `geniesim4`；P110 上为 containerd 共享 rootfs；mm-dev4 上为宿主机模式 rootfs，镜像 `usr-geniesim4@2`） | 不是 pip 包：按 genie_sim 文档构建 / 拉取镜像，挂载 genie_sim 源码到 `/workspace`、资产到 `/geniesim_assets` |
 | genie_sim 源码 | `paths.genie_sim` | git checkout（s6 往里写 `bmkgen_*` 任务文件） |
 | genie_sim 资产 | `paths.assets_root`（kosmo 场景、G2 机器人 USD、物体） | 资产包下载 / 同步 |
-| maxinsights_sim_self | `paths.bmk_repo`，容器里的副本 `paths.bmk_mirror` | git checkout + 同步到 `<genie_sim>/output/` |
+| evaluate_sim_bmk | `paths.bmk_repo`，容器里的副本 `paths.bmk_mirror` | git checkout + 同步到 `<genie_sim>/output/` |
 | 大模型 | Gemini（Vertex AI，ADC）；可选 Claude Code CLI / Anthropic API / 关闭 | `gcloud auth application-default login` |
 | 远程算力（内部可选） | P110（8×RTX PRO 6000，可用 GPU 0/2/3/6/7）、mm-dev4（4 GPU devbox） | ssh 访问 + 远程 sim_root 下的镜像 / 资产副本；见 `docs/SITE.md` |
 
@@ -58,7 +58,7 @@
 
 ## 4. 使用步骤
 
-1. 准备 genie_sim 源码、资产、geniesim4 容器、maxinsights_sim_self、ADC（README 第 1 节）。
+1. 准备 genie_sim 源码、资产、geniesim4 容器、evaluate_sim_bmk、ADC（README 第 1 节）。
 2. `tools/setup_venv.sh --test`；新机器写站点文件，`python -m bmkgen.sitecfg check` 全部 ok。
 3. 写项目文件（README 第 5 节；从 `projects/kosmo_teahouse.yaml` 改）。
 4. `python -m bmkgen.cli run <项目> --until s5_layout`：看任务数、layout、`status` 和 `review`。

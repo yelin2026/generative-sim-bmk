@@ -239,7 +239,7 @@ PHYS_RANGE_TESTS = ("settle", "grasp_hold", "carry", "place_roll", "push")
 PHYS_RANGE_NARROW_ROUNDS = 2
 PHYS_RANGE_PARAMS = ("mass_kg", "static_friction", "dynamic_friction", "restitution")
 
-# PhysX solver settings per object class, as calibrated in maxinsights_sim_self kosmo/physics/physics_overrides.usda
+# PhysX solver settings per object class, as calibrated in evaluate_sim_bmk kosmo/physics/physics_overrides.usda
 # (BMK1, 2026-11-24/25): drinks 16 position / 2 velocity iterations, CCD, max depenetration 1 m/s, contact offset 4 mm
 # rest 0 (no flinging on de-penetration, fast drops into the thin basket floor); thermos articulation 32 / 4,
 # depenetration 0.5; shopping cart 16 / 2, depenetration 1.0, caster contact offset 1 cm; microwave cabinet

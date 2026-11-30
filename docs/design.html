@@ -62,7 +62,7 @@ footer { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line)
     <li><b>大模型</b>：<s>用本机的 Claude Code</s> → <b>改用 Google Gemini</b>（2026-11-26 晚更新：Claude Code 令牌太贵，不再用于工作站和 P110 上的实验）。走 Vertex AI，用工作站的应用默认凭据；默认 gemini-4-argon，备用 gemini-4-hydrogen；支持结构化输出和联网检索。Claude Code、API、关闭三种后端仍保留可选。</li>
     <li><b>机器人</b>：第一版只支持智元 G2（crsB 90d 移动版），任务在 genie_sim 里生成和运行，产物格式与现有 G2 移动版手工任务一致。</li>
     <li><b>移动 + 操作是必备</b>：模板默认组合导航和操作（取货架物品、跨台面搬运、开柜取物、推车装货），至少 60% 的任务包含移动；layout 检验增加路径可达和最短行驶距离。</li>
-    <li><b>判定和运行器</b>：判定卡用 maxinsights_sim_self 的 bmk 规格格式，并调用它的校验（validate/compile）、在线判定 hook 和运行器（bmk_bench.sh）。</li>
+    <li><b>判定和运行器</b>：判定卡用 evaluate_sim_bmk 的 bmk 规格格式，并调用它的校验（validate/compile）、在线判定 hook 和运行器（bmk_bench.sh）。</li>
     <li><b>铰接物体</b>：第一版只支持柜子和微波炉（带把手的转动门）。</li>
     <li><b>验收</b>：在茶水间场景从原始资产自动生成不少于 10 个 BMK，参考解和判定自检全部通过。</li>
     <li><b>运行方式</b>：流水线在工作站本机跑（仓库自带 .venv），需要仿真的阶段自动切到 Isaac：工作站的 geniesim4 容器，或 <b>P110</b>（<code>tools/p110_run.sh</code>，工作站 GPU 常被占时使用；按需同步、自动选空闲 GPU、结果回传）。路径用 path_map 在本机和容器之间换算。</li>
@@ -268,7 +268,7 @@ tools/run_in_isaac.sh -m bmkgen.cli status projects/kosmo_teahouse.yaml       # 
     <div class="card q"><h3>1. 大模型凭据</h3><p>工作站和容器里都还没装 Anthropic SDK，也没有 API key。需要一个 key（建议和 Opus 测试的额度分开）。没有的话，开发包照样能跑，只是大模型那几步会全部进人工审核。</p></div>
     <div class="card q"><h3>2. 需要移动的任务</h3><p>G1 在仿真里还不能走。跨台面的 pick_place 和 push_then_load，参考解只能“瞬移底座 + 步态动画”，证明不了真实可行。先只生成固定底座能完成的任务，还是两类都生成、只把移动类标成“待行走策略”？</p></div>
     <div class="card q"><h3>3. 支持哪些机器人</h3><p>先做宇树 G1（Dex1 夹爪）。智元 G2 要不要第一版就支持？能力卡和关节链读取是通用的，但执行器和接口要各适配一次。</p></div>
-    <div class="card q"><h3>4. 判定和运行器</h3><p>判定卡沿用 maxinsights_sim_self 的 bmk 规格格式，并调用它的校验和运行器（项目里配置路径），还是 create_bmk 自带一套精简判定器？前者能和现有评测、报告直接衔接。</p></div>
+    <div class="card q"><h3>4. 判定和运行器</h3><p>判定卡沿用 evaluate_sim_bmk 的 bmk 规格格式，并调用它的校验和运行器（项目里配置路径），还是 create_bmk 自带一套精简判定器？前者能和现有评测、报告直接衔接。</p></div>
     <div class="card q"><h3>5. 无标注的铰接物体</h3><p>只有一个整体 mesh 的柜子、微波炉，代码无法可靠地切出门并装关节。计划是检测出来后进人工审核，不自动绑关节。可以接受吗？</p></div>
     <div class="card q"><h3>6. 第一版验收标准</h3><p>建议：在茶水间场景上从原始资产自动生成不少于 10 个 BMK，参考解和判定自检全部通过，并能复现开微波炉、拿橘子两个手工 BMK 的效果。</p></div>
   </div>
