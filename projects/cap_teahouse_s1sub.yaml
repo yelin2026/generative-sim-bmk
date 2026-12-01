@@ -254,3 +254,5 @@ external:
   bmk_repo: '{bmk_repo}'
   bmk_mirror: '{bmk_mirror}'
   genie_sim: '{genie_sim}'
+accept:
+  oracle: {port_base: 19640}   # cap_teahouse_bim (parallel window) uses the default 19440
