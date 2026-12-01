@@ -286,7 +286,7 @@ def load_scene_geometry(scene_usd: str, collision_usd: str = "", objects_scope: 
                             t = t[..., [0, 2, 1]] * [1, -1, 1]
                         static.append(t * s)
     S = np.concatenate(static) * mpu if static else np.zeros((0, 3, 3))
-    objects = []
+    objects, fixtures = [], []
     apaths = {k: str(Path(v).resolve()) for k, v in (asset_paths or {}).items()}
     if scope_path:
         for ch in scope.GetChildren():
@@ -295,7 +295,14 @@ def load_scene_geometry(scene_usd: str, collision_usd: str = "", objects_scope: 
             use = col or [p for p in meshes if UsdGeom.Imageable(p).ComputeVisibility() != "invisible"]
             tris = [t for t in (_tris_of(p, cache) for p in use) if t is not None]
             T = np.concatenate(tris) * mpu if tris else np.zeros((0, 3, 3))
-            movable = any(p.HasAPI(UsdPhysics.RigidBodyAPI) or p.HasAPI(UsdPhysics.ArticulationRootAPI) for p in Usd.PrimRange(ch))
+            # movable = an ENABLED rigid body or an articulation (a fixture authored with physics:rigidBodyEnabled = false
+            # is furniture: genie store "fixture_restock_counter" counted as movable, its table top was no surface)
+            movable = any(p.HasAPI(UsdPhysics.ArticulationRootAPI) or (p.HasAPI(UsdPhysics.RigidBodyAPI) and
+                          p.GetAttribute("physics:rigidBodyEnabled").Get() is not False) for p in Usd.PrimRange(ch))
+            if not movable and len(T):              # static fixture under the objects scope: part of the furniture
+                S = np.concatenate([S, T]) if len(S) else T
+                fixtures.append(ch.GetPath().pathString)
+                continue
             refs = _refs(ch)
             aid = None
             for r in refs:
@@ -311,7 +318,7 @@ def load_scene_geometry(scene_usd: str, collision_usd: str = "", objects_scope: 
             pose[:3, 3] *= mpu
             objects.append({"prim": ch.GetPath().pathString, "asset_id": aid, "pose": pose.reshape(-1).round(6).tolist(),
                             "tris": T, "movable": bool(movable), "ref": refs[0] if refs else ""})
-    return {"static": S, "objects": objects, "collision_disabled": n_off}
+    return {"static": S, "objects": objects, "collision_disabled": n_off, "fixtures": fixtures}
 
 
 # ----------------------------------------------------------------------------- ray grid
@@ -463,6 +470,11 @@ def analyse(geo: dict, ray_res: float = 0.02, nav_res: float = 0.05, log=print) 
     c0, z0_ = cS[o0], zS[o0]
     nxt = np.where(np.concatenate([c0[1:] == c0[:-1], [False]]), np.concatenate([z0_[1:], [np.inf]]), np.inf)
     hz = z0_[(nS[o0] > 0.95) & (nxt - z0_ >= 0.5)]
+    # the search window starts at the low end of these per-cell hits (area-weighted), not at the 1st percentile of the
+    # mesh VERTEX heights: a scene of detailed products (genie market_2/3, store: 33 M triangles, the floor slab 16) put
+    # that percentile at 0.165 m, above the real floor (-0.012 m); a shelf base was taken as the floor, walkable 0 m^2
+    if len(hz):
+        lowz = min(lowz, float(np.percentile(hz, 1)))
     hist, edges = np.histogram(hz[(hz > lowz - 0.1) & (hz < lowz + 1.0)], bins=np.arange(lowz - 0.1, lowz + 1.0, 0.005))
     floor_z = float(edges[np.argmax(hist)] + 0.0025)
     ztop = floor_z + Z_TOP_ABOVE_FLOOR

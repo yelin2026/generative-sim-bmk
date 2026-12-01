@@ -39,7 +39,7 @@ class _A:
 
 def _bind(t):
     b = {"objs": ["a", "b"], "obj": "a", "obj2": "b", "container": "c", "c1": "c", "c2": "c", "distractors": ["x"],
-         "pre": ["p"], "blocker": "x", "tool": "c", "anchor": "c", "cart": "c", "choices": ["a"], "card_id": "K40"}
+         "pre": ["p"], "blocker": "x", "tool": "c", "anchor": "c", "cart": "c", "choices": ["a"], "landmark": "a", "card_id": "K40"}
     if t == "rep_count_report":
         b = {"count_obj": "a", "count": [2, 4], "objs": ["b"], "card_id": "K40"}
     return b
@@ -82,3 +82,20 @@ def test_grasp_gate_uses_s1b_result(tmp_path):
     assert S4.grasp_unverified(ctx, skills, {"tool": "scraper", "obj": "box"}) == ["scraper"]
     put = C.CAP_TEMPLATES["per_attr_pick"]["skills"]
     assert S4.grasp_unverified(ctx, put, {"objs": ["box", "lemon"], "container": "basket"}) == []   # lemon: no s1b result
+
+
+def test_store_a_track_cards():
+    # 12-01 supermarket BMKs: nav_goto ends standing still near + facing the landmark; pick_lift ends holding it lifted;
+    # place_on ends released on the goal surface
+    assets = {k: _A("thing") for k in "abcxp"}
+    for t, first, last in (("nav_goto", "arrived", "stopped"), ("pick_lift", "grasp", "lifted"), ("place_on", "grasp", "placed")):
+        b = _bind(t)
+        spec = TaskSpec(task_id=t, template=t, name_zh=t, instructions_zh=["x"], instructions_en=["x"], bindings=b,
+                        skills=[], capabilities=["MOB"], t_max_s=60.0)
+        c = C.card(spec, assets, C.roles_count(t, b))
+        ids = [s["id"] for s in c["steps"]]
+        assert ids[0] == first and ids[-1] == last, (t, ids)
+    c = C.card(TaskSpec(task_id="n", template="nav_goto", name_zh="n", instructions_zh=["x"], instructions_en=["x"],
+                        bindings=_bind("nav_goto"), skills=[], capabilities=["MOB"], t_max_s=60.0), assets, {"x": 1})
+    leaf = c["steps"][1]["expr"]["all"]
+    assert {"robot_still": {}} in leaf and "x1" in c["params"]

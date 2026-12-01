@@ -1,0 +1,76 @@
+# Supermarket BMKs (2026-12-01): navigation / grasp / place tasks of the three-track design (A track skills
+# navigate_to / grasp / place) in the genie_sim sandbox store (background/sandbox/store, 9 x 9.6 m: shelves, freezers,
+# checkout; the G2 navigation BMK nav_store_r3b ran 10/12 here). One task = one BMK, 3 layouts each.
+# The open_world_daily_store (b6_store) aisles are ~1 m: G2 cannot turn with an object or stand at its shelves.
+name: mk_store_g2m
+out: "{assets_root}/bmkgen_out/mk_store_g2m"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/store/return_juice/background.usda"
+  genie_scene_dir: background/sandbox/store/return_juice
+  genie_scene_usd: background/sandbox/store/return_juice/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+assets:
+  - {id: cola, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda"}
+  - {id: sprite, path: "{assets_root}/objects/genie/sprite/Aligned.usda",
+     provided: {annotation: {category: bottle, name_zh: 雪碧, aliases: [sprite bottle]}}}
+  - {id: apple, path: "{assets_root}/objects/access_fruit/apple/apple.usd",
+     provided: {annotation: {category: fruit, name_zh: 苹果, aliases: [apple]}}}
+  - {id: orange, path: "{assets_root}/objects/access_fruit/orange/orange.usd",
+     provided: {annotation: {category: fruit, name_zh: 橙子, aliases: [orange]}}}
+  - {id: basket, path: "{assets_root}/objects/open_world_doc_v1/shopping_basket/Aligned.usda",
+     provided: {annotation: {category: basket, name_zh: 购物篮, aliases: [shopping basket]}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    # ---- 导航（A 轨 navigate_to）：从过道 1.7-4.5 m 外出发，停在放着标志物的台面前、朝向它
+    - {id: mk_nav_checkout, template: nav_goto, src: checkout_counter_main, bind: {landmark: cola, distractors: [apple]},
+       name_zh: "导航：去收银台可乐前", zh: ["走到收银台前，面朝台上的可乐停下"], en: ["Go to the checkout counter and stop facing the cola on it."]}
+    - {id: mk_nav_shelf, template: nav_goto, src: north_wall_shelf_3_lower, bind: {landmark: sprite},
+       name_zh: "导航：去北墙货架雪碧前", zh: ["去北墙货架，停在下层那瓶雪碧前面"], en: ["Go to the north wall shelf and stop in front of the sprite on the lower layer."]}
+    # ---- 抓取（A 轨 grasp）：站在台前，抓起指定物品、抬起拿稳
+    - {id: mk_grasp_cola, template: pick_lift, src: checkout_counter_main, bind: {obj: cola, distractors: [sprite]},
+       name_zh: "抓取：收银台上拿起可乐", zh: ["把收银台上的可乐拿起来"], en: ["Pick up the cola from the checkout counter."]}
+    - {id: mk_grasp_orange, template: pick_lift, src: checkout_counter_main, bind: {obj: orange, distractors: [apple]},
+       name_zh: "抓取：收银台上拿起橙子", zh: ["拿起收银台上的橙子"], en: ["Pick up the orange on the checkout counter."]}
+    # ---- 放置（A 轨 place）：拿起后放到另一个台面 / 放进购物篮
+    - {id: mk_place_shelf, template: place_on, src: checkout_counter_main, dst: north_wall_shelf_3_lower, bind: {obj: sprite},
+       name_zh: "放置：雪碧放回货架", zh: ["把收银台上的雪碧放回北墙货架的下层"], en: ["Put the sprite from the checkout counter back on the lower layer of the north wall shelf."]}
+    # ---- round 2 (12-01 20:00): replacements for the southwest counter (0.24 m2 free, no stance), the checkout basket
+    # (0.27 m2 free) and the sprite side grasp on the shelf (no IRM stance)
+    # middle gondola / shelf 1: the ~1 m aisle does not let the G2 stand square to the shelf -> stop beside the item (face: false)
+    - {id: mk_nav_gondola, template: nav_goto, src: central_gondola_east_middle_bottom, bind: {landmark: cola},
+       name_zh: "导航：去中间货架可乐前", zh: ["走到店中间那排货架的东侧，面朝下层的可乐停下"], en: ["Go to the east side of the middle shelf row and stop facing the cola on its lower layer."]}
+    - {id: mk_place_gondola, template: place_on, src: checkout_counter_main, dst: central_gondola_east_middle_bottom, bind: {obj: cola},
+       name_zh: "放置：可乐放到中间货架", zh: ["把收银台上的可乐放到店中间货架的下层"], en: ["Put the cola from the checkout counter on the lower layer of the middle shelf row."]}
+    # ---- round 3 (12-01 20:15): grasps from the 0.84 m shelf layers fail (no IRM stance / the approach hits the layer
+    # above: the shelf-fetch gap of b6_store), so the third grasp uses rack tops that are open above; the basket fits
+    # neither the checkout (0.27 m2 free) nor a shelf layer stance -> dropped
+    - {id: mk_place_fruit, template: place_on, src: checkout_counter_main, dst: north_wall_shelf_3_lower, bind: {obj: orange},
+       name_zh: "放置：橙子放到北墙货架", zh: ["把收银台上的橙子放到北墙货架的下层"], en: ["Put the orange from the checkout counter on the lower layer of the north wall shelf."]}
+    # ---- round 4 (12-01 20:20): rack tops (1.03 / 1.09 m) have no IRM grasp stance either
+    - {id: mk_grasp_sprite, template: pick_lift, src: checkout_counter_main, bind: {obj: sprite, distractors: [cola, apple]},
+       name_zh: "抓取：收银台上在可乐旁拿起雪碧", zh: ["收银台上有几样东西，把雪碧拿起来"], en: ["There are a few items on the checkout counter; pick up the sprite."]}
+layout: {host: gpu4, per_task: 3, n_try: 400}
+physics: {host: gpu4}
+accept: {oracle: {port_base: 20040}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

@@ -3,6 +3,8 @@
     python -m bmkgen.cli export projects/my_scene.yaml                 # layouts whose reference solution succeeded
     python -m bmkgen.cli export P.yaml --select all --variants         # every layout + the s10 evaluation variants
     python -m bmkgen.cli export P.yaml --install                       # also install into this machine's evaluate_sim_bmk
+    python -m bmkgen.cli export P.yaml --per-task                      # one package (= one BMK) per task:
+                                                                       # <out>/eval_package/<task_id>/, configs/bmkgen/<project>__<task_id>/
 
 The pipeline already runs genie_sim with evaluate_sim_bmk's judge hook (bmkgen/sim_launch.py wraps
 bmk/adapters/geniesim_launch.py), so the tasks it builds are evaluate_sim_bmk tasks. What evaluate_sim_bmk's runner
@@ -156,9 +158,27 @@ def _code_version(repo: Path) -> str:
         return ""
 
 
+def build_per_task(project_path: str, select: str = "passed", variants: bool = False, dest: Optional[str] = None,
+                   tar: bool = True, log=print) -> List[dict]:
+    """one package per task (a task = one BMK with its own manifest, card and layouts); tasks with nothing to export
+    are reported and skipped"""
+    from .pipeline import Ctx, Project
+    out = Ctx(Project.load(project_path), llm_enabled=False).out
+    man = json.loads((out / "manifest_g2m.json").read_text())
+    base = Path(dest) if dest else out / PKG_DIR
+    infos = []
+    for tid in sorted({e["task_id"] for e in man}):
+        try:
+            infos.append(build(project_path, select, variants, str(base / tid), tar, log, task=tid))
+        except RuntimeError as e:
+            log(f"[export] {tid}: {e}")
+    return infos
+
+
 def build(project_path: str, select: str = "passed", variants: bool = False, dest: Optional[str] = None,
-          tar: bool = True, log=print) -> dict:
-    """write <out>/eval_package/ (+ <out>/eval_package_<project>.tar.gz); returns the BMK_PACKAGE.json content"""
+          tar: bool = True, log=print, task: Optional[str] = None) -> dict:
+    """write <out>/eval_package/ (+ <out>/eval_package_<project>.tar.gz); returns the BMK_PACKAGE.json content.
+    task: only that task, packaged as project <project>__<task_id>"""
     from .pipeline import Ctx, Project
     from .stages import s8_oracle as S8
     from . import rules
@@ -170,6 +190,10 @@ def build(project_path: str, select: str = "passed", variants: bool = False, des
     man = json.loads((out / "manifest_g2m.json").read_text())
     if variants and (out / "manifest_variants.json").exists():
         man += json.loads((out / "manifest_variants.json").read_text())
+    reg_name = name                            # genie registry block of the project (s6), shared by its tasks
+    if task:
+        man = [e for e in man if e["task_id"] == task]
+        name = f"{name}__{task}"
     ref = _ref_results(art)
     cfg = S8.ocfg(ctx)
     gf = cfg.get("gripper_force", rules.GRIPPER_FORCE_DEFAULT)   # as s8 passes it to genie (--benchmark.gripper_drive_max_force)
@@ -226,7 +250,7 @@ def build(project_path: str, select: str = "passed", variants: bool = False, des
             "ref": r, "split": "eval_variant" if "_s" in e["layout"] else "base",
             "source": "generative-sim-bmk", "project": name})
     reg = genie / REGISTRY_REL
-    begin, end = f"# >>> bmkgen {name}", f"# <<< bmkgen {name}"
+    begin, end = f"# >>> bmkgen {reg_name}", f"# <<< bmkgen {reg_name}"
     m = re.search(rf"^{re.escape(begin)}(?=[ \t]|$).*?^{re.escape(end)}$", reg.read_text() if reg.exists() else "", re.S | re.M)
     if not m:
         raise RuntimeError(f"{reg}: no `{begin}` block (s6 writes it); rerun s6")
@@ -267,7 +291,7 @@ def build(project_path: str, select: str = "passed", variants: bool = False, des
     if stale:
         log(f"[export] s9 calibrated t_max not applied to {len(set(stale))} cards: run `python -m bmkgen.cli tmax {project_path}` and export again")
     if tar:
-        tgz = out / f"eval_package_{name}.tar.gz"
+        tgz = (root.parent if task else out) / f"eval_package_{name}.tar.gz"
         with tarfile.open(tgz, "w:gz") as t:
             t.add(root, arcname=f"eval_package_{name}")
         info["tarball"] = str(tgz)

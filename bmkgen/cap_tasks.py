@@ -103,6 +103,19 @@ CAP_TEMPLATES: Dict[str, dict] = {
                           "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "navigate(dst)", "place(obj, dst)", "release(obj)",
                                      "grasp(obj)", "lift(obj)", "navigate(home)", "place(obj, home)", "release(obj)"],
                           "desc": "take it to table B, then put it back exactly where it was"},
+    # ---- 商超 A 轨（三轨设计的 navigate_to / grasp / place 技能，12-01）
+    "nav_goto": {"caps": ["MOB", "PER"], "sampler": "goto", "card": "goto", "t_max": 180, "null": ["never_reached"],
+                 "mobile": True, "skills": ["navigate(src)"],
+                 "desc": "drive from an aisle point >= 1.7 m away to the surface with the landmark item and stop facing it"},
+    "pick_lift": {"caps": ["DEX", "PER"], "sampler": "pick", "card": "pick", "t_max": 120, "null": ["never_grasped"],
+                  "skills": ["navigate(src)", "grasp(obj)", "lift(obj)"],
+                  "desc": "grasp the named item on the surface in front of the robot (distractors around it) and hold it up"},
+    "place_on": {"caps": ["DEX", "MOB", "SPA"], "sampler": "place_on", "card": "place_on", "t_max": 300, "null": ["never_grasped"],
+                 "mobile": True,
+                 "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "navigate(dst)", "place(obj, dst)", "release(obj)"],
+                 "desc": "take the item from surface A and put it down on surface B (another table / the checkout counter)"},
+    "place_in": {"caps": ["DEX", "SPA"], "sampler": "put", "card": "put", "t_max": 240, "null": ["not_all_in"], "skills": PUT_SKILLS,
+                 "desc": "put the item into the container standing on the same table"},
     # ---- PLN 规划
     "pln_clear_spot": {"caps": ["PLN", "DEX"], "sampler": "clear", "card": "clear", "t_max": 360, "null": ["not_all_in"],
                        "skills": ["navigate(src)", "grasp(blocker)", "lift(blocker)", "place(blocker, aside)", "release(blocker)",
@@ -163,7 +176,7 @@ def sample(S):
     return L
 
 
-IRM_RESTANCE = ("put", "clear", "sort", "carry", "tool")
+IRM_RESTANCE = ("put", "clear", "sort", "carry", "tool", "pick")
 
 
 def _irm_restance(S, L):
@@ -585,6 +598,146 @@ def _s_mem_return(S, tp):
     L.params["targets"] = {"dst": [round(g[0], 4), round(g[1], 4), round(gz, 4)],
                            "home": [o[0], o[1], round(w.plane_z(src, o[:2]), 4)]}
     L.params["card_objs"] = {"obj": plc[0].prim}
+    return L
+
+
+def _irm_place_and_stance(S, src, aid, removed, tries=40, kind="grasp"):
+    """surfaces without a geometric stance candidate (north wall shelves, the middle gondola of the store: s5 found
+    none, while the IRM finds stances there for the place_on tasks): put the item anywhere on the free surface, then an
+    IRM stance that reaches its grasp. Returns (Placement, stance (x, y, yaw rad))"""
+    S5 = _S5()
+    w = S.w
+    M = w.irm_map()
+    if M is None:
+        raise S5.SampleError(f"no stance at {src.name} (and no IRM)")
+    from . import irm as I
+    a = w.asset(aid)
+    reg = w.free_region(src, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M))
+    for _ in range(tries):
+        p = S5._sample_point(S.rng, reg)
+        if p is None:
+            break
+        yaw = float(S.rng.uniform(-180, 180))
+        z = w.plane_z(src, p) - a.lo[2] + 0.002
+        tg = I.Target.from_grasp_step(w.grasp_step(aid, (p[0], p[1], z), yaw))
+        if kind == "place":           # nav_goto: a stance at the surface = one that could put the item down there
+            from . import primitives as PR
+            hand_dz = tg.obj["bottom_offset"] + PR.RELEASE_DZ_M + tg.obj["off"][2]
+            tg = I.Target(xyz=[p[0], p[1], src.top_z + hand_dz], kind="place", frames=tg.frames)
+        cands = M.stances([tg], grid=w.grid, fp=w.fp, k=S5.IRM_TOP, scene=w.scene(), walkable=w.on_main,
+                          scene_top=S5.IRM_SCENE_TOP, robust=True)
+        if cands:
+            _, st = S._irm_pick(cands)
+            pl = S5.Placement(S.uprim(aid), aid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(yaw, 2), src.name)
+            return pl, st
+    raise S5.SampleError(f"no IRM stance for {aid} on {src.name}")
+
+
+def _face_stance(S, src, aid, removed, tries=60, face=True):
+    """nav_goto on surfaces without a stance candidate: the item anywhere on the free surface, the robot base on the main
+    walkable area 0.05-0.55 m beyond its front edge distance, facing the item, footprint clear of the scene. Navigation
+    needs no arm reach, so no IRM (the IRM found no grasp / place stance at the middle gondola and shelf 1)."""
+    np = _np()
+    S5 = _S5()
+    w = S.w
+    a = w.asset(aid)
+    reg = w.free_region(src, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M))
+    front = float(w.fp.front)
+    for _ in range(tries):
+        p = S5._sample_point(S.rng, reg)
+        if p is None:
+            break
+        for _ in range(30):
+            ang = float(S.rng.uniform(-math.pi, math.pi))
+            r = a.radius + front + float(S.rng.uniform(0.10, 0.60))
+            q = (p[0] + r * math.cos(ang), p[1] + r * math.sin(ang))
+            yaw = math.atan2(p[1] - q[1], p[0] - q[0])
+            if not face:                  # side-on to the item (along a narrow aisle): the card checks no heading
+                yaw += float(S.rng.choice([-1.0, 1.0])) * math.pi / 2
+            if not w.on_main(q):
+                continue
+            if w.grid.rect_clearance(q, yaw, w.fp) < rules.ROBOT_START_CLEARANCE_M + 0.03:
+                continue
+            if max(math.hypot(p[0] - q[0], p[1] - q[1]) - a.radius, 0.0) > GOTO_DIST_M:
+                continue
+            z = w.plane_z(src, p) - a.lo[2] + 0.002
+            pl = S5.Placement(S.uprim(aid), aid, (round(p[0], 4), round(p[1], 4), round(z, 4)),
+                              round(float(S.rng.uniform(-180, 180)), 2), src.name)
+            return pl, (float(q[0]), float(q[1]), float(yaw))
+    raise S5.SampleError(f"no clear stance facing {aid} on {src.name}")
+
+
+GOTO_DIST_M = 0.85     # nav_goto: oracle stance to the landmark box (the card allows NAV_REACH_M)
+GOTO_FACE_DEG = 20.0   # nav_goto: oracle stance heading to the landmark (the card allows NAV_FACE_DEG)
+NAV_REACH_M = 1.0
+NAV_FACE_DEG = 30.0
+
+
+def _s_goto(S, tp):
+    """landmark item on the goal surface in front of a stance; the robot starts on an aisle point 1.7-4.5 m (geodesic)
+    away. The goal is "stand at the surface, facing the landmark, still"; the oracle stance must meet it with margin."""
+    np = _np()
+    S5 = _S5()
+    w, b = S.w, S.b
+    src = S.surf("src")
+    mark = b["landmark"]
+    distract = list(b.get("distractors") or [])
+    ids = set([mark] + distract)
+    removed = sum((w.scene_prims_of(a) for a in ids), [])
+    rmax = max(w.asset(o).radius for o in [mark] + distract)
+    try:
+        st = S.stance(src, need_area=_need(S, [mark] + distract), removed=removed, radius=min(rmax, 0.06))
+        plc = _place_items(S, src, st, [mark], removed)
+    except S5.SampleError:
+        pl, st = _face_stance(S, src, mark, removed, face=b.get("face", True))
+        plc = [pl]
+    m = plc[0]
+    a = w.asset(mark)
+    dx, dy = m.xyz[0] - st[0], m.xyz[1] - st[1]
+    d_box = max(math.hypot(dx, dy) - a.radius, 0.0)
+    ang = abs((math.degrees(math.atan2(dy, dx) - st[2]) + 180.0) % 360.0 - 180.0)
+    if d_box > GOTO_DIST_M or (b.get("face", True) and ang > GOTO_FACE_DEG):
+        raise S5.SampleError(f"landmark not in front of the stance (box {d_box:.2f} m, {ang:.0f} deg)")
+    if distract:
+        plc += S.place_objs(src, st, distract, removed, taken=[(m.xyz[:2], a.radius)])
+    start = S.start_for(st[:2])
+    geo = _common_geo(S, src, st)
+    geo.update(goal_stance=[round(float(st[0]), 4), round(float(st[1]), 4), round(math.degrees(st[2]), 2)])
+    # other surfaces are furniture too (the robot drives past them)
+    L = S._layout(start, plc, [{"stance": S5._st(st), "targets": []}], geo, removed=removed, primary=m.xyz[:2])
+    L.params["card_objs"] = {"mark": m.prim, **{f"x{i}": p.prim for i, p in enumerate(plc[1:], 1)}}
+    return L
+
+
+def _s_pick(S, tp):
+    """the item (+ distractors) on the surface in front of the robot; start = the (IRM) stance"""
+    S5 = _S5()
+    w, b = S.w, S.b
+    src = S.surf("src")
+    aid = b["obj"]
+    distract = list(b.get("distractors") or [])
+    ids = set([aid] + distract)
+    removed = sum((w.scene_prims_of(a) for a in ids), [])
+    rmax = max(w.asset(o).radius for o in [aid] + distract)
+    try:
+        st = S.stance(src, need_area=_need(S, [aid] + distract), removed=removed, radius=min(rmax, 0.06))
+        mv = _place_items(S, src, st, [aid], removed)
+    except S5.SampleError:
+        pl, st = _irm_place_and_stance(S, src, aid, removed)     # already an IRM stance (restance keeps one)
+        mv = [pl]
+    plc = mv + (S.place_objs(src, st, distract, removed, taken=[(mv[0].xyz[:2], w.asset(aid).radius)]) if distract else [])
+    geo = _common_geo(S, src, st)
+    L = S._layout(st, plc, [{"stance": S5._st(st), "targets": [_grasp_tg(S, mv[0])]}], geo, removed=removed,
+                  primary=mv[0].xyz[:2])
+    L.params["card_objs"] = {"obj": mv[0].prim, **{f"x{i}": p.prim for i, p in enumerate(plc[1:], 1)}}
+    return L
+
+
+def _s_place_on(S, tp):
+    """pick_place geometry with IRM stances for the grasp and the place (s5 _pick_place_irm): object on src, goal spot on
+    dst, the robot starts on an aisle point before src"""
+    L = S._pick_place_irm() if S.w.irm_map() is not None else S._pick_place()
+    L.params["card_objs"] = {"obj": L.placements[0].prim}
     return L
 
 
@@ -1089,6 +1242,72 @@ def card(spec, assets, n_roles: dict) -> dict:
         c.update(steps=steps, goal={"step_ok": {"id": "cart_at_counter"}}, violations=["knock_over", "fallen"],
                  failure_tags={**fails, **_common_fail(["$cart"])})
         return c
+    if kind == "goto":
+        params = {"mark": _ref(cat(b["landmark"])), "geo": {"type": "text"}}
+        nx = len(b.get("distractors") or [])
+        for i in range(1, nx + 1):
+            params[f"x{i}"] = _ref(cat(b["distractors"][i - 1]))
+        rel = ["$mark"] + [f"$x{i}" for i in range(1, nx + 1)]
+        there = {"all": [{"robot_near": {"target": "$mark", "dist_m": NAV_REACH_M}}]
+                 + ([{"facing": {"target": "$mark", "max_deg": NAV_FACE_DEG}}] if b.get("face", True) else [])}
+        steps = [{"id": "arrived", "expr": there},
+                 {"id": "stopped", "expr": {"all": [there, {"robot_still": {}}]}, "hold_s": 1.0, "keep_until": "end"}]
+        fails = {"never_reached": {"desc": f"没走到目标物 {NAV_REACH_M:g} m 以内" + ("并朝向它" if b.get("face", True) else ""),
+                                   "when": {"not": {"step_done": {"id": "arrived"}}}},
+                 "not_stopped": {"desc": "到了但没停稳（或停下时没朝向目标）",
+                                 "when": {"all": [{"step_done": {"id": "arrived"}}, {"not": {"step_done": {"id": "stopped"}}}]}},
+                 "touched_items": {"desc": "碰动了台面上的物品", "when": {"ever": {"others_moved": {"exclude": [], "min_cm": 2.0}}}}}
+        c = _hdr(spec, "basic", params, rel, instr)
+        c["order"] = "sequential"
+        c.update(steps=steps, goal={"all": [{"step_ok": {"id": "stopped"}},
+                                            {"not": {"ever": {"others_moved": {"exclude": [], "min_cm": 2.0}}}}]},
+                 violations=["knock_over", "fallen"], failure_tags={**fails, **_common_fail(rel)})
+        return c
+    if kind == "pick":
+        params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}
+        nx = len(b.get("distractors") or [])
+        for i in range(1, nx + 1):
+            params[f"x{i}"] = _ref(cat(b["distractors"][i - 1]))
+        others = [f"$x{i}" for i in range(1, nx + 1)]
+        steps = [{"id": "grasp", "expr": {"holding": {"obj": "$obj"}}, "keep_until": "lifted", "keep": {"holding": {"obj": "$obj"}}},
+                 {"id": "lifted", "expr": {"all": [{"holding": {"obj": "$obj"}}, {"lifted": {"obj": "$obj", "min_cm": 5}}]},
+                  "hold_s": 1.0, "keep_until": "end"}]
+        goal = {"step_ok": {"id": "lifted"}}
+        fails = {"never_grasped": {"desc": "一直没抓住目标物体", "when": {"not": {"step_done": {"id": "grasp"}}}},
+                 "dropped": {"desc": "抓住后又掉了", "when": {"step_lost": {"id": "grasp"}}},
+                 "not_lifted": {"desc": "抓住了但没抬起 5 cm 并拿稳",
+                                "when": {"all": [{"step_done": {"id": "grasp"}}, {"not": {"step_done": {"id": "lifted"}}}]}},
+                 "object_on_floor": {"desc": "目标物体掉到地上", "when": {"event": {"type": "drop_outside"}}}}
+        if others:
+            fails["wrong_object"] = {"desc": "拿错：抓起了干扰物", "when": {"any": [{"ever": {"holding": {"obj": x}}} for x in others]}}
+            goal = {"all": [goal, {"not": {"any": [{"ever": {"holding": {"obj": x}}} for x in others]}}]}
+        c = _hdr(spec, "basic", params, ["$obj"], instr)
+        c.update(steps=steps, goal=goal, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj"])})
+        return c
+    if kind == "place_on":
+        params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}
+        placed = {"all": [{"on_polygon": {"obj": "$obj", "polygon": "$geo.goal_polygon", "top_z": "$geo.goal_top_z", "gap_cm": 2.0}},
+                          {"released": {"obj": "$obj"}}, {"not": {"tilted": {"obj": "$obj", "min_deg": 30}}}]}
+        steps = [{"id": "grasp", "expr": {"holding": {"obj": "$obj"}}, "keep_until": "carried", "keep": {"holding": {"obj": "$obj"}}},
+                 {"id": "lifted", "expr": {"all": [{"holding": {"obj": "$obj"}}, {"lifted": {"obj": "$obj", "min_cm": 5}}]}},
+                 {"id": "carried", "expr": {"all": [{"holding": {"obj": "$obj"}}, {"displaced": {"obj": "$obj", "min_cm": 25}},
+                                                    {"near_polygon": {"obj": "$obj", "polygon": "$geo.goal_polygon", "dist_m": 0.5}}]}},
+                 {"id": "placed", "expr": placed, "hold_s": 1.0, "keep_until": "end"}]
+        fails = {"never_grasped": {"desc": "一直没抓住目标物体", "when": {"not": {"step_done": {"id": "grasp"}}}},
+                 "dropped_in_transit": {"desc": "抓起后、放到目标前掉了", "when": {"step_lost": {"id": "grasp"}}},
+                 "object_on_floor": {"desc": "目标物体掉到地上", "when": {"event": {"type": "drop_outside"}}},
+                 "wrong_place": {"desc": "拿起过，最后放在了目标台面以外的地方",
+                                 "when": {"all": [{"step_done": {"id": "lifted"}}, {"released": {"obj": "$obj"}},
+                                                  {"not": {"near_polygon": {"obj": "$obj", "polygon": "$geo.goal_polygon", "dist_m": 0.0}}}]}},
+                 "still_holding": {"desc": "到了目标附近但一直没松手",
+                                   "when": {"all": [{"holding": {"obj": "$obj"}},
+                                                    {"near_polygon": {"obj": "$obj", "polygon": "$geo.goal_polygon", "dist_m": 0.3}}]}},
+                 "tipped_over": {"desc": "放下后倒了（倾斜 ≥ 30°）",
+                                 "when": {"all": [{"released": {"obj": "$obj"}}, {"tilted": {"obj": "$obj", "min_deg": 30}}]}}}
+        c = _hdr(spec, "basic", params, ["$obj"], instr)
+        c["order"] = "sequential"
+        c.update(steps=steps, goal={"step_ok": {"id": "placed"}}, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj"])})
+        return c
     if kind == "bimanual":                     # card only: s5 has no two-arm squeeze planner (layouts are not sampled)
         params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}
         both = {"all": [{"holding": {"obj": "$obj", "hand": "left"}}, {"holding": {"obj": "$obj", "hand": "right"}}]}
@@ -1108,6 +1327,8 @@ def roles_count(template: str, b: dict) -> dict:
     tp = CAP_TEMPLATES[template]
     if tp["card"] in ("answer", "ask"):
         return {"o": 0 if b.get("count_obj") else len(b.get("objs") or [])}
+    if tp["card"] in ("goto", "pick", "place_on"):
+        return {"x": len(b.get("distractors") or [])}
     pre = len(b.get("pre") or [])
     return {"d": len(b.get("objs") or []), "x": len(b.get("distractors") or []), "p": pre}
 
