@@ -283,10 +283,16 @@ def cavity_box(mesh, cell: float = 0.01, min_depth: float = 0.03, min_area_frac:
             "area_m2": float(m.sum() * cell * cell), "depth_m": rim - floor}
 
 
+CASTER_RADIUS_M = 0.03              # cavity_boxes: sphere casters under a tall undercarriage ...
+CASTER_MIN_UNDERCARRIAGE_M = 0.12   # ... more than this from the cavity floor down to the lowest point (cart wheels)
+
+
 def cavity_boxes(mesh, inner: dict, wall: float = 0.015, vox: float = 0.03, max_extra: int = 6) -> List[dict]:
     """box colliders for a cavity object: floor + 4 walls around the inner box, one box for everything below the
-    floor (chassis / wheels) and one per connected cluster of the remaining geometry (handles).
-    each box: {"name", "center": [x,y,z], "size": [sx,sy,sz]} in mesh coords"""
+    floor (chassis / wheels; a tall undercarriage gets the box above four sphere casters instead) and one per
+    connected cluster of the remaining geometry (handles).
+    each box: {"name", "center": [x,y,z], "size": [sx,sy,sz]} in mesh coords (casters also "shape": "sphere",
+    "radius")"""
     from scipy import ndimage
     ilo, ihi = np.array(inner["lo"], float), np.array(inner["hi"], float)
     flo = ilo[2] - wall
@@ -308,7 +314,19 @@ def cavity_boxes(mesh, inner: dict, wall: float = 0.015, vox: float = 0.03, max_
     rest = pts[~env]
     below = rest[rest[:, 2] < flo]
     if len(below) > 50:
-        add("base", below.min(0), np.r_[below[:, :2].max(0), flo])
+        blo, bhi = below.min(0), np.r_[below[:, :2].max(0), flo]
+        r = CASTER_RADIUS_M
+        if flo - blo[2] > CASTER_MIN_UNDERCARRIAGE_M and np.all(bhi[:2] - blo[:2] > 4 * r):
+            # tall undercarriage (cart): chassis box above four sphere casters at the footprint corners, sphere
+            # bottoms at the wheel bottoms. A box reaching the floor slid flat on the scanned floor and its leading
+            # edge caught on a bump (12-01 cap cart L1 s8: cart rose 8 mm and stopped, 300-440 N push, grips torn off)
+            add("base", np.r_[blo[:2], blo[2] + 2 * r], bhi)
+            for i, (cx, cy) in enumerate([(blo[0] + r, blo[1] + r), (blo[0] + r, bhi[1] - r),
+                                          (bhi[0] - r, blo[1] + r), (bhi[0] - r, bhi[1] - r)]):
+                boxes.append({"name": f"caster{i}", "shape": "sphere", "center": [float(cx), float(cy), float(blo[2] + r)],
+                              "size": [2 * r, 2 * r, 2 * r], "radius": r})
+        else:
+            add("base", blo, bhi)
     other = rest[rest[:, 2] >= flo]
     if len(other) > 50:
         o0 = other.min(0)

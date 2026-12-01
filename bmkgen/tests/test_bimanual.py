@@ -218,3 +218,36 @@ def test_executor_drive_yaw_tolerance_per_step():
     src = (Path(__file__).resolve().parents[1] / "oracle_server.py").read_text()
     assert 'w.get("yaw_tol_deg", 2.0)' in src                          # settle steps ask for 0.5 deg
     assert PR.BIM_SETTLE["yaw_tol_deg"] < 2.0 and PR.BIM_SETTLE["tol"] < 0.015
+
+
+def _cart_mesh(leg_h=0.30):
+    """open basket 0.6 x 0.4 x 0.25 (1 cm walls) on four 2 x 2 cm legs leg_h tall"""
+    import trimesh
+    T = trimesh.transformations.translation_matrix
+    L, W, H, t = 0.6, 0.4, 0.25, 0.01
+    z0 = leg_h
+    parts = [trimesh.creation.box([L, W, t], T([0, 0, z0 + t / 2])),
+             trimesh.creation.box([t, W, H], T([-L / 2 + t / 2, 0, z0 + H / 2])), trimesh.creation.box([t, W, H], T([L / 2 - t / 2, 0, z0 + H / 2])),
+             trimesh.creation.box([L, t, H], T([0, -W / 2 + t / 2, z0 + H / 2])), trimesh.creation.box([L, t, H], T([0, W / 2 - t / 2, z0 + H / 2]))]
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            parts.append(trimesh.creation.box([0.02, 0.02, leg_h], T([sx * (L / 2 - 0.02), sy * (W / 2 - 0.02), leg_h / 2])))
+    return trimesh.util.concatenate(parts)
+
+
+def test_cart_undercarriage_gets_sphere_casters():
+    # 12-01 cap cart L1: a base box down to the floor slid flat on the scanned floor and caught on a bump
+    from bmkgen import geom
+    m = _cart_mesh()
+    cav = geom.cavity_box(m)
+    assert cav is not None
+    boxes = geom.cavity_boxes(m, cav)
+    cas = [b for b in boxes if b.get("shape") == "sphere"]
+    assert len(cas) == 4
+    r = geom.CASTER_RADIUS_M
+    assert all(abs(b["center"][2] - r - m.bounds[0][2]) < 0.005 and b["radius"] == r for b in cas)    # on the floor
+    base = next(b for b in boxes if b["name"] == "base")
+    assert base["center"][2] - base["size"][2] / 2 >= m.bounds[0][2] + 2 * r - 1e-6                  # chassis lifted
+    # a basket on a 3 cm foot ring keeps the plain base box
+    low = geom.cavity_boxes(_cart_mesh(leg_h=0.03), geom.cavity_box(_cart_mesh(leg_h=0.03)))
+    assert not any(b.get("shape") == "sphere" for b in low)

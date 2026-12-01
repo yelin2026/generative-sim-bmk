@@ -241,15 +241,22 @@ def _collider(ctx, st, root, meta: AssetMeta, vis):
             UsdPhysics.CollisionAPI(p).CreateCollisionEnabledAttr(False)
         grp = UsdGeom.Scope.Define(st, root.GetPath().AppendChild("bmkgen_colliders")).GetPrim()
         for b in boxes:
-            cube = UsdGeom.Cube.Define(st, grp.GetPath().AppendChild(geom.safe_name(b["name"])))
-            cube.CreateSizeAttr(1.0)
+            if b.get("shape") == "sphere":                # caster under a cart (geom.cavity_boxes)
+                cube = UsdGeom.Sphere.Define(st, grp.GetPath().AppendChild(geom.safe_name(b["name"])))
+                cube.CreateRadiusAttr(float(b["radius"]))
+                S = np.eye(4)
+            else:
+                cube = UsdGeom.Cube.Define(st, grp.GetPath().AppendChild(geom.safe_name(b["name"])))
+                cube.CreateSizeAttr(1.0)
+                S = np.diag([*b["size"], 1.0])
             cube.CreatePurposeAttr(UsdGeom.Tokens.guide)
-            S = np.diag([*b["size"], 1.0])
             S[3, :3] = b["center"]
             _set_xform(cube.GetPrim(), S)
             UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
         meta.collider, meta.source["collider"] = "boxes", "code"
-        meta.notes.append(f"cavity {cav['depth_m']:.2f} m deep -> {len(boxes)} box colliders (coverage {cov:.2f}); "
+        meta.notes.append(f"cavity {cav['depth_m']:.2f} m deep -> {len(boxes)} box colliders"
+                          f"{' incl. ' + str(sum(b.get('shape') == 'sphere' for b in boxes)) + ' sphere casters' if any(b.get('shape') == 'sphere' for b in boxes) else ''}"
+                          f" (coverage {cov:.2f}); "
                           f"{len(cols)} provided colliders disabled")
         if cov < 0.6:
             ctx.review.add(f"s0.{meta.asset_id}.box_colliders", "s0_ingest",
