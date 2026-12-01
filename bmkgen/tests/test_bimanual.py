@@ -264,3 +264,17 @@ def test_cart_push_follows_the_cart_yaw():
                         abs_tol=1e-6)                                    # wraps at +-180 deg
     src = (Path(__file__).resolve().parents[1] / "oracle_server.py").read_text()
     assert 'w.get("follow")' in src and "follow_yaw_offset" in src
+
+
+def test_push_leg_faces_along_the_path():
+    # 12-01 cap cart L1: the blend profile pushed the cart ~50 deg crabwise; the s5 sweep assumed it faces the path
+    from bmkgen import genie_task as G
+    xy = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]                      # east 1 m, then north 1 m
+    out = G._leg_path(xy, -50.0, [1.0, 1.0, 90.0], mode="push")
+    assert out[-1] == [1.0, 1.0, 90.0]
+    first = out[0]
+    assert abs(first[1]) < 1e-6 and abs(first[2]) < 1e-6               # at 0.3 m along: facing east (look 0.6 m)
+    near_corner = min(out, key=lambda w: math.dist(w[:2], (0.7, 0.0)))
+    assert 0.0 < near_corner[2] < 90.0                                 # turning before the corner (looks ahead)
+    assert abs(G.push_heading(xy)) < 1e-9 and math.isclose(G.push_heading([(0, 0), (0, 0.3), (0.3, 0.3)]), math.atan2(0.3, 0.3))
+    assert G.push_heading([(0, 0), (0.01, 0)]) is None

@@ -141,6 +141,23 @@ def _rdp(pts, eps=0.05):
 
 
 YAW_MODES = ("blend", "turn_first", "follow", "turn_last")
+PUSH_WP_M, PUSH_LOOK_M = 0.3, 0.6          # _leg_path "push": waypoint spacing / heading look-ahead (= s5 _sweep look)
+
+
+def push_heading(xy, look=PUSH_LOOK_M) -> Optional[float]:
+    """heading (rad) from the first point of a path to the point `look` m along it (None for a path shorter than 5 cm)"""
+    acc, prev = 0.0, xy[0]
+    for p in xy[1:]:
+        d = math.dist(prev, p)
+        if acc + d >= look:
+            f = (look - acc) / max(d, 1e-9)
+            p = (prev[0] + (p[0] - prev[0]) * f, prev[1] + (p[1] - prev[1]) * f)
+            break
+        acc, prev = acc + d, p
+    q = p if len(xy) > 1 else xy[0]
+    if math.dist(xy[0], q) < 0.05:
+        return None
+    return math.atan2(q[1] - xy[0][1], q[0] - xy[0][0])
 
 
 def _leg_path(xy, yaw0, stance, mode="blend"):
@@ -150,7 +167,10 @@ def _leg_path(xy, yaw0, stance, mode="blend"):
       turn_first turn in place to the stance yaw at the start, then translate
       follow     base axes aligned with each straight segment (the multiple of 90 deg nearest to the current yaw: the
                  swerve base drives sideways as well), turning in place at the corners and at the stance
-      turn_last  translate at yaw0, turn in place at the stance"""
+      turn_last  translate at yaw0, turn in place at the stance
+      push       cart push legs: waypoints every PUSH_WP_M, each facing the path point PUSH_LOOK_M ahead - the heading
+                 s5's cart sweep (s5_layout._sweep) checked; 12-01 cap cart L1: the blend profile crabbed the cart ~50 deg
+                 off that heading and its corner rode onto a booth edge the sweep had cleared"""
     pts = []
     for p in list(xy) + [stance[:2]]:
         if not pts or math.dist(pts[-1], p) > 1e-3:
@@ -173,6 +193,27 @@ def _leg_path(xy, yaw0, stance, mode="blend"):
         if mode == "turn_first":
             out.append([round(pts[0][0], 4), round(pts[0][1], 4), round(y, 2)])
         out += [[round(p[0], 4), round(p[1], 4), round(y, 2)] for p in pts[1:]]
+    elif mode == "push":
+        P = [tuple(p) for p in pts]
+        cum = [0.0]
+        for a, b in zip(P[:-1], P[1:]):
+            cum.append(cum[-1] + math.dist(a, b))
+        tot = cum[-1]
+
+        def at(sv):
+            sv = min(max(sv, 0.0), tot)
+            k = max(i for i in range(len(cum)) if cum[i] <= sv) if sv < tot else len(cum) - 2
+            k = min(k, len(P) - 2)
+            f = (sv - cum[k]) / max(cum[k + 1] - cum[k], 1e-9)
+            return (P[k][0] + (P[k + 1][0] - P[k][0]) * f, P[k][1] + (P[k + 1][1] - P[k][1]) * f)
+        y = yaw0
+        sv = PUSH_WP_M
+        while sv < tot - 1e-6:
+            p, q = at(sv), at(sv + PUSH_LOOK_M)
+            if math.dist(p, q) > 0.05:
+                y = y + wrap(math.degrees(math.atan2(q[1] - p[1], q[0] - p[0])) - y)
+            out.append([round(p[0], 4), round(p[1], 4), round(y, 2)])
+            sv += PUSH_WP_M
     elif mode == "follow":
         y = yaw0
         for a, b in zip(pts[:-1], pts[1:]):
@@ -217,7 +258,8 @@ def layout_nav(task: TaskSpec, layout: Layout) -> dict:
         st = [float(v) for v in site["stance"]]
         leg = next((g for g in legs if g.get("to") == i + 1), None)
         nav["stances"][key] = st
-        nav["paths"][key] = _leg_path((leg or {}).get("path") or [prev[:2]], prev[2], st, (leg or {}).get("yaw_mode", "blend"))
+        mode = "push" if site.get("push") else (leg or {}).get("yaw_mode", "blend")    # cart: the swept heading
+        nav["paths"][key] = _leg_path((leg or {}).get("path") or [prev[:2]], prev[2], st, mode)
         nav["site_keys"].append(key)
         for t in site.get("targets") or []:
             if t["kind"] in ("place", "drop") and t.get("xyz"):

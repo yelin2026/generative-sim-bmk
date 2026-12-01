@@ -848,8 +848,20 @@ class Sampler:
         # re-verifies it, so this only saves sampling attempts
         L, turned = None, []
         for _ in range(12):
-            start = self.start_for(push_end[:2], fp=nav.cart_push_footprint(self.w.fp, cfp.front + cfp.back, cfp.half_width, CART_GAP_M),
-                                   cart=hold)
+            comb = nav.cart_push_footprint(self.w.fp, cfp.front + cfp.back, cfp.half_width, CART_GAP_M)
+            start = self.start_for(push_end[:2], fp=comb, cart=hold)
+            from .. import genie_task
+            # face along the push path (what the cart sweep checks and genie_task._leg_path "push" executes): the
+            # start_for heading is 45 deg quantized + 20 deg jitter (12-01 cap cart L1: 49 deg crab, cart hit a booth)
+            path, _ = nav.astar(self.w.grid, start[:2], push_end[:2], self.w.nav_radius)
+            h = genie_task.push_heading([(float(p[0]), float(p[1])) for p in path]) if path is not None else None
+            if h is None:
+                continue
+            start = (start[0], start[1], h)
+            if (self.w.grid.rect_clearance(start[:2], h, comb) < rules.ROBOT_START_CLEARANCE_M or
+                    self.w.grid.rect_clearance(np.asarray(start[:2]) + _rot(h) @ [hold, 0.0], h, self._cart_fp())
+                    < rules.ROBOT_START_CLEARANCE_M):
+                continue
             turn = abs((math.degrees(pyaw - start[2]) + 180.0) % 360.0 - 180.0)
             if turn > rules.CART_PUSH_MAX_TURN_DEG:            # heading change start -> push end (rules: hands slid off)
                 turned.append(round(turn))
