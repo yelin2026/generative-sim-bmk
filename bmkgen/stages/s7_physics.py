@@ -119,7 +119,9 @@ def rate_check(want: tuple, got: dict) -> list:
 def report(ctx, e: dict, r: dict, states, rate_want: tuple) -> dict:
     """s7 verdict of layout e from its hold episode (run summary r, the episode's states.jsonl)"""
     names = {o["name"] for o in e.get("objects") or [] if o.get("name")}
-    placed = {o["name"]: o["xyz"] for o in e.get("objects") or [] if o.get("name") and o.get("xyz")}
+    # expected settled position: floor objects spawn spawn_clear_m above the floor on purpose (s5, scanned floors)
+    placed = {o["name"]: [o["xyz"][0], o["xyz"][1], o["xyz"][2] - float(o.get("spawn_clear_m") or 0.0)]
+              for o in e.get("objects") or [] if o.get("name") and o.get("xyz")}
     rep = analyze(Path(states), names or None, placed) if states and Path(states).exists() else \
         {"ok": False, "error": "no states.jsonl", "end": r.get("end_reason")}
     rate = genie_rate(ctx, e)

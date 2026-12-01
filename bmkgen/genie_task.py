@@ -644,6 +644,8 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
         usd = a.usd if a and a.usd else next((x["path"] for x in p.assets if x["id"] == pl.asset_id), "")
         objs.append({"name": obj_name(pl.prim), "asset_id": pl.asset_id, "usd": ctx.ctr(usd), "xyz": [float(v) for v in pl.xyz],
                      "yaw": float(pl.yaw_deg)})
+        if pl.support == "floor":      # s5 spawns floor objects rules.FLOOR_SPAWN_CLEAR_M up: s7 expects that drop
+            objs[-1]["spawn_clear_m"] = float(rules.FLOOR_SPAWN_CLEAR_M)
         phys = (layout.params.get("physics") or {}).get(obj_name(pl.prim))
         if phys:                       # s10 variant: physics values drawn inside the s1b ranges
             objs[-1]["physics"] = dict(phys)

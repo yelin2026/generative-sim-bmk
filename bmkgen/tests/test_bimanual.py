@@ -278,3 +278,9 @@ def test_push_leg_faces_along_the_path():
     assert 0.0 < near_corner[2] < 90.0                                 # turning before the corner (looks ahead)
     assert abs(G.push_heading(xy)) < 1e-9 and math.isclose(G.push_heading([(0, 0), (0, 0.3), (0.3, 0.3)]), math.atan2(0.3, 0.3))
     assert G.push_heading([(0, 0), (0.01, 0)]) is None
+
+
+def test_floor_objects_planned_at_settled_height():
+    # 12-01: s5 spawns floor objects FLOOR_SPAWN_CLEAR_M up; the cart rim planned at the spawn height made the grips miss
+    src = (Path(__file__).resolve().parents[1] / "primitives.py").read_text()
+    assert 'if pl.support == "floor":' in src and "FLOOR_SPAWN_CLEAR_M - 0.002" in src

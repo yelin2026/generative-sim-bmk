@@ -209,6 +209,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
         bot = am.bottom_offset_m if am else size[2] / 2
         grasps = [g.to_dict() for g in (am.grasps if am else [])]
         xyz, yaw = list(pl.xyz), pl.yaw_deg
+        if pl.support == "floor":                       # spawned rules.FLOOR_SPAWN_CLEAR_M up, settles on the floor
+            xyz[2] -= rules.FLOOR_SPAWN_CLEAR_M - 0.002   # (12-01: the cart rim was planned 3 cm high, grips missed)
         if (aid, k) in moved:                           # placed earlier in this plan: grasp it where it was put
             xyz, yaw = moved[(aid, k)]["xyz"], moved[(aid, k)]["yaw"]
         return {"obj": obj_name(pl.prim), "asset_id": aid, "xyz": xyz, "yaw": yaw, "size": size,
