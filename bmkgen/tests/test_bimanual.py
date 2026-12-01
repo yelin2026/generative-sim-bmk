@@ -251,3 +251,19 @@ def test_cart_undercarriage_gets_sphere_casters():
     # a basket on a 3 cm foot ring keeps the plain base box
     low = geom.cavity_boxes(_cart_mesh(leg_h=0.03), geom.cavity_box(_cart_mesh(leg_h=0.03)))
     assert not any(b.get("shape") == "sphere" for b in low)
+
+
+def test_cart_push_follows_the_cart_yaw():
+    # 12-01 cap cart L1: pushed from behind the cart turned away ~1 deg per step and pried the fingers off the rim
+    r0 = 0.3
+    off = PR.follow_yaw_offset(0.0, r0 - math.radians(4.0), r0)          # cart turned 4 deg clockwise vs the base
+    assert math.isclose(off, -4.0 * PR.CART_FOLLOW_GAIN, abs_tol=1e-9)   # the base follows (turns clockwise too)
+    assert PR.follow_yaw_offset(off, r0, r0) == off                      # realigned: offset kept
+    big = 0.0
+    for _ in range(50):
+        big = PR.follow_yaw_offset(big, r0 + math.radians(30.0), r0)
+    assert big == PR.CART_FOLLOW_MAX_DEG                                 # capped
+    assert math.isclose(PR.follow_yaw_offset(0.0, math.pi - 0.01, -math.pi + 0.01), -math.degrees(0.02) * PR.CART_FOLLOW_GAIN,
+                        abs_tol=1e-6)                                    # wraps at +-180 deg
+    src = (Path(__file__).resolve().parents[1] / "oracle_server.py").read_text()
+    assert 'w.get("follow")' in src and "follow_yaw_offset" in src

@@ -353,19 +353,30 @@ def step(req):
     st["n"] += 1
     info = {}
     if w["kind"] == "drive":
+        goal = list(w["goal"])
+        fo = w.get("follow")
+        R_obj = ((tg.get("objects_rot") or {}).get(fo)) if fo else None
+        if R_obj is not None:            # cart push: turn with the cart (primitives.follow_yaw_offset)
+            rel = math.atan2(R_obj[1][0], R_obj[0][0])
+            if st.get("follow0") is None:
+                st["follow0"], st["follow_off"] = rel, 0.0
+            # integral on the grip alignment: the offset grows while the cart is turned off its grip-time yaw
+            st["follow_off"] = PR.follow_yaw_offset(st["follow_off"], rel, st["follow0"])
+            goal[2] = goal[2] + st["follow_off"]
+            info.update(follow_off_deg=round(st["follow_off"], 2), cart_rel_deg=round(math.degrees(rel), 2))
         # cart push (primitives._plan_cart): smaller steps / chunks per inference while the hands hold the cart
-        cmd, dist, dyaw = wheels_to(tg, w["goal"], w.get("step", a.drive_step), w.get("yaw", a.drive_yaw),
+        cmd, dist, dyaw = wheels_to(tg, goal, w.get("step", a.drive_step), w.get("yaw", a.drive_yaw),
                                     prop_yaw=PROP_YAW)
         n = int(w.get("chunk", a.drive_chunk))
         arms(res, [st["jhold"]], n)
         res["wheels"] = {"values": [cmd] * n, "kind": "POSE_DELTA"}
         adv = (dist < w["tol"] and dyaw < math.radians(w.get("yaw_tol_deg", 2.0))) or st["n"] >= w.get("max_n", 80)
-        info.update(base=[round(float(bp[0]), 3), round(float(bp[1]), 3), round(math.degrees(byaw), 1)], goal=w["goal"],
+        info.update(base=[round(float(bp[0]), 3), round(float(bp[1]), 3), round(math.degrees(byaw), 1)], goal=goal,
                     dist_cm=dist * 100, dyaw_deg=math.degrees(dyaw))
         if w.get("name") == "push":
             info.update(touching=tg.get("gripper_contacts"), grip_q=S.get("gripper_states"))
         if adv:
-            st["base_goal"] = w["goal"]
+            st["base_goal"] = goal
     elif w["kind"] == "answer":               # capability templates: submit the layout's expected answer, then go on
         if a.targets_file:
             with open(os.path.join(os.path.dirname(a.targets_file), "answers.jsonl"), "a") as f:

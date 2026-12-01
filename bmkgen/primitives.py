@@ -1476,6 +1476,19 @@ CART_PUSH_YAW_DEG = 4.0       # (8 until 12-01: the cart kept turning after each
 CART_PUSH_CHUNK = 30          # control steps per push inference
 
 
+CART_FOLLOW_GAIN = 0.5        # push steps follow the cart: this share of its yaw drift (relative to the base, since
+CART_FOLLOW_MAX_DEG = 20.0    # the grip) goes into the drive goals' yaw offset per inference, capped. 12-01 cap cart
+                              # L1: pushed from behind the cart turned away ~1 deg per step (push instability) and
+                              # pried the compliant fingers off the rim; a person pushing a cart turns with it
+
+
+def follow_yaw_offset(off_deg: float, rel_yaw: float, rel_yaw0: float, gain: float = CART_FOLLOW_GAIN,
+                      max_deg: float = CART_FOLLOW_MAX_DEG) -> float:
+    """next yaw offset (deg) of the push goals from the cart's yaw relative to the base now / at the grip (rad)"""
+    e = math.degrees((rel_yaw - rel_yaw0 + math.pi) % (2 * math.pi) - math.pi)
+    return max(-max_deg, min(max_deg, off_deg + gain * e))
+
+
 def _cart_grip_candidates(h: dict, stance) -> Dict[str, list]:
     """{side: [(g, Rc, pre, zf), ...]} in the base frame of `stance` for a hold step (rim of the near basket wall)"""
     import numpy as np
@@ -1580,7 +1593,8 @@ def _plan_cart(plan: dict, block: List[dict], stance0, q0, home, log):
         if s["op"] == "push_to":
             for w in s["path"]:
                 d = _drive(w, 0.03)
-                d.update(step=CART_PUSH_STEP_M, yaw=CART_PUSH_YAW_DEG, chunk=CART_PUSH_CHUNK, max_n=200, name="push")
+                d.update(step=CART_PUSH_STEP_M, yaw=CART_PUSH_YAW_DEG, chunk=CART_PUSH_CHUNK, max_n=200, name="push",
+                         follow=h.get("obj"))
                 out.append(d)
             if s["path"]:
                 out[-1]["tol"] = 0.02
