@@ -815,7 +815,7 @@ class Sampler:
             side = 1 if self.rng.random() < 0.5 else -1
             cxy, cyaw, _ = self._container_on_floor(st, side)
             floor[cprim] = {"asset_id": cid, "xy": [round(cxy[0], 4), round(cxy[1], 4)], "yaw_deg": round(math.degrees(cyaw), 2),
-                            "z": round(self.w.meta.floor_z - ca.lo[2] + 0.002, 4), "lo": ca.lo.tolist(), "hi": ca.hi.tolist()}
+                            "z": round(self.w.meta.floor_z - ca.lo[2] + rules.FLOOR_SPAWN_CLEAR_M, 4), "lo": ca.lo.tolist(), "hi": ca.hi.tolist()}
             plc = self.place_objs(src, st, objs, removed)
         else:
             plc_c = self.place_objs(src, st, [cid], removed)
@@ -869,10 +869,10 @@ class Sampler:
             cxy = np.asarray(start[:2]) + _rot(start[2]) @ [hold, 0.0]
             cprim = f"/World/Objects/{_name(cid)}"
             floor = {cprim: {"asset_id": cid, "xy": [round(cxy[0], 4), round(cxy[1], 4)], "yaw_deg": round(math.degrees(start[2]), 2),
-                             "z": round(self.w.meta.floor_z - ca.lo[2] + 0.002, 4), "lo": ca.lo.tolist(), "hi": ca.hi.tolist(),
+                             "z": round(self.w.meta.floor_z - ca.lo[2] + rules.FLOOR_SPAWN_CLEAR_M, 4), "lo": ca.lo.tolist(), "hi": ca.hi.tolist(),
                              "held": True, "hold_m": hold}}
             park = {cprim: {"xy": [round(pxy[0], 4), round(pxy[1], 4)], "yaw_deg": round(math.degrees(pyaw), 2),
-                            "z": floor[cprim]["z"]}}
+                            "z": round(self.w.meta.floor_z - ca.lo[2] + 0.002, 4)}}       # settled height
             tg = [{"kind": "grasp", "obj": p.prim, "local": [0, 0, 0], "approach": "side"} for p in plc]
             d = self._drop_target(ca, cprim)
             d["xyz"] = _target_xyz(d, {}, park, stance=st).tolist()

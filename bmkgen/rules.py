@@ -104,6 +104,10 @@ PHYS_RESTITUTION_RANGE = (0.0, 0.6)
 PHYS_HINGE_FRICTION_NM_MAX = 6.0
 PHYS_AGREE_FACTOR = 1.5                    # code and LLM estimates agree within this factor -> their mean
 PHYS_CALIB_ROUNDS = 3
+FLOOR_SPAWN_CLEAR_M = 0.03                 # s5: objects standing on the floor (carts, floor containers) spawn this far
+                                           # above scene floor_z; the scanned Kosmo floor runs -1.1 .. +2.8 cm (12-01:
+                                           # a cart spawned 2 mm above floor_z sat 5 mm inside the floor at its high side,
+                                           # depenetration slid it 17 cm in s7). The settle before the episode drops it.
 CART_PUSH_MAX_TURN_DEG = 75.0              # s5 push_then_load / bim_cart_push: heading change from the start to the
                                            # push end (12-01 cap cart: 55 deg pushed fine 3 of 3, through 117 deg the cart
                                            # over-rotated after every stop-go push step and pulled out of the rim grips)

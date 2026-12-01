@@ -393,7 +393,7 @@ def _s_put(S, tp):
         side = 1 if S.rng.random() < 0.5 else -1
         cxy, cyaw, _ = S._container_on_floor(st, side)
         floor[cprim] = {"asset_id": cid, "xy": [round(cxy[0], 4), round(cxy[1], 4)], "yaw_deg": round(math.degrees(cyaw), 2),
-                        "z": round(w.meta.floor_z - ca.lo[2] + 0.002, 4), "lo": ca.lo.tolist(), "hi": ca.hi.tolist()}
+                        "z": round(w.meta.floor_z - ca.lo[2] + rules.FLOOR_SPAWN_CLEAR_M, 4), "lo": ca.lo.tolist(), "hi": ca.hi.tolist()}
         from .schema import Placement
         cpl = Placement(cprim, cid, (floor[cprim]["xy"][0], floor[cprim]["xy"][1], floor[cprim]["z"]), floor[cprim]["yaw_deg"], "floor")
     polys = []
