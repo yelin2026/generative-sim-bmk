@@ -104,6 +104,9 @@ PHYS_RESTITUTION_RANGE = (0.0, 0.6)
 PHYS_HINGE_FRICTION_NM_MAX = 6.0
 PHYS_AGREE_FACTOR = 1.5                    # code and LLM estimates agree within this factor -> their mean
 PHYS_CALIB_ROUNDS = 3
+CART_PUSH_MAX_TURN_DEG = 75.0              # s5 push_then_load / bim_cart_push: heading change from the start to the
+                                           # push end (12-01 cap cart: 55 deg pushed fine 3 of 3, through 117 deg the cart
+                                           # over-rotated after every stop-go push step and pulled out of the rim grips)
 PHYS_CART_MASS_BOUNDS = (6.0, 30.0)        # wheeled container (rolling approximation) calibration range
 PHYS_CART_FLOOR_MU_BOUNDS = (0.03, 0.2)
 PHYS_INCLINE_MU_TOL = 0.3                  # slide angle: |tan - mu| <= tol * mu + 0.03
