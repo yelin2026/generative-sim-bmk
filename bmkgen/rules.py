@@ -119,6 +119,11 @@ PHYS_GRASP_ROT_DEG = 5.0
 # measured from that pose. 12-01: the bowl's wall slid 32 mm into the jaw (same at 0.54 and 1.06 kg), wedged there and
 # moved < 0.4 mm in the carry tugs; tool_carry carried it 2/2
 PHYS_GRASP_SAG_MM = 40.0
+# judge hook (evaluate_sim_bmk geniesim_hook): "holding" = finger contact and the gripper joint this far (rad) from its
+# open end. The hook's default 0.15 is the omnipicker calibration; on the G2 jaw a 65 mm lemon closes it only 0.141
+# (12-01: per_attr_pick 0/2, the lemon in the bowl but grasp_1 never fired). Open fingers sit within 1e-5 of the
+# limit, the widest graspable object (max width - GRASP_MARGIN_M) closes ~0.055
+JUDGE_GRIP_DELTA = 0.03
 PHYS_GRASP_PUSH_MM = 10.0                  # closing pushed the thermos 13.6 mm away when the pinch was too deep
 PHYS_CARRY_ACC = 1.0                       # m/s^2, G2 base acceleration while carrying
 PHYS_PLACE_ROLL_M = 0.02                   # round fruit must not roll away after release (flat and 1 deg tilt)
