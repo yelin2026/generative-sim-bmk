@@ -359,7 +359,7 @@ def step(req):
         n = int(w.get("chunk", a.drive_chunk))
         arms(res, [st["jhold"]], n)
         res["wheels"] = {"values": [cmd] * n, "kind": "POSE_DELTA"}
-        adv = (dist < w["tol"] and dyaw < math.radians(2.0)) or st["n"] >= w.get("max_n", 80)
+        adv = (dist < w["tol"] and dyaw < math.radians(w.get("yaw_tol_deg", 2.0))) or st["n"] >= w.get("max_n", 80)
         info.update(base=[round(float(bp[0]), 3), round(float(bp[1]), 3), round(math.degrees(byaw), 1)], goal=w["goal"],
                     dist_cm=dist * 100, dyaw_deg=math.degrees(dyaw))
         if w.get("name") == "push":

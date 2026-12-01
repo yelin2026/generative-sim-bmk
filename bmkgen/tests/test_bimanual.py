@@ -212,3 +212,9 @@ def test_box_intrusion_fingers_over_and_into_the_box():
     beside = links([0.62, -0.40, top - 0.02], [0.62, -0.40, top + 0.08])       # out to the side of the box
     d = PR.bim_box_intrusion([above, inside, beside], _step(), st)
     assert d[0] <= 0 and d[1] > 0.03 and d[2] <= 0
+
+
+def test_executor_drive_yaw_tolerance_per_step():
+    src = (Path(__file__).resolve().parents[1] / "oracle_server.py").read_text()
+    assert 'w.get("yaw_tol_deg", 2.0)' in src                          # settle steps ask for 0.5 deg
+    assert PR.BIM_SETTLE["yaw_tol_deg"] < 2.0 and PR.BIM_SETTLE["tol"] < 0.015

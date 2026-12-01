@@ -77,6 +77,11 @@ SIDE_MARGIN_M = 0.03
 BIM_HOVER_M = 0.10            # bimanual approach: joint space to this far above the pre-grasp, then straight down
 BIM_BOX_CLEAR_M = 0.02        # ... and the joint-space part keeps wrist / fingers this far out of the box volume (12-01
                               # L1: the interpolation dipped the right fingers into the box, the hand stalled on the rim)
+BIM_SETTLE = {"step": 0.02, "yaw": 1.0, "chunk": 15, "max_n": 80, "tol": 0.008, "yaw_tol_deg": 0.5}
+                              # bimanual: after the (slow) joint-space approach, drive the base back onto the stance
+                              # before descending (12-01 box L1: the two arms swinging together knocked the free base
+                              # 10 cm / 14 deg off, base_hold had pulled it back only to 5 deg when the grippers closed:
+                              # 7 cm beside both walls, nothing grasped)
 
 
 # ============================================================================ plan (pure python)
@@ -1457,7 +1462,11 @@ def _arc(arm, q, hand, Rc, s, gstep, stance):
 # -x end, hold_m = robot front + 5 cm + half cart): fingers down / tilted towards the cart, pads closing across the
 # 15 mm wall, so pushing and pulling are carried by the finger geometry, not by friction.
 CART_WALL_T_M = 0.015         # basket wall thickness outside container_inner (s1 box colliders: wall_xn -0.398..-0.383)
-CART_HAND_DY_M = (0.13, 0.16, 0.10)   # hands left / right of the cart centre line (reference: 0.13)
+CART_HAND_DY_M = (0.155, 0.13, 0.10)  # hands left / right of the cart centre line, first choice next to the corners:
+                                      # finger edge (pads ~2.3 cm wide) ~7 mm from the side wall inside (inner half
+                                      # width 0.174), so each side wall stops its hand sliding outwards and the cart
+                                      # follows the robot sideways in turns (12-01 cap cart L1: at 0.13 m the cart was
+                                      # dragged sideways through a 117 deg turn by pad friction alone, both hands slid off)
 CART_PAD_M = 0.035            # rim this far along the fingers from the gripper centre (pads span 0.6..7.5 cm)
 CART_TILTS_DEG = (0.0, 25.0, 45.0)    # finger axis tilted from straight down towards the cart
 CART_PRE_M = 0.10             # pre-grasp back along the fingers
@@ -1743,7 +1752,9 @@ def _plan_bimanual(plan: dict, block: List[dict], stance0, q0, home, log):
     app = _merge_arms(q0, pick(0))
     desc = _merge_arms(app[-1], pick(1))
     both = lambda g, n: {"kind": "grip", "grip": g, "n": n, "both": True}  # noqa: E731
-    out = [_jt(app, "bim_approach"), _jt(desc, "bim_descend", slow=True), both("closed", 4), both("closed", 2)]
+    settle = _drive(stance0, BIM_SETTLE["tol"])
+    settle.update({k: v for k, v in BIM_SETTLE.items() if k != "tol"}, name="settle")
+    out = [_jt(app, "bim_approach", slow=True), settle, _jt(desc, "bim_descend", slow=True), both("closed", 4), both("closed", 2)]
     q, stance = desc[-1], list(stance0)
     for s in block[1:]:
         if s["op"] == "lift2":
