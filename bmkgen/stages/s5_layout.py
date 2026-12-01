@@ -832,7 +832,8 @@ class Sampler:
                     pt = I.Target(xyz=[g[0], g[1], dst.top_z + hand_dz], kind="place", classes_base=[pick1["classes"][0]])
                     c2 = M.stances([pt], dfield=w.dfield(st1[:2], w.grid), **q)
                     if c2:
-                        _, st2 = self._irm_pick(c2, g, PLACE_REACH_MAX_M if dst.kind == "shelf" else None)
+                        reach = float((self.w.ctx.p.raw.get("layout") or {}).get("place_reach_max_m", PLACE_REACH_MAX_M))
+                        _, st2 = self._irm_pick(c2, g, reach if dst.kind == "shelf" else None)
                         break
                 if st2 is not None:
                     break

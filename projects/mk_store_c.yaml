@@ -1,0 +1,54 @@
+# Supermarket BMKs (2026-12-01): navigation / grasp / place tasks of the three-track design (A track skills
+# navigate_to / grasp / place) in the genie_sim sandbox store (background/sandbox/store, 9 x 9.6 m: shelves, freezers,
+# checkout; the G2 navigation BMK nav_store_r3b ran 10/12 here). One task = one BMK, 3 layouts each.
+# The open_world_daily_store (b6_store) aisles are ~1 m: G2 cannot turn with an object or stand at its shelves.
+name: mk_store_c_g2m
+out: "{assets_root}/bmkgen_out/mk_store_c_g2m"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/store/return_juice/background.usda"
+  genie_scene_dir: background/sandbox/store/return_juice
+  genie_scene_usd: background/sandbox/store/return_juice/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_store_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: cola, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda"}
+  - {id: sprite, path: "{assets_root}/objects/genie/sprite/Aligned.usda",
+     provided: {annotation: {category: bottle, name_zh: 雪碧, aliases: [sprite bottle]}}}
+  - {id: apple, path: "{assets_root}/objects/access_fruit/apple/apple.usd",
+     provided: {annotation: {category: fruit, name_zh: 苹果, aliases: [apple]}}}
+  - {id: orange, path: "{assets_root}/objects/access_fruit/orange/orange.usd",
+     provided: {annotation: {category: fruit, name_zh: 橙子, aliases: [orange]}}}
+  - {id: basket, path: "{assets_root}/objects/open_world_doc_v1/shopping_basket/Aligned.usda",
+     provided: {annotation: {category: basket, name_zh: 购物篮, aliases: [shopping basket]}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: mk_place_move_orange, template: place_move, src: checkout_counter_main, dst: checkout_counter_main, bind: {obj: orange},
+       name_zh: "放置：橙子挪到收银台指定位置", zh: ["把收银台上的橙子挪到台面另一侧的空位上放好"], en: ["Move the orange to the free spot on the other side of the checkout counter."]}
+    # shelf place at 0.72-0.73 m from the base: 2/3, 0/3, 0/3 in three rounds (the hand stops 6-12 cm short of the goal)
+    - {id: mk_place_fruit, template: place_on, src: checkout_counter_main, dst: north_wall_shelf_3_lower, bind: {obj: orange},
+       name_zh: "放置：橙子放到北墙货架", zh: ["把收银台上的橙子放到北墙货架的下层"], en: ["Put the orange from the checkout counter on the lower layer of the north wall shelf."]}
+layout: {host: gpu4, per_task: 5, n_try: 400, place_reach_max_m: 0.66}
+physics: {host: gpu4}
+accept: {oracle: {port_base: 20240}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
