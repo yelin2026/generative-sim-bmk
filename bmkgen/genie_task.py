@@ -476,7 +476,8 @@ def write_contract(path: Path, objs: List[dict], assets: Dict[str, AssetMeta]):
             {"id": ob["name"], "name_zh": (a.name_zh if a and a.name_zh else ob["name"]), "prim": f"/Workspace/Objects/{ob['name']}",
              "attrs": {"asset_id": ob["asset_id"]}})
     data = {"version": "bmkgen-0.1", "source": "generative-sim-bmk bmkgen/genie_task.py (foreground objects of the bmkgen tasks)",
-            "floor_z": 0.0, "grip_nominal_n": 28, "robot_radius_m": 0.35, "control_hz": G2_DEFAULTS["control_hz"],
+            "floor_z": 0.0, "grip_nominal_n": 28, "grip_delta": rules.JUDGE_GRIP_DELTA,
+            "robot_radius_m": 0.35, "control_hz": G2_DEFAULTS["control_hz"],
             "categories": {c: {"instances": v} for c, v in sorted(cats.items())}}
     path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
     return path

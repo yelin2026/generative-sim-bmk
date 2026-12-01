@@ -122,7 +122,9 @@ PHYS_GRASP_SAG_MM = 40.0
 # judge hook (evaluate_sim_bmk geniesim_hook): "holding" = finger contact and the gripper joint this far (rad) from its
 # open end. The hook's default 0.15 is the omnipicker calibration; on the G2 jaw a 65 mm lemon closes it only 0.141
 # (12-01: per_attr_pick 0/2, the lemon in the bowl but grasp_1 never fired). Open fingers sit within 1e-5 of the
-# limit, the widest graspable object (max width - GRASP_MARGIN_M) closes ~0.055
+# limit, the widest graspable object (max width - GRASP_MARGIN_M) closes ~0.055. s8 passes it as BMK_GRIP_DELTA and
+# genie_task.write_contract writes it as the contract's grip_delta, so exported packages carry it (the hook reads it
+# from the contract since evaluate_sim_bmk branch grip-delta-contract; older hooks ignore the key and use 0.15)
 JUDGE_GRIP_DELTA = 0.03
 PHYS_GRASP_PUSH_MM = 10.0                  # closing pushed the thermos 13.6 mm away when the pinch was too deep
 PHYS_CARRY_ACC = 1.0                       # m/s^2, G2 base acceleration while carrying

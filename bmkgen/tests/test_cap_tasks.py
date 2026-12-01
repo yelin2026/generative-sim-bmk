@@ -106,3 +106,12 @@ def test_grasp_gate_uses_s1b_result(tmp_path):
     assert S4.grasp_unverified(ctx, skills, {"tool": "scraper", "obj": "box"}) == ["scraper"]
     put = C.CAP_TEMPLATES["per_attr_pick"]["skills"]
     assert S4.grasp_unverified(ctx, put, {"objs": ["box", "lemon"], "container": "basket"}) == []   # lemon: no s1b result
+
+
+def test_contract_carries_grip_delta(tmp_path):
+    # 12-01: exported packages judged "holding" with the hook default 0.15; the G2 jaw closes 0.141 on a 65 mm lemon
+    import yaml
+    from bmkgen import genie_task as GT, rules
+    p = GT.write_contract(tmp_path / "contract.yaml", [], {})
+    d = yaml.safe_load(p.read_text())
+    assert d["grip_delta"] == rules.JUDGE_GRIP_DELTA < 0.141
