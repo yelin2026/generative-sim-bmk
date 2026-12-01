@@ -74,9 +74,9 @@ def test_corridor_passable_and_astar():
     assert g.walkable(nav.G2_NAV_RADIUS)[g.to_cell((3.0, 0.405))]
     path, L = nav.astar(g, (0.5, 0.405), (5.0, 0.405), nav.G2_NAV_RADIUS)
     assert path is not None and 4.4 < L < 4.8
-    along = g.rect_clearance((3.0, 0.405), 0.0, nav.G2)               # 0.75 wide robot driving along a 0.81 aisle
-    across = g.rect_clearance((3.0, 0.405), math.pi / 2, nav.G2)      # facing the counter: 0.64 deep
-    assert 0.0 < along < 0.04 and abs(across - 0.085) < 0.01
+    along = g.rect_clearance((3.0, 0.405), 0.0, nav.G2)               # 0.64 wide robot driving along a 0.81 aisle
+    across = g.rect_clearance((3.0, 0.405), math.pi / 2, nav.G2)      # facing the counter: 0.76 long (12-01: was swapped)
+    assert abs(along - 0.087) < 0.01 and 0.0 < across < 0.03
     assert g.rect_clearance((3.0, 0.2), 0.0, nav.G2) < 0.0            # off-centre: footprint hits the wall
     D = nav.distance_field(g, (5.0, 0.405), nav.G2_NAV_RADIUS)
     assert abs(D[g.to_cell((1.0, 0.405))] - 4.0) < 0.15

@@ -57,6 +57,18 @@ GRASP_CLEAR_M = rules.GRASP_SUPPORT_CLEAR_M
 # carry targets in base_link (absolute), tried after the relative ones: the arm near the body, object beside the torso
 CARRY_ZONE_B = ((0.45, -0.30, 0.95), (0.50, -0.25, 1.00), (0.50, -0.20, 1.05), (0.40, -0.35, 0.90), (0.50, -0.30, 0.90))
 SCENE = None                  # SceneCloud of the static colliders (oracle_server --scene); None = no clearance checks
+# bimanual box lift (BIM capability, grasp2 .. release2): each hand pinches the rim of one of two opposite walls of an
+# open box from above (like the cart rim), both lift, the base strafes, both lower and open (_plan_bimanual)
+BIM_LIFT_M = 0.10             # both hands straight up after closing
+BIM_PAD_M = (0.035, 0.045)    # wall rim this far along the fingers below the gripper centre (pads span 0.6..7.5 cm)
+BIM_PRE_M = 0.10              # pre-grasp above the grasp point (open fingertips above the rim)
+BIM_RETREAT_M = 0.12          # straight up after opening: fingertips (<= 7.5 cm below the centre) clear the rim
+BIM_ALONG_M = (-0.06, -0.10, -0.03, 0.0)   # hand offsets along the wall from its middle, < 0 = towards the robot: a
+                              # box on a counter sits 0.72-0.87 m ahead (stance >= 0.49 m from the edge + half depth),
+                              # the G2 arms pinch a 0.60 m counter rim only up to ~0.70 m (12-01)
+BIM_TILTS_DEG = (0.0, 20.0, 40.0)   # fingers tilted forward (in the wall plane) from straight down: hands pinch further
+                              # out (straight down: rim pinched only up to ~0.66 m ahead on a 0.60 m counter)
+BIM_BRANCH_SEEDS = 120
 
 
 # ============================================================================ plan (pure python)
@@ -305,6 +317,27 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             site = args[0]
             path = [list(map(float, w)) for w in (P.get("push_paths") or {}).get(site, paths.get(site, []))]
             steps.append({"op": "push_to", "site": site, "path": path})
+        elif prim == "grasp2":              # BIM: both hands pinch opposite walls of an open box (_plan_bimanual)
+            aid, k = obj_ref(args[0])
+            s = obj_step(aid, k)
+            am = assets.get(aid)
+            s.update(op="grasp2", inner=dict((am.container_inner if am else None) or {}))
+            steps.append(s)
+            held[0], held[1] = (aid, k), cur_yaw[0]
+        elif prim == "lift2":
+            steps.append({"op": "lift2", "dz": BIM_LIFT_M})
+        elif prim == "place2":
+            aid, k = obj_ref(args[0])
+            tg = (P.get("targets") or {}).get(args[1])
+            if tg is None:
+                raise ValueError(f"layout {layout.name}: no place2 target {args[1]!r} (params.targets)")
+            steps.append({"op": "place2", "obj": aid, "target": [float(v) for v in tg], "release_dz": RELEASE_DZ_M})
+            g0 = next((x for x in reversed(steps) if x["op"] == "grasp2"), None)
+            if g0 is not None:
+                moved[(aid, k)] = {"xyz": [tg[0], tg[1], float(tg[2]) + g0["bottom_offset"] + RELEASE_DZ_M],
+                                   "yaw": g0["yaw"] + (cur_yaw[0] - held[1])}
+        elif prim == "release2":
+            steps.append({"op": "release2", "retreat": BIM_RETREAT_M})
         else:
             raise ValueError(f"unknown primitive {prim}")
         idx[prim] = idx.get(prim, 0) + 1
@@ -1092,6 +1125,12 @@ def expand(plan: dict, log=print) -> List[dict]:
             out.append({"kind": "answer", "key": s["key"], "value": s["value"]})
             i += 1
             continue
+        if s["op"] == "grasp2":               # BIM box: both hands pinch, lift, strafe, lower, release (_plan_bimanual)
+            j = next((k for k in range(i + 1, len(steps)) if steps[k]["op"] == "release2"), len(steps) - 1)
+            block, stance, q = _plan_bimanual(plan, steps[i:j + 1], stance, q, home, log)
+            out += block
+            i = j + 1
+            continue
         if s["op"] == "hold":                 # cart: both arms hold, push, release (_plan_cart)
             j = next((k for k in range(i + 1, len(steps)) if steps[k]["op"] == "release"), len(steps) - 1)
             block, stance, q = _plan_cart(plan, steps[i:j + 1], stance, q, home, log)
@@ -1520,3 +1559,175 @@ def _plan_cart(plan: dict, block: List[dict], stance0, q0, home, log):
         else:
             raise PlanError(f"primitive {s['op']} not supported while holding the cart")
     raise PlanError("hold without release")
+
+
+# ============================================================================ bimanual box lift: grasp2 / lift2 / place2 / release2
+# BIM capability (cap_tasks bim_box_lift): an open box wider than one gripper. Each hand pinches the rim of one of the
+# two opposite walls whose normal is closest to the robot's lateral axis (fingers straight down, pads closing across
+# the wall, like the cart rim), both close, both lift BIM_LIFT_M, the base strafes with the arms held (navigate inside
+# the block), both lower to the release height above the goal, open, back straight up, arms home. Wheels are zero
+# (stance hold) during every arm motion. The hand-side keyframes are shared with reach_check.HostPlanner.bimanual.
+def bim_wall_pair(step, stance):
+    """([(rim point (3,) world, outward normal (3,) world) for the left hand, then the right], along-wall axis (3,)
+    pointing away from the robot):
+    the two walls of the box (asset container_inner + size, object frame) whose normal is closest to the lateral axis
+    of a base at stance [x, y, yaw_deg]; rim = top of the box, wall centre = halfway between inner and outer face"""
+    import numpy as np
+    inner = step.get("inner") or {}
+    size = [float(v) for v in step["size"]]
+    yw = math.radians(float(step.get("yaw", 0.0)))
+    ex, ey = np.array([math.cos(yw), math.sin(yw), 0.0]), np.array([-math.sin(yw), math.cos(yw), 0.0])
+    sy = math.radians(float(stance[2]))
+    lat = np.array([-math.sin(sy), math.cos(sy), 0.0])
+    k = 0 if abs(ex @ lat) >= abs(ey @ lat) else 1
+    axis, along = (ex, ey) if k == 0 else (ey, ex)
+    half = size[k] / 2.0
+    lo, hi = inner.get("lo"), inner.get("hi")
+    w_pos = (float(hi[k]) + half) / 2.0 if hi else half - 0.01
+    w_neg = (float(lo[k]) - half) / 2.0 if lo else -(half - 0.01)
+    c = np.asarray(step["xyz"], float)
+    top = float(step["xyz"][2]) - float(step["bottom_offset"]) + size[2]
+    walls = []
+    for off in (w_pos, w_neg):
+        p = c + axis * off
+        p[2] = top
+        walls.append((p, axis * math.copysign(1.0, off)))
+    walls.sort(key=lambda wv: -float((wv[0][:2] - np.asarray(stance[:2], float)) @ lat[:2]))
+    fwd = np.array([math.cos(sy), math.sin(sy), 0.0])
+    return walls, (along if along @ fwd >= 0 else -along)
+
+
+def bim_grip_candidates(step, stance) -> Dict[str, list]:
+    """{side: [(g, Rc, pre, g_world), ...]}: g / pre in the base frame of stance, centre-frame y (closing) across the
+    wall; finger tilts x pad depths x offsets along the wall x the two wrist flips (pre-grasp back along the fingers)"""
+    import numpy as np
+    from scipy.spatial.transform import Rotation as R
+    walls, along = bim_wall_pair(step, stance)
+    Rb = R.from_euler("z", -float(stance[2]), degrees=True)
+    out = {}
+    for side, (rim, n) in zip(("left", "right"), walls):
+        lst = []
+        for t in BIM_TILTS_DEG:
+            # finger axis in the wall plane, tilted from straight down towards the far end of the wall (forward)
+            zf = np.array([0.0, 0.0, -1.0]) * math.cos(math.radians(t)) + along * math.sin(math.radians(t))
+            for pad in BIM_PAD_M:
+                for a in BIM_ALONG_M:
+                    gw = rim + along * a - zf * pad
+                    prew = gw - zf * BIM_PRE_M
+                    for flip in (1.0, -1.0):
+                        Rw = frame(zf, flip * np.cross(n, zf))
+                        lst.append((np.array(_yaw_to_base(stance, gw)), Rb * Rw, np.array(_yaw_to_base(stance, prew)), gw))
+        out[side] = lst
+    return out
+
+
+def bim_place_point(gw, gstep, place, stance1):
+    """world grasp point of a hand -> that hand's release point in the base frame of stance1: the box origin goes from
+    gstep.xyz to place.target (xy; z: target support + bottom_offset + release_dz), the hand keeps its offset"""
+    import numpy as np
+    d = np.asarray(place["target"][:2], float) - np.asarray(gstep["xyz"][:2], float)
+    dz = float(place["target"][2]) - (float(gstep["xyz"][2]) - float(gstep["bottom_offset"])) + float(place.get("release_dz", RELEASE_DZ_M))
+    return np.array(_yaw_to_base(stance1, np.asarray(gw, float) + [d[0], d[1], dz]))
+
+
+def bim_block_parts(block):
+    """(lift dz, place2 step, base pose at the release) of a grasp2 .. release2 block; PlanError on other ops"""
+    lift, place, stance1 = BIM_LIFT_M, None, None
+    for s in block[1:]:
+        if s["op"] == "lift2":
+            lift = float(s["dz"])
+        elif s["op"] == "place2":
+            place = s
+        elif s["op"] == "navigate":
+            if s.get("path"):
+                stance1 = [float(v) for v in s["path"][-1]]
+        elif s["op"] != "release2":
+            raise PlanError(f"primitive {s['op']} not supported inside a grasp2 .. release2 block")
+    if place is None:
+        raise PlanError("grasp2 without place2")
+    return lift, place, stance1
+
+
+def _plan_bimanual(plan: dict, block: List[dict], stance0, q0, home, log):
+    """grasp2 .. release2 with both arms -> executor steps; returns (steps, stance, q). Each arm takes its first
+    candidate x branch (nearest to the current posture) that approaches (joint interpolation), descends, lifts, lowers at
+    the goal, backs off and returns home."""
+    import numpy as np
+    g0 = block[0]
+    lift, place, stance1 = bim_block_parts(block)
+    stance1 = stance1 or list(stance0)
+    waist = plan["init_state"]["body_state"]
+    arms = {sd: Arm(sd, waist, plan["ik_cfg"]) for sd in ("left", "right")}
+    cands = bim_grip_candidates(g0, stance0)
+    sel, errs = {}, []
+    for sd, arm in arms.items():
+        for g, Rc, pre, gw in cands[sd]:
+            gp = bim_place_point(gw, g0, place, stance1)
+            up, upp = g + [0, 0, lift], gp + [0, 0, lift]
+            for path in arm.branches(g, Rc, [pre], q0, n=BIM_BRANCH_SEEDS):
+                try:
+                    app = arm.interp(q0, path[0])
+                    lf = arm.chain(path[-1], [g, up], Rc)
+                    low = arm.chain(lf[-1], [up, upp, gp], Rc)
+                    ret = arm.chain(low[-1], [gp, gp + [0, 0, BIM_RETREAT_M]], Rc)
+                    hm = arm.interp(ret[-1], home)
+                except PlanError as e:
+                    errs.append(f"{sd}: {e}"[:90])
+                    continue
+                sel[sd] = (app, path, lf, low, ret, hm)
+                log(f"[primitives] bimanual {sd}: g {np.round(g, 3).tolist()} release {np.round(gp, 3).tolist()}")
+                break
+            if sd in sel:
+                break
+        if sd not in sel:
+            raise PlanError(f"grasp2 {g0.get('obj')}: no {sd}-arm branch pinches the wall, lifts, releases and backs off: "
+                            + "; ".join(errs[-3:]))
+    L, Rr = arms["left"], arms["right"]
+    pick = lambda k: [(L, sel["left"][k]), (Rr, sel["right"][k])]  # noqa: E731
+    app = _merge_arms(q0, pick(0))
+    desc = _merge_arms(app[-1], pick(1))
+    both = lambda g, n: {"kind": "grip", "grip": g, "n": n, "both": True}  # noqa: E731
+    out = [_jt(app, "bim_approach"), _jt(desc, "bim_descend", slow=True), both("closed", 4), both("closed", 2)]
+    q, stance = desc[-1], list(stance0)
+    for s in block[1:]:
+        if s["op"] == "lift2":
+            lf = _merge_arms(q, pick(2))
+            out += [_jt(lf, "bim_lift", slow=True), both("closed", 1)]
+            q = lf[-1]
+        elif s["op"] == "navigate":         # base strafes with the box; arms held in joint space
+            for w in s["path"]:
+                d = _drive(w, 0.03)
+                d.update(step=rules.CARRY_HOLD_STEP_M, yaw=rules.CARRY_HOLD_YAW_DEG, chunk=rules.CARRY_DRIVE_CHUNK,
+                         max_n=200, name="carry")
+                out.append(d)
+            if s["path"]:
+                out[-1]["tol"] = 0.015
+                stance = list(s["path"][-1])
+            out.append(both("closed", 1))
+        elif s["op"] == "place2":
+            low = _merge_arms(q, pick(3))
+            out.append(_jt(low, "bim_lower", slow=True))
+            q = low[-1]
+        elif s["op"] == "release2":
+            ret = _merge_arms(q, pick(4))
+            hm = _merge_arms(ret[-1], pick(5))
+            out += [both("open", 3), _jt(ret, "bim_release_retreat", slow=True), _jt(hm, "bim_home")]
+            return out, stance, np.asarray(hm[-1], float)
+    raise PlanError("grasp2 without release2")
+
+
+def bim_box_points(step, stance, lift=0.0, spacing=0.05):
+    """(N, 3) samples on the side faces of a held box (step size / yaw / xyz origin at the footprint centre /
+    bottom_offset) in the base frame of stance, raised by lift (drive sweep of the bimanual strafe)"""
+    import numpy as np
+    sx, sy, sz = (float(v) for v in step["size"])
+    o = np.array(_yaw_to_base(stance, step["xyz"]))
+    a = math.radians(float(step.get("yaw", 0.0)) - float(stance[2]))
+    c, s = math.cos(a), math.sin(a)
+    corners = [(-sx / 2, -sy / 2), (sx / 2, -sy / 2), (sx / 2, sy / 2), (-sx / 2, sy / 2)]
+    ring = []
+    for (ax, ay), (bx, by) in zip(corners, corners[1:] + corners[:1]):
+        n = max(1, int(math.ceil(math.hypot(bx - ax, by - ay) / spacing)))
+        ring += [(ax + (bx - ax) * k / n, ay + (by - ay) * k / n) for k in range(n)]
+    zb = o[2] - float(step["bottom_offset"]) + lift
+    return np.array([[o[0] + c * x - s * y, o[1] + s * x + c * y, z] for z in np.linspace(zb, zb + sz, 3) for x, y in ring])

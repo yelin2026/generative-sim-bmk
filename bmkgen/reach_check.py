@@ -307,6 +307,53 @@ class HostPlanner:
                 return {"ok": False, "error": f"primitive {s['op']} not supported while holding the cart", "kind": "unsupported"}
         return {"ok": False, "error": "hold without release", "kind": "unsupported"}
 
+    def bimanual(self, block, stance0, q0) -> dict:
+        """primitives._plan_bimanual: each arm needs one wall-rim candidate x branch that approaches (joint interp),
+        descends, lifts, moves to / lowers at the release point, backs off and returns home; with a scene the strafe
+        (navigate legs inside the block) sweeps base box + both arms at the lifted posture + the box itself"""
+        np, PR = self.np, self.PR
+        g0 = block[0]
+        try:
+            lift, place, stance1 = PR.bim_block_parts(block)
+            cands = PR.bim_grip_candidates(g0, stance0)
+        except PR.PlanError as e:
+            return {"ok": False, "error": str(e)[:300], "kind": "unsupported"}
+        stance1 = stance1 or list(stance0)
+        n = PR.BIM_BRANCH_SEEDS
+        lifted = {}
+        for sd in ("left", "right"):
+            T, home = self.tracker(sd)
+            qs = q0 if sd == self.side else home
+            c = [(g, Rc, pre) for g, Rc, pre, _ in cands[sd]]
+            GP = np.concatenate([np.repeat(PR.bim_place_point(gw, g0, place, stance1)[None], n, 0) for *_, gw in cands[sd]])
+            Qg, Qpre, alive, cid, G, R = self.branches(T, c, qs, n)
+            idx = np.nonzero(alive)[0]
+            alive[idx[~self.interp_ok(T, np.repeat(qs[None], idx.size, 0), Qpre[idx][:, T.arm_idx])]] = False
+            up = G + np.array([0.0, 0.0, lift])
+            Ql, alive = self.chain_pts(Qg, alive, [G, up], R, T=T)
+            Qr, alive = self.chain_pts(Ql, alive, [up, GP + [0.0, 0.0, lift], GP, GP + [0.0, 0.0, PR.BIM_RETREAT_M]], R, T=T)
+            idx = np.nonzero(alive)[0]
+            alive[idx[~self.interp_ok(T, Qr[idx][:, T.arm_idx], np.repeat(home[None], idx.size, 0))]] = False
+            if not alive.any():
+                return {"ok": False, "kind": "ik",
+                        "error": f"grasp2 {g0.get('obj')}: no {sd}-arm branch pinches the wall, lifts, releases and backs off"}
+            r = int(np.nonzero(alive)[0][0])               # first candidate in the planner's order
+            lifted[sd] = (Ql[r, T.arm_idx], up[r])
+        legs = [s for s in block if s["op"] == "navigate" and s.get("path")]
+        if self.scene is not None and legs:
+            links = [self.link_points(sd, lifted[sd][0][None])[0] for sd in ("left", "right")]
+            pts, rad = PR.drive_envelope(links)
+            pb = PR.bim_box_points(g0, stance0, lift)
+            pts, rad = np.concatenate([pts, pb]), np.concatenate([rad, np.zeros(len(pb))])
+            poses = PR.drive_poses(stance0, legs, start=True)
+            cl, k = PR.sweep_clearance(pts, rad, poses, scene=self.scene, cap=self.drive_clear + 0.05)
+            self.drives.append({"site": legs[-1].get("site"), "holding": True, "clearance": round(cl, 3)})
+            if cl < self.drive_clear:
+                return {"ok": False, "kind": "drive", "site": legs[-1].get("site"), "holding": True, "drives": self.drives,
+                        "error": f"bimanual strafe: base / arms / box {cl:.3f} m from the scene < {self.drive_clear} "
+                                 f"at base {[round(v, 2) for v in poses[k]]}"}
+        return {"ok": True, "error": "", "stance": stance1, "q": self.home.copy()}
+
     # ------------------------------------------------------------------ plan
     def run(self, plan) -> dict:
         """-> {"ok": bool, "error": str}; mirrors primitives.expand step by step"""
@@ -331,6 +378,14 @@ class HostPlanner:
                     return bad
                 stance = list(s["path"][-1])
                 i += 1
+                continue
+            if s["op"] == "grasp2":
+                j = next((k for k in range(i + 1, len(steps)) if steps[k]["op"] == "release2"), len(steps) - 1)
+                r = self.bimanual(steps[i:j + 1], stance, q)
+                if not r["ok"]:
+                    return r
+                stance, q = r["stance"], r["q"]
+                i = j + 1
                 continue
             if s["op"] in ("grasp", "grasp_handle", "hold"):
                 j = next((k for k in range(i + 1, len(steps)) if steps[k]["op"] == "release"), len(steps) - 1)
