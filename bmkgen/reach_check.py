@@ -250,6 +250,19 @@ class HostPlanner:
             ok &= np.all(T.keepout_values(T.full(qa + (qb - qa) * (k / n))) >= -slack, axis=1)
         return ok
 
+    def side_ok(self, side, qa, qb, max_dq=0.06, stride=2):
+        """rows: the joint interpolation qa -> qb (N, 7) of a two-arm plan keeps wrist / flange / gripper centre on the
+        arm's own side (primitives.side_violation, same interpolation as Arm.interp)"""
+        np, PR = self.np, self.PR
+        n = max(1, int(np.ceil(np.abs(qb - qa).max() / max_dq))) if len(qa) else 1
+        ks = list(range(1, n + 1))[::stride] + [n]
+        sgn = 1.0 if side == "left" else -1.0
+        ok = np.ones(len(qa), bool)
+        for k in ks:
+            L = self.link_points(side, qa + (qb - qa) * (k / n))
+            ok &= np.all(PR.SIDE_MARGIN_M - sgn * L[:, 2:, 1] <= 0.0, axis=1)
+        return ok
+
     def branches(self, T, cands, q0, n_seeds):
         """Arm.branches for every candidate (g, Rc, pre) at once: rng-0 seeds, solve at g, ok, dedupe, march g->pre.
         returns Qg (at g), Qpre, alive, cid, G, R"""
@@ -274,7 +287,8 @@ class HostPlanner:
 
     def cart(self, block, stance0, q0) -> dict:
         """primitives._plan_cart: each arm needs one rim branch that approaches (joint interp), descends, backs off
-        along the fingers + lifts, and returns home; push_to moves the stance; both arms end at home"""
+        along the fingers + lifts, and returns home, the joint moves on the arm's own side (side_ok); push_to moves
+        the stance; both arms end at home"""
         np, PR = self.np, self.PR
         h = block[0]
         try:
@@ -289,10 +303,14 @@ class HostPlanner:
             Qg, Qpre, alive, cid, G, R = self.branches(T, c, qs, 120)
             idx = np.nonzero(alive)[0]
             alive[idx[~self.interp_ok(T, np.repeat(qs[None], idx.size, 0), Qpre[idx][:, T.arm_idx])]] = False
+            idx = np.nonzero(alive)[0]
+            alive[idx[~self.side_ok(sd, np.repeat(qs[None], idx.size, 0), Qpre[idx][:, T.arm_idx])]] = False
             back = G - ZF * PR.CART_PRE_M
             Qr, alive = self.chain_pts(Qg, alive, [G, back, back + [0, 0, PR.CART_RETREAT_UP_M]], R, T=T)
             idx = np.nonzero(alive)[0]
             alive[idx[~self.interp_ok(T, Qr[idx][:, T.arm_idx], np.repeat(home[None], idx.size, 0))]] = False
+            idx = np.nonzero(alive)[0]
+            alive[idx[~self.side_ok(sd, Qr[idx][:, T.arm_idx], np.repeat(home[None], idx.size, 0))]] = False
             if not alive.any():
                 return {"ok": False, "error": f"hold {h.get('obj')}: no {sd}-arm branch reaches the cart rim and backs off",
                         "kind": "ik"}
@@ -329,11 +347,15 @@ class HostPlanner:
             Qg, Qpre, alive, cid, G, R = self.branches(T, c, qs, n)
             idx = np.nonzero(alive)[0]
             alive[idx[~self.interp_ok(T, np.repeat(qs[None], idx.size, 0), Qpre[idx][:, T.arm_idx])]] = False
+            idx = np.nonzero(alive)[0]
+            alive[idx[~self.side_ok(sd, np.repeat(qs[None], idx.size, 0), Qpre[idx][:, T.arm_idx])]] = False
             up = G + np.array([0.0, 0.0, lift])
             Ql, alive = self.chain_pts(Qg, alive, [G, up], R, T=T)
             Qr, alive = self.chain_pts(Ql, alive, [up, GP + [0.0, 0.0, lift], GP, GP + [0.0, 0.0, PR.BIM_RETREAT_M]], R, T=T)
             idx = np.nonzero(alive)[0]
             alive[idx[~self.interp_ok(T, Qr[idx][:, T.arm_idx], np.repeat(home[None], idx.size, 0))]] = False
+            idx = np.nonzero(alive)[0]
+            alive[idx[~self.side_ok(sd, Qr[idx][:, T.arm_idx], np.repeat(home[None], idx.size, 0))]] = False
             if not alive.any():
                 return {"ok": False, "kind": "ik",
                         "error": f"grasp2 {g0.get('obj')}: no {sd}-arm branch pinches the wall, lifts, releases and backs off"}

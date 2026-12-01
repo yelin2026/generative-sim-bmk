@@ -157,3 +157,44 @@ def test_host_planner_bimanual_reach():
     plan = {"arm": "right", "start": [0.0, 0.0, 0.0], "init_state": st,
             "steps": [{"op": "navigate", "site": "src", "path": [[0.0, 0.0, 0.0]]}] + _block(x=0.62)}
     assert hp.run(plan)["ok"]
+
+
+def test_side_violation_flags_crossing_hands():
+    # 12-01 cart s8: the joint-space approaches swung the right gripper to y +0.19 and the left to -0.12 (arms locked)
+    class _Arm:
+        def __init__(self, side, ys):
+            self.side, self.ys = side, ys
+
+        def link_points(self, q):
+            y = self.ys[int(q[0])]
+            return np.array([[0.1, 0.24, 1.2], [0.0, 0.25, 0.9], [0.2, y, 1.0], [0.25, y, 1.0], [0.4, y, 1.1]])
+    traj = [np.array([k] + [0.0] * 13) for k in range(5)]
+    assert PR.side_violation(_Arm("left", [0.25, 0.2, 0.1, 0.15, 0.13]), traj) <= 0
+    assert PR.side_violation(_Arm("left", [0.25, 0.1, -0.12, 0.1, 0.13]), traj) > 0.1
+    assert PR.side_violation(_Arm("right", [-0.27, -0.1, 0.19, -0.1, -0.13]), traj) > 0.2
+    assert PR.side_violation(_Arm("right", [-0.27, -0.2, -0.04, -0.1, -0.13]), traj) <= 0
+
+
+@needs_g2
+def test_host_side_ok_rejects_mirrored_posture():
+    from bmkgen import genie_task, kin, reach_check
+    from bmkgen.schema import ArmChain, RobotCard
+    from bmkgen.stages import s3_robot
+    prof = s3_robot._g2_profile(None, kin.URDF(G2_URDF))
+    card = RobotCard(robot_id="g2", usd="", urdf=str(G2_URDF))
+    for a in prof["arms"]:
+        card.arms.append(ArmChain(a["name"], a["base_link"], a["joints"], a["ee_link"], a["ee_offset"], a["tuck"]))
+        card.reach[a["name"]] = {"ik": a["ik"]}
+    card = RobotCard.from_dict(card.to_dict())
+    st = genie_task.G2_DEFAULTS["init_state"]
+    hp = reach_check.HostPlanner(card, "right", st["body_state"], st["init_arm"])
+    _, home = hp.tracker("right")
+    assert hp.side_ok("right", home[None], home[None])[0]
+    L = hp.link_points("right", home[None])[0]
+    assert L[4, 1] < -PR.SIDE_MARGIN_M                                   # start posture: gripper on the right
+    # sweep joint 1 (shoulder) far round: the gripper passes in front of the body to the left
+    q1 = home.copy()
+    q1[0] = home[0] + 2.5
+    Lq = hp.link_points("right", q1[None])[0]
+    if Lq[4, 1] > 0:
+        assert not hp.side_ok("right", home[None], q1[None])[0]

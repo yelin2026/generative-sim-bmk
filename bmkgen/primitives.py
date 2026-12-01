@@ -69,6 +69,11 @@ BIM_ALONG_M = (-0.06, -0.10, -0.03, 0.0)   # hand offsets along the wall from it
 BIM_TILTS_DEG = (0.0, 20.0, 40.0)   # fingers tilted forward (in the wall plane) from straight down: hands pinch further
                               # out (straight down: rim pinched only up to ~0.66 m ahead on a 0.60 m counter)
 BIM_BRANCH_SEEDS = 120
+# two-arm plans (cart hold, bimanual box): in joint-space moves the wrist / flange / gripper centre of each arm stay this
+# far on its own side of the base x-z plane (12-01 cart L0/L1 s8: both approaches swung the grippers across the midline,
+# left to y -0.12, right to y +0.19, the arms locked into each other at 1.14 rad joint error and never reached the rim;
+# the elbow keep-out does not see it)
+SIDE_MARGIN_M = 0.03
 
 
 # ============================================================================ plan (pure python)
@@ -1494,6 +1499,21 @@ def _cart_grip_candidates(h: dict, stance) -> Dict[str, list]:
     return out
 
 
+def side_violation(arm, traj, margin=SIDE_MARGIN_M, stride=2) -> float:
+    """how far (m) the wrist / flange / gripper centre of `arm` get within `margin` of, or across, the base x-z plane
+    over a joint trajectory (14-joint rows); <= 0 = they stay on the arm's own side"""
+    import numpy as np
+    traj = list(traj)
+    if not traj:
+        return -1.0
+    sgn = 1.0 if arm.side == "left" else -1.0
+    worst = -1.0
+    for q in traj[::stride] + [traj[-1]]:
+        L = np.asarray(arm.link_points(q), float)
+        worst = max(worst, float(np.max(margin - sgn * L[2:, 1])))
+    return worst
+
+
 def _merge_arms(q0, parts):
     """parts [(arm, [q14, ...]), ...] -> one 14-joint trajectory taking each arm's own joints (shorter ones hold their end)"""
     import numpy as np
@@ -1524,6 +1544,9 @@ def _plan_cart(plan: dict, block: List[dict], stance0, q0, home, log):
                     back = g - zf * CART_PRE_M
                     ret = arm.chain(path[-1], [g, back, back + [0, 0, CART_RETREAT_UP_M]], Rc)
                     hm = arm.interp(ret[-1], home)
+                    sv = max(side_violation(arm, app), side_violation(arm, hm))
+                    if sv > 0:
+                        raise PlanError(f"joint move crosses the midline by {sv:.3f} m")
                 except PlanError as e:
                     errs.append(f"{sd}: {e}"[:90])
                     continue
@@ -1671,6 +1694,9 @@ def _plan_bimanual(plan: dict, block: List[dict], stance0, q0, home, log):
                     low = arm.chain(lf[-1], [up, upp, gp], Rc)
                     ret = arm.chain(low[-1], [gp, gp + [0, 0, BIM_RETREAT_M]], Rc)
                     hm = arm.interp(ret[-1], home)
+                    sv = max(side_violation(arm, app), side_violation(arm, hm))
+                    if sv > 0:
+                        raise PlanError(f"joint move crosses the midline by {sv:.3f} m")
                 except PlanError as e:
                     errs.append(f"{sd}: {e}"[:90])
                     continue
