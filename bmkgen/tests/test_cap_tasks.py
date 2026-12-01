@@ -65,3 +65,20 @@ def test_push_points_line_and_height():
     assert a0[1] < 0.0 - 0.04 + 1e-9 and a1[1] < 0.20                  # starts behind the face, stops short of the goal
     assert abs(a0[2] - a1[2]) < 1e-9 and pre[2] > a0[2] and post[2] > a1[2]
     assert math.isclose(a0[0], 1.0, abs_tol=1e-9)
+
+
+def test_grasp_gate_uses_s1b_result(tmp_path):
+    # 12-01: tasks whose grasped asset failed the s1b grasp test went on to s8 and slipped there
+    import json
+    from types import SimpleNamespace
+    from bmkgen.stages import s4_tasks as S4
+    d = tmp_path / "s1b_physics"
+    d.mkdir()
+    (d / "scraper.json").write_text(json.dumps({"tests": {"grasp_hold": {"pass": False, "grasps": [{"kind": "top"}]}}}))
+    (d / "box.json").write_text(json.dumps({"tests": {"grasp_hold": {"pass": True}}}))
+    ctx = SimpleNamespace(art=tmp_path)
+    skills = C.CAP_TEMPLATES["tool_push"]["skills"]
+    assert S4.grasp_targets(skills, {"tool": "scraper", "obj": "box"}) == ["scraper"]       # pushed box: not grasped
+    assert S4.grasp_unverified(ctx, skills, {"tool": "scraper", "obj": "box"}) == ["scraper"]
+    put = C.CAP_TEMPLATES["per_attr_pick"]["skills"]
+    assert S4.grasp_unverified(ctx, put, {"objs": ["box", "lemon"], "container": "basket"}) == []   # lemon: no s1b result

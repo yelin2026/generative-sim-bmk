@@ -89,6 +89,10 @@ def ingest_one(ctx, a: dict) -> AssetMeta:
         src_map = dict(meta.source)
         meta = AssetMeta.from_dict({**meta.to_dict(), **fields})
         meta.source = {**src_map, **{k: "provided" for k in fields}}
+        if "mass_kg" in fields:
+            meta.notes = [n for n in meta.notes if n != rules.USD_MASS_NOTE]   # given in the project / sidecar: trusted
+        if "static_friction" in fields:
+            meta.notes = [n for n in meta.notes if n != rules.USD_MU_NOTE]
     if meta.mass_kg > rules.MAX_DYNAMIC_MASS_KG and not meta.articulated:
         meta.notes.append(f"authored mass {meta.mass_kg:.1f} kg > {rules.MAX_DYNAMIC_MASS_KG} kg (s1 replaces it)")
         ctx.review.add(f"s0.{aid}.mass_too_high", "s0_ingest",
@@ -184,6 +188,7 @@ def _ingest_usd(ctx, aid, src: Path, d: Path) -> AssetMeta:
             mass, com = ma.GetMassAttr().Get(), ma.GetCenterOfMassAttr().Get()
             if mass and mass > 0:
                 meta.mass_kg, meta.source["mass_kg"] = float(mass), "provided"
+                meta.notes.append(rules.USD_MASS_NOTE)   # authored in the asset file: s1 checks it against the estimate
                 UsdPhysics.MassAPI(root).CreateMassAttr(float(mass))
             if com is not None and all(math.isfinite(c) for c in com):
                 c = geom.xf([tuple(com)], M)[0]
@@ -284,6 +289,7 @@ def _material(st, root, meta: AssetMeta):
                 meta.restitution = float(r or 0.0)
                 meta.source.update(static_friction="provided", dynamic_friction="provided", restitution="provided")
                 meta.notes.append(f"physics material {p.GetPath()}")
+                meta.notes.append(rules.USD_MU_NOTE)
                 return
 
 

@@ -568,6 +568,16 @@ def split_jobs(assets: list, workers: int) -> list:
 
 
 # ----------------------------------------------------------------------------- finalize
+def grasp_kinds_note(tested: list, results: list) -> str:
+    """which tested grasp kinds held in grasp_hold (the test passes when one does; the planner picks its own grasp,
+    e.g. a lowered top grasp for round objects, so a failed kind is recorded, not removed)"""
+    if not tested or len(tested) != len(results):
+        return ""
+    held = [g["kind"] for g, r in zip(tested, results) if r.get("pass")]
+    failed = [g["kind"] for g, r in zip(tested, results) if not r.get("pass")]
+    return f"s1b grasp_hold: held {held or '-'}, failed {failed or '-'}" if failed else ""
+
+
 def apply_provided(m: AssetMeta, e: dict, pv: dict) -> dict:
     """the asset's provided physics (bmkgen/provided.py section "physics") over the estimate e (in place):
     params {name: value | {value, range}}; verified / usd -> no Isaac tests for this asset. Returns what was used."""
@@ -645,6 +655,9 @@ def finalize(ctx, m: AssetMeta, e: dict, r: Optional[dict], used: bool, provided
             mm.source[k] = params[k]["source"]
     if "angular_damping" in final:
         mm.notes.append(f"s1b angular damping {final['angular_damping']}")
+    gn = grasp_kinds_note(e.get("grasps") or [], (tests.get("grasp_hold") or {}).get("grasps") or [])
+    if gn:
+        mm.notes.append(gn)
     mm.notes.append(f"s1b_physics: {'provided (no tests)' if provided_ok else 'verified' if passed else 'NOT verified' if passed is False else 'not simulated'}"
                     + (f", calibrated {changed}" if changed else ""))
     mm.usd = str(layer)

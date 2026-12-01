@@ -7,6 +7,13 @@ Change them here, not in the stages.
 # ---------------------------------------------------------------- assets (stage s0/s1)
 UP_AXIS = "Z"                      # genie_sim objects came Y-up -> every asset is normalized to Z-up metres
 MAX_DYNAMIC_MASS_KG = 30.0
+MIN_DYNAMIC_MASS_KG = 0.010          # lighter rigid bodies jitter in PhysX at 60 Hz (s1 floor for estimated masses)
+# a mass authored in the asset USD outside [lo / F, hi * F] of s1's material estimate is not trusted (12-01: scraper 1.0 kg
+# vs 0.04-0.06, chips 0.55 vs 0.04-0.07, paper cup 0.165 vs 0.003-0.006, carton 8.9 vs 0.25-0.46: slipped out of the jaw)
+USD_MASS_IMPLAUSIBLE_FACTOR = 3.0
+USD_MASS_NOTE = "mass_kg authored in the asset USD"   # s0 -> s1 marker
+USD_MU_NOTE = "friction authored in the asset USD"     # s0 -> s1 marker: outside the material's mu range -> estimate
+GRASP_FINGER_CLEAR_M = 0.015         # a jaw contact needs this much free space outside it along the closing line
 CART_MASS_KG = 12.0               # wheeled containers (BMK1 Kosmo cart)
 CART_FLOOR_FRICTION = (0.08, 0.05) # (static, dynamic): rolling approximated when the asset has no wheel joints         # the shopping cart was authored at 158 kg; anything above this is flagged
 DENSITY_BY_CATEGORY = {            # kg/m^3 of the *solid* volume, used when no mass is provided

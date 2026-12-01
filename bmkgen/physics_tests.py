@@ -1100,8 +1100,12 @@ def test_grasp(a, values, rig):
         carries.append(c)
         log(f"  grasp {g.get('kind')} w {g['width_m'] * 1000:.0f} mm: hold {h.get('pass')} slip {h.get('slip_mm')} mm "
             f"rot {h.get('rot_deg')} deg; carry {c.get('pass')}")
-    return ({"grasps": holds, "pass": bool(holds) and all(h["pass"] for h in holds)},
-            {"grasps": carries, "pass": bool(carries) and all(c["pass"] for c in carries)})
+    # the object is usable when one grasp holds and carries: the planner then uses that kind (s1b demotes the
+    # failing kinds in the meta it writes). 12-01: a top-down squeeze flings the lemon, its pinch holds; requiring
+    # every grasp made the test fail although the oracle (pinch) succeeded, and calibration then moved mass / mu.
+    ok = [i for i in range(len(holds)) if holds[i].get("pass") and carries[i].get("pass")]
+    return ({"grasps": holds, "pass": bool(ok), "holding": ok},
+            {"grasps": carries, "pass": bool(ok)})
 
 
 # ============================================================================ job driver
@@ -1155,7 +1159,9 @@ def run_asset(a, rig, max_rounds, ranges: bool = True) -> dict:
         gl = (latest.get("grasp_hold") or {}).get("grasps") or []
         if len(a.get("grasps") or []) > 1 and len(gl) == len(a["grasps"]):
             # corners: only the grasp with the least margin at the nominal values (largest slip; a failed one first)
-            k = max(range(len(gl)), key=lambda i: (not gl[i].get("pass"), float(gl[i].get("slip_mm") or 0.0)))
+            # (among the grasps that hold, when any does: a failing kind is demoted, not tuned for)
+            cand = [i for i in range(len(gl)) if gl[i].get("pass")] or list(range(len(gl)))
+            k = max(cand, key=lambda i: (not gl[i].get("pass"), float(gl[i].get("slip_mm") or 0.0)))
             ac["grasps"] = [a["grasps"][k]]
         out["ranges"] = range_corners(ac, values, rig)
         out["ranges"]["grasps"] = len(ac.get("grasps") or [])

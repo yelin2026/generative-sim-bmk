@@ -534,6 +534,43 @@ def irm_prefilter(ctx, cands, scene) -> dict:
     return dropped
 
 
+def grasp_targets(skills: list, b: dict) -> list:
+    """asset ids the plan grasps (grasp / grasp2 skills)"""
+    from .. import primitives as PRM
+    out = []
+    for prim, args in PRM.expand_skills(skills, b):
+        if prim in ("grasp", "grasp2") and args:
+            a = args[0]
+            aid = a[1] if isinstance(a, tuple) else b.get(a, a)
+            if isinstance(aid, str) and aid not in out:
+                out.append(aid)
+    return out
+
+
+def _s1b_result(ctx, aid: str) -> dict:
+    f = ctx.art / "s1b_physics" / f"{aid}.json"
+    try:
+        return json.loads(f.read_text()) if f.exists() else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _grasp_evidence(ctx, aid: str) -> list:
+    return [{k: g.get(k) for k in ("kind", "width_mm", "closed_on_object", "settle_push_mm", "slip_mm", "dropped")}
+            for g in ((_s1b_result(ctx, aid).get("tests") or {}).get("grasp_hold") or {}).get("grasps") or []]
+
+
+def grasp_unverified(ctx, skills: list, b: dict) -> list:
+    """grasped assets whose s1b grasp_hold test ran and failed (12-01: scraper / chips / paper cup slipped in s8 after
+    s1b had already failed; the pipeline went on). Assets without a test result (s1b off) are not blocked."""
+    bad = []
+    for aid in grasp_targets(skills, b):
+        t = (_s1b_result(ctx, aid).get("tests") or {}).get("grasp_hold")
+        if t and not t.get("pass"):
+            bad.append(aid)
+    return bad
+
+
 def run_capability(ctx, assets, scene, card, cfg) -> dict:
     """capability templates (bmkgen/cap_tasks.py): the project lists the tasks explicitly (tasks.capability)"""
     from .. import cap_tasks as C
@@ -558,6 +595,17 @@ def run_capability(ctx, assets, scene, card, cfg) -> dict:
         if missing:
             problems.append(f"{t}: assets {missing} not annotated (s1)")
             ctx.review.add(f"s4.cap.{ci}.assets", "s4_tasks", f"{t}: assets {missing} missing from s1", blocking=False)
+            continue
+        bad = grasp_unverified(ctx, list(tp["skills"]), b)
+        rid_g = f"s4.cap.{ci}.grasp_unverified"
+        if not bad and rid_g in ctx.review.items and not ctx.review.decided(rid_g):
+            ctx.review.items.pop(rid_g)
+        if bad and not ctx.review.decided(rid_g) and not (ctx.p.raw.get("physics") or {}).get("allow_unverified_grasp"):
+            problems.append(f"{t}: s1b grasp_hold failed for {bad}")
+            ctx.review.add(rid_g, "s4_tasks", f"{t}: the grasped asset(s) {bad} did not hold in "
+                           "the s1b grasp test (no grasp held + carried); task dropped. Fix the asset / grasps, or set "
+                           "physics.allow_unverified_grasp: true to keep it", source="code", blocking=True,
+                           evidence={aid: _grasp_evidence(ctx, aid) for aid in bad})
             continue
         if tp["sampler"] == "cart":
             src = e.get("src") if e.get("src") not in (None, "auto") else max([s for s in usable if s.kind == "table"] or usable,

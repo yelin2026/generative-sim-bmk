@@ -208,8 +208,8 @@ def convex_hull(mesh) -> trimesh.Trimesh:
 def solid_volume(mesh) -> Tuple[float, str]:
     """(volume m^3, how): watertight mesh volume, else convex hull volume (an upper bound)"""
     try:
-        if mesh.is_watertight and mesh.volume > 0:
-            return float(mesh.volume), "watertight"
+        if mesh.is_watertight and abs(mesh.volume) > 0:      # an inside-out shell has a negative volume
+            return float(abs(mesh.volume)), "watertight"
     except Exception:
         pass
     return float(mesh.convex_hull.volume), "convex_hull"
@@ -337,15 +337,56 @@ def box_coverage(mesh, boxes: List[dict], tol: float = 0.01) -> float:
 
 
 # ----------------------------------------------------------------------------- grasps
+def _free_beyond(mesh, origins, dirs, own_tri, clear: float, parts=()) -> np.ndarray:
+    """True where nothing but the point's own face lies along the direction within `clear` of each surface point.
+    The ray starts 1 mm behind the point, so a coincident face of a touching part (cubelets) counts as blocking."""
+    back = 1e-3
+    dirs = np.asarray(dirs, float)
+    o = np.asarray(origins, float) - dirs * back
+    loc, ray, tri = mesh.ray.intersects_location(o, dirs, multiple_hits=True)
+    free = np.ones(len(o), bool)
+    if len(loc):
+        dd = np.einsum("ij,ij->i", loc - o[ray], dirs[ray])
+        near = (tri != np.asarray(own_tri)[ray]) & (dd > back - 2e-4) & (dd < back + clear)
+        free[ray[near]] = False
+    # a point just outside the face that lies inside another closed part (touching cubelets: the intersector merges
+    # their coincident faces into one hit, so the ray test above cannot see them)
+    probe = np.asarray(origins, float) + dirs * min(clear, 2e-3)
+    for part in parts:
+        idx = np.nonzero(free)[0]
+        if len(idx) == 0:
+            break
+        lo, hi = part.bounds
+        inb = np.all((probe[idx] > lo) & (probe[idx] < hi), axis=1)
+        if inb.any():
+            free[idx[inb][part.contains(probe[idx[inb]])]] = False
+    return free
+
+
+def _closed_parts(mesh, max_parts: int = 400) -> list:
+    """the watertight connected parts of a multi-part mesh (empty for a single part / too many parts)"""
+    try:
+        parts = mesh.split(only_watertight=False)
+    except Exception:  # noqa: BLE001
+        return []
+    return [p for p in parts if p.is_watertight] if 1 < len(parts) <= max_parts else []
+
+
 def antipodal_grasps(mesh, max_width: float, margin: float = 0.01, n_samples: int = 1500, mu: float = 0.5,
-                     n_keep: int = 24, min_width: float = 0.01, com=None, seed: int = 0) -> List[dict]:
+                     n_keep: int = 24, min_width: float = 0.01, com=None, seed: int = 0,
+                     clear: float = 0.015) -> List[dict]:
     """antipodal two-finger grasps: surface sample p, ray inward along -n to the exit point q; keep pairs whose
     exit normal is inside the friction cone and whose width fits the jaw. Each grasp gets approach directions
     perpendicular to the closing axis (top-down preferred when possible, else horizontal).
     returns dicts {pos, approach, closing, width_m, kind, score} in mesh coords"""
     if len(mesh.faces) == 0:
         return []
-    pts, nrm = surface_points(mesh, n_samples, seed)
+    if mesh.is_watertight and mesh.volume < 0:          # inside-out shell (12-01: the paper-ball tissue, 0 grasps)
+        mesh = mesh.copy()
+        mesh.invert()
+    pts, fi = trimesh.sample.sample_surface(mesh, int(n_samples), seed=seed)
+    pts, fi = np.asarray(pts), np.asarray(fi)
+    nrm = np.asarray(mesh.face_normals[fi])
     d = -nrm
     loc, ray, tri = mesh.ray.intersects_location(pts + d * 1e-4, d, multiple_hits=True)
     if len(loc) == 0:
@@ -353,6 +394,17 @@ def antipodal_grasps(mesh, max_width: float, margin: float = 0.01, n_samples: in
     dist = np.einsum("ij,ij->i", loc - pts[ray], d[ray])
     ok = dist > min_width * 0.5
     loc, ray, tri, dist = loc[ok], ray[ok], tri[ok], dist[ok]
+    if clear and len(loc):
+        # a jaw contact must be reachable from outside: free space beyond p (along +n) and beyond q (along d).
+        # Internal faces (a Rubik's cube's cubelets, inner shells) otherwise give grasps narrower than the object
+        # (12-01: 5.7 cm cube -> 1.9 cm grasps)
+        parts = _closed_parts(mesh)
+        p_free = _free_beyond(mesh, pts, nrm, fi, clear, parts)
+        q_free = _free_beyond(mesh, loc, d[ray], tri, clear, parts)
+        ok = p_free[ray] & q_free
+        loc, ray, tri, dist = loc[ok], ray[ok], tri[ok], dist[ok]
+        if len(loc) == 0:
+            return []
     order = np.lexsort((dist, ray))                       # first exit beyond min distance per ray
     loc, ray, tri, dist = loc[order], ray[order], tri[order], dist[order]
     first = np.r_[True, ray[1:] != ray[:-1]]

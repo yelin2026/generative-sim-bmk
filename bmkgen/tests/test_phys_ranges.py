@@ -396,3 +396,64 @@ def test_live_override_and_restore(tmp_path):
     assert root.GetAttribute("physics:mass").Get() == pytest.approx(0.25)
     assert mat.GetPrim().GetAttribute("physics:staticFriction").Get() == pytest.approx(0.5)
     assert not mat.GetPrim().GetAttribute("physics:dynamicFriction").HasAuthoredValue()
+
+
+def test_s1_physics_replaces_implausible_usd_mass(tmp_path):
+    # 12-01: USD-authored masses 20-40x the estimate (scraper 1.0 kg, paper cup 0.165 kg) slipped out of the jaw
+    import trimesh
+    from bmkgen.stages import s1_annotate as S1
+    ctx = _ctx(tmp_path)
+    mesh = trimesh.creation.icosphere(radius=0.035)
+    src = {"mass_kg": "provided"}
+    usd = [rules.USD_MASS_NOTE]
+    heavy = AssetMeta("fruit_a", "x", "y", category="fruit", size_m=(0.07,) * 3, mass_kg=4.0, source=dict(src),
+                      notes=list(usd))
+    S1._physics(ctx, heavy, mesh, [v("fruit", "solid")] * 3)
+    assert heavy.source["mass_kg"] == "code" and heavy.mass_kg == pytest.approx(900 * mesh.volume, rel=1e-3)
+    it = ctx.review.items["s1.fruit_a.mass"]
+    assert it["evidence"]["authored"] == 4.0 and "USD authored" in it["question"]
+    ok = AssetMeta("fruit_b", "x", "y", category="fruit", size_m=(0.07,) * 3, mass_kg=0.2, source=dict(src),
+                   notes=list(usd))
+    S1._physics(ctx, ok, mesh, [v("fruit", "solid")] * 3)
+    assert ok.mass_kg == 0.2 and ok.source["mass_kg"] == "provided"          # within x3 of the estimate: kept
+    given = AssetMeta("fruit_c", "x", "y", category="fruit", size_m=(0.07,) * 3, mass_kg=4.0,
+                      source={"mass_kg": "provided"})                          # project / sidecar value: trusted
+    S1._physics(ctx, given, mesh, [v("fruit", "solid")] * 3)
+    assert given.mass_kg == 4.0
+
+
+def test_s1_mass_floor(tmp_path):
+    import trimesh
+    from bmkgen.stages import s1_annotate as S1
+    ctx = _ctx(tmp_path)
+    mesh = trimesh.creation.box(extents=(0.03, 0.03, 0.03))
+    m = AssetMeta("cup", "x", "y", category="cup", size_m=(0.03,) * 3)
+    S1._physics(ctx, m, mesh, [v("paper", "hollow_empty")] * 3)
+    assert m.mass_kg >= rules.MIN_DYNAMIC_MASS_KG
+
+
+def test_s1_physics_replaces_implausible_usd_friction(tmp_path):
+    import trimesh
+    from bmkgen.stages import s1_annotate as S1
+    ctx = _ctx(tmp_path)
+    mesh = trimesh.creation.icosphere(radius=0.035)
+    src = {"static_friction": "provided", "dynamic_friction": "provided", "restitution": "provided"}
+    slip = AssetMeta("fruit_d", "x", "y", category="fruit", size_m=(0.07,) * 3, static_friction=0.1, dynamic_friction=0.1,
+                     source=dict(src), notes=[rules.USD_MU_NOTE])
+    S1._physics(ctx, slip, mesh, [v("fruit", "solid")] * 3)
+    assert slip.static_friction == 0.5 and slip.source["static_friction"] == "code" and "s1.fruit_d.usd_friction" in ctx.review.items
+    ok = AssetMeta("fruit_e", "x", "y", category="fruit", size_m=(0.07,) * 3, static_friction=0.6, dynamic_friction=0.5,
+                   source=dict(src), notes=[rules.USD_MU_NOTE])
+    S1._physics(ctx, ok, mesh, [v("fruit", "solid")] * 3)
+    assert ok.static_friction == 0.6 and ok.source["static_friction"] == "provided"
+
+
+def test_grasp_hold_passes_when_one_kind_holds(monkeypatch):
+    # 12-01: the lemon's top squeeze flung it, its pinch held (the oracle succeeded): one holding grasp is enough
+    res = iter([({"pass": False, "slip_mm": 190.0}, {"pass": False}), ({"pass": True, "slip_mm": 0.3}, {"pass": True})])
+    monkeypatch.setattr(PT, "grasp_trial", lambda a, v, rig, g: next(res))
+    monkeypatch.setattr(PT, "log", lambda *a, **k: None)
+    h, c = PT.test_grasp({"grasps": [{"kind": "top", "width_m": 0.065}, {"kind": "pinch", "width_m": 0.065}]}, {}, {})
+    assert h["pass"] and c["pass"] and h["holding"] == [1]
+    from bmkgen.stages import s1b_physics as S
+    assert "held ['pinch']" in S.grasp_kinds_note([{"kind": "top"}, {"kind": "pinch"}], h["grasps"])

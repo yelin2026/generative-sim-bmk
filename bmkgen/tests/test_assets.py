@@ -161,3 +161,23 @@ def test_omnigibson_ingest(tmp_path):
     bodies = [x for x in st.Traverse() if x.HasAPI(UsdPhysics.RigidBodyAPI)]
     assert [str(b.GetPath()) for b in bodies] == ["/mug"]
     assert not any(x.HasAPI(UsdPhysics.ArticulationRootAPI) for x in st.Traverse())
+
+
+def test_grasps_ignore_internal_faces():
+    # 12-01: a 5.7 cm Rubik's cube modelled as 27 cubelets got only 1.9 cm grasps (rays stopped at inner faces)
+    import trimesh
+    from bmkgen import geom as G
+    s = 0.019
+    cubes = [trimesh.creation.box(extents=(s, s, s), transform=trimesh.transformations.translation_matrix(
+        [i * s, j * s, k * s])) for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1)]
+    mesh = trimesh.util.concatenate(cubes)
+    gs = G.antipodal_grasps(mesh, 0.10, margin=0.01, n_samples=800, clear=0.015)
+    assert gs and min(g["width_m"] for g in gs) > 0.05
+    raw = G.antipodal_grasps(mesh, 0.10, margin=0.01, n_samples=800, clear=0)
+    assert min(g["width_m"] for g in raw) < 0.03                                 # the old behaviour
+    cup = trimesh.creation.annulus(r_min=0.035, r_max=0.038, height=0.09)        # thin wall: outer-to-outer grasps stay
+    assert G.antipodal_grasps(cup, 0.10, margin=0.01, n_samples=800, clear=0.015)
+
+    inside_out = trimesh.creation.icosphere(radius=0.025)
+    inside_out.invert()                                                          # tissue: 0 grasps before 12-01
+    assert G.antipodal_grasps(inside_out, 0.10, margin=0.01, n_samples=400)

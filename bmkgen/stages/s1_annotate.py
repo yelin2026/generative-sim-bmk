@@ -175,6 +175,10 @@ def annotate_one(ctx, m: AssetMeta, maxw: float, wsrc: str, pool=None):
         src_map = dict(m.source)
         m = AssetMeta.from_dict({**m.to_dict(), **given})
         m.source = {**src_map, **{k: "provided" for k in given}}
+        if "mass_kg" in given:
+            m.notes = [n for n in m.notes if n != rules.USD_MASS_NOTE]
+        if "static_friction" in given:
+            m.notes = [n for n in m.notes if n != rules.USD_MU_NOTE]
         m.notes.append(f"s1: provided {sorted(given)}")
     st = geom.open_stage(m.usd)
     root = st.GetDefaultPrim().GetPath()
@@ -386,21 +390,28 @@ def _physics(ctx, m: AssetMeta, vis, votes=None):
                        evidence={k: est.get(k) for k in ("mass_kg", "fill_fraction", "fill_sd")})
     else:
         _drop_stale(ctx, rid_u)
+    implaus = None
+    if not m.articulated and usd_mass_implausible(m, est):
+        implaus = float(m.mass_kg)
+        m.source["mass_kg"] = "provided_flagged"
     if not m.articulated:
         flagged = m.source.get("mass_kg") == "provided_flagged"
         if (m.source.get("mass_kg") != "provided" or m.mass_kg <= 0) and est.get("mass_kg"):
             est_m = est["mass_kg"]["nominal"]
-            prop = float(min(est_m, rules.MAX_DYNAMIC_MASS_KG))
+            prop = float(max(min(est_m, rules.MAX_DYNAMIC_MASS_KG), rules.MIN_DYNAMIC_MASS_KG))
             rid = f"s1.{aid}.mass"
             q = (f"{aid}: mass {prop:.3f} kg = {est['structure']} {est['material']} ({est['material_agreement']:.0%} of "
                  f"{est['votes']} answers; {est['source']}), {how} volume {V * 1e3:.2f} L, range "
                  f"{est['mass_kg']['lo']:.3f}-{est['mass_kg']['hi']:.3f} kg"
-                 + (f"; authored {m.mass_kg:.1f} kg exceeded MAX_DYNAMIC_MASS_KG" if flagged else "")
-                 + (f"; clamped from {est_m:.1f} kg" if est_m > prop else ""))
+                 + (f"; USD authored {implaus:.3f} kg is outside the estimate x/÷ {rules.USD_MASS_IMPLAUSIBLE_FACTOR:g}"
+                    if implaus is not None else
+                    f"; authored {m.mass_kg:.1f} kg exceeded MAX_DYNAMIC_MASS_KG" if flagged else "")
+                 + (f"; clamped from {est_m:.1f} kg" if est_m > prop else "")
+                 + (f"; raised from {est_m:.4f} kg (MIN_DYNAMIC_MASS_KG)" if est_m < prop else ""))
             if flagged or est["uncertain"] or est_m > prop or est["source"] != "llm_votes":
                 ctx.review.add(rid, "s1_annotate", q, proposed=round(prop, 4), source="code",
                                evidence={"volume_m3": V, "how": how, "estimate": est["mass_kg"],
-                                         "authored": m.mass_kg if flagged else None})
+                                         "authored": implaus if implaus is not None else m.mass_kg if flagged else None})
             else:
                 _drop_stale(ctx, rid)
             v = ctx.review.resolve(rid, prop) if rid in ctx.review.items else None
@@ -419,12 +430,48 @@ def _physics(ctx, m: AssetMeta, vis, votes=None):
         ctx.review.add(f"s1.{aid}.wheels", "s1_annotate", f"{aid}: no wheel joints; rolling approximated by friction "
                        f"{rules.CART_FLOOR_FRICTION} and mass {m.mass_kg} kg", proposed=list(rules.CART_FLOOR_FRICTION),
                        source="default")
+    elif usd_mu_implausible(m):
+        mu = m.phys["static_friction"]
+        q = (f"{aid}: USD friction {m.static_friction:.2f} / {m.dynamic_friction:.2f} is outside the {m.phys.get('material')} "
+             f"range {mu['lo']}-{mu['hi']}; using {mu['nominal']}")
+        ctx.review.add(f"s1.{aid}.usd_friction", "s1_annotate", q, proposed=mu["nominal"], source="code",
+                       evidence={"authored": [m.static_friction, m.dynamic_friction], "range": [mu["lo"], mu["hi"]]})
+        m.notes = [n for n in m.notes if not n.startswith(f"{aid}: USD friction ")] + [q]
+        m.source["static_friction"] = "code"
+        _physics_friction(m)
     elif m.source.get("static_friction") != "provided":
-        m.static_friction = float(m.phys["static_friction"]["nominal"])
-        m.dynamic_friction = float(m.phys["dynamic_friction"]["nominal"])
-        m.restitution = float(m.phys["restitution"]["nominal"])
-        s_ = "code" if m.phys["source"] == "llm_votes" else "default"
-        m.source.update(static_friction=s_, dynamic_friction=s_, restitution="default")
+        _physics_friction(m)
+
+
+def _physics_friction(m: AssetMeta):
+    m.static_friction = float(m.phys["static_friction"]["nominal"])
+    m.dynamic_friction = float(m.phys["dynamic_friction"]["nominal"])
+    m.restitution = float(m.phys["restitution"]["nominal"])
+    s_ = "code" if m.phys["source"] == "llm_votes" else "default"
+    m.source.update(static_friction=s_, dynamic_friction=s_, restitution="default")
+
+
+def usd_mu_implausible(m: AssetMeta) -> bool:
+    """a friction authored in the asset USD (s0 note rules.USD_MU_NOTE) outside the voted materials' mu range
+    (12-01: scraper mu 0.2 on a plastic estimate 0.3-0.6 slid out of the jaw)"""
+    e = (m.phys or {}).get("static_friction")
+    if m.source.get("static_friction") != "provided" or rules.USD_MU_NOTE not in m.notes or not e:
+        return False
+    if m.phys.get("source") != "llm_votes":
+        return False
+    return not (float(e["lo"]) - 1e-6 <= float(m.static_friction) <= float(e["hi"]) + 1e-6)
+
+
+def usd_mass_implausible(m: AssetMeta, est: dict) -> bool:
+    """a mass authored in the asset USD (s0 note rules.USD_MASS_NOTE) far outside the material estimate: the asset
+    authors often leave 0.1 / 1 kg placeholders or scale errors, and a too heavy object slips out of the jaw"""
+    e = (est or {}).get("mass_kg")
+    if m.source.get("mass_kg") != "provided" or rules.USD_MASS_NOTE not in m.notes or not e or m.mass_kg <= 0:
+        return False
+    if est.get("source") != "llm_votes" and est.get("uncertain"):
+        return False
+    f = rules.USD_MASS_IMPLAUSIBLE_FACTOR
+    return m.mass_kg > float(e["hi"]) * f or m.mass_kg < float(e["lo"]) / f
 
 
 def used_ranges(m: AssetMeta) -> dict:
@@ -528,7 +575,8 @@ def _grasps(ctx, m: AssetMeta, st, vis, maxw, wsrc):
                 m.notes.append(f"handle of {j.name} only {w * 1000:.0f} mm thick (< HANDLE_MIN_THICKNESS_M)")
     else:
         com = m.com if m.source.get("com") else None
-        for g in geom.antipodal_grasps(vis, maxw, margin=rules.GRASP_MARGIN_M, com=com, n_samples=1000):
+        for g in geom.antipodal_grasps(vis, maxw, margin=rules.GRASP_MARGIN_M, com=com, n_samples=1000,
+                                       clear=rules.GRASP_FINGER_CLEAR_M):
             gs.append(Grasp(pos=tuple(g["pos"]), approach=tuple(g["approach"]), closing=tuple(g["closing"]),
                             width_m=g["width_m"], kind=g["kind"], score=g["score"], source="code"))
         if m.collider == "boxes":         # s0 replaced the colliders by cavity boxes: grasps the boxes can hold
@@ -538,6 +586,7 @@ def _grasps(ctx, m: AssetMeta, st, vis, maxw, wsrc):
                 gs = [g for g in gs if grasp_on_colliders(g, boxes)]
                 # grasps sampled on the colliders themselves (wall / rim pinches), the mesh sampler found only the handle
                 for g in geom.antipodal_grasps(boxes_mesh(boxes), maxw, margin=rules.GRASP_MARGIN_M, com=com,
+                                               clear=rules.GRASP_FINGER_CLEAR_M,
                                                n_samples=1000):
                     gg = Grasp(pos=tuple(g["pos"]), approach=tuple(g["approach"]), closing=tuple(g["closing"]),
                                width_m=g["width_m"], kind=g["kind"], score=g["score"], source="code:colliders")
