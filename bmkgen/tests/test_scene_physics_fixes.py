@@ -64,3 +64,21 @@ def test_s7_floor_object_spawn_clearance(tmp_path, monkeypatch):
     exp = seen["placed"]["ShoppingCart"][2]
     assert abs(exp - (spawn - rules.FLOOR_SPAWN_CLEAR_M)) < 1e-9
     assert analyze(p, {"ShoppingCart"}, {"ShoppingCart": [0, 0, exp]})["ok"]
+
+
+def test_robot_spawn_z_above_raised_floor(tmp_path):
+    # 12-01: the robot spawned at z 0 on scanned floor up to 3 cm higher was kicked at t=0
+    from pxr import Gf
+    st = Usd.Stage.CreateNew(str(tmp_path / "s.usda"))
+    UsdGeom.Xform.Define(st, "/World")
+    for name, z, x0 in (("hi", 0.02, 0.0), ("lo", -0.01, 10.0)):
+        m = UsdGeom.Mesh.Define(st, f"/World/{name}")
+        m.CreatePointsAttr([Gf.Vec3f(x0 - 2, -2, z), Gf.Vec3f(x0 + 2, -2, z), Gf.Vec3f(x0 + 2, 2, z), Gf.Vec3f(x0 - 2, 2, z)])
+        m.CreateFaceVertexCountsAttr([4]); m.CreateFaceVertexIndicesAttr([0, 1, 2, 3])
+        UsdPhysics.CollisionAPI.Apply(m.GetPrim())
+    st.Save()
+    genie_task._FLOOR_MESH.clear()
+    u = str(tmp_path / "s.usda")
+    assert abs(genie_task.robot_spawn_z(u, (0.0, 0.0, 30.0)) - (0.02 + genie_task.ROBOT_SPAWN_CLEAR_M)) < 1e-6
+    assert genie_task.robot_spawn_z(u, (10.0, 0.0, 0.0)) == 0.0            # lower floor: genie's default
+    assert genie_task.robot_spawn_z(None, (0.0, 0.0, 0.0)) == 0.0

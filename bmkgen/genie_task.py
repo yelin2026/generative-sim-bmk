@@ -448,9 +448,83 @@ def write_scene(d: Path, objs: List[dict], overrides: Optional[str], note: str, 
     return [out, d / "scene_info.json"]
 
 
+_FLOOR_MESH: Dict[str, Any] = {}
+G2_WHEEL_XY = [(dx, dy) for dx in (-0.23, 0.23) for dy in (-0.218, 0.218)]   # wheel contact points, base frame (USD)
+ROBOT_SPAWN_CLEAR_M = 0.005
+
+
+def floor_heights(usd: str, xy, z0: float = 0.3, margin: float = 0.5) -> List[Optional[float]]:
+    """z (m) of the first static collider surface below z0 at each (x, y) of the scene usd (downward rays; None where
+    nothing is hit). Meshes with an enabled collision API outside moving bodies (as primitives.SceneCloud), loaded
+    once per usd; only the triangles within `margin` of the queries go into the ray mesh."""
+    import numpy as np
+    import trimesh
+    from pxr import Usd, UsdGeom, UsdPhysics
+    from .primitives import _moves
+    if usd not in _FLOOR_MESH:
+        st = Usd.Stage.Open(usd)
+        V, F, n = [], [], 0
+        it = iter(Usd.PrimRange(st.GetPseudoRoot()))
+        for prim in it:
+            if _moves(prim):
+                it.PruneChildren()
+                continue
+            if not prim.IsA(UsdGeom.Mesh) or not prim.HasAPI(UsdPhysics.CollisionAPI):
+                continue
+            en = prim.GetAttribute("physics:collisionEnabled")
+            if en and en.HasAuthoredValue() and en.Get() is False:
+                continue
+            m = UsdGeom.Mesh(prim)
+            pts = np.array(m.GetPointsAttr().Get() or [], float)
+            if not len(pts):
+                continue
+            M = np.array(UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(0), float)
+            cnt = np.array(m.GetFaceVertexCountsAttr().Get()); idx = np.array(m.GetFaceVertexIndicesAttr().Get())
+            tris, o = [], 0
+            for c in cnt:
+                tris += [[idx[o], idx[o + k], idx[o + k + 1]] for k in range(1, c - 1)]
+                o += c
+            V.append(pts @ M[:3, :3] + M[3, :3]); F.append(np.array(tris, int) + n); n += len(pts)
+        _FLOOR_MESH[usd] = (np.concatenate(V), np.concatenate(F)) if V else (np.zeros((0, 3)), np.zeros((0, 3), int))
+    V, F = _FLOOR_MESH[usd]
+    q = np.asarray(xy, float).reshape(-1, 2)
+    if not len(F):
+        return [None] * len(q)
+    T3 = V[F]
+    lo, hi = T3[:, :, :2].min(1), T3[:, :, :2].max(1)
+    keep = np.all(lo <= q.max(0) + margin, 1) & np.all(hi >= q.min(0) - margin, 1) & (T3[:, :, 2].min(1) < z0)
+    if not keep.any():
+        return [None] * len(q)
+    used = np.unique(F[keep])
+    remap = -np.ones(len(V), int); remap[used] = np.arange(len(used))
+    mesh = trimesh.Trimesh(V[used], remap[F[keep]], process=False)
+    O = np.column_stack([q, np.full(len(q), z0)])
+    loc, ri, _ = mesh.ray.intersects_location(O, np.tile([0.0, 0.0, -1.0], (len(q), 1)), multiple_hits=False)
+    out: List[Optional[float]] = [None] * len(q)
+    for k, r in enumerate(ri):
+        out[int(r)] = float(loc[k, 2])
+    return out
+
+
+def robot_spawn_z(usd: Optional[str], start) -> float:
+    """robot init z: ROBOT_SPAWN_CLEAR_M above the highest floor point under the wheels, never below 0 (genie's
+    default). 12-01 Kosmo scan (floor -1.4 .. +3 cm): starts on floor above z 0 spawned the wheels inside it - the robot
+    was kicked at t=0 (flew off at +2.8 cm, turned into the cart at +1.3 cm, wandered / fell at +0.2..0.5 cm); starts
+    on lower floor never did"""
+    if not usd:
+        return 0.0
+    try:
+        c, s = math.cos(math.radians(start[2])), math.sin(math.radians(start[2]))
+        pts = [(start[0] + c * dx - s * dy, start[1] + s * dx + c * dy) for dx, dy in G2_WHEEL_XY]
+        h = [z for z in floor_heights(usd, pts) if z is not None]
+    except Exception:  # noqa: BLE001 - genie's default spawn height rather than no task
+        return 0.0
+    return round(max(0.0, max(h) + ROBOT_SPAWN_CLEAR_M), 4) if h else 0.0
+
+
 def write_task_files(gs: Path, name: str, rc: dict, start, scene_usd: str, scene_dir: str, objs: List[dict],
-                     acts: List[tuple], instruction: str, t_max_steps: int) -> List[Path]:
-    pose = {"position": [float(start[0]), float(start[1]), 0.0], "quaternion": yaw_quat(start[2])}
+                     acts: List[tuple], instruction: str, t_max_steps: int, start_z: float = 0.0) -> List[Path]:
+    pose = {"position": [float(start[0]), float(start[1]), float(start_z)], "quaternion": yaw_quat(start[2])}
     first = objs[0] if objs else {"name": "", "xyz": [0, 0, 0]}
     ev = {
         "generalization": {"init_base": {"enable": True, "num": 0, "poses_by_instance": {"0": pose}, "x_thresh": 0.0, "y_thresh": 0.0},
@@ -668,8 +742,10 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
     instr = (task.instructions_en or task.instructions_zh or [task.task_id])[0]
     t_max_steps = int(round(task.t_max_s * float(rc["control_hz"])))
     start = (layout.robot_xy[0], layout.robot_xy[1], layout.robot_yaw_deg)
+    su = (p.raw.get("scene") or {}).get("usd")
+    start_z = robot_spawn_z(ctx.local(su) if su else None, start)
     files += write_task_files(gs, name, rc, start, scene_usd, scene_dir, objs, genie_acts(task, layout, scene, rc["arm"], en),
-                              instr, t_max_steps)
+                              instr, t_max_steps, start_z=start_z)
     try:
         plan = primitives.build_plan(task, layout, scene, assets, rc)
     except Exception as e:             # the genie task is still valid (s7 / null policies); s8 reports the plan error
@@ -679,7 +755,7 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
     plan_path.write_text(json.dumps(plan, indent=1))
     return {"task": name, "task_id": task.task_id, "layout": layout.name, "template": task.template,
             "spec": task.card_yaml, "card_id": task.bindings.get("card_id"), "platform": rc["platform"],
-            "bindings": card_bindings(task, layout, scene, assets), "robot": list(start), "arm": rc["arm"],
+            "bindings": card_bindings(task, layout, scene, assets), "robot": list(start), "robot_spawn_z": start_z, "arm": rc["arm"],
             "route": layout.params["_nav"]["paths"], "stances": layout.params["_nav"]["stances"], "scene_usd": scene_usd, "plan": str(plan_path), "instruction": instr,
             "t_max_steps": t_max_steps, "control_hz": rc["control_hz"], "objects": objs,
             "files": [str(f) for f in files]}
