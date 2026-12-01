@@ -1476,17 +1476,19 @@ CART_PUSH_YAW_DEG = 4.0       # (8 until 12-01: the cart kept turning after each
 CART_PUSH_CHUNK = 30          # control steps per push inference
 
 
-CART_FOLLOW_GAIN = 0.5        # push steps follow the cart: this share of its yaw drift (relative to the base, since
-CART_FOLLOW_MAX_DEG = 20.0    # the grip) goes into the drive goals' yaw offset per inference, capped. 12-01 cap cart
-                              # L1: pushed from behind the cart turned away ~1 deg per step (push instability) and
-                              # pried the compliant fingers off the rim; a person pushing a cart turns with it
+CART_FOLLOW_GAIN = 2.0        # push steps follow the cart: goal yaw = path yaw + this x the cart's yaw drift relative
+CART_FOLLOW_MAX_DEG = 15.0    # to the base since the grip (capped). Proportional: at rest the misalignment shrinks to
+                              # 1 / (1 + gain). 12-01 cap cart L1: pushed from behind the cart turned away ~1 deg per
+                              # step (push instability) and pried the compliant fingers off the rim; a person pushing
+                              # a cart turns with it. (An integral version wound up to 20 deg in 9 inferences and tore
+                              # the grips off itself.)
 
 
-def follow_yaw_offset(off_deg: float, rel_yaw: float, rel_yaw0: float, gain: float = CART_FOLLOW_GAIN,
+def follow_yaw_offset(rel_yaw: float, rel_yaw0: float, gain: float = CART_FOLLOW_GAIN,
                       max_deg: float = CART_FOLLOW_MAX_DEG) -> float:
-    """next yaw offset (deg) of the push goals from the cart's yaw relative to the base now / at the grip (rad)"""
+    """yaw offset (deg) of the push goals from the cart's yaw relative to the base now / at the grip (rad)"""
     e = math.degrees((rel_yaw - rel_yaw0 + math.pi) % (2 * math.pi) - math.pi)
-    return max(-max_deg, min(max_deg, off_deg + gain * e))
+    return max(-max_deg, min(max_deg, gain * e))
 
 
 def _cart_grip_candidates(h: dict, stance) -> Dict[str, list]:

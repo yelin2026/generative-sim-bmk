@@ -359,9 +359,8 @@ def step(req):
         if R_obj is not None:            # cart push: turn with the cart (primitives.follow_yaw_offset)
             rel = math.atan2(R_obj[1][0], R_obj[0][0])
             if st.get("follow0") is None:
-                st["follow0"], st["follow_off"] = rel, 0.0
-            # integral on the grip alignment: the offset grows while the cart is turned off its grip-time yaw
-            st["follow_off"] = PR.follow_yaw_offset(st["follow_off"], rel, st["follow0"])
+                st["follow0"] = rel
+            st["follow_off"] = PR.follow_yaw_offset(rel, st["follow0"])     # proportional on the grip alignment
             goal[2] = goal[2] + st["follow_off"]
             info.update(follow_off_deg=round(st["follow_off"], 2), cart_rel_deg=round(math.degrees(rel), 2))
         # cart push (primitives._plan_cart): smaller steps / chunks per inference while the hands hold the cart
