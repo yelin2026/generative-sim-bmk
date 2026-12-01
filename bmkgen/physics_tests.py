@@ -10,7 +10,8 @@ the tests to run; the gripper rig comes from the robot card. Every test is one i
   incline     the support is tilted (by turning gravity) until the object slides: slide angle vs atan(static mu);
               rolling / tipping before sliding is reported (place_roll covers round objects)
   grasp_hold  G2 gripper (whole robot pinned, gravity off, arm at zero) closes on a grasp with the drive maxForce
-              of the benchmark (rules.GRIPPER_FORCE_DEFAULT), lift 10 cm (pedestal drops), hold 3 s, shake:
+              of the benchmark (rules.GRIPPER_FORCE_DEFAULT) with the object weightless (gravity is switched on
+              once the jaws are shut), lift 10 cm (pedestal drops), hold 3 s, shake:
               slip < PHYS_GRASP_SLIP_MM, rotation < PHYS_GRASP_ROT_DEG
   carry       while held, a base-like acceleration of PHYS_CARRY_ACC (+-x, +-y, as a gravity change): no drop
   place_roll  released 3 cm above a flat and a 1 deg tilted support: displacement < PHYS_PLACE_ROLL_M in 2 s
@@ -1036,11 +1037,17 @@ def grasp_trial(a, values, rig, g):
             trace.append((phase, Rc.T @ (p - pc), Rc.T @ quat_mat(q), p.copy()))
         return f
 
+    # no gravity until the jaws are shut: the object stays where the grasp put it (12-01: the pedestal sits under the
+    # middle of the footprint, i.e. under the arch of the scraper, which then fell 34 mm before the close and the
+    # fingers shut on air; the lemon rolled 104 mm off it). The table only steadies the object while closing.
+    G = np.array([0, 0, -9.81])
+    sc.gravity(np.zeros(3))
     sc.step(int(0.3 / DT))
     p_set, _ = body.pose()
     settle_push = float(np.linalg.norm(p_set - obj_xyz))
     gr.set_finger(rig["q_closed"])
     sc.step(int(1.0 / DT), rec("close"))
+    sc.gravity(G)
     p_cl = trace[-1][3]
     close_push = float(np.linalg.norm(p_cl - p_set))
     q_end = gr.q()
@@ -1053,7 +1060,6 @@ def grasp_trial(a, values, rig, g):
         ped.set_world_poses(positions=np.asarray([pp - np.array([0, 0, 0.10 * (i + 1) / n])]), orientations=np.asarray([pq]))
         sc.step(1, rec("lift"))
     sc.step(int(3.0 / DT), rec("hold"))
-    G = np.array([0, 0, -9.81])
     for k in range(4):        # shake: +-2 m/s^2 along both horizontal axes, 0.25 s each
         d = np.array([1.0, 0, 0]) if k % 2 == 0 else np.array([0, 1.0, 0])
         sc.gravity(G + (2.0 if k < 2 else -2.0) * d)
