@@ -46,9 +46,13 @@ def provided(ctx) -> bool:
 def _load_inputs(ctx):
     assets = {}
     d1 = ctx.art / "s1_annotate"
+    listed = {a.get("id") for a in (getattr(ctx.p, "assets", None) or [])}
     for f in sorted(d1.glob("*.json")) if d1.exists() else []:
         try:
             a = AssetMeta.load(s1b_physics.meta_path(ctx.art, f))   # s1b physics copy when it exists
+            if listed and a.asset_id not in listed:     # annotation left by an asset since removed from the project
+                ctx.log(f"[s4] ignore {a.asset_id}: no longer in the project's assets (stale s1 annotation)")
+                continue
             assets[a.asset_id] = a
         except Exception as e:  # a broken annotation must not kill task generation
             ctx.log(f"[s4] skip asset {f.name}: {e}")
@@ -86,11 +90,12 @@ def _fits(a: AssetMeta, s) -> bool:
     return _area(s.free_polygon or s.polygon) >= 4 * fx * fy
 
 
-ART_KEYS = {"microwave": ("microwave", "微波炉"), "cabinet": ("cabinet", "cupboard", "柜")}
+ART_KEYS = {"microwave": ("microwave", "微波炉"), "fridge": ("fridge", "refrigerator", "冰箱", "冷柜", "freezer", "冰柜"),
+            "cabinet": ("cabinet", "cupboard", "柜")}
 
 
 def _art_kind(a: AssetMeta):
-    """v1 articulated objects: cabinets and microwaves, matched on category, id, Chinese name or aliases
+    """v1 articulated objects: cabinets, microwaves, fridges (vertical-hinge doors), matched on category, id, Chinese name or aliases
     (the LLM may answer a coarse category such as "appliance")"""
     text = " ".join([a.category, a.asset_id, a.name_zh] + list(a.aliases)).lower()
     for kind, keys in ART_KEYS.items():
@@ -166,7 +171,8 @@ def enumerate_candidates(assets, scene, card, allowed):
             add("open_articulated", {"art": a.asset_id, "joint": j.name}, False)
         if "open_then_pick" in allowed:
             for o in grasp:
-                if a.container_inner or a.category == "microwave":
+                # fridges: open only (the item would need a shelf inside the asset; interior shelves are not detected yet)
+                if a.container_inner or _art_kind(a) == "microwave":
                     for d in tables:
                         add("open_then_pick", {"art": a.asset_id, "joint": j.name, "obj": o.asset_id, "dst": d.name}, True)
     return out
@@ -589,7 +595,7 @@ def run_capability(ctx, assets, scene, card, cfg) -> dict:
         tp = C.CAP_TEMPLATES[t]
         b = dict(e.get("bind") or {})
         akeys = ("objs", "obj", "obj2", "container", "c1", "c2", "distractors", "pre", "blocker", "choices", "count_obj",
-                 "anchor", "tool", "cart")
+                 "anchor", "tool", "cart", "person")
         missing = sorted({x for k in akeys for x in (b.get(k) if isinstance(b.get(k), list) else [b.get(k)])
                           if isinstance(x, str) and x not in assets})
         if missing:

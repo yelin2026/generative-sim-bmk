@@ -232,7 +232,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                     h["pos"] = [s["xyz"][0] + lp[0], s["xyz"][1] + lp[1], s["xyz"][2] + lp[2]]
                     gr = next((g for g in (am.grasps if am else []) if g.kind == "handle"), None)
                     h["approach"] = rot(h.get("approach") if isinstance(h.get("approach"), list) else (gr.approach if gr else [1, 0, 0]))
-                    h["closing"] = rot(gr.closing if gr else [0, 0, 1])
+                    # closing: s1's handle grasp, else the s5 target's (object frame; floor fridges: horizontal), else vertical
+                    h["closing"] = rot(gr.closing if gr else (h["closing"] if isinstance(h.get("closing"), list) else [0, 0, 1]))
                 if "hinge_xy" not in h and am is not None and jt is not None:
                     hl = _hinge_local(am.usd, jt.name)
                     if hl is not None:

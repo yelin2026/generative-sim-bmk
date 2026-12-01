@@ -30,7 +30,7 @@ TEMPLATES = {
     },
     "open_then_pick": {
         "bindings": {"art": "cabinet / microwave", "joint": "door joint", "obj": "graspable asset inside", "dst": "surface"},
-        "needs": ["grasp_handle", "grasp"], "mobile": True, "articulated_categories": ["cabinet", "microwave"],
+        "needs": ["grasp_handle", "grasp"], "mobile": True, "articulated_categories": ["cabinet", "microwave", "fridge"],
         "skills": ["navigate(art)", "grasp(handle)", "follow_joint(joint, open)", "release(handle)", "grasp(obj)",
                    "lift(obj)", "navigate(dst)", "place(obj, dst)", "release(obj)"],
         "capabilities": ["DEX", "MOB", "SPA", "PLN"],
@@ -49,7 +49,7 @@ TEMPLATES = {
     },
     "open_articulated": {
         "bindings": {"art": "articulated asset", "joint": "revolute/prismatic joint with a handle"},
-        "needs": ["grasp_handle"], "mobile": "auto", "articulated_categories": ["cabinet", "microwave"],
+        "needs": ["grasp_handle"], "mobile": "auto", "articulated_categories": ["cabinet", "microwave", "fridge"],
         "skills": ["navigate(art)", "grasp(handle)", "follow_joint(joint, target)", "release(handle)"],
         "capabilities": ["DEX", "SPA"],
         "instructions_zh": ["把{art_zh}的{part_zh}完全打开"],

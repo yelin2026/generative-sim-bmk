@@ -1,0 +1,54 @@
+# batch5 (2026-12-01): short G2 capability BMK in the Kosmo tea room, 人机交互（澄清歧义、理解间接请求、回答提问）. One of 5 projects (b5_dfm b5_per
+# b5_dex b5_hri b5_art) that run all of create_bmk quickly (2 layouts per task) to find create_bmk problems.
+name: b5_hri_g2m
+out: "{assets_root}/bmkgen_out/b5_hri_g2m"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/kosmo_appliances/scene.usda"
+  collision_usd: "{assets_root}/background/kosmo_appliances/collision.usdc"
+  genie_scene_dir: background/kosmo_appliances/genie_g2
+  provided: {scene_meta: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: cola, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda"}
+  - {id: sprite, path: "{assets_root}/objects/genie/sprite/Aligned.usda",
+     provided: {annotation: {category: bottle, name_zh: 雪碧, aliases: [sprite bottle]}}}
+  - {id: orange, path: "{assets_root}/background/kosmo_appliances/assets/fruit/orange/orange.usd"}
+  - {id: lemon, path: "{assets_root}/objects/benchmark/lemon/benchmark_lemon_030/Aligned.usda",
+     provided: {annotation: {category: fruit, name_zh: 柠檬, aliases: [lemon]}}}
+  - {id: sponge, path: "{assets_root}/objects/genie/sponge/Aligned.usda",
+     provided: {annotation: {category: sponge, name_zh: 海绵, aliases: [sponge]}}}
+  - {id: bowl, path: "{assets_root}/objects/benchmark/bowl/benchmark_bowl_025/Aligned.usda",
+     provided: {annotation: {category: bowl, name_zh: 碗, aliases: [bowl]},
+                physics: {params: {mass_kg: 0.5, static_friction: 0.6, dynamic_friction: 0.5}}}}
+  - {id: basket, path: "{assets_root}/objects/open_world_doc_v1/shopping_basket/Aligned.usda",
+     provided: {annotation: {category: basket, name_zh: 购物篮, aliases: [shopping basket]}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {template: lng_ambiguous, src: center_south_island_table, bind: {objs: [cola, sprite], clarify_text: "您要可乐还是雪碧？"},
+       zh: ["把那瓶饮料递给我"], en: ["Hand me that drink."]}
+    - {template: lng_indirect, src: bar_inner_low_counter, bind: {objs: [orange], container: bowl, distractors: [cola, sponge]},
+       zh: ["我有点饿了，给我拿个水果放碗里"], en: ["I'm a bit hungry - put a fruit in the bowl for me."]}
+    - {template: stt_count_after, src: bar_inner_low_counter, bind: {objs: [lemon], pre: [orange], container: basket},
+       zh: ["把柠檬放进购物篮，然后告诉我篮子里一共有几样东西"], en: ["Put the lemon into the basket, then tell me how many things are in it."]}
+layout: {host: gpu4, per_task: 2, n_try: 400}
+physics: {host: gpu4}
+accept: {oracle: {port_base: 19820}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

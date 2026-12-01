@@ -70,7 +70,12 @@ CHECK_ORDER = ("reach", "nav", "clearance", "judge_t0", "robust")
 ZONE_R = (0.40, 0.70)            # objects are sampled in this ring in front of the stance ...
 ZONE_ANG_DEG = 60.0              # ... within +-this of the stance heading
 MW_STANCE_M = (0.75, 0.90)       # base centre to microwave centre along the door normal (G2 0.823, G1 0.87)
-MW_HANDLE_SHIFT_M = (0.0, 0.10)  # stance shifted towards the handle side (away from the door swing)
+MW_HANDLE_SHIFT_M = (0.0, 0.10)
+FLOOR_ART_DRAWS = 400            # floor spots tried for a fridge-like asset
+FLOOR_ART_CLEAR_M = 0.03         # its footprint vs the static scene
+FLOOR_ART_BACK_PROBE_M = 0.20    # clearance of the footprint moved this far back: small = backed against a wall
+FLOOR_ART_HANDLE_X = (0.62, 0.80)  # handle in the robot base frame (right arm, G2): forward
+FLOOR_ART_HANDLE_Y = (-0.36, -0.20)  # ... and to the right  # stance shifted towards the handle side (away from the door swing)
 CART_GAP_M = 0.05                # robot front to the handle of the cart it pushes
 PARK_GAP_M = 0.08                # robot to a parked cart beside it (> ROBOT_START_CLEARANCE_M)
 DIVERSE_M = 0.10                 # accepted layouts differ by at least this (primary object or stance)
@@ -491,7 +496,63 @@ def _usd_info(path):
         f = np.zeros(2)
         f[ax] = np.sign(rel[ax])
         front = tuple(f)
+    if handle is None:                         # no handle prim (BEHAVIOR-1K fridges): from the first revolute door
+        try:
+            handle, front = _door_handle(st, root, lo, hi, mpu)
+        except Exception:  # noqa: BLE001 - keep the defaults
+            pass
     return lo, hi, handle, front
+
+
+DOOR_HANDLE_PROTRUDE_M = 0.015   # handle bar: door visual points at least this far in front of the door face
+DOOR_HANDLE_Z = (0.55, 1.10)   # handle height above the asset bottom (G2 reach band; a 1.6 m fridge door: mid 0.8 m)
+
+
+def _door_handle(st, root, lo, hi, mpu):
+    """front axis = the side the door link sits on (its centre farthest from the body centre, in half extents); handle =
+    on the door's outer face at its free edge (far from the hinge), inset 12 % of the door width, at mid door height
+    clamped to DOOR_HANDLE_Z"""
+    from pxr import Usd, UsdGeom, UsdPhysics
+    jt = next((q for q in st.Traverse() if q.IsA(UsdPhysics.RevoluteJoint)), None)
+    if jt is None:
+        return None, (0.0, -1.0)
+    j = UsdPhysics.Joint(jt)
+    door = st.GetPrimAtPath(j.GetBody1Rel().GetTargets()[0])
+    base = st.GetPrimAtPath(j.GetBody0Rel().GetTargets()[0])
+    bc = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default", "render"])
+    r = bc.ComputeWorldBound(door).ComputeAlignedRange()
+    dlo, dhi = np.array(r.GetMin()) * mpu, np.array(r.GetMax()) * mpu
+    cen, half = (hi + lo) / 2, (hi - lo) / 2
+    dc = (dhi + dlo) / 2
+    rel = (dc - cen)[:2] / np.maximum(half[:2], 1e-3)
+    ax = int(np.argmax(np.abs(rel)))
+    f = np.zeros(2)
+    f[ax] = np.sign(rel[ax]) or -1.0
+    # hinge: the joint frame on the base body, in the asset frame
+    xc = UsdGeom.XformCache()
+    M = np.asarray(xc.GetLocalToWorldTransform(base))
+    hp = (np.asarray(j.GetLocalPos0Attr().Get(), float) @ M[:3, :3] + M[3, :3]) * mpu
+    lat = 1 - ax                                   # the other horizontal axis
+    # a handle bar on the door: visual points >= 1.5 cm in front of the door face (sub-test T4 12-01: BEHAVIOR dszchb
+    # bar at x 0.37-0.38, 0.87-1.11 m up; juwaoh is a flat glass door: nothing to grip, it cannot be opened)
+    P = []
+    for q in Usd.PrimRange(door):
+        if q.IsA(UsdGeom.Mesh) and "visual" in str(q.GetPath()).lower() and UsdGeom.Mesh(q).GetPointsAttr().Get():
+            Mq = np.asarray(xc.GetLocalToWorldTransform(q))
+            P.append(np.asarray(UsdGeom.Mesh(q).GetPointsAttr().Get(), float) @ Mq[:3, :3] + Mq[3, :3])
+    if P:
+        P = np.concatenate(P) * mpu
+        v = P[:, ax] * f[ax]
+        prot = P[v > np.percentile(v, 80) + DOOR_HANDLE_PROTRUDE_M]
+        if len(prot) >= 20:
+            return (prot.min(0) + prot.max(0)) / 2, tuple(f)
+    free = dlo[lat] if abs(hp[lat] - dlo[lat]) > abs(hp[lat] - dhi[lat]) else dhi[lat]
+    width = dhi[lat] - dlo[lat]
+    h = np.zeros(3)
+    h[lat] = free - np.sign(free - hp[lat]) * 0.12 * width
+    h[ax] = dhi[ax] if f[ax] > 0 else dlo[ax]
+    h[2] = float(np.clip((dlo[2] + dhi[2]) / 2 - lo[2], *DOOR_HANDLE_Z)) + lo[2]
+    return h, tuple(f)
 
 
 # ============================================================================= helpers
@@ -877,6 +938,8 @@ class Sampler:
         aid = self.b["art"]
         a = self.w.asset(aid)
         prims = self.w.scene_prims_of(aid)
+        if a.on_floor and not prims:
+            return self._open_floor_art(aid, a)
         sup = None
         if prims:
             o = self.w.extra.get("objects", {}).get(prims[0], {})
@@ -921,6 +984,70 @@ class Sampler:
         tg = [{"kind": "handle", "obj": prim, "local": [float(v) for v in h], "approach": [float(-f_loc[0]), float(-f_loc[1]), 0.0]}]
         geo = {"front": [round(n[0], 4), round(n[1], 4)], "furniture": [s.polygon]}
         L = self._layout(st, plc, [{"stance": _st(st), "targets": tg}], geo, removed=prims, primary=center)
+        L.params["door"] = {"joint": self.b.get("joint"), "hinge_side": -hs, "front_local": list(map(float, f_loc))}
+        return L
+
+    def _open_floor_art(self, aid, a):
+        """a floor-standing articulated object (fridge, display fridge): on free floor with its back near a wall, the
+        door swing (door width in front) and a robot stance in front of it free; added as a floor object (nav
+        obstacle). The stance rule is the microwave's, measured from the front face instead of the centre."""
+        f_loc = a.front
+        fp, c_off = rect_fp(a.lo, a.hi, aid)
+        ax = int(np.argmax(np.abs(f_loc)))
+        depth = float((a.hi - a.lo)[ax])
+        width = float((a.hi - a.lo)[1 - ax])
+        free_ij = np.argwhere(self.w.grid.free)
+        if not len(free_ij):
+            raise SampleError("no free floor")
+        best = []
+        for _ in range(FLOOR_ART_DRAWS):
+            cxy = np.asarray(self.w.grid.to_world(free_ij[int(self.rng.integers(len(free_ij)))]), float)
+            n_ang = float(self.rng.integers(8)) * math.pi / 4
+            n = np.array([math.cos(n_ang), math.sin(n_ang)])          # outward door normal (world)
+            yaw = (n_ang - math.atan2(f_loc[1], f_loc[0]) + math.pi) % (2 * math.pi) - math.pi
+            if self.w.grid.rect_clearance(cxy, yaw, fp) < FLOOR_ART_CLEAR_M:
+                continue
+            sw = nav.Footprint("swing", width / 2, width / 2, width / 2)        # door swing square in front
+            if self.w.grid.rect_clearance(cxy + n * (depth / 2 + width / 2 + 0.02), n_ang, sw) < 0.0:
+                continue
+            back = self.w.grid.rect_clearance(cxy - n * FLOOR_ART_BACK_PROBE_M, yaw, fp)   # small = wall behind
+            best.append((back, cxy, n, yaw))
+        if not best:
+            raise SampleError(f"no floor spot for {aid}")
+        best.sort(key=lambda b: b[0])
+        back, center, n, yaw = best[int(self.rng.integers(min(5, len(best))))]
+        h = a.handle if a.handle is not None else np.array([0.4 * a.hi[0], a.lo[1], 0.0])
+        org = center - _rot(yaw) @ c_off                                 # asset origin (the floor dict stores it)
+        hw = _rot(yaw) @ h[:2]
+        lat_dir = np.array([-n[1], n[0]])
+        hs = 1.0 if np.dot(hw + org - center, lat_dir) > 0 else -1.0
+        # stance from the handle: the handle in the robot base frame inside FLOOR_ART_HANDLE_X/Y (the right arm's door
+        # window, sub-test T1b 12-01: x 0.66-0.76, y -0.23..-0.33 planned grasp + 70 deg arc + retreat; the microwave
+        # rule put a left-side fridge handle at y +0.17 = out of reach)
+        st = None
+        yaw_r = math.atan2(-n[1], -n[0])
+        fwd, left = -n, np.array([-math.sin(yaw_r), math.cos(yaw_r)])
+        h_w = org + hw
+        for _ in range(12):
+            xb, yb = float(self.rng.uniform(*FLOOR_ART_HANDLE_X)), float(self.rng.uniform(*FLOOR_ART_HANDLE_Y))
+            sxy = h_w - fwd * xb - left * yb
+            if self.w.grid.rect_clearance(sxy, yaw_r, self.w.fp) >= rules.ROBOT_START_CLEARANCE_M:
+                st = (float(sxy[0]), float(sxy[1]), yaw_r)
+                break
+        if st is None:
+            raise SampleError(f"no stance in front of {aid}")
+        prim = f"/World/Objects/{_name(aid)}"
+        floor = {prim: {"asset_id": aid, "xy": [round(org[0], 4), round(org[1], 4)], "yaw_deg": round(math.degrees(yaw), 2),
+                        "z": round(self.w.meta.floor_z - a.lo[2] + 0.002, 4), "lo": a.lo.tolist(), "hi": a.hi.tolist(),
+                        "fixed": True}}
+        lat_loc = [0.0, 1.0, 0.0] if ax == 0 else [1.0, 0.0, 0.0]        # vertical door bar: fingers close sideways
+        tg = [{"kind": "handle", "obj": prim, "local": [float(v) for v in h], "approach": [float(-f_loc[0]), float(-f_loc[1]), 0.0],
+               "closing": lat_loc}]
+        geo = {"front": [round(n[0], 4), round(n[1], 4)], "furniture": [], "back_clearance_m": round(float(back), 3)}
+        start = st
+        if self.t.requires_mobile:
+            start = self.start_for(st[:2])
+        L = self._layout(start, [], [{"stance": _st(st), "targets": tg}], geo, floor=floor, primary=center)
         L.params["door"] = {"joint": self.b.get("joint"), "hinge_side": -hs, "front_local": list(map(float, f_loc))}
         return L
 
@@ -1167,7 +1294,8 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
         yaw = math.radians(f["yaw_deg"])
         c = w.grid.rect_clearance(np.asarray(f["xy"]) + _rot(yaw) @ off, yaw, cfp)
         cl[f"floor:{prim}"] = round(c, 4)
-        ok &= c >= rules.ROBOT_START_CLEARANCE_M
+        # fixed floor objects (fridge against a wall, person): not pushed around, only kept out of the scene geometry
+        ok &= c >= (FLOOR_ART_CLEAR_M if f.get("fixed") else rules.ROBOT_START_CLEARANCE_M)
         if not f.get("held"):                       # robot at start vs a parked cart
             rc = _rect_rect_dist(fp, L.robot_xy, math.radians(L.robot_yaw_deg), cfp, np.asarray(f["xy"]) + _rot(yaw) @ off, yaw)
             cl[f"robot_vs:{prim}"] = round(rc, 4)
@@ -1220,7 +1348,7 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
     fails, n = [], 0
     d, dy = rules.ROBUST_PERTURB_M, rules.ROBUST_PERTURB_DEG
     perts = [(d, 0, 0), (-d, 0, 0), (0, d, 0), (0, -d, 0), (0, 0, dy), (0, 0, -dy)]
-    for prim in list(plc) + [k for k, f in floor.items() if not f.get("held")]:
+    for prim in list(plc) + [k for k, f in floor.items() if not f.get("held") and not f.get("fixed")]:   # fixed: never moves
         for (px, py, pyaw) in perts:
             for si, s in enumerate(sites):
                 st = (s["stance"][0], s["stance"][1], math.radians(s["stance"][2]))

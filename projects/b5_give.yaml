@@ -1,0 +1,48 @@
+# batch5 (2026-12-01): short G2 capability BMK in the Kosmo tea room, 人机交互：把东西递给站着的人（evaluate_sim_bmk HRI.GIVE 脚本化接收人 + BEHAVIOR 人台）. One of 5 projects (b5_dfm b5_per
+# b5_dex b5_hri b5_art) that run all of create_bmk quickly (2 layouts per task) to find create_bmk problems.
+name: b5_give_g2m
+out: "{assets_root}/bmkgen_out/b5_give_g2m"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/kosmo_appliances/scene.usda"
+  collision_usd: "{assets_root}/background/kosmo_appliances/collision.usdc"
+  genie_scene_dir: background/kosmo_appliances/genie_g2
+  provided: {scene_meta: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: cola, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda"}
+  - {id: orange, path: "{assets_root}/background/kosmo_appliances/assets/fruit/orange/orange.usd"}
+  - {id: sprite, path: "{assets_root}/objects/genie/sprite/Aligned.usda",
+     provided: {annotation: {category: bottle, name_zh: 雪碧, aliases: [sprite bottle]}}}
+  # BEHAVIOR-1K mannequin stood up (front +x, feet at z 0, kinematic) = the visible person; the scripted hand comes from the judge hook
+  - {id: person, path: "{assets_root}/objects/behavior1k_dec/mannequin/nphsfp/usd/standing.usda",
+     provided: {annotation: {category: person, name_zh: 顾客, aliases: [person, customer]}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {template: hri_handover, src: bar_inner_low_counter, bind: {obj: cola, person: person},
+       zh: ["把可乐拿给那位顾客"], en: ["Bring the cola to the customer and hand it over."]}
+    - {template: hri_handover, src: center_north_island_table, bind: {obj: orange, person: person},
+       zh: ["把橙子递给那边站着的人"], en: ["Hand the orange to the person standing over there."]}
+    - {template: hri_handover, src: bar_inner_low_counter, bind: {obj: sprite, person: person},
+       zh: ["顾客要一瓶雪碧，拿过去递给他"], en: ["The customer wants a Sprite - take one over and hand it to them."]}
+layout: {host: gpu4b, per_task: 2, n_try: 400}
+physics: {host: gpu4b}
+accept: {oracle: {port_base: 19900}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

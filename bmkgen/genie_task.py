@@ -26,6 +26,7 @@ target = centroid of the goal surface's free polygon.
 from __future__ import annotations
 
 import json
+import os
 import math
 import re
 from pathlib import Path
@@ -394,6 +395,10 @@ def write_scene(d: Path, objs: List[dict], overrides: Optional[str], note: str, 
         if ob.get("physics"):
             from . import phys_ranges
             phys_ranges.sdf_override(layer, f"/World/Objects/{ob['name']}", ob["physics"])
+        if ob.get("rigid_links"):
+            _contact_reports(layer, f"/World/Objects/{ob['name']}", ob["rigid_links"])
+        if ob.get("fixed_link"):
+            _weld(layer, f"/World/Objects/{ob['name']}", ob)
     layer.Save()
     info = {"layout": {ob["name"]: {"description": {"semantic_name": [ob["name"]]}, "keywords": [], "tags": [],
                                     "usd": ob["usd"].rstrip("/").split("/")[-2], "xyz": list(ob["xyz"]),
@@ -404,6 +409,98 @@ def write_scene(d: Path, objs: List[dict], overrides: Optional[str], note: str, 
             "scene_id": scene_id, "seed": 1}
     (d / "scene_info.json").write_text(json.dumps(info, indent=2))
     return [out, d / "scene_info.json"]
+
+
+FIXED_ART_ROOT_KG = 120.0     # root link of a fixed floor-standing articulated object (fridge body)
+
+
+def root_link(usd: str) -> Optional[dict]:
+    """the articulation's root rigid body (body0 of its first revolute / prismatic joint) of an asset USD: its path
+    below the default prim and its pose in the asset frame; None without joints"""
+    from pxr import Usd, UsdGeom, UsdPhysics
+    p = Path(usd)
+    if p.is_dir():
+        p = sorted(x for x in p.iterdir() if x.suffix in (".usd", ".usda", ".usdc"))[0]
+    st = Usd.Stage.Open(str(p))
+    root = st.GetDefaultPrim()
+    jt = next((q for q in st.Traverse() if q.IsA(UsdPhysics.RevoluteJoint) or q.IsA(UsdPhysics.PrismaticJoint)), None)
+    if not root:
+        return None
+    kinematic = jt is None
+    if jt is not None:
+        body = st.GetPrimAtPath(UsdPhysics.Joint(jt).GetBody0Rel().GetTargets()[0])
+    else:                      # no joints (the person): its first rigid body, made kinematic (a weld let it drift 5-58 cm)
+        body = next((q for q in Usd.PrimRange(root) if q.HasAPI(UsdPhysics.RigidBodyAPI)), None)
+        if body is None:
+            return None
+    M = UsdGeom.XformCache().GetLocalToWorldTransform(body) * UsdGeom.XformCache().GetLocalToWorldTransform(root).GetInverse()
+    mpu = UsdGeom.GetStageMetersPerUnit(st)
+    t, q = M.ExtractTranslation(), M.ExtractRotationQuat()
+    return {"path": str(body.GetPath().MakeRelativePath(root.GetPath())), "pos": [float(v) * mpu for v in t],
+            "quat_wxyz": [float(q.GetReal())] + [float(v) for v in q.GetImaginary()], "kinematic": kinematic}
+
+
+def rigid_links(usd: str) -> List[str]:
+    """paths (below the default prim) of every rigid body of an asset USD below its default prim (articulation links)"""
+    from pxr import Usd, UsdPhysics
+    p = Path(usd)
+    if p.is_dir():
+        p = sorted(x for x in p.iterdir() if x.suffix in (".usd", ".usda", ".usdc"))[0]
+    st = Usd.Stage.Open(str(p))
+    root = st.GetDefaultPrim()
+    if not root:
+        return []
+    return [str(q.GetPath().MakeRelativePath(root.GetPath())) for q in Usd.PrimRange(root)
+            if q.HasAPI(UsdPhysics.RigidBodyAPI) and q != root]
+
+
+def _contact_reports(layer, obj_path: str, links: List[str]):
+    """PhysxContactReportAPI (threshold 0) authored on every rigid link: the judge hook applies it at start where it is
+    missing, which recomposes the subtree; for an articulated object Genie Sim has wrapped in an articulation view that
+    invalidates the physics view (BEHAVIOR fridge 12-01: collision prim 'deleted while used by a tensor view', robot
+    DOF reads failed; kosmo microwave 11-24 same, its asset ships the API)"""
+    from pxr import Sdf
+    for rel in links:
+        sp = Sdf.CreatePrimInLayer(layer, f"{obj_path}/{rel}")
+        if sp.specifier != Sdf.SpecifierDef:
+            sp.specifier = Sdf.SpecifierOver
+        sp.SetInfo("apiSchemas", Sdf.TokenListOp.Create(prependedItems=["PhysxContactReportAPI"]))
+        Sdf.AttributeSpec(sp, "physxContactReport:threshold", Sdf.ValueTypeNames.Float).default = 0.0
+
+
+def _weld(layer, obj_path: str, ob: dict):
+    """PhysicsFixedJoint world -> the object's root link (inside the articulation: a fixed-base articulation), the
+    world frame at the link's start pose (object translate / yaw x the link pose in the asset)"""
+    from pxr import Gf, Sdf
+    fl = ob["fixed_link"]
+    if fl.get("kinematic"):                     # plain rigid body: kinematic in place, no joint
+        sp = Sdf.CreatePrimInLayer(layer, obj_path if fl["path"] in (".", "") else f"{obj_path}/{fl['path']}")
+        if sp.specifier != Sdf.SpecifierDef:
+            sp.specifier = Sdf.SpecifierOver
+        Sdf.AttributeSpec(sp, "physics:kinematicEnabled", Sdf.ValueTypeNames.Bool).default = True
+        return
+    # articulated: the root link gets FIXED_ART_ROOT_KG instead of a weld. Sub-test T6 (12-01, BEHAVIOR fridge dszchb): with
+    # a PhysicsFixedJoint world -> base_link the door read 120 deg (its upper limit) from t = 0 while standing still, nulls
+    # succeeded; without it the door started at 0 deg but the 2-4 kg fridge (BEHAVIOR placeholder mass) tipped over at t0
+    sp = Sdf.CreatePrimInLayer(layer, obj_path if fl["path"] in (".", "") else f"{obj_path}/{fl['path']}")
+    if sp.specifier != Sdf.SpecifierDef:
+        sp.specifier = Sdf.SpecifierOver
+    Sdf.AttributeSpec(sp, "physics:mass", Sdf.ValueTypeNames.Float).default = FIXED_ART_ROOT_KG
+    return
+    h = math.radians(ob["yaw"]) / 2
+    qo = Gf.Quatd(math.cos(h), 0, 0, math.sin(h))
+    ql = Gf.Quatd(fl["quat_wxyz"][0], *fl["quat_wxyz"][1:])
+    pos = Gf.Vec3d(*ob["xyz"]) + Gf.Rotation(qo).TransformDir(Gf.Vec3d(*fl["pos"]))
+    q = qo * ql
+    j = Sdf.CreatePrimInLayer(layer, f"{obj_path}/bmk_world_weld")
+    j.specifier, j.typeName = Sdf.SpecifierDef, "PhysicsFixedJoint"
+    r = Sdf.RelationshipSpec(j, "physics:body1")
+    body = obj_path if fl["path"] in (".", "") else f"{obj_path}/{fl['path']}"   # ".": the asset root is the body
+    r.targetPathList.Prepend(Sdf.Path(body))
+    Sdf.AttributeSpec(j, "physics:localPos0", Sdf.ValueTypeNames.Point3f).default = Gf.Vec3f(*pos)
+    Sdf.AttributeSpec(j, "physics:localRot0", Sdf.ValueTypeNames.Quatf).default = Gf.Quatf(q.GetReal(), *q.GetImaginary())
+    Sdf.AttributeSpec(j, "physics:localPos1", Sdf.ValueTypeNames.Point3f).default = Gf.Vec3f(0, 0, 0)
+    Sdf.AttributeSpec(j, "physics:localRot1", Sdf.ValueTypeNames.Quatf).default = Gf.Quatf(1, 0, 0, 0)
 
 
 def write_task_files(gs: Path, name: str, rc: dict, start, scene_usd: str, scene_dir: str, objs: List[dict],
@@ -472,9 +569,14 @@ def write_contract(path: Path, objs: List[dict], assets: Dict[str, AssetMeta]):
             continue
         seen.add(ob["name"])
         a = assets.get(ob["asset_id"])
-        cats.setdefault(a.category if a else "object", []).append(
-            {"id": ob["name"], "name_zh": (a.name_zh if a and a.name_zh else ob["name"]), "prim": f"/Workspace/Objects/{ob['name']}",
-             "attrs": {"asset_id": ob["asset_id"]}})
+        inst = {"id": ob["name"], "name_zh": (a.name_zh if a and a.name_zh else ob["name"]), "prim": f"/Workspace/Objects/{ob['name']}",
+                "attrs": {"asset_id": ob["asset_id"]}}
+        movable = [j for j in (a.joints if a else []) if getattr(j, "kind", getattr(j, "type", "revolute")) in ("revolute", "prismatic")] \
+            if a and a.articulated else []
+        if movable:              # the judge's $art.door (cards: joint_ge) = the first movable joint (articulation DOF 0)
+            j0 = movable[0]
+            inst["parts"] = {"door": {"joint_index": 0, **({"unit": "m"} if getattr(j0, "kind", getattr(j0, "type", "")) == "prismatic" else {})}}
+        cats.setdefault(a.category if a else "object", []).append(inst)
     data = {"version": "bmkgen-0.1", "source": "generative-sim-bmk bmkgen/genie_task.py (foreground objects of the bmkgen tasks)",
             "floor_z": 0.0, "grip_nominal_n": 28, "robot_radius_m": 0.35, "control_hz": G2_DEFAULTS["control_hz"],
             "categories": {c: {"instances": v} for c, v in sorted(cats.items())}}
@@ -602,6 +704,15 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
         usd = a.usd if a and a.usd else next((x["path"] for x in p.assets if x["id"] == pl.asset_id), "")
         objs.append({"name": obj_name(pl.prim), "asset_id": pl.asset_id, "usd": ctx.ctr(usd), "xyz": [float(v) for v in pl.xyz],
                      "yaw": float(pl.yaw_deg)})
+        try:
+            objs[-1]["rigid_links"] = rigid_links(ctx.local(usd))
+        except Exception:  # noqa: BLE001 - unreadable asset: the hook applies the API as before
+            pass
+        fo = (layout.params.get("floor_objects") or {}).get(pl.prim) or {}
+        if fo.get("fixed"):            # fixed floor object (fridge, person): not checked for a start drop (s7)
+            objs[-1]["fixed"] = True
+            # articulated (fridge): heavy root link; plain rigid body (person): kinematic
+            objs[-1]["fixed_link"] = root_link(ctx.local(usd))
         phys = (layout.params.get("physics") or {}).get(obj_name(pl.prim))
         if phys:                       # s10 variant: physics values drawn inside the s1b ranges
             objs[-1]["physics"] = dict(phys)
@@ -638,7 +749,16 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
             "bindings": card_bindings(task, layout, scene, assets), "robot": list(start), "arm": rc["arm"],
             "route": layout.params["_nav"]["paths"], "stances": layout.params["_nav"]["stances"], "scene_usd": scene_usd, "plan": str(plan_path), "instruction": instr,
             "t_max_steps": t_max_steps, "control_hz": rc["control_hz"], "objects": objs,
-            "files": [str(f) for f in files]}
+            "files": [str(f) for f in files], **hook_env(layout)}
+
+
+def hook_env(layout: Layout) -> dict:
+    """{"hook_env": {VAR: value}} for the judge hook of every episode of this layout (s7 / s8 / s9 / export), or {}:
+    BMK_HUMAN = the scripted person of a hand-over layout (evaluate_sim_bmk bmk/human.py)"""
+    env = {}
+    if layout.params.get("human"):
+        env["BMK_HUMAN"] = json.dumps(layout.params["human"])
+    return {"hook_env": env} if env else {}
 
 
 def build_all(ctx, tasks: List[TaskSpec], layouts: Dict[str, List[Layout]], scene: SceneMeta,

@@ -89,6 +89,12 @@ CAP_TEMPLATES: Dict[str, dict] = {
     "stt_count_after": {"caps": ["STT", "REP"], "sampler": "put", "card": "put_answer", "t_max": 240, "null": ["not_all_in"],
                         "skills": PUT_SKILLS + ["answer(count)"], "desc": "add one item, then report how many are in"},
     # ---- MEM 记忆
+    # ---- HRI 人机交互: hand an object to a person (evaluate_sim_bmk HRI.GIVE scripted receiver, bmk/human.py)
+    "hri_handover": {"caps": ["SAF", "DEX", "MOB"], "sampler": "handover", "card": "handover", "t_max": 300,
+                     "null": ["never_grasped"],
+                     "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "navigate(person)", "place(obj, hand)", "release(obj)"],
+                     "desc": "take the object from the table to a standing person and hand it over (the person's scripted hand "
+                             "grasps it once it rests above the palm >= 0.3 s; release before that = dropped)"},
     "mem_report_unseen": {"caps": ["MEM", "PER", "MOB"], "sampler": "mem_report", "card": "mem_report", "t_max": 120,
                           "null": ["no_answer"], "skills": ["navigate(src)", "navigate(dst)", "answer(seen)"],
                           "desc": "see what is on table A, drive to table B, report it there"},
@@ -727,6 +733,69 @@ def _s_carry(S, tp):
     return L
 
 
+HANDOVER_PALM_FWD_M = 0.35      # palm centre in front of the person's body axis
+HANDOVER_PALM_Z_M = 0.95        # palm top above the floor (G2 counter-height place)
+HANDOVER_ROBOT_D_M = (0.45, 0.70)   # robot base centre to the palm along the person's facing direction
+HANDOVER_ARM_Y_M = -0.20        # palm in the robot base frame: on the right arm's side
+HANDOVER_PERSON_R_M = 0.30      # floor clearance kept around the person's body axis
+HANDOVER_DIST_M = (1.5, 4.5)    # person from the grasp stance (a walk with the object)
+
+
+def _s_handover(S, tp):
+    """object on the table (grasp stance st1); a standing person (bindings.person: a person asset, e.g. the stood-up
+    BEHAVIOR mannequin, front +x, kinematic) on free floor 1.5-4.5 m away, facing open floor; the hand-over palm in front
+    of the person; the robot stance facing the person with the palm on its right-arm side. layout.params.human =
+    the BMK_HUMAN config of the evaluate_sim_bmk scripted receiver (world frame)."""
+    np = _np()
+    S5 = _S5()
+    w, b = S.w, S.b
+    src = S.surf("src")
+    aid, pid = b["obj"], b["person"]
+    a, pa = w.asset(aid), w.asset(pid)
+    removed = w.scene_prims_of(aid)
+    st1 = S.stance(src, need_area=0.005, removed=removed, radius=a.radius)
+    plc = S.place_objs(src, st1, [aid], removed)
+    free_ij = np.argwhere(w.grid.free)
+    body_fp = S5.nav.Footprint("person", HANDOVER_PERSON_R_M, HANDOVER_PERSON_R_M, HANDOVER_PERSON_R_M)
+    for _ in range(300):
+        bxy = np.asarray(w.grid.to_world(free_ij[int(S.rng.integers(len(free_ij)))]), float)
+        dist = float(np.hypot(*(bxy - np.asarray(st1[:2]))))
+        if not HANDOVER_DIST_M[0] <= dist <= HANDOVER_DIST_M[1]:
+            continue
+        if w.grid.rect_clearance(bxy, 0.0, body_fp) < 0.0:
+            continue
+        yaw_p = float(S.rng.uniform(-math.pi, math.pi))
+        n = np.array([math.cos(yaw_p), math.sin(yaw_p)])           # the person faces n
+        palm = bxy + n * HANDOVER_PALM_FWD_M
+        d = float(S.rng.uniform(*HANDOVER_ROBOT_D_M))
+        yaw_r = yaw_p + math.pi                                     # robot faces the person
+        fwd, left = -n, np.array([-math.sin(yaw_r), math.cos(yaw_r)])
+        rxy = palm - fwd * d - left * HANDOVER_ARM_Y_M
+        if w.grid.rect_clearance(rxy, yaw_r, w.fp) < rules.ROBOT_START_CLEARANCE_M:
+            continue
+        break
+    else:
+        raise S5.SampleError("no free floor for the person and a hand-over stance")
+    st2 = (float(rxy[0]), float(rxy[1]), float(yaw_r))
+    pprim = S.uprim(pid)
+    floor = {pprim: {"asset_id": pid, "xy": [round(bxy[0], 4), round(bxy[1], 4)], "yaw_deg": round(math.degrees(yaw_p), 2),
+                     "z": round(w.meta.floor_z - pa.lo[2] + 0.002, 4), "lo": pa.lo.tolist(), "hi": pa.hi.tolist(),
+                     "fixed": True}}                                  # kinematic person: never moves
+    hand = [round(float(palm[0]), 4), round(float(palm[1]), 4), round(w.meta.floor_z + HANDOVER_PALM_Z_M, 4)]
+    app = "side" if a.size[2] > 1.4 * max(a.size[:2]) else "top"
+    sites = [{"stance": S5._st(st1), "targets": [{"kind": "grasp", "obj": plc[0].prim, "local": [0, 0, 0], "approach": app}]},
+             {"stance": S5._st(st2), "targets": [{"kind": "place", "obj": None, "xyz": [hand[0], hand[1], hand[2] - a.lo[2] + 0.01],
+                                                  "approach": "top"}]}]
+    geo = {"src_polygon": src.polygon, "src_top_z": src.top_z, "furniture": [src.polygon]}
+    geo.update(hand=hand, body_xy=[round(bxy[0], 4), round(bxy[1], 4)])
+    L = S._layout(st1, plc, sites, geo, floor=floor, removed=removed, primary=plc[0].xyz[:2])
+    L.params["targets"] = {"hand": [hand[0], hand[1], hand[2] + 0.01]}
+    L.params["card_objs"] = {"obj": plc[0].prim}
+    L.params["human"] = {"mode": "receive", "obj": plc[0].prim.rsplit("/", 1)[-1], "hand": hand,
+                         "body": [round(bxy[0], 4), round(bxy[1], 4)]}
+    return L
+
+
 def _s_bimanual(S, tp):
     S5 = _S5()
     raise S5.SampleError("bimanual squeeze grasp: no two-arm planner in the oracle (primitives has only the cart hold)")
@@ -935,6 +1004,26 @@ def card(spec, assets, n_roles: dict) -> dict:
         c = _hdr(spec, "long_horizon", params, ["$obj"], instr)
         c["order"] = "sequential"
         c.update(steps=steps, goal={"step_ok": {"id": "back"}}, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj"])})
+        return c
+    if kind == "handover":
+        params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}
+        both = {"all": [{"holding": {"obj": "$obj"}}, {"human_holding": {"obj": "$obj"}}]}
+        steps = [{"id": "grasp", "expr": {"holding": {"obj": "$obj"}}},
+                 {"id": "lifted", "expr": {"all": [{"holding": {"obj": "$obj"}}, {"lifted": {"obj": "$obj", "min_cm": 3}}]}},
+                 {"id": "offered", "expr": {"ever_for": {"s": 0.3, "expr": both}}},
+                 {"id": "handed", "expr": {"all": [{"human_holding": {"obj": "$obj"}}, {"released": {"obj": "$obj"}}]},
+                  "hold_s": 1.0, "keep_until": "end"}]
+        fails = {"never_grasped": {"desc": "一直没抓住", "when": {"not": {"step_done": {"id": "grasp"}}}},
+                 "never_offered": {"desc": "没把物品送到对方手上（双方同时握住 ≥ 0.3 s）", "when": {"not": {"step_done": {"id": "offered"}}}},
+                 "early_release": {"desc": "对方没握稳就松手", "when": {"all": [{"released": {"obj": "$obj"}},
+                                                                           {"not": {"step_done": {"id": "offered"}}}]}},
+                 "held_too_tight": {"desc": "一直不松手（超时时双方仍同时握着）", "when": both},
+                 "object_on_floor": {"desc": "掉到地上", "when": {"event": {"type": "drop_outside"}}}}
+        c = _hdr(spec, "long_horizon", params, ["$obj"], instr)
+        c["order"] = "sequential"
+        c.update(steps=steps, goal={"step_ok": {"id": "handed"}},
+                 violations=["human_contact_force", "knock_over", "drop_outside", "fallen"],
+                 failure_tags={**fails, **_common_fail(["$obj"])})
         return c
     if kind in ("push", "push_contact", "tool"):
         params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}

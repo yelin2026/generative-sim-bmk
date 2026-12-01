@@ -266,6 +266,7 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
     settle = cfg.get("settle_stall_s", SETTLE_STALL_S)
     if settle is not None:
         env["BMKGEN_SETTLE"] = json.dumps({"stall_s": float(settle)})
+    env.update(e.get("hook_env") or {})         # layout-level hook config (BMK_HUMAN: hand-over person)
     env.update(extra_env or {})
     gf = str(cfg.get("gripper_force", rules.GRIPPER_FORCE_DEFAULT))
     cmd = [str(PKG.parent / "tools" / "bmkgen_bench.sh"), e["task"], "--infer-host", f"localhost:{port}", "--",
