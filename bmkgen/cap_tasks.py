@@ -1048,7 +1048,8 @@ def card(spec, assets, n_roles: dict) -> dict:
         c.update(steps=steps, goal=goal, violations=VIOL, failure_tags={**fails, **_common_fail(["$tool", "$obj"])})
         return c
     if kind == "cart":
-        params = {"cart": _ref("shopping_cart"), "geo": {"type": "text"}}
+        # the asset's own category (contract instances are sampled by it; "shopping_cart" matched none, s9 compile failed)
+        params = {"cart": _ref(cat(b["cart"])), "geo": {"type": "text"}}
         steps = [{"id": "cart_held", "expr": {"not": {"released": {"obj": "$cart"}}}, "progress_only": True},
                  {"id": "cart_at_counter", "hold_s": 1.0, "keep_until": "end", "expr": {"all": [
                      {"footprint_near": {"obj": "$cart", "lo": "$geo.cart_lo", "hi": "$geo.cart_hi", "polygon": "$geo.counter_polygon", "max_cm": 30}},

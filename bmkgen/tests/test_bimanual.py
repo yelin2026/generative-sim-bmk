@@ -286,3 +286,16 @@ def test_floor_objects_planned_at_settled_height():
     # 12-01: s5 spawns floor objects FLOOR_SPAWN_CLEAR_M up; the cart rim planned at the spawn height made the grips miss
     src = (Path(__file__).resolve().parents[1] / "primitives.py").read_text()
     assert 'if pl.support == "floor":' in src and "FLOOR_SPAWN_CLEAR_M - 0.002" in src
+
+
+def test_cart_card_uses_the_asset_category():
+    # 12-01: the card asked for category "shopping_cart"; the contract instance is "cart" -> s9 compile found nothing
+    from bmkgen.schema import TaskSpec
+
+    class _A:
+        category = "cart"
+    b = {"cart": "shopping_cart", "objs": ["cola"], "card_id": "K10"}
+    spec = TaskSpec(task_id="t", template="bim_cart_push", name_zh="t", instructions_zh=["x"], instructions_en=["x"],
+                    bindings=b, skills=[], capabilities=["BIM"], t_max_s=60.0)
+    c = C.card(spec, {"shopping_cart": _A()}, C.roles_count("bim_cart_push", b))
+    assert c["params"]["cart"]["category"] == ["cart"]
