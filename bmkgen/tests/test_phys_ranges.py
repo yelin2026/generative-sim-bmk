@@ -179,14 +179,14 @@ def test_author_solver_rigid_and_articulation(tmp_path):
     assert door.GetAttribute("physxRigidBody:maxDepenetrationVelocity").Get() == pytest.approx(0.5)
 
 
-def test_author_solver_wheeled_container_damps_yaw(tmp_path):
-    # 12-01 cap cart L1: the undamped cart kept turning after each push step and forced the rim grips open
+def test_author_solver_angular_damping_only_when_set(tmp_path):
     from pxr import Usd
     st = Usd.Stage.Open(str(_rigid_stage(tmp_path)))
-    PR.author_solver(st, "/a", PR.solver_settings("wheeled_container"))
-    assert st.GetPrimAtPath("/a").GetAttribute("physxRigidBody:angularDamping").Get() == pytest.approx(8.0)
-    st2 = Usd.Stage.Open(str(_rigid_stage(tmp_path / "b") if (tmp_path / "b").mkdir() is None else None))
-    PR.author_solver(st2, "/a", PR.solver_settings("small_rigid"))
+    PR.author_solver(st, "/a", dict(PR.solver_settings("wheeled_container"), angular_damping=3.0))
+    assert st.GetPrimAtPath("/a").GetAttribute("physxRigidBody:angularDamping").Get() == pytest.approx(3.0)
+    (tmp_path / "b").mkdir()
+    st2 = Usd.Stage.Open(str(_rigid_stage(tmp_path / "b")))
+    PR.author_solver(st2, "/a", PR.solver_settings("wheeled_container"))
     assert not st2.GetPrimAtPath("/a").GetAttribute("physxRigidBody:angularDamping").HasAuthoredValue()
 
 

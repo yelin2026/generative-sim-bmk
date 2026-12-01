@@ -1475,10 +1475,16 @@ CART_PRE_M = 0.10             # pre-grasp back along the fingers
 CART_RETREAT_UP_M = 0.08      # after backing off along the fingers, lift this much
 CART_PUSH_STEP_M = 0.08      # base step per inference while pushing (0.12 until 12-01: stop-go steps loaded the rim grips)
 CART_PUSH_YAW_DEG = 4.0       # (8 until 12-01: the cart kept turning after each stop-go step and left the rim grips)
+CART_PUSH_YAW_TOL_DEG = 5.0   # push waypoint reached within this yaw (position 2-3 cm as before): 12-01 L0/L1 reached
+                              # the position 5-6 deg short of the yaw and spent 200 inferences turning against the held
+                              # cart until the rim grips tore
 CART_PUSH_CHUNK = 30          # control steps per push inference
 
 
-CART_FOLLOW_GAIN = 2.0        # push steps follow the cart: goal yaw = path yaw + this x the cart's yaw drift relative
+CART_FOLLOW_GAIN = 0.0        # push steps follow the cart: goal yaw = path yaw + this x the cart's yaw drift relative
+                              # (OFF since 12-01 evening: the L1 failures it targeted were the cart crabbing into a
+                              # booth edge and spawn kicks; with those fixed, following moved the goal while the base
+                              # fought the cart. The drift is still logged per push step.)
 CART_FOLLOW_MAX_DEG = 15.0    # to the base since the grip (capped). Proportional: at rest the misalignment shrinks to
                               # 1 / (1 + gain). 12-01 cap cart L1: pushed from behind the cart turned away ~1 deg per
                               # step (push instability) and pried the compliant fingers off the rim; a person pushing
@@ -1598,7 +1604,7 @@ def _plan_cart(plan: dict, block: List[dict], stance0, q0, home, log):
             for w in s["path"]:
                 d = _drive(w, 0.03)
                 d.update(step=CART_PUSH_STEP_M, yaw=CART_PUSH_YAW_DEG, chunk=CART_PUSH_CHUNK, max_n=200, name="push",
-                         follow=h.get("obj"))
+                         follow=h.get("obj"), yaw_tol_deg=CART_PUSH_YAW_TOL_DEG)
                 out.append(d)
             if s["path"]:
                 out[-1]["tol"] = 0.02

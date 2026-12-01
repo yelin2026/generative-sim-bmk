@@ -256,12 +256,14 @@ def test_cart_undercarriage_gets_sphere_casters():
 def test_cart_push_follows_the_cart_yaw():
     # 12-01 cap cart L1: pushed from behind the cart turned away ~1 deg per step and pried the fingers off the rim
     r0 = 0.3
-    off = PR.follow_yaw_offset(r0 - math.radians(4.0), r0)                # cart turned 4 deg clockwise vs the base
-    assert math.isclose(off, -4.0 * PR.CART_FOLLOW_GAIN, abs_tol=1e-9)   # the base follows (turns clockwise too)
-    assert PR.follow_yaw_offset(r0, r0) == 0.0                           # aligned: no offset (no wind-up)
-    assert PR.follow_yaw_offset(r0 + math.radians(30.0), r0) == PR.CART_FOLLOW_MAX_DEG    # capped
-    assert math.isclose(PR.follow_yaw_offset(math.pi - 0.01, -math.pi + 0.01), -math.degrees(0.02) * PR.CART_FOLLOW_GAIN,
+    off = PR.follow_yaw_offset(r0 - math.radians(4.0), r0, gain=2.0)      # cart turned 4 deg clockwise vs the base
+    assert math.isclose(off, -8.0, abs_tol=1e-9)                         # the base follows (turns clockwise too)
+    assert PR.follow_yaw_offset(r0, r0, gain=2.0) == 0.0                 # aligned: no offset (no wind-up)
+    assert PR.follow_yaw_offset(r0 + math.radians(30.0), r0, gain=2.0) == PR.CART_FOLLOW_MAX_DEG    # capped
+    assert math.isclose(PR.follow_yaw_offset(math.pi - 0.01, -math.pi + 0.01, gain=2.0), -math.degrees(0.02) * 2.0,
                         abs_tol=1e-6)                                    # wraps at +-180 deg
+    assert PR.CART_FOLLOW_GAIN == 0.0 and PR.follow_yaw_offset(r0 + 0.1, r0) == 0.0     # off by default (logging only)
+    assert PR.CART_PUSH_YAW_TOL_DEG >= 3.0
     src = (Path(__file__).resolve().parents[1] / "oracle_server.py").read_text()
     assert 'w.get("follow")' in src and "follow_yaw_offset" in src
 
