@@ -74,6 +74,9 @@ BIM_BRANCH_SEEDS = 120
 # left to y -0.12, right to y +0.19, the arms locked into each other at 1.14 rad joint error and never reached the rim;
 # the elbow keep-out does not see it)
 SIDE_MARGIN_M = 0.03
+BIM_HOVER_M = 0.10            # bimanual approach: joint space to this far above the pre-grasp, then straight down
+BIM_BOX_CLEAR_M = 0.02        # ... and the joint-space part keeps wrist / fingers this far out of the box volume (12-01
+                              # L1: the interpolation dipped the right fingers into the box, the hand stalled on the rim)
 
 
 # ============================================================================ plan (pure python)
@@ -1653,6 +1656,28 @@ def bim_place_point(gw, gstep, place, stance1):
     return np.array(_yaw_to_base(stance1, np.asarray(gw, float) + [d[0], d[1], dz]))
 
 
+def bim_box_intrusion(L, step, stance, margin=BIM_BOX_CLEAR_M):
+    """how deep (m) the wrist and the fingers (gripper centre .. FINGER_TIP_M along the flange -> centre axis) of link
+    point rows L (N, 5, 3) (Arm.link_points / HostPlanner.link_points, base frame of stance) enter the box of a grasp2
+    step inflated by margin; (N,) array, <= 0 = clear"""
+    import numpy as np
+    L = np.asarray(L, float).reshape(-1, 5, 3)
+    sx, sy, sz = (float(v) for v in step["size"])
+    o = np.array(_yaw_to_base(stance, step["xyz"]))
+    a = math.radians(float(step.get("yaw", 0.0)) - float(stance[2]))
+    top = o[2] - float(step["bottom_offset"]) + sz
+    c, f = L[:, 4], L[:, 3]
+    ax = (c - f) / np.maximum(np.linalg.norm(c - f, axis=1, keepdims=True), 1e-9)
+    pts = [L[:, 2]] + [c + ax * d for d in np.linspace(0.0, FINGER_TIP_M, 4)]
+    worst = np.full(len(L), -1.0)
+    for P in pts:
+        dx, dy = P[:, 0] - o[0], P[:, 1] - o[1]
+        lx, ly = math.cos(a) * dx + math.sin(a) * dy, -math.sin(a) * dx + math.cos(a) * dy
+        d = np.minimum(np.minimum(sx / 2 + margin - np.abs(lx), sy / 2 + margin - np.abs(ly)), top + margin - P[:, 2])
+        worst = np.maximum(worst, np.where(d > 0, d, -1.0))
+    return worst
+
+
 def bim_block_parts(block):
     """(lift dz, place2 step, base pose at the release) of a grasp2 .. release2 block; PlanError on other ops"""
     lift, place, stance1 = BIM_LIFT_M, None, None
@@ -1689,7 +1714,12 @@ def _plan_bimanual(plan: dict, block: List[dict], stance0, q0, home, log):
             up, upp = g + [0, 0, lift], gp + [0, 0, lift]
             for path in arm.branches(g, Rc, [pre], q0, n=BIM_BRANCH_SEEDS):
                 try:
-                    app = arm.interp(q0, path[0])
+                    hov = arm.chain(path[0], [pre, pre + [0, 0, BIM_HOVER_M]], Rc)
+                    app = arm.interp(q0, hov[-1])
+                    bi = float(bim_box_intrusion([arm.link_points(x) for x in app[::2] + app[-1:]], g0, stance0).max())
+                    if bi > 0:
+                        raise PlanError(f"approach: wrist / fingers {bi:.3f} m into the box")
+                    down = hov[::-1][1:] + list(path)          # hover -> pre-grasp -> grasp, straight lines
                     lf = arm.chain(path[-1], [g, up], Rc)
                     low = arm.chain(lf[-1], [up, upp, gp], Rc)
                     ret = arm.chain(low[-1], [gp, gp + [0, 0, BIM_RETREAT_M]], Rc)
@@ -1700,7 +1730,7 @@ def _plan_bimanual(plan: dict, block: List[dict], stance0, q0, home, log):
                 except PlanError as e:
                     errs.append(f"{sd}: {e}"[:90])
                     continue
-                sel[sd] = (app, path, lf, low, ret, hm)
+                sel[sd] = (app, down, lf, low, ret, hm)
                 log(f"[primitives] bimanual {sd}: g {np.round(g, 3).tolist()} release {np.round(gp, 3).tolist()}")
                 break
             if sd in sel:

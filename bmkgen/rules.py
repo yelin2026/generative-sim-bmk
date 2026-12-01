@@ -6,9 +6,14 @@ Change them here, not in the stages.
 
 # ---------------------------------------------------------------- assets (stage s0/s1)
 UP_AXIS = "Z"                      # genie_sim objects came Y-up -> every asset is normalized to Z-up metres
-MAX_DYNAMIC_MASS_KG = 30.0
+MAX_DYNAMIC_MASS_KG = 30.0         # the shopping cart was authored at 158 kg; anything above this is flagged
 CART_MASS_KG = 12.0               # wheeled containers (BMK1 Kosmo cart)
-CART_FLOOR_FRICTION = (0.08, 0.05) # (static, dynamic): rolling approximated when the asset has no wheel joints         # the shopping cart was authored at 158 kg; anything above this is flagged
+CART_FLOOR_FRICTION = (0.15, 0.15) # (static, dynamic): rolling approximated when the asset has no wheel joints.
+                                   # 0.08 / 0.05 until 12-01: the cart coasted on after every push step and the two
+                                   # rim grips had to stop it; the material is on every cart collider (min combine), so
+                                   # pad-on-wall friction was 0.05 too -> both hands slid off the 15 mm basket wall
+                                   # while turning (cap bim_cart_push L1 s8). 0.15 = K03's tested casters (front 0.10 /
+                                   # rear 0.20, ~18 N rolling resistance at 12 kg)
 DENSITY_BY_CATEGORY = {            # kg/m^3 of the *solid* volume, used when no mass is provided
     "fruit": 850, "bottle": 1000, "can": 300, "box": 250, "kettle": 350, "cup": 400,
     "cart": 120, "appliance": 400, "default": 500,

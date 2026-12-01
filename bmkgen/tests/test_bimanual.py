@@ -198,3 +198,17 @@ def test_host_side_ok_rejects_mirrored_posture():
     Lq = hp.link_points("right", q1[None])[0]
     if Lq[4, 1] > 0:
         assert not hp.side_ok("right", home[None], q1[None])[0]
+
+
+def test_box_intrusion_fingers_over_and_into_the_box():
+    # 12-01 box L1: the joint-space approach dipped the right fingers into the box, the hand stalled on the rim
+    st = [0.0, 0.0, 0.0]
+    top = 0.602 + SIZE[2] - PR.BASE_Z_M
+
+    def links(c, f):                       # shoulder, elbow, wrist, flange, gripper centre
+        return [[0.1, -0.24, 1.2], [0.0, -0.28, 0.9], list(np.add(f, [0, 0, 0.05])), f, c]
+    above = links([0.62, -0.20, top + PR.FINGER_TIP_M + 0.05], [0.62, -0.20, top + PR.FINGER_TIP_M + 0.15])
+    inside = links([0.62, -0.20, top + 0.03], [0.62, -0.20, top + 0.13])        # tips 4.5 cm below the rim
+    beside = links([0.62, -0.40, top - 0.02], [0.62, -0.40, top + 0.08])       # out to the side of the box
+    d = PR.bim_box_intrusion([above, inside, beside], _step(), st)
+    assert d[0] <= 0 and d[1] > 0.03 and d[2] <= 0
