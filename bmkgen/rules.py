@@ -259,7 +259,10 @@ SOLVER_BY_CLASS = {
     "articulated": {"pos_iters": 32, "vel_iters": 4, "ccd": False, "max_depenetration": 0.5,
                     "contact_offset": None, "rest_offset": None},
     "wheeled_container": {"pos_iters": 16, "vel_iters": 2, "ccd": False, "max_depenetration": 1.0,
-                          "contact_offset": 0.01, "rest_offset": 0.0},
+                          "contact_offset": 0.01, "rest_offset": 0.0, "angular_damping": 8.0},
+    # angular_damping (1/s): casters resist yawing; without it the cart kept turning ~5 deg after every stop-go push
+    # step and forced the gripper fingers open on the 15 mm rim (12-01 cap cart L1, 3 runs). 8/s leaves < 2 deg of
+    # overshoot and costs < 1 N m while the robot turns it
     "large_rigid": {"pos_iters": 16, "vel_iters": 2, "ccd": False, "max_depenetration": 1.0,
                     "contact_offset": None, "rest_offset": None},
     # robot: what the robot USD runs with, recorded in the physics card and kept in the s1b gripper rig (genie loads

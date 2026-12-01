@@ -1471,7 +1471,7 @@ CART_PAD_M = 0.035            # rim this far along the fingers from the gripper 
 CART_TILTS_DEG = (0.0, 25.0, 45.0)    # finger axis tilted from straight down towards the cart
 CART_PRE_M = 0.10             # pre-grasp back along the fingers
 CART_RETREAT_UP_M = 0.08      # after backing off along the fingers, lift this much
-CART_PUSH_STEP_M = 0.12       # base step per inference while pushing (reference push_step 0.12)
+CART_PUSH_STEP_M = 0.08      # base step per inference while pushing (0.12 until 12-01: stop-go steps loaded the rim grips)
 CART_PUSH_YAW_DEG = 4.0       # (8 until 12-01: the cart kept turning after each stop-go step and left the rim grips)
 CART_PUSH_CHUNK = 30          # control steps per push inference
 
