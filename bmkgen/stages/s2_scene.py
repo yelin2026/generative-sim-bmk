@@ -56,6 +56,7 @@ FREE_CHECK_H = 0.30              # an object / clutter within this height above 
 SHELF_GAP_MAX = 0.80             # a static face this close above a support = shelf layer
 STRUCTURE_Z = 2.00               # obstacle tops above this = wall / full-height structure, not furniture
 LOW_CONF = 0.7
+SIDE_OUTPUTS = ("nav_grid.npz", "scene_extra.json", "sim_support.json", "scene_top.png")   # copied with a provided meta
 
 
 # ----------------------------------------------------------------------------- stage api
@@ -72,9 +73,26 @@ def provided(ctx) -> bool:
         ok = bool(meta.surfaces) and all(len(s.polygon) >= 3 for s in meta.surfaces)
     except Exception:
         return False
-    if ok:
-        meta.save(ctx.path("s2_scene", "scene_meta.json"))
-    return ok
+    if not ok:
+        return False
+    # s4 / s5 also read the s2 side outputs (nav grid, nav radius, simulator support probe). A scene_meta.json taken
+    # from another project's artifacts/s2_scene brings them along; without a nav grid the stage runs (batch5 12-01:
+    # provided scene_meta only -> s5 FileNotFoundError nav_grid.npz)
+    side = Path(ctx.local(sm)).parent if not isinstance(sm, dict) else None
+    if side is None:                        # inline dict: nothing next to it to copy (unchanged behaviour)
+        pass
+    elif not (side / "nav_grid.npz").exists():
+        if not (ctx.art / "s2_scene" / "nav_grid.npz").exists():
+            ctx.log("[s2] provided scene_meta has no nav_grid.npz next to it: running s2 for the nav grid")
+            return False
+    else:
+        import shutil
+        for name in SIDE_OUTPUTS:
+            if (side / name).exists() and (side / name).resolve() != (ctx.art / "s2_scene" / name).resolve():
+                ctx.path("s2_scene", name)
+                shutil.copy2(side / name, ctx.art / "s2_scene" / name)
+    meta.save(ctx.path("s2_scene", "scene_meta.json"))
+    return True
 
 
 def run(ctx) -> dict:

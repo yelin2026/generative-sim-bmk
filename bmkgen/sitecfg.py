@@ -90,8 +90,26 @@ DEFAULTS: Dict[str, Any] = {
             "s5_workers": 64,                                           # devbox pid limit, see s5_remote
             "s5_verify_procs": 48,
         },
+        "gpu4b": {                                                    # second 4-GPU devbox (12-01), same CPFS sim_root as gpu4
+            "ssh": "mm-dev4b",                                          # ~/.ssh/config alias
+            "kind": "hostenv",
+            "sim_root": "/mnt/training/robot_learning/users/yelin/sim",
+            "host_python": "python3",
+            "bmkgen_python": "{sim_root}/venvs/bmkgen/bin/python",       # host venv for s5 sampling (numpy/scipy/shapely/trimesh/pxr)
+            "isaac_python": "{sim_root}/bin/geniesim-host-env.sh python3",
+            "host_env": "{sim_root}/bin/geniesim-host-env.sh",
+            "tmp_root": "{sim_root}/tmp",                               # s5 / s1b job dirs (created and removed per call)
+            "genie_versions": "{sim_root}/genie_sim_versions",          # genie_sim version dirs (sim_version, sim_host_run.sh --genie-sync)
+            "path_map": [["{assets_root}", "{sim_root}/genie_sim_assets"], ["{genie_sim}", "{sim_root}/codes/genie_sim"]],
+            "isaac_path_map": [["{assets_root}", "/geniesim_assets"]],
+            "gpus": [0, 1, 2, 3],
+            "forbidden_gpus": [],
+            "max_slots_per_gpu": 3,                                     # batch cap when --host-slots does not name it (pid limit)
+            "s5_workers": 64,                                           # devbox pid limit, see s5_remote
+            "s5_verify_procs": 48,
+        },
     },
-    "host_aliases": {"p110": "gpu8", "mm-dev4": "gpu4"},     # names these hosts had before 2026-11-30 (old project files / commands)
+    "host_aliases": {"p110": "gpu8", "mm-dev4": "gpu4", "mm-dev4b": "gpu4b"},     # names these hosts had before 2026-11-30 (old project files / commands)
 }
 
 _cache: Optional[Dict[str, Any]] = None

@@ -36,7 +36,7 @@ def test_defaults_equal_workstation_file(site):
 def test_defaults_are_the_old_constants(site):
     """the values s5_remote / s1b_remote / llm / the tests hard-coded before 2026-11-28"""
     rd = sitecfg.remote_defaults()
-    assert set(rd) == {"gpu4"}
+    assert set(rd) == {"gpu4", "gpu4b"}
     m = rd["gpu4"]
     assert m["python"] == f"{SIM}/venvs/bmkgen/bin/python"
     assert m["isaac_python"] == f"{SIM}/bin/geniesim-host-env.sh python3"
@@ -54,8 +54,8 @@ def test_defaults_are_the_old_constants(site):
                                             ["/home/yelin/codes/genie_sim", "/workspace"]]
     assert sitecfg.host("gpu8")["ssh"] == "root@47.85.126.110" and sitecfg.host("gpu8")["gpus"] == [0, 2, 3, 6, 7]
     assert sitecfg.host("p110") == sitecfg.host("gpu8") and sitecfg.canon_host("mm-dev4") == "gpu4"   # old names: aliases
-    assert sitecfg.batch_gpus() == {"gpu8": "0 2 3 6 7", "gpu4": "0 1 2 3"}           # sim_batch DEFAULT_GPUS before
-    assert sitecfg.batch_max_slots() == {"gpu4": 3}                               # DEFAULT_HOST_SLOTS before
+    assert sitecfg.batch_gpus() == {"gpu8": "0 2 3 6 7", "gpu4": "0 1 2 3", "gpu4b": "0 1 2 3"}           # sim_batch DEFAULT_GPUS before
+    assert sitecfg.batch_max_slots() == {"gpu4": 3, "gpu4b": 3}                            # DEFAULT_HOST_SLOTS before
     assert sitecfg.forbidden_gpus("gpu8") == ["1", "4", "5"] and sitecfg.accept_host() == "gpu4"   # P110 (gpu8) retired 2026-11-30
     assert sitecfg.get("llm.gcp.credentials") == str(site / ".config/gcloud/application_default_credentials.json")
 
@@ -64,7 +64,7 @@ def test_remote_modules_read_the_site(site):
     from bmkgen import s1b_remote, s5_remote
     assert s5_remote.REMOTE_DEFAULTS == sitecfg.remote_defaults()
     assert s1b_remote.ASSETS_HOST == "/home/yelin/codes/genie_sim_assets"
-    assert s1b_remote.HOST_ENV == {"gpu4": f"{SIM}/bin/geniesim-host-env.sh"}
+    assert s1b_remote.HOST_ENV == {"gpu4": f"{SIM}/bin/geniesim-host-env.sh", "gpu4b": f"{SIM}/bin/geniesim-host-env.sh"}
 
 
 def test_user_file_merges_over_defaults(site):

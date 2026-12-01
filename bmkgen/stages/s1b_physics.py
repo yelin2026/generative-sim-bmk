@@ -492,7 +492,12 @@ def _run_isaac(ctx, entries: dict, rig: dict, cfg: dict) -> dict:
         try:
             rr = s1b_remote.run(ctx, jobs, {"host": host, "gpu_free_mb": int(cfg.get("gpu_free_mb", rules.PHYS_GPU_FREE_MB))},
                                 ctx.log)
-        except Exception as e:  # noqa: BLE001 - the remote host is an accelerator: run the tests here instead
+        except Exception as e:  # noqa: BLE001
+            # physics.local_fallback (default off since 12-01): Isaac here when the remote host fails. Off because a
+            # workstation where sims are not allowed silently ran Kit (batch5: asset not yet mirrored to the devbox)
+            if not cfg.get("local_fallback", False):
+                raise RuntimeError(f"s1b remote tests on {host} failed ({type(e).__name__}: {str(e)[:300]}); not running "
+                                   "Isaac here (physics.local_fallback: true allows it)") from e
             ctx.log(f"[s1b] remote tests on {host} failed ({type(e).__name__}: {str(e)[:300]}); running locally")
             rr = None
         if rr and all(r is not None for r in rr):

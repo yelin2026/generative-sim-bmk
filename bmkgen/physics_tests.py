@@ -44,6 +44,7 @@ microwave_test).
 from __future__ import annotations
 
 import json
+import os
 import math
 import sys
 import time
@@ -216,7 +217,11 @@ def log(msg):
 def start_app():
     global _APP
     from isaacsim import SimulationApp
-    _APP = SimulationApp({"headless": True, "renderer": "RayTracedLighting", "width": 64, "height": 64})
+    app_cfg = {"headless": True, "renderer": "RayTracedLighting", "width": 64, "height": 64}
+    if os.environ.get("BMKGEN_GPU", "").isdigit():      # one GPU of a shared multi-GPU host (s1b_remote picks it)
+        g = int(os.environ["BMKGEN_GPU"])
+        app_cfg.update(active_gpu=g, physics_gpu=g, multi_gpu=False)
+    _APP = SimulationApp(app_cfg)
     return _APP
 
 
@@ -580,7 +585,7 @@ def test_door_force(a, values):
         T1 = np.array(UsdGeom.Xformable(st.GetPrimAtPath(b1)).ComputeLocalToWorldTransform(0)).T
         r0 = rj.GetLocalRot0Attr().Get()
         Rj = quat_mat([r0.GetReal(), *r0.GetImaginary()])
-        ax = {"X": 0, "Y": 1, "Z": 2}[rj.GetAxisAttr().Get()]
+        ax = {"X": 0, "Y": 1, "Z": 2}[rj.GetAxisAttr().Get() or "X"]   # unauthored axis = X (USD default; BEHAVIOR fridges)
         piv_w = T0[:3, :3] @ np.array(rj.GetLocalPos0Attr().Get(), float) + T0[:3, 3]
         axis_w = T0[:3, :3] @ Rj[:, ax]
         hpath = "/World/Obj" + j["handle_prim"][len("/" + root_name):]

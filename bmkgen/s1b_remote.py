@@ -91,14 +91,27 @@ def run(ctx, jobs: List[dict], cfg: dict, log=print) -> List[dict]:
     entries.append(("digest_in.json", json.dumps({"want": want, "asset_dirs": {k: _remap(v, rc["path_map"]) for k, v in asset_dirs.items()},
                                                   "robot": _remap(str(robot), rc["path_map"])}).encode()))
     need = int(cfg.get("gpu_free_mb", 14000))
+    # the GPU: the site host's allowed GPUs (gpus minus forbidden_gpus), the one with most free memory (before 12-01
+    # always GPU 0 - another session's batch GPU on mm-dev4b)
+    try:
+        sh = sitecfg.host(sitecfg.canon_host(cfg["host"]))
+        bad = set(sitecfg.forbidden_gpus(sitecfg.canon_host(cfg["host"])))
+        allowed = [str(g) for g in (sh.get("gpus") or [0]) if str(g) not in bad] or ["0"]
+    except Exception:  # noqa: BLE001 - not a site host (project physics.remote only): GPU 0 as before
+        allowed = ["0"]
     q = shlex.quote
     script = f"""set -e
 cd {q(rdir)}/code
 {rc['python']} -m bmkgen.s1b_remote --digest {q(rdir)}/digest_in.json
 [ -e /isaac-sim/python_packages ] || {{ echo "[s1b_remote] /isaac-sim missing (geniesim-host-links.sh)"; exit 3; }}
-F=$(nvidia-smi -i 0 --query-gpu=memory.free --format=csv,noheader,nounits | tr -d ' ')
-[ "$F" -ge {need} ] || {{ echo "[s1b_remote] GPU 0 has $F MB free < {need}"; exit 4; }}
-echo "[s1b_remote] GPU 0 ($F MB free), {len(jobs)} Kit processes"
+G=""; F=0
+for g in {" ".join(allowed)}; do
+  f=$(nvidia-smi -i $g --query-gpu=memory.free --format=csv,noheader,nounits | tr -d ' ')
+  [ "$f" -gt "$F" ] && {{ G=$g; F=$f; }}
+done
+[ -n "$G" ] && [ "$F" -ge {need} ] || {{ echo "[s1b_remote] no GPU of [{" ".join(allowed)}] has {need} MB free (best: GPU $G $F MB)"; exit 4; }}
+export BMKGEN_GPU=$G
+echo "[s1b_remote] GPU $G ($F MB free, allowed {" ".join(allowed)}), {len(jobs)} Kit processes"
 CODE=$(mktemp -d /tmp/bmkgen_s1b_XXXXXX)      # local copy, like tools/devbox_isaac.sh (Kit started from CPFS aborted now and then)
 cp -r {q(rdir)}/code/bmkgen $CODE/
 one() {{   # one Kit process; a run without a result file is tried again, 3 tries ("terminate called" or a traceback at
