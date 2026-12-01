@@ -107,6 +107,13 @@ PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported"
 IRM_TEMPLATES = ("pick_place", "fetch_from_shelf")
 IRM_TOP = 3                      # the sampler picks one of the best IRM_TOP stances at random (layout diversity)
 IRM_SCENE_TOP = 12               # stances ranked by the IRM that get the scene-clearance test per query
+IRM_BEARING_MAX_DEG = 55.0       # grasp / place target bearing from the base heading (12-01 store: every stance with the
+                                 # target 71-80 deg to the side failed in genie - the arm hits the counter on the way;
+                                 # all successes were <= 41 deg)
+SHELF_FRONT_M = 0.18             # place_on onto a shelf layer: goal centre within this of the aisle-side edge (12-01: goals
+                                 # 9-29 cm deep, 0.75-0.87 m from the base, were not reached under the layer above)
+PLACE_REACH_MAX_M = 0.74         # place_on onto a shelf layer: goal to base centre (12-01: 0.75-0.87 m failed, the counter
+                                 # grasps at 0.65-0.78 m / 0.93 m high worked)
 IRM_SPOT_TRIES = 6               # object / goal spots drawn per layout until one has an IRM stance
 N_TRY_IRM = 30                   # draws per task with IRM stances (P(0 of 30) < 1e-3 at the 25 % worst kept-task rate)
 GIVE_UP_AFTER = 10               # ... and the task is given up after this many draws without an accepted layout
@@ -774,7 +781,18 @@ class Sampler:
 
     _fetch_from_shelf = _pick_place
 
-    def _irm_pick(self, cands):
+    def _irm_pick(self, cands, target_xy=None, max_dist=None):
+        if target_xy is not None and max_dist is not None:
+            cands = [c for c in cands if math.hypot(target_xy[0] - c["stance"][0], target_xy[1] - c["stance"][1]) <= max_dist]
+            if not cands:
+                raise SampleError(f"no IRM stance within {max_dist:g} m of the target")
+        if target_xy is not None:
+            def bearing(c):
+                x, y, yaw = c["stance"][0], c["stance"][1], c["stance"][2]
+                return abs((math.degrees(math.atan2(target_xy[1] - y, target_xy[0] - x)) - yaw + 180.0) % 360.0 - 180.0)
+            cands = [c for c in cands if bearing(c) <= IRM_BEARING_MAX_DEG]
+            if not cands:
+                raise SampleError(f"no IRM stance with the target within {IRM_BEARING_MAX_DEG:g} deg of the heading")
         c = cands[int(self.rng.integers(min(IRM_TOP, len(cands))))]
         return c, (c["stance"][0], c["stance"][1], math.radians(c["stance"][2]))
 
@@ -790,6 +808,8 @@ class Sampler:
         q = dict(grid=w.grid, fp=w.fp, k=IRM_TOP, scene=w.scene(), walkable=w.on_main, scene_top=IRM_SCENE_TOP, robust=True)
         reg_src = w.free_region(src, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M))
         reg_dst = w.free_region(dst, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M))
+        if dst.kind == "shelf":
+            reg_dst = reg_dst.intersection(self._front_strip(dst, SHELF_FRONT_M))
         st1 = st2 = None
         for _ in range(IRM_SPOT_TRIES):
             p = _sample_point(self.rng, reg_src)
@@ -803,7 +823,7 @@ class Sampler:
                 c1 = M.stances([tg], **q)
                 if not c1:
                     continue
-                pick1, st1 = self._irm_pick(c1)
+                pick1, st1 = self._irm_pick(c1, p)
                 region = reg_dst.difference(_pt(p).buffer(0.30)) if dst.name == src.name else reg_dst
                 for _ in range(IRM_SPOT_TRIES):
                     g = _sample_point(self.rng, region)
@@ -812,7 +832,7 @@ class Sampler:
                     pt = I.Target(xyz=[g[0], g[1], dst.top_z + hand_dz], kind="place", classes_base=[pick1["classes"][0]])
                     c2 = M.stances([pt], dfield=w.dfield(st1[:2], w.grid), **q)
                     if c2:
-                        _, st2 = self._irm_pick(c2)
+                        _, st2 = self._irm_pick(c2, g, PLACE_REACH_MAX_M if dst.kind == "shelf" else None)
                         break
                 if st2 is not None:
                     break
@@ -826,7 +846,7 @@ class Sampler:
                 pt = I.Target(xyz=[g[0], g[1], dst.top_z + hand_dz], kind="place", frames=tg.frames)
                 c1 = M.stances([tg, pt], **q)
                 if c1:
-                    _, st1 = self._irm_pick(c1)
+                    _, st1 = self._irm_pick(c1, p)
                     st2 = st1
                     break
         if st1 is None or st2 is None:
@@ -845,6 +865,28 @@ class Sampler:
         L = self._layout(start, plc, sites, geo, removed=removed, primary=plc[0].xyz[:2])
         L.params["stance_source"] = "irm"
         return L
+
+    def _front_strip(self, s: Surface, depth: float):
+        """the part of a surface within `depth` of its aisle-side edges (edges whose outside, 0.45 m out, is main floor)"""
+        from shapely.geometry import LineString, Polygon
+        poly = Polygon(s.polygon)
+        pts = list(s.polygon)
+        strips = []
+        for a, b in zip(pts, pts[1:] + pts[:1]):
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            L = math.hypot(dx, dy)
+            if L < 1e-6:
+                continue
+            n = (dy / L, -dx / L)
+            mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+            if poly.contains(_pt((mid[0] + 0.02 * n[0], mid[1] + 0.02 * n[1]))):
+                n = (-n[0], -n[1])
+            if self.w.on_main((mid[0] + 0.45 * n[0], mid[1] + 0.45 * n[1])):
+                strips.append(LineString([a, b]).buffer(depth))
+        if not strips:
+            return poly
+        from shapely.ops import unary_union
+        return unary_union(strips).intersection(poly)
 
     def _container_on_floor(self, st, side):
         """cart parked beside the stance, long axis pointing away from the robot"""

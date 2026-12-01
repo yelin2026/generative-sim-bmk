@@ -137,7 +137,12 @@ def render(ctx, rows: List[dict], project_json: Path, speed: float, fps: int, si
                 cmd = [str(REPO / "tools/run_in_isaac.sh"), "-m", "bmkgen.render_replay", ctx.ctr(str(jf))]
             lf = open(jf.with_suffix(".log"), "w")
             log(f"videos: {where} job {k}: {len(chunk)} episode(s), log {jf.with_suffix('.log')}")
-            procs.append((where, k, subprocess.Popen(cmd, cwd=REPO, stdout=lf, stderr=subprocess.STDOUT), lf))
+            env = dict(os.environ)
+            if where == "remote" and not env.get("BMKGEN_SIMHOST"):     # sim_host_run.sh needs a host (12-01: empty -> exit 2)
+                from . import sitecfg
+                h = sitecfg.accept_host()
+                env["BMKGEN_SIMHOST"] = h.split(",")[0] if h and h != "local" else "gpu4"
+            procs.append((where, k, subprocess.Popen(cmd, cwd=REPO, stdout=lf, stderr=subprocess.STDOUT, env=env), lf))
             if where == "remote" and k == 0 and len(groups["remote"]) > 1:
                 time.sleep(60)          # the first call syncs the out dir / genie files; the others then find them current
     rcs = {}
@@ -233,9 +238,9 @@ def main(argv=None) -> int:
     rc = 0
     if not a.index_only and rows:
         pj = ctx.out / "project.used.json"
-        if not pj.exists():
-            print(f"videos: {pj} missing (run any stage once first)")
-            return 2
+        if not pj.exists():          # written by local Isaac stages only; every Isaac stage ran remote (12-01 mk_store)
+            pj.write_text(json.dumps(ctx.p.raw, ensure_ascii=False, indent=1, default=str))
+            print(f"videos: wrote {pj} (no local Isaac stage had written it)")
         res = render(ctx, rows, pj, a.speed, a.fps, a.size, a.parallel, a.force)
         print(f"videos: {json.dumps(res)}")
         rc = 0 if all(v == 0 for v in res["jobs"].values()) else 1

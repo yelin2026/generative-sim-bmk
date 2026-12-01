@@ -114,6 +114,9 @@ CAP_TEMPLATES: Dict[str, dict] = {
                  "mobile": True,
                  "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "navigate(dst)", "place(obj, dst)", "release(obj)"],
                  "desc": "take the item from surface A and put it down on surface B (another table / the checkout counter)"},
+    "place_move": {"caps": ["DEX", "SPA"], "sampler": "place_on", "card": "place_on", "t_max": 180, "null": ["never_grasped"],
+                   "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "place(obj, dst)", "release(obj)"],
+                   "desc": "move the item to a marked spot >= 0.3 m away on the same surface, without moving the base"},
     "place_in": {"caps": ["DEX", "SPA"], "sampler": "put", "card": "put", "t_max": 240, "null": ["not_all_in"], "skills": PUT_SKILLS,
                  "desc": "put the item into the container standing on the same table"},
     # ---- PLN 规划
@@ -210,7 +213,8 @@ def _irm_restance(S, L):
                       scene_top=S5.IRM_SCENE_TOP, robust=True)
     if not cands:
         raise S5.SampleError("no IRM stance for all grasps")
-    _, st = S._irm_pick(cands)
+    gxy = next((t.xyz[:2] for t in tg if t.kind == "grasp"), None)
+    _, st = S._irm_pick(cands, gxy)
     s5st = S5._st(st)
     moved_start = (abs(L.robot_xy[0] - L.stance_xy[0]) < 1e-6 and abs(L.robot_xy[1] - L.stance_xy[1]) < 1e-6)
     sites[0]["stance"] = s5st
@@ -627,7 +631,7 @@ def _irm_place_and_stance(S, src, aid, removed, tries=40, kind="grasp"):
         cands = M.stances([tg], grid=w.grid, fp=w.fp, k=S5.IRM_TOP, scene=w.scene(), walkable=w.on_main,
                           scene_top=S5.IRM_SCENE_TOP, robust=True)
         if cands:
-            _, st = S._irm_pick(cands)
+            _, st = S._irm_pick(cands, p)
             pl = S5.Placement(S.uprim(aid), aid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(yaw, 2), src.name)
             return pl, st
     raise S5.SampleError(f"no IRM stance for {aid} on {src.name}")
@@ -1288,6 +1292,9 @@ def card(spec, assets, n_roles: dict) -> dict:
         params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}
         placed = {"all": [{"on_polygon": {"obj": "$obj", "polygon": "$geo.goal_polygon", "top_z": "$geo.goal_top_z", "gap_cm": 2.0}},
                           {"released": {"obj": "$obj"}}, {"not": {"tilted": {"obj": "$obj", "min_deg": 30}}}]}
+        if spec.template == "place_move":         # same surface: on_polygon holds at t=0 (s5 judge_t0) -> the marked spot
+            placed = {"all": [{"near_point": {"obj": "$obj", "xy": "$geo.goal_xy", "dist_m": 0.08}},
+                              {"released": {"obj": "$obj"}}, {"not": {"tilted": {"obj": "$obj", "min_deg": 30}}}]}
         steps = [{"id": "grasp", "expr": {"holding": {"obj": "$obj"}}, "keep_until": "carried", "keep": {"holding": {"obj": "$obj"}}},
                  {"id": "lifted", "expr": {"all": [{"holding": {"obj": "$obj"}}, {"lifted": {"obj": "$obj", "min_cm": 5}}]}},
                  {"id": "carried", "expr": {"all": [{"holding": {"obj": "$obj"}}, {"displaced": {"obj": "$obj", "min_cm": 25}},
@@ -1304,6 +1311,8 @@ def card(spec, assets, n_roles: dict) -> dict:
                                                     {"near_polygon": {"obj": "$obj", "polygon": "$geo.goal_polygon", "dist_m": 0.3}}]}},
                  "tipped_over": {"desc": "放下后倒了（倾斜 ≥ 30°）",
                                  "when": {"all": [{"released": {"obj": "$obj"}}, {"tilted": {"obj": "$obj", "min_deg": 30}}]}}}
+        if spec.template == "place_move":         # s5 judge_t0 also rejects distance leaves that hold at t=0
+            steps[2]["expr"] = {"all": [{"holding": {"obj": "$obj"}}, {"displaced": {"obj": "$obj", "min_cm": 10}}]}
         c = _hdr(spec, "basic", params, ["$obj"], instr)
         c["order"] = "sequential"
         c.update(steps=steps, goal={"step_ok": {"id": "placed"}}, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj"])})

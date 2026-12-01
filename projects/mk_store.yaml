@@ -54,16 +54,20 @@ tasks:
     # middle gondola / shelf 1: the ~1 m aisle does not let the G2 stand square to the shelf -> stop beside the item (face: false)
     - {id: mk_nav_gondola, template: nav_goto, src: central_gondola_east_middle_bottom, bind: {landmark: cola},
        name_zh: "导航：去中间货架可乐前", zh: ["走到店中间那排货架的东侧，面朝下层的可乐停下"], en: ["Go to the east side of the middle shelf row and stop facing the cola on its lower layer."]}
-    - {id: mk_place_gondola, template: place_on, src: checkout_counter_main, dst: central_gondola_east_middle_bottom, bind: {obj: cola},
-       name_zh: "放置：可乐放到中间货架", zh: ["把收银台上的可乐放到店中间货架的下层"], en: ["Put the cola from the checkout counter on the lower layer of the middle shelf row."]}
     # ---- round 3 (12-01 20:15): grasps from the 0.84 m shelf layers fail (no IRM stance / the approach hits the layer
     # above: the shelf-fetch gap of b6_store), so the third grasp uses rack tops that are open above; the basket fits
     # neither the checkout (0.27 m2 free) nor a shelf layer stance -> dropped
     - {id: mk_place_fruit, template: place_on, src: checkout_counter_main, dst: north_wall_shelf_3_lower, bind: {obj: orange},
        name_zh: "放置：橙子放到北墙货架", zh: ["把收银台上的橙子放到北墙货架的下层"], en: ["Put the orange from the checkout counter on the lower layer of the north wall shelf."]}
     # ---- round 4 (12-01 20:20): rack tops (1.03 / 1.09 m) have no IRM grasp stance either
-    - {id: mk_grasp_sprite, template: pick_lift, src: checkout_counter_main, bind: {obj: sprite, distractors: [cola, apple]},
-       name_zh: "抓取：收银台上在可乐旁拿起雪碧", zh: ["收银台上有几样东西，把雪碧拿起来"], en: ["There are a few items on the checkout counter; pick up the sprite."]}
+    - {id: mk_grasp_sprite, template: pick_lift, src: checkout_counter_main, bind: {obj: sprite},
+       name_zh: "抓取：收银台上拿起雪碧", zh: ["把收银台上的雪碧拿起来"], en: ["Pick up the sprite from the checkout counter."]}
+    # round 6 (12-01 21:30): sprite among cola + apple was 0/3 (jaws closed empty) -> split: sprite alone / cola in clutter
+    - {id: mk_grasp_clutter, template: pick_lift, src: checkout_counter_main, bind: {obj: cola, distractors: [sprite, apple]},
+       name_zh: "抓取：收银台杂物中拿起可乐", zh: ["收银台上有几样东西，把可乐拿起来"], en: ["There are a few items on the checkout counter; pick up the cola."]}
+    # round 7: cola -> middle gondola failed the carry drive in the ~1 m aisle (plan:carry 129 / 400) -> same-surface move
+    - {id: mk_place_move, template: place_move, src: checkout_counter_main, dst: checkout_counter_main, bind: {obj: cola},
+       name_zh: "放置：可乐挪到收银台指定位置", zh: ["把收银台上的可乐挪到台面另一侧的空位上放好"], en: ["Move the cola to the free spot on the other side of the checkout counter."]}
 layout: {host: gpu4, per_task: 3, n_try: 400}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 20040}}
