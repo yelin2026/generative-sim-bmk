@@ -285,6 +285,7 @@ def cavity_box(mesh, cell: float = 0.01, min_depth: float = 0.03, min_area_frac:
 
 CASTER_RADIUS_M = 0.03              # cavity_boxes: sphere casters under a tall undercarriage ...
 CASTER_MIN_UNDERCARRIAGE_M = 0.12   # ... more than this from the cavity floor down to the lowest point (cart wheels)
+CASTERS = __import__("os").environ.get("BMKGEN_CART_CASTERS", "1") != "0"   # 0: plain base box (sub-test D, 12-01)
 
 
 def cavity_boxes(mesh, inner: dict, wall: float = 0.015, vox: float = 0.03, max_extra: int = 6) -> List[dict]:
@@ -316,7 +317,7 @@ def cavity_boxes(mesh, inner: dict, wall: float = 0.015, vox: float = 0.03, max_
     if len(below) > 50:
         blo, bhi = below.min(0), np.r_[below[:, :2].max(0), flo]
         r = CASTER_RADIUS_M
-        if flo - blo[2] > CASTER_MIN_UNDERCARRIAGE_M and np.all(bhi[:2] - blo[:2] > 4 * r):
+        if CASTERS and flo - blo[2] > CASTER_MIN_UNDERCARRIAGE_M and np.all(bhi[:2] - blo[:2] > 4 * r):
             # tall undercarriage (cart): chassis box above four sphere casters at the footprint corners, sphere
             # bottoms at the wheel bottoms. A box reaching the floor slid flat on the scanned floor and its leading
             # edge caught on a bump (12-01 cap cart L1 s8: cart rose 8 mm and stopped, 300-440 N push, grips torn off)
