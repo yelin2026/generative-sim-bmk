@@ -62,6 +62,11 @@ CAP_TEMPLATES: Dict[str, dict] = {
     "bim_box_lift": {"caps": ["BIM", "DEX"], "sampler": "bimanual", "card": "bimanual", "t_max": 240, "null": ["never_lifted"],
                      "skills": ["navigate(src)", "grasp2(obj)", "lift2(obj)", "navigate(dst)", "place2(obj, goal)", "release2(obj)"],
                      "desc": "open box wider than one gripper: both hands pinch opposite walls, lift, carry it sideways"},
+    "bim_carry": {"caps": ["BIM", "MOB"], "sampler": "bim_carry", "card": "bimanual", "t_max": 300, "null": ["never_lifted"],
+                  "skills": ["navigate(src)", "grasp2(obj)", "lift2(obj)", "navigate(dst)", "place2(obj, goal)", "release2(obj)"],
+                  "mobile": True,
+                  "desc": "NAV.CARRY_CARTON: both hands lift the carton on surface A, carry it >= 1.5 m to surface B and set "
+                          "it down there (< BIM_CARRY_REACH_M of the marked spot, not tilted)"},
     # ---- DFM 可变形
     "dfm_soft_in_bowl": {"caps": ["DFM", "DEX"], "sampler": "put", "card": "put", "t_max": 240, "null": ["not_all_in"],
                          "skills": PUT_SKILLS, "desc": "soft sponge into a bowl"},
@@ -1260,6 +1265,81 @@ def _s_bimanual(S, tp):
     return L
 
 
+BIM_CARRY_REACH_M = 0.15     # bim_carry: carton centre to the goal spot on surface B
+
+
+def _bim_box_spot(S, src, aid, removed):
+    """(stance, box xy, box yaw) on src for a two-hand grip: _s_bimanual's box rule (longer side along the lateral
+    axis, BIM_FWD_M in front of a stance candidate)"""
+    np = _np()
+    S5 = _S5()
+    w = S.w
+    a = w.asset(aid)
+    cands = w.stances(src)
+    if not cands:
+        raise S5.SampleError(f"no stance at {src.name}")
+    inner = w.free_region(src, removed).buffer(-rules.PLACE_EDGE_MARGIN_M)
+    long_x = a.size[0] >= a.size[1]
+    for _ in range(120):
+        q = cands[int(S.rng.integers(len(cands)))]
+        st = (float(q["xy"][0]), float(q["xy"][1]), float(q["yaw"]))
+        fwd = np.array([math.cos(st[2]), math.sin(st[2])])
+        lat = np.array([-fwd[1], fwd[0]])
+        yaw = st[2] + (math.pi / 2 if long_x else 0.0) + math.radians(float(S.rng.uniform(-4.0, 4.0)))
+        off = float(S.rng.uniform(-0.04, 0.04))
+        for fd in np.arange(BIM_FWD_M[0], BIM_FWD_M[1], 0.02):
+            c = np.asarray(st[:2]) + fwd * fd + lat * off
+            if inner.contains(S5.rect_poly(c, yaw, a.lo, a.hi)):
+                p = np.asarray(st[:2]) + fwd * (fd + float(S.rng.uniform(0.0, BIM_FWD_EXTRA_M))) + lat * off
+                if inner.contains(S5.rect_poly(p, yaw, a.lo, a.hi)):
+                    return st, p, yaw
+                break
+    raise S5.SampleError(f"no two-hand box spot on {src.name}")
+
+
+def _s_bim_carry(S, tp):
+    """carton on src at a two-hand grip stance (start there); the goal pose on dst keeps the carton where it is held
+    relative to the base: goal = st2 (+) (box - st) rotated by the yaw change; the drive between is the A* path"""
+    np = _np()
+    S5 = _S5()
+    w, b = S.w, S.b
+    src, dst = S.surf("src"), S.surf("dst")
+    aid = b["obj"]
+    a = w.asset(aid)
+    removed = w.scene_prims_of(aid)
+    st, p, yaw = _bim_box_spot(S, src, aid, removed)
+    cands = w.stances(dst)
+    if not cands:
+        raise S5.SampleError(f"no stance at {dst.name}")
+    inner2 = w.free_region(dst, removed).buffer(-rules.PLACE_EDGE_MARGIN_M)
+    rel = np.asarray(p) - np.asarray(st[:2])
+    for _ in range(60):
+        q = cands[int(S.rng.integers(len(cands)))]
+        st2 = (float(q["xy"][0]), float(q["xy"][1]), float(q["yaw"]))
+        if math.hypot(st2[0] - st[0], st2[1] - st[1]) < rules.MIN_NAV_DISTANCE_M:
+            continue
+        d = st2[2] - st[2]
+        R = np.array([[math.cos(d), -math.sin(d)], [math.sin(d), math.cos(d)]])
+        g = np.asarray(st2[:2]) + R @ rel
+        if inner2.contains(S5.rect_poly(g, yaw + d, a.lo, a.hi)):
+            break
+    else:
+        raise S5.SampleError(f"no goal spot for the held carton on {dst.name}")
+    z = w.plane_z(src, p) - a.lo[2] + 0.002
+    plc = [S5.Placement(S.uprim(aid), aid, (round(float(p[0]), 4), round(float(p[1]), 4), round(float(z), 4)),
+                        round(math.degrees(yaw), 2), src.name)]
+    gz = w.plane_z(dst, g)
+    sites = [{"stance": S5._st(st), "targets": []}, {"stance": S5._st(st2), "targets": []}]
+    geo = _common_geo(S, src, st)
+    geo.update(goal_xy=[round(float(g[0]), 4), round(float(g[1]), 4)])
+    geo["furniture"] = [src.polygon, dst.polygon]
+    L = S._layout(st, plc, sites, geo, removed=removed, primary=p)
+    L.params["targets"] = {"goal": [round(float(g[0]), 4), round(float(g[1]), 4), round(float(gz), 4)]}
+    L.params["nav_any_leg"] = True        # starts at the grip stance: the carry leg is the navigation
+    L.params["card_objs"] = {"obj": plc[0].prim}
+    return L
+
+
 # ============================================================================= s4: judge cards
 def _hdr(spec, kind, params, related, instr):
     return {"id": spec.bindings["card_id"], "version": "0.1.0", "level": "task", "kind": kind, "name_zh": spec.name_zh,
@@ -1748,6 +1828,8 @@ def card(spec, assets, n_roles: dict) -> dict:
                  {"id": "lifted", "expr": {"all": [both, {"lifted": {"obj": "$obj", "min_cm": 5}}]}},
                  {"id": "placed", "hold_s": 1.0, "keep_until": "end", "expr": {"all": [{"displaced": {"obj": "$obj", "min_cm": 25}},
                   {"released": {"obj": "$obj"}}, {"not": {"tilted": {"obj": "$obj", "min_deg": 15}}}]}}]
+        if spec.template == "bim_carry":       # carried to surface B: set down at the marked spot
+            steps[2]["expr"]["all"][0] = {"near_point": {"obj": "$obj", "xy": "$geo.goal_xy", "dist_m": BIM_CARRY_REACH_M}}
         fails = {"never_lifted": {"desc": "没用双手抬起来", "when": {"not": {"step_done": {"id": "lifted"}}}}}
         c = _hdr(spec, "basic", params, ["$obj"], instr)
         c.update(steps=steps, goal={"step_ok": {"id": "placed"}}, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj"])})
