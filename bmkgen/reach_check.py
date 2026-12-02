@@ -213,12 +213,14 @@ class HostPlanner:
         np, PR, T = self.np, self.PR, self.T
         from . import rules
         keep = PR.object_keepout(gstep, stance0)
+        ckeep = PR.container_keepout(gstep, stance0)       # the container the target rests in (joint-space parts only)
         out = {}
         live = np.nonzero(alive[idx])[0]
-        if keep is None or not live.size:
+        if (keep is None and ckeep is None) or not live.size:
             return out
         L = np.stack([self.link_points(self.side, qa[live]) for qa in appr], 1)
-        bad = [idx[j] for k, j in enumerate(live) if PR.approach_object_intrusion(L[k], keep) > 0]
+        bad = [idx[j] for k, j in enumerate(live)
+               if max(PR.approach_object_intrusion(L[k], keep), PR.approach_object_intrusion(L[k], ckeep)) > 0]
         todo = set(bad)
         for h in rules.APPROACH_HOVER_M:
             if not todo:
@@ -233,8 +235,9 @@ class HostPlanner:
                 qs = np.stack([q0 + (qb - q0) * (k / n) for k in range(1, n + 1)])
                 if np.any(T.keepout_values(T.full(qs)) < -0.05):
                     continue
-                Lr = np.concatenate([self.link_points(self.side, qs), self.link_points(self.side, Qpre[r_, T.arm_idx][None])])
-                if PR.approach_object_intrusion(Lr, keep) <= 0:
+                Lq = self.link_points(self.side, qs)
+                Lr = np.concatenate([Lq, self.link_points(self.side, Qpre[r_, T.arm_idx][None])])
+                if PR.approach_object_intrusion(Lr, keep) <= 0 and PR.approach_object_intrusion(Lq, ckeep) <= 0:
                     out[int(r_)] = Lr
                     todo.discard(r_)
         for r_ in todo:

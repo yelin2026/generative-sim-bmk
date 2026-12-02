@@ -291,7 +291,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                 c = g["container"]
                 rim = c["xyz"][2] - c["bottom_offset"] + c["size"][2]
                 dz = max(LIFT_M, rim - (g["xyz"][2] - g["bottom_offset"]) + CONTAINER_LIFT_CLEAR_M)
-            steps.append({"op": "lift", "dz": round(float(dz), 4), "carry": [-CARRY_BACK_M, 0.0, CARRY_UP_M]})
+            # the carry pose (relative to the grasp hand) must not lower the item back under the rim (12-02 tote L0)
+            steps.append({"op": "lift", "dz": round(float(dz), 4), "carry": [-CARRY_BACK_M, 0.0, max(CARRY_UP_M, round(float(dz), 4))]})
         elif prim == "retreat":
             steps.append({"op": "retreat", "dz": RETREAT_M})
         elif prim == "transit":
