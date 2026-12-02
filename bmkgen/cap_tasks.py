@@ -874,7 +874,8 @@ def _s_pick_in(S, tp):
                                 round(float(S.rng.uniform(-180, 180)), 2), cprim))
     tgt = next(p for p in plc if p.asset_id == aid and p.prim != cprim)
     geo = _common_geo(S, src, st, cprim, ca)
-    L = S._layout(st, plc, [{"stance": S5._st(st), "targets": [_grasp_tg(S, tgt)]}], geo, removed=removed,
+    tg = dict(_grasp_tg(S, tgt), approach="top")
+    L = S._layout(st, plc, [{"stance": S5._st(st), "targets": [tg]}], geo, removed=removed,
                   primary=tgt.xyz[:2])
     L.params["card_objs"] = {"obj": tgt.prim, "container": cprim,
                              **{f"x{i}": p.prim for i, p in enumerate([p for p in plc[1:] if p is not tgt], 1)}}
@@ -960,7 +961,11 @@ def _s_carry_nav(S, tp):
     aid, mark = b["obj"], b["landmark"]
     contents = list(b.get("contents") or [])
     removed = sum((w.scene_prims_of(x) for x in set([aid, mark] + contents)), [])
-    pl, st = _irm_place_and_stance(S, src, aid, removed)
+    try:
+        st = S.stance(src, need_area=_need(S, [aid]), removed=removed, radius=min(w.asset(aid).radius, 0.06))
+        pl = _place_items(S, src, st, [aid], removed)[0]
+    except S5.SampleError:
+        pl, st = _irm_place_and_stance(S, src, aid, removed)
     ca = w.asset(aid)
     plc = [pl]
     lo_box, _ = _box_of(ca)
@@ -1528,6 +1533,8 @@ def card(spec, assets, n_roles: dict) -> dict:
         c = _hdr(spec, "basic", params, ["$tool", "$obj"], instr)
         c.update(steps=steps, goal=goal, violations=VIOL, failure_tags={**fails, **_common_fail(["$tool", "$obj"])})
         return c
+    if kind == "cart" and b.get("grip_only"):   # GRASP.CART_HANDLE on the push task's layouts: only the grip is judged
+        kind = "cart_grip"
     if kind == "cart":
         # the asset's own category (contract instances are sampled by it; "shopping_cart" matched none, s9 compile failed)
         params = {"cart": _ref(cat(b["cart"])), "geo": {"type": "text"}}
