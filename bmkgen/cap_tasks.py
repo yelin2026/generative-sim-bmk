@@ -142,6 +142,10 @@ CAP_TEMPLATES: Dict[str, dict] = {
                   "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "navigate(dst)"],
                   "desc": "NAV.CARRY_BASKET: lift the basket (items inside) by its handle and carry it to the landmark on "
                           "another surface; held all the way, tilt < 30 deg, items stay in"},
+    "cart_grip": {"caps": ["BIM", "DEX"], "sampler": "cart", "card": "cart_grip", "t_max": 120, "null": ["never_gripped"],
+                  "skills": ["navigate(cart)", "hold(cart)", "push_to(src)", "release(cart)"], "mobile": True,
+                  "desc": "GRASP.CART_HANDLE: both hands close on the cart's push bar and keep it 2 s (the reference then "
+                          "pushes it as bim_cart_push; only the grip is judged)"},
     "pick_out": {"caps": ["DEX", "PER"], "sampler": "pick_in", "card": "pick_out", "t_max": 150, "null": ["never_grasped"],
                  "skills": ["navigate(src)", "grasp(obj)", "lift(obj)"],
                  "desc": "GRASP.FROM_TOTE: the named item lies in a tote / basket among other items; take it out "
@@ -1596,6 +1600,16 @@ def card(spec, assets, n_roles: dict) -> dict:
         c.update(steps=steps, goal={"all": [{"step_ok": {"id": "stopped"}},
                                             {"not": {"ever": {"others_moved": {"exclude": [], "min_cm": 2.0}}}}]},
                  violations=["knock_over", "fallen"], failure_tags={**fails, **_common_fail(["$mark"])})
+        return c
+    if kind == "cart_grip":
+        params = {"cart": _ref(cat(b["cart"])), "geo": {"type": "text"}}
+        both = {"all": [{"holding": {"obj": "$cart", "hand": "left"}}, {"holding": {"obj": "$cart", "hand": "right"}}]}
+        steps = [{"id": "gripped", "expr": both, "hold_s": 2.0}]
+        fails = {"never_gripped": {"desc": "两只手没有同时握住推把并保持 2 s", "when": {"not": {"step_done": {"id": "gripped"}}}},
+                 "cart_tipped": {"desc": "购物车倾斜 ≥ 15°", "when": {"ever": {"tilted": {"obj": "$cart", "min_deg": 15, "absolute": True}}}}}
+        c = _hdr(spec, "basic", params, ["$cart"], instr)
+        c.update(steps=steps, goal={"step_ok": {"id": "gripped"}}, violations=["knock_over", "fallen"],
+                 failure_tags={**fails, **_common_fail(["$cart"])})
         return c
     if kind == "carry_nav":
         params = {"obj": _ref(cat(b["obj"])), "mark": _ref(cat(b["landmark"])), "geo": {"type": "text"}}
