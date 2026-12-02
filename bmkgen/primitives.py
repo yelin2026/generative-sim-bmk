@@ -1048,8 +1048,12 @@ def _grasp_candidates(step, stance):
         if sup is not None:
             g[2] = sup + max(SHELF_GRASP_MIN_UP_M, SHELF_GRASP_HEIGHT_FRAC * size[2])
         a = np.array([1.0, 0.0, 0.0])
+        # the open fingertips at the pre-grasp stay outside object_keepout (radius + open half width + margin):
+        # 0.12 m left them inside it for a 6.5 cm can and every branch was rejected (12-02 shelf place)
+        r = max(size[0], size[1]) / 2 if step.get("round") else math.hypot(size[0], size[1]) / 2
+        pre_d = max(PRE_GRASP_M, r + rules.GRIPPER_OPEN_HALF_M + rules.APPROACH_OBJECT_CLEAR_M + FINGER_TIP_M + 0.01)
         for up in (1.0, -1.0):
-            out.append((g, frame(a, [0.0, 0.0, up]), g - a * PRE_GRASP_M))
+            out.append((g, frame(a, [0.0, 0.0, up]), g - a * pre_d))
         return out
     if step.get("shelf") and step.get("op") == "grasp":
         # shelf front grasp: level hand along the shelf's inward direction (world -> base), fingers closing
