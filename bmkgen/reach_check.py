@@ -622,7 +622,7 @@ class HostPlanner:
                 for opt in PR.carry_options(s):          # same order as primitives
                     if not todo.any():
                         break
-                    carry = PR.carry_point(opt, hand)
+                    carry = PR.carry_point(opt, hand, s)
                     Qs, al = self.chain_pts(Q, todo.copy(), [hand, hand + [0, 0, s["dz"]], carry], R)
                     if poses:
                         ii = np.nonzero(al)[0]

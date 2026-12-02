@@ -138,9 +138,14 @@ def carry_options(s):
             + [("abs", tuple(c)) for c in CARRY_ZONE_B])
 
 
-def carry_point(opt, hand):
-    """carry target for hand (3,) or rows (N, 3)"""
+def carry_point(opt, hand, s=None):
+    """carry target for hand (3,) or rows (N, 3); a lift step with keep_up (out of a container) never carries lower
+    than the lifted height (12-02 tote: a fallback carry option put the cola back under the rim)"""
     import numpy as np
+    if s is not None and s.get("keep_up"):
+        c = np.array(carry_point(opt, hand), float)
+        c[..., 2] = np.maximum(c[..., 2], np.asarray(hand, float)[..., 2] + s["dz"])
+        return c
     kind, v = opt
     hand = np.asarray(hand, float)
     return hand + np.asarray(v) if kind == "rel" else np.broadcast_to(np.asarray(v, float), hand.shape).copy()
@@ -292,7 +297,10 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                 rim = c["xyz"][2] - c["bottom_offset"] + c["size"][2]
                 dz = max(LIFT_M, rim - (g["xyz"][2] - g["bottom_offset"]) + CONTAINER_LIFT_CLEAR_M)
             # the carry pose (relative to the grasp hand) must not lower the item back under the rim (12-02 tote L0)
-            steps.append({"op": "lift", "dz": round(float(dz), 4), "carry": [-CARRY_BACK_M, 0.0, max(CARRY_UP_M, round(float(dz), 4))]})
+            st = {"op": "lift", "dz": round(float(dz), 4), "carry": [-CARRY_BACK_M, 0.0, max(CARRY_UP_M, round(float(dz), 4))]}
+            if g.get("container"):
+                st["keep_up"] = True
+            steps.append(st)
         elif prim == "retreat":
             steps.append({"op": "retreat", "dz": RETREAT_M})
         elif prim == "transit":
@@ -1361,7 +1369,7 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
             poses = drive_poses(stance, block[bi + 1:]) if SCENE is not None else []
             seg, err, best = None, "", None
             for opt in carry_options(s):
-                carry = carry_point(opt, hand)
+                carry = carry_point(opt, hand, s)
                 try:
                     sg = arm.chain(q, [hand, hand + [0, 0, s["dz"]], carry], Rc)
                 except PlanError as e:
