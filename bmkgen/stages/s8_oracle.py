@@ -246,7 +246,8 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
     env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "TERM", "GENIESIM_ROOTFS", "BMKGEN_GPU", "ROS_DOMAIN_ID",
                                       "BMKGEN_GENIE_ROOT") if k in os.environ}
     env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-    env.update({"BMK_OUT": str(W / "hook"), "BMK_TARGET_FILE": str(tf), "BMK_CONTRACT": ctx.local(e["contract"])})
+    env.update({"BMK_OUT": str(W / "hook"), "BMK_TARGET_FILE": str(tf), "BMK_CONTRACT": ctx.local(e["contract"]),
+                "BMK_GRIP_DELTA": str(rules.JUDGE_GRIP_DELTA)})
     if judge:
         env.update({"BMK_SPEC": ctx.local(e["spec"]), "BMK_BINDINGS": json.dumps(e["bindings"]), "BMK_CARD_END": "1"})
     env["BMKGEN_BMK_ROOT"] = mss

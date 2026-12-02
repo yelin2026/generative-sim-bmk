@@ -1013,6 +1013,28 @@ def _ext_along(size, yaw_rad, d):
     return abs(d[0] * ax[0] + d[1] * ax[1]) * size[0] / 2 + abs(d[0] * ay[0] + d[1] * ay[1]) * size[1] / 2
 
 
+def _flat_ext(size, yaw_rad, d):
+    """half extent along d of a box pushed by a flat edge: it squares up against the edge, so the half size along
+    its axis closest to d (not the projection of a corner)"""
+    c, s_ = math.cos(yaw_rad), math.sin(yaw_rad)
+    px, py = abs(d[0] * c + d[1] * s_), abs(-d[0] * s_ + d[1] * c)
+    return size[0] / 2 if px >= py else size[1] / 2
+
+
+def tool_align(yaw_b_deg, d) -> float:
+    """hand yaw (rad, |.| <= 45 deg, about the base z axis) that turns a held box-shaped tool (yaw yaw_b_deg in the
+    base frame) so one of its faces is square to the push direction d. 12-01 tool_push L1: the scraper blade ran
+    17 deg off square, the cube slid 5 cm along it, and the bbox corner put the planned leading edge 3.9 cm ahead of
+    the blade, so the push stopped 12 cm from the goal"""
+    phi = math.atan2(float(d[1]), float(d[0]))
+    best = None
+    for k in range(4):
+        dl = (phi - math.radians(yaw_b_deg + 90.0 * k) + math.pi) % (2 * math.pi) - math.pi
+        if best is None or abs(dl) < abs(best):
+            best = dl
+    return float(best)
+
+
 def push_points(s, stance, tool=None, hand=None):
     """base-frame hand points (pre, contact start, contact end, post) of a push step. Without a tool the closed
     fingertips push at the object's mid-height (<= 3 cm); with a held tool its leading edge (tool box from the grasp
@@ -1026,7 +1048,7 @@ def push_points(s, stance, tool=None, hand=None):
         raise PlanError("push: goal is at the object")
     d = d / dist
     yaw_o = math.radians(float(s.get("yaw", 0.0)) - float(stance[2]))
-    h = _ext_along(s["size"], yaw_o, d)
+    h = (_ext_along if tool is None else _flat_ext)(s["size"], yaw_o, d)
     sup = float(s["support_z"]) - BASE_Z_M
     c0 = o[:2] - d * (h + PUSH_CLEAR_M)
     c1 = g[:2] - d * (h + PUSH_STOP_M)
@@ -1339,14 +1361,32 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
             out += [_drive(w, 0.03) for w in s["path"]]
             stance = list(s["path"][-1]) if s["path"] else stance
         elif op == "push":                   # held tool (TOOL templates): its leading edge slides the object
-            tool = {"off": off, "size": obj["size"], "bottom_offset": obj["bottom_offset"],
-                    "yaw_b": float(gstep.get("yaw", 0.0)) - float(stance[2])}
-            pre, a0, a1, post = push_points(s, stance, tool=tool, hand=hand)
-            seg = arm.chain(q, [hand, pre, a0], Rc)
-            mv = arm.chain(seg[-1], [a0, a1], Rc)
-            up = arm.chain(mv[-1], [a1, post], Rc)
+            from scipy.spatial.transform import Rotation as _R
+            yaw_b = float(gstep.get("yaw", 0.0)) - float(stance[2])
+            o2 = np.array(_yaw_to_base(stance, s["xyz"]))[:2]
+            d2 = np.array(_yaw_to_base(stance, s["goal"]))[:2] - o2
+            dl = tool_align(yaw_b, d2) if float(np.linalg.norm(d2)) > 1e-6 else 0.0
+            err = None
+            for a_ in ([dl, 0.0] if abs(dl) > 1e-3 else [0.0]):   # square the tool to the push; else as held
+                Rz = _R.from_euler("z", a_)
+                Rp = Rz * Rc
+                tool = {"off": Rz.apply(off), "size": obj["size"], "bottom_offset": obj["bottom_offset"],
+                        "yaw_b": yaw_b + math.degrees(a_)}
+                try:
+                    pre, a0, a1, post = push_points(s, stance, tool=tool, hand=hand)
+                    seg = arm.chain(q, [hand, pre, a0], Rp, R0=Rc)
+                    mv = arm.chain(seg[-1], [a0, a1], Rp)
+                    up = arm.chain(mv[-1], [a1, post], Rc, R0=Rp)
+                except PlanError as e:
+                    err = e
+                    continue
+                if a_:
+                    log(f"[primitives] tool push {s.get('obj')}: hand turned {math.degrees(a_):+.1f} deg, tool square to the push")
+                break
+            else:
+                raise err
             out += [_jt(seg, "tool_down", slow=True), _jt(mv, "push", slow=True), _jt(up, "tool_up", slow=True)]
-            q, hand = up[-1], np.asarray(post, float)
+            q, hand = up[-1], np.asarray(post, float)   # tool_up turns back to Rc: off holds again
         elif op == "release":
             if g0op == "grasp_handle":           # back off along the gripper axis, keeping the orientation
                 _, Rn = arm.fk(q)

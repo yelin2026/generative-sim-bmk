@@ -67,6 +67,30 @@ def test_push_points_line_and_height():
     assert math.isclose(a0[0], 1.0, abs_tol=1e-9)
 
 
+def test_tool_push_square_and_lead():
+    # 12-01 tool_push L1: scraper held at yaw 96.26 deg (base), push mostly along -y: the blade ran 17 deg off square
+    yaw_b = 96.26
+    o, g = (-6.0317 + 6.6104, -0.6472 + 1.1055), (-5.8157 + 6.6104, -0.6889 + 1.1055)  # world minus stance, yaw 90
+    # base frame of a stance at yaw 90 deg: (x, y) -> (y, -x)
+    ob, gb = (o[1], -o[0]), (g[1], -g[0])
+    d = (gb[0] - ob[0], gb[1] - ob[1])
+    dl = PR.tool_align(yaw_b, d)
+    assert abs(math.degrees(dl)) <= 45.0
+    assert math.isclose(abs(math.degrees(dl)), 17.2, abs_tol=0.3)
+    phi = math.degrees(math.atan2(d[1], d[0]))
+    ax = (yaw_b + math.degrees(dl) - phi) % 90.0
+    assert min(ax, 90.0 - ax) < 1e-6                                    # a tool face is now square to the push
+    # squared tool: the leading edge is the real face (half size), the object face its half size (no corners)
+    size = [0.16, 0.25, 0.047]
+    tool = {"off": [0.0, 0.0, 0.03], "size": size, "bottom_offset": 0.005, "yaw_b": 90.0}
+    s_ = {"xyz": [1.0, 0.0, 0.80], "goal": [1.0, 0.22, 0.80], "size": [0.057, 0.057, 0.057], "yaw": 20.0,
+          "support_z": 0.775}
+    hand = [1.0, -0.3, 0.9]
+    pre, a0, a1, post = PR.push_points(s_, [0.0, 0.0, 0.0], tool=tool, hand=hand)
+    lead = 0.16 / 2                                                     # tool x axis along the push (+y)
+    assert math.isclose(a1[1] + lead, 0.22 - 0.0285 - PR.PUSH_STOP_M, abs_tol=1e-6)
+
+
 def test_grasp_gate_uses_s1b_result(tmp_path):
     # 12-01: tasks whose grasped asset failed the s1b grasp test went on to s8 and slipped there
     import json
@@ -82,3 +106,12 @@ def test_grasp_gate_uses_s1b_result(tmp_path):
     assert S4.grasp_unverified(ctx, skills, {"tool": "scraper", "obj": "box"}) == ["scraper"]
     put = C.CAP_TEMPLATES["per_attr_pick"]["skills"]
     assert S4.grasp_unverified(ctx, put, {"objs": ["box", "lemon"], "container": "basket"}) == []   # lemon: no s1b result
+
+
+def test_contract_carries_grip_delta(tmp_path):
+    # 12-01: exported packages judged "holding" with the hook default 0.15; the G2 jaw closes 0.141 on a 65 mm lemon
+    import yaml
+    from bmkgen import genie_task as GT, rules
+    p = GT.write_contract(tmp_path / "contract.yaml", [], {})
+    d = yaml.safe_load(p.read_text())
+    assert d["grip_delta"] == rules.JUDGE_GRIP_DELTA < 0.141

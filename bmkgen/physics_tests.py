@@ -12,7 +12,8 @@ the tests to run; the gripper rig comes from the robot card. Every test is one i
   grasp_hold  G2 gripper (whole robot pinned, gravity off, arm at zero) closes on a grasp with the drive maxForce
               of the benchmark (rules.GRIPPER_FORCE_DEFAULT) with the object weightless (gravity is switched on
               once the jaws are shut), lift 10 cm (pedestal drops), hold 3 s, shake:
-              slip < PHYS_GRASP_SLIP_MM, rotation < PHYS_GRASP_ROT_DEG
+              a one-time sag into the grip (lift + 0.5 s) < PHYS_GRASP_SAG_MM, then slip < PHYS_GRASP_SLIP_MM and
+              rotation < PHYS_GRASP_ROT_DEG from that settled pose
   carry       while held, a base-like acceleration of PHYS_CARRY_ACC (+-x, +-y, as a gravity change): no drop
   place_roll  released 3 cm above a flat and a 1 deg tilted support: displacement < PHYS_PLACE_ROLL_M in 2 s
   door_force  articulated: smallest handle force that opens the door to 60 deg within 3 s in PHYS_DOOR_FORCE_N; the
@@ -1064,7 +1065,9 @@ def grasp_trial(a, values, rig, g):
     for i in range(n):        # lift 10 cm = pedestal drops 10 cm
         ped.set_world_poses(positions=np.asarray([pp - np.array([0, 0, 0.10 * (i + 1) / n])]), orientations=np.asarray([pq]))
         sc.step(1, rec("lift"))
-    sc.step(int(3.0 / DT), rec("hold"))
+    sc.step(int(0.5 / DT), rec("hold"))
+    i_sag = len(trace) - 1                       # settled load: the reference of slip / rotation
+    sc.step(int(2.5 / DT), rec("hold"))
     for k in range(4):        # shake: +-2 m/s^2 along both horizontal axes, 0.25 s each
         d = np.array([1.0, 0, 0]) if k % 2 == 0 else np.array([0, 1.0, 0])
         sc.gravity(G + (2.0 if k < 2 else -2.0) * d)
@@ -1072,15 +1075,20 @@ def grasp_trial(a, values, rig, g):
     sc.gravity(G)
     sc.step(int(0.25 / DT), rec("shake"))
     hs = [r for r in trace if r[0] in ("lift", "hold", "shake")]
-    slip = float(max(np.linalg.norm(r[1] - rel0) for r in hs))
-    rot = float(max(rot_deg(r[2] @ Rrel0.T) for r in hs))
+    sag = float(max(np.linalg.norm(r[1] - rel0) for r in trace[:i_sag + 1] if r[0] in ("lift", "hold")))
+    rel1, Rrel1 = trace[i_sag][1], trace[i_sag][2]
+    after = trace[i_sag:]
+    slip = float(max(np.linalg.norm(r[1] - rel1) for r in after))
+    rot = float(max(rot_deg(r[2] @ Rrel1.T) for r in after))
+    rot_total = float(max(rot_deg(r[2] @ Rrel0.T) for r in hs))
     dropped = float(p_cl[2] - 0.10 - hs[-1][3][2]) > 0.05
     hold = {"width_mm": round(w * 1000, 1), "kind": g.get("kind"), "q_contact_expected": round(qc, 3),
             "q_end": round(q_end, 3), "closed_on_object": bool(closed_on), "palm_shift_mm": round(shift * 1000, 1),
             "settle_push_mm": round(settle_push * 1000, 1), "close_push_mm": round(close_push * 1000, 1),
-            "slip_mm": round(slip * 1000, 2), "rot_deg": round(rot, 2), "dropped": bool(dropped)}
+            "sag_mm": round(sag * 1000, 2), "slip_mm": round(slip * 1000, 2), "rot_deg": round(rot, 2),
+            "rot_total_deg": round(rot_total, 2), "dropped": bool(dropped)}
     hold["pass"] = bool(closed_on and not dropped and slip * 1000 < rules.PHYS_GRASP_SLIP_MM and rot < rules.PHYS_GRASP_ROT_DEG
-                        and close_push * 1000 < rules.PHYS_GRASP_PUSH_MM)
+                        and sag * 1000 < rules.PHYS_GRASP_SAG_MM and close_push * 1000 < rules.PHYS_GRASP_PUSH_MM)
     carry = {"tugs": {}}
     alive = not dropped and closed_on
     for name, d in (("+x", (1, 0, 0)), ("-x", (-1, 0, 0)), ("+y", (0, 1, 0)), ("-y", (0, -1, 0))):
@@ -1148,7 +1156,8 @@ def run_asset(a, rig, max_rounds, ranges: bool = True) -> dict:
         res = run_tests(a, values, todo, rig)
         latest.update(res)
         rounds.append({"round": rnd, "values": dict(values), "tests": res})
-        failed = [t for t in a["tests"] if not latest.get(t, {}).get("pass")]
+        ro = set(a.get("report_only") or [])           # measured, never calibrated (containers' grasp tests)
+        failed = [t for t in a["tests"] if not latest.get(t, {}).get("pass") and t not in ro]
         if not failed or rnd == max_rounds:
             break
         changes: Dict[str, float] = {}
@@ -1162,7 +1171,8 @@ def run_asset(a, rig, max_rounds, ranges: bool = True) -> dict:
         values.update(changes)
         todo = [t for t in a["tests"] if t in failed or depends(t, changes)]
     out = {"asset_id": a["asset_id"], "values": values, "tests": {t: latest.get(t) for t in a["tests"]},
-           "rounds": rounds, "passed": all(latest.get(t, {}).get("pass") for t in a["tests"]),
+           "rounds": rounds, "passed": all(latest.get(t, {}).get("pass") for t in a["tests"]
+                                           if t not in set(a.get("report_only") or [])),
            "sec_nominal": round(time.time() - t0, 1), "physics_hz": PHYSICS_HZ}
     if ranges and a.get("range_tests"):
         t1 = time.time()

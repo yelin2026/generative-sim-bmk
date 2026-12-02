@@ -578,7 +578,8 @@ def write_contract(path: Path, objs: List[dict], assets: Dict[str, AssetMeta]):
             inst["parts"] = {"door": {"joint_index": 0, **({"unit": "m"} if getattr(j0, "kind", getattr(j0, "type", "")) == "prismatic" else {})}}
         cats.setdefault(a.category if a else "object", []).append(inst)
     data = {"version": "bmkgen-0.1", "source": "generative-sim-bmk bmkgen/genie_task.py (foreground objects of the bmkgen tasks)",
-            "floor_z": 0.0, "grip_nominal_n": 28, "robot_radius_m": 0.35, "control_hz": G2_DEFAULTS["control_hz"],
+            "floor_z": 0.0, "grip_nominal_n": 28, "grip_delta": rules.JUDGE_GRIP_DELTA,
+            "robot_radius_m": 0.35, "control_hz": G2_DEFAULTS["control_hz"],
             "categories": {c: {"instances": v} for c, v in sorted(cats.items())}}
     path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
     return path

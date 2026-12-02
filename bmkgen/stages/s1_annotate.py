@@ -575,8 +575,10 @@ def _grasps(ctx, m: AssetMeta, st, vis, maxw, wsrc):
                 m.notes.append(f"handle of {j.name} only {w * 1000:.0f} mm thick (< HANDLE_MIN_THICKNESS_M)")
     else:
         com = m.com if m.source.get("com") else None
+        sup = float(geom.bbox(vis)[0][2])           # resting as delivered: the lowest point is on the table
         for g in geom.antipodal_grasps(vis, maxw, margin=rules.GRASP_MARGIN_M, com=com, n_samples=1000,
-                                       clear=rules.GRASP_FINGER_CLEAR_M):
+                                       clear=rules.GRASP_FINGER_CLEAR_M, support_z=sup,
+                                       support_clear=rules.GRASP_SUPPORT_CLEAR_M):
             gs.append(Grasp(pos=tuple(g["pos"]), approach=tuple(g["approach"]), closing=tuple(g["closing"]),
                             width_m=g["width_m"], kind=g["kind"], score=g["score"], source="code"))
         if m.collider == "boxes":         # s0 replaced the colliders by cavity boxes: grasps the boxes can hold
@@ -586,7 +588,8 @@ def _grasps(ctx, m: AssetMeta, st, vis, maxw, wsrc):
                 gs = [g for g in gs if grasp_on_colliders(g, boxes)]
                 # grasps sampled on the colliders themselves (wall / rim pinches), the mesh sampler found only the handle
                 for g in geom.antipodal_grasps(boxes_mesh(boxes), maxw, margin=rules.GRASP_MARGIN_M, com=com,
-                                               clear=rules.GRASP_FINGER_CLEAR_M,
+                                               clear=rules.GRASP_FINGER_CLEAR_M, support_z=sup,
+                                               support_clear=rules.GRASP_SUPPORT_CLEAR_M,
                                                n_samples=1000):
                     gg = Grasp(pos=tuple(g["pos"]), approach=tuple(g["approach"]), closing=tuple(g["closing"]),
                                width_m=g["width_m"], kind=g["kind"], score=g["score"], source="code:colliders")
