@@ -1284,6 +1284,7 @@ def _s_bimanual(S, tp):
 
 
 BIM_CARRY_REACH_M = 0.15     # bim_carry: carton centre to the goal spot on surface B
+BIM_CARRY_MIN_GAP_M = 0.8    # bim_carry: stances at least this far apart (the nav check wants a >= 1.5 m route)
 
 
 def _bim_box_spot(S, src, aid, removed):
@@ -1330,18 +1331,24 @@ def _s_bim_carry(S, tp):
     if not cands:
         raise S5.SampleError(f"no stance at {dst.name}")
     inner2 = w.free_region(dst, removed).buffer(-rules.PLACE_EDGE_MARGIN_M)
-    rel = np.asarray(p) - np.asarray(st[:2])
-    for _ in range(60):
-        q = cands[int(S.rng.integers(len(cands)))]
+    g = None
+    for _ in range(60):                   # the box keeps its yaw relative to the base; the planner lowers it to any
+        q = cands[int(S.rng.integers(len(cands)))]      # point ahead (bim_place_point), so search forward like src
         st2 = (float(q["xy"][0]), float(q["xy"][1]), float(q["yaw"]))
-        if math.hypot(st2[0] - st[0], st2[1] - st[1]) < rules.MIN_NAV_DISTANCE_M:
+        if math.hypot(st2[0] - st[0], st2[1] - st[1]) < BIM_CARRY_MIN_GAP_M:
             continue
         d = st2[2] - st[2]
-        R = np.array([[math.cos(d), -math.sin(d)], [math.sin(d), math.cos(d)]])
-        g = np.asarray(st2[:2]) + R @ rel
-        if inner2.contains(S5.rect_poly(g, yaw + d, a.lo, a.hi)):
+        fwd2 = np.array([math.cos(st2[2]), math.sin(st2[2])])
+        lat2 = np.array([-fwd2[1], fwd2[0]])
+        off = float(S.rng.uniform(-0.04, 0.04))
+        for fd in np.arange(BIM_FWD_M[0], BIM_FWD_M[1], 0.02):
+            c = np.asarray(st2[:2]) + fwd2 * fd + lat2 * off
+            if inner2.contains(S5.rect_poly(c, yaw + d, a.lo, a.hi)):
+                g = c
+                break
+        if g is not None:
             break
-    else:
+    if g is None:
         raise S5.SampleError(f"no goal spot for the held carton on {dst.name}")
     z = w.plane_z(src, p) - a.lo[2] + 0.002
     plc = [S5.Placement(S.uprim(aid), aid, (round(float(p[0]), 4), round(float(p[1]), 4), round(float(z), 4)),
