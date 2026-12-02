@@ -426,7 +426,12 @@ def test_s1_physics_replaces_implausible_usd_mass(tmp_path):
     ok = AssetMeta("fruit_b", "x", "y", category="fruit", size_m=(0.07,) * 3, mass_kg=0.2, source=dict(src),
                    notes=list(usd))
     S1._physics(ctx, ok, mesh, [v("fruit", "solid")] * 3)
-    assert ok.mass_kg == 0.2 and ok.source["mass_kg"] == "provided"          # within x3 of the estimate: kept
+    assert ok.mass_kg == 0.2 and ok.source["mass_kg"] == "provided"          # within x1.5 of the estimate: kept
+    hi = float(heavy.phys["mass_kg"]["hi"])                                # 12-01 bowl: 1.8x the estimate's hi
+    mid = AssetMeta("fruit_d", "x", "y", category="fruit", size_m=(0.07,) * 3, mass_kg=1.8 * hi, source=dict(src),
+                    notes=list(usd))
+    S1._physics(ctx, mid, mesh, [v("fruit", "solid")] * 3)
+    assert mid.source["mass_kg"] == "code" and "s1.fruit_d.mass" in ctx.review.items
     given = AssetMeta("fruit_c", "x", "y", category="fruit", size_m=(0.07,) * 3, mass_kg=4.0,
                       source={"mass_kg": "provided"})                          # project / sidecar value: trusted
     S1._physics(ctx, given, mesh, [v("fruit", "solid")] * 3)

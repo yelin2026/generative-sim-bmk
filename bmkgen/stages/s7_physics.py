@@ -119,7 +119,8 @@ def rate_check(want: tuple, got: dict) -> list:
 def report(ctx, e: dict, r: dict, states, rate_want: tuple) -> dict:
     """s7 verdict of layout e from its hold episode (run summary r, the episode's states.jsonl)"""
     names = {o["name"] for o in e.get("objects") or [] if o.get("name")}
-    # expected settled position: floor objects spawn spawn_clear_m above the floor on purpose (s5, scanned floors)
+    # expected settled position: floor objects spawn spawn_clear_m above the floor on purpose (s5, scanned floors);
+    # fixed floor objects (fridge, person) are not checked for a start drop
     placed = {o["name"]: [o["xyz"][0], o["xyz"][1], o["xyz"][2] - float(o.get("spawn_clear_m") or 0.0)]
               for o in e.get("objects") or [] if o.get("name") and o.get("xyz") and not o.get("fixed")}
     rep = analyze(Path(states), names or None, placed) if states and Path(states).exists() else \

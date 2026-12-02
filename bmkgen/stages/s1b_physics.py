@@ -319,7 +319,9 @@ def select_tests(m: AssetMeta, gmax: float) -> tuple:
     lim = gmax - rules.GRASP_MARGIN_M
     fits = [g for g in m.grasps if g.width_m <= lim and g.kind != "handle"]
     grasps = []
-    if not m.articulated and not m.container_inner and m.mass_kg <= 3.0 and fits:
+    # containers too (12-01: tool_carry lifts the 1.06 kg bowl by its wall; it was never tested and its USD mass
+    # stayed unchecked); s4 gates only the tasks that grasp the asset, so a placed-into container is not affected
+    if not m.articulated and m.mass_kg <= 3.0 and fits:
         top = sorted([g for g in fits if g.kind == "top"], key=lambda g: -g.score)[:1]
         side = sorted([g for g in fits if g.kind != "top"], key=lambda g: -g.score)[:1]
         grasps = (top + side)[:MAX_GRASP_TRIALS]
@@ -433,13 +435,16 @@ def estimate(ctx, m: AssetMeta, rig: dict) -> dict:
     mass = params.get("mass_kg", {}).get("value", m.mass_kg or 0.0)
     scls = PR.solver_class(m.articulated, wheeled, float(mass or 0.0))
     solver = {"class": scls, **PR.solver_settings(scls)}
-    range_tests = [t for t in tests if t in rules.PHYS_RANGE_TESTS]
+    # a container's grasp test only reports: its failure must not move the mass / friction of a basket the tasks
+    # put things into (12-01: the plate's rim pinch failed and calibration doubled its friction to 0.9)
+    report_only = ["grasp_hold", "carry"] if m.container_inner and "grasp_hold" in tests else []
+    range_tests = [t for t in tests if t in rules.PHYS_RANGE_TESTS and t not in report_only]
     density = (params["mass_kg"]["value"] / V) if V and "mass_kg" in params else None
     bbox_v = m.size_m[0] * m.size_m[1] * m.size_m[2]
     material = not wheeled and any(params.get(k, {}).get("source") not in (None,) + TRUSTED
                                    for k in ("static_friction", "dynamic_friction", "restitution"))
     return {"asset_id": aid, "params": params, "tests": tests, "grasps": [g.to_dict() for g in grasps],
-            "wheeled": wheeled, "volume_m3": V, "volume_how": vhow, "density_kg_m3": density,
+            "report_only": report_only, "wheeled": wheeled, "volume_m3": V, "volume_how": vhow, "density_kg_m3": density,
             "mass_per_bbox_kg_m3": (params["mass_kg"]["value"] / bbox_v) if "mass_kg" in params and bbox_v else None,
             "plausibility": plaus, "llm": llm_raw, "levers_m": levers, "notes": notes, "solver": solver,
             "range_tests": range_tests, "estimate_s1": m.phys,
@@ -478,7 +483,7 @@ def _run_isaac(ctx, entries: dict, rig: dict, cfg: dict) -> dict:
            "assets": [{"asset_id": aid, "usd": ctx.ctr(metas[aid].usd), "size_m": list(metas[aid].size_m),
                        "bottom_offset_m": metas[aid].bottom_offset_m, "joints": [j.to_dict() for j in metas[aid].joints],
                        "wheeled": e["wheeled"], "tests": e["tests"], "grasps": e["grasps"], "author": e["author"],
-                       "solver": e["solver"], "range_tests": e["range_tests"],
+                       "solver": e["solver"], "range_tests": e["range_tests"], "report_only": e.get("report_only", []),
                        "params": {k: {"value": v["value"], "bounds": v["bounds"], "range": v.get("range")}
                                   for k, v in e["params"].items()}}
                       for aid, e in entries.items()]}
@@ -637,7 +642,11 @@ def finalize(ctx, m: AssetMeta, e: dict, r: Optional[dict], used: bool, provided
             ctx.review.items.pop(rid)
     for t, tr in tests.items():
         rid = f"s1b.{aid}.{t}"
-        if tr and not tr.get("pass"):
+        if tr and not tr.get("pass") and t in (e.get("report_only") or []):
+            ctx.review.add(rid, "s1b_physics", f"{aid}: container grasp test {t} fails (report only, not calibrated; "
+                           f"s4 drops the tasks that grasp it)", proposed=None, source="code",
+                           evidence={"result": _short(tr), "values": final})
+        elif tr and not tr.get("pass"):
             ctx.review.add(rid, "s1b_physics", f"{aid}: physics test {t} still fails after {len(rounds) - 1} calibration "
                            f"round(s) (parameters at their bounds or none responsible)", proposed=None, source="code",
                            evidence={"result": _short(tr), "values": final}, blocking=used)

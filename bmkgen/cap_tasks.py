@@ -1188,6 +1188,7 @@ def _s_handover(S, tp):
                          "body": [round(bxy[0], 4), round(bxy[1], 4)]}
     return L
 
+
 BIM_SHIFT_M = 0.30           # bim_box_lift: the box goes this far sideways (base strafe while both hands hold it)
 BIM_FWD_M = (0.40, 0.85)     # box centre ahead of the stance: nearest offset whose footprint fits the free region ...
 BIM_FWD_EXTRA_M = 0.04       # ... plus up to this much (layout diversity)

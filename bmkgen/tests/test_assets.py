@@ -182,3 +182,40 @@ def test_grasps_ignore_internal_faces():
     inside_out = trimesh.creation.icosphere(radius=0.025)
     inside_out.invert()                                                          # tissue: 0 grasps before 12-01
     assert G.antipodal_grasps(inside_out, 0.10, margin=0.01, n_samples=400)
+
+
+def test_grasps_keep_the_lower_jaw_above_the_table():
+    # 12-01: the plate's only grasps pinched its rim with a near-vertical closing axis, the lower finger 8 mm in the table
+    import numpy as np
+    import trimesh
+    from bmkgen import geom as G, rules
+    plate = trimesh.creation.cylinder(radius=0.073, height=0.008, sections=48)
+    plate.apply_translation([0, 0, 0.004])                     # resting on z = 0
+    rim = trimesh.creation.annulus(r_min=0.064, r_max=0.073, height=0.014, sections=48)
+    rim.apply_translation([0, 0, 0.015])
+    m = trimesh.util.concatenate([plate, rim])
+    gs = G.antipodal_grasps(m, 0.0896, n_samples=1500, clear=rules.GRASP_FINGER_CLEAR_M, support_z=0.0,
+                            support_clear=rules.GRASP_SUPPORT_CLEAR_M)
+    for g in gs:
+        c, w, cl = np.array(g["pos"]), g["width_m"], np.array(g["closing"])
+        low = min(c[2] - cl[2] * (w / 2 + rules.GRASP_FINGER_CLEAR_M), c[2] + cl[2] * (w / 2 + rules.GRASP_FINGER_CLEAR_M))
+        assert low >= rules.GRASP_SUPPORT_CLEAR_M - 1e-6, g
+    box = trimesh.creation.box([0.05, 0.05, 0.05])
+    box.apply_translation([0, 0, 0.025])
+    a = G.antipodal_grasps(box, 0.0896, n_samples=800, clear=rules.GRASP_FINGER_CLEAR_M)
+    b = G.antipodal_grasps(box, 0.0896, n_samples=800, clear=rules.GRASP_FINGER_CLEAR_M, support_z=0.0)
+    assert len(b) == len(a) > 0                                  # horizontal closings are unaffected
+
+
+def test_container_grasp_tests_report_only(monkeypatch):
+    # 12-01: s1b never tested the bowl tool_carry lifts (containers were skipped)
+    from types import SimpleNamespace
+    from bmkgen.stages import s1b_physics as S
+    from bmkgen.schema import Grasp
+    g = Grasp(pos=(0.07, 0, 0), approach=(0, 0, -1.0), closing=(1.0, 0, 0), width_m=0.015, kind="top", score=0.8,
+              source="code")
+    m = SimpleNamespace(joints=[], articulated=False, grasps=[g], container_inner={"lo": [0, 0, 0], "hi": [1, 1, 1]},
+                        mass_kg=1.06, size_m=(0.156, 0.157, 0.083), category="bowl", asset_id="bowl")
+    monkeypatch.setattr(S, "_wheeled", lambda m: False)
+    tests, grasps = S.select_tests(m, 0.0896)
+    assert "grasp_hold" in tests and grasps

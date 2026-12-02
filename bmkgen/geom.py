@@ -393,10 +393,13 @@ def _closed_parts(mesh, max_parts: int = 400) -> list:
 
 def antipodal_grasps(mesh, max_width: float, margin: float = 0.01, n_samples: int = 1500, mu: float = 0.5,
                      n_keep: int = 24, min_width: float = 0.01, com=None, seed: int = 0,
-                     clear: float = 0.015) -> List[dict]:
+                     clear: float = 0.015, support_z=None, support_clear: float = 0.003) -> List[dict]:
     """antipodal two-finger grasps: surface sample p, ray inward along -n to the exit point q; keep pairs whose
     exit normal is inside the friction cone and whose width fits the jaw. Each grasp gets approach directions
     perpendicular to the closing axis (top-down preferred when possible, else horizontal).
+    support_z: the object rests on the plane z = support_z (mesh coords): a jaw needs room below its contact, its
+    finger (clear thick along the closing axis) must stay support_clear above that plane, so a thin rim close to the
+    table cannot be pinched with a near-vertical closing axis
     returns dicts {pos, approach, closing, width_m, kind, score} in mesh coords"""
     if len(mesh.faces) == 0:
         return []
@@ -434,6 +437,13 @@ def antipodal_grasps(mesh, max_width: float, margin: float = 0.01, n_samples: in
     if not keep.any():
         return []
     p, q, w, al, cl = pts[ray[keep]], loc[keep], dist[keep], align[keep], d[ray[keep]]
+    if support_z is not None and len(p):
+        un = cl / np.linalg.norm(cl, axis=1, keepdims=True)
+        jaw = np.minimum(p[:, 2] - un[:, 2] * clear, q[:, 2] + un[:, 2] * clear)   # p's finger outside p (-d), q's beyond q (+d)
+        ok = jaw >= float(support_z) + support_clear
+        p, q, w, al, cl = p[ok], q[ok], w[ok], al[ok], cl[ok]
+        if not len(p):
+            return []
     c = (p + q) / 2
     lo, hi = bbox(mesh)
     diag = float(np.linalg.norm(hi - lo)) or 1.0

@@ -543,6 +543,8 @@ def _weld(layer, obj_path: str, ob: dict):
     Sdf.AttributeSpec(j, "physics:localRot0", Sdf.ValueTypeNames.Quatf).default = Gf.Quatf(q.GetReal(), *q.GetImaginary())
     Sdf.AttributeSpec(j, "physics:localPos1", Sdf.ValueTypeNames.Point3f).default = Gf.Vec3f(0, 0, 0)
     Sdf.AttributeSpec(j, "physics:localRot1", Sdf.ValueTypeNames.Quatf).default = Gf.Quatf(1, 0, 0, 0)
+
+
 _FLOOR_MESH: Dict[str, Any] = {}
 G2_WHEEL_XY = [(dx, dy) for dx in (-0.23, 0.23) for dy in (-0.218, 0.218)]   # wheel contact points, base frame (USD)
 ROBOT_SPAWN_CLEAR_M = 0.005
@@ -692,7 +694,8 @@ def write_contract(path: Path, objs: List[dict], assets: Dict[str, AssetMeta]):
             inst["parts"] = {"door": {"joint_index": 0, **({"unit": "m"} if getattr(j0, "kind", getattr(j0, "type", "")) == "prismatic" else {})}}
         cats.setdefault(a.category if a else "object", []).append(inst)
     data = {"version": "bmkgen-0.1", "source": "generative-sim-bmk bmkgen/genie_task.py (foreground objects of the bmkgen tasks)",
-            "floor_z": 0.0, "grip_nominal_n": 28, "robot_radius_m": 0.35, "control_hz": G2_DEFAULTS["control_hz"],
+            "floor_z": 0.0, "grip_nominal_n": 28, "grip_delta": rules.JUDGE_GRIP_DELTA,
+            "robot_radius_m": 0.35, "control_hz": G2_DEFAULTS["control_hz"],
             "categories": {c: {"instances": v} for c, v in sorted(cats.items())}}
     path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
     return path
