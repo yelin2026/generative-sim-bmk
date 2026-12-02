@@ -80,7 +80,8 @@ def test_cart(kosmo):
     bodies = [p for p in st.Traverse() if p.HasAPI(UsdPhysics.RigidBodyAPI)]
     assert [str(b.GetPath()) for b in bodies] == ["/shopping_cart"]
     cols = [p for p in st.Traverse() if p.HasAPI(UsdPhysics.CollisionAPI) and p.GetAttribute("physics:collisionEnabled").Get() is not False]
-    assert len(cols) >= 5 and all(p.GetTypeName() == "Cube" for p in cols)
+    assert len(cols) >= 5 and all(p.GetTypeName() in ("Cube", "Sphere") for p in cols)
+    assert sum(p.GetTypeName() == "Sphere" for p in cols) == 4                 # casters under the chassis (12-01)
     assert abs(st.GetDefaultPrim().GetAttribute("physics:mass").Get() - m.mass_kg) < 1e-3
 
 

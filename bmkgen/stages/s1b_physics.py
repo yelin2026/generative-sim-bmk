@@ -514,6 +514,10 @@ def _run_isaac(ctx, entries: dict, rig: dict, cfg: dict) -> dict:
         if rr:
             ctx.log(f"[s1b] remote tests on {host}: {sum(r is None for r in rr)} of {len(rr)} chunks gave no result; "
                     "running all locally")
+        if cfg.get("local_fallback", True) is False:
+            # physics.local_fallback: false = this machine must not run Isaac (a workstation whose GPU belongs to
+            # others by day): fail the stage instead (12-01: a tunnel timeout sent s1b to the workstation GPU)
+            raise RuntimeError(f"s1b_physics: remote tests on {host} failed and physics.local_fallback is false")
     isaac = None
     if not pipeline._in_isaac():
         isaac = os.environ.get("BMKGEN_ISAAC_CMD") or ctx.p.isaac.get("cmd")

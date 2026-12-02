@@ -205,6 +205,8 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
         srv_cmd += ["--abort-on-miss"]
     if policy == "flail" and early and float(cfg.get("flail_s", rules.FLAIL_S) or 0) > 0:
         srv_cmd += ["--flail-s", str(float(cfg.get("flail_s", rules.FLAIL_S)))]
+    if cfg.get("steps_in") and (policy == "oracle" or "oracle" in (episode_policies or [])):
+        srv_cmd += ["--steps-in", ctx.local(cfg["steps_in"])]     # debug / sub-tests: scripted executor steps
     lib = traj_reuse.write_lib(ctx, e, W / "traj_lib.json", cfg) if policy == "oracle" else None
     if lib:
         srv_cmd += ["--reuse-lib", str(lib)]

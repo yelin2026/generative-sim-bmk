@@ -15,7 +15,12 @@ USD_MASS_NOTE = "mass_kg authored in the asset USD"   # s0 -> s1 marker
 USD_MU_NOTE = "friction authored in the asset USD"     # s0 -> s1 marker: outside the material's mu range -> estimate
 GRASP_FINGER_CLEAR_M = 0.015         # a jaw contact needs this much free space outside it along the closing line
 CART_MASS_KG = 12.0               # wheeled containers (BMK1 Kosmo cart)
-CART_FLOOR_FRICTION = (0.08, 0.05) # (static, dynamic): rolling approximated when the asset has no wheel joints         # the shopping cart was authored at 158 kg; anything above this is flagged
+CART_FLOOR_FRICTION = (0.15, 0.15) # (static, dynamic): rolling approximated when the asset has no wheel joints.
+                                   # 0.08 / 0.05 until 12-01: the cart coasted on after every push step and the two
+                                   # rim grips had to stop it; the material is on every cart collider (min combine), so
+                                   # pad-on-wall friction was 0.05 too -> both hands slid off the 15 mm basket wall
+                                   # while turning (cap bim_cart_push L1 s8). 0.15 = K03's tested casters (front 0.10 /
+                                   # rear 0.20, ~18 N rolling resistance at 12 kg)
 DENSITY_BY_CATEGORY = {            # kg/m^3 of the *solid* volume, used when no mass is provided
     "fruit": 850, "bottle": 1000, "can": 300, "box": 250, "kettle": 350, "cup": 400,
     "cart": 120, "appliance": 400, "default": 500,
@@ -106,6 +111,13 @@ PHYS_RESTITUTION_RANGE = (0.0, 0.6)
 PHYS_HINGE_FRICTION_NM_MAX = 6.0
 PHYS_AGREE_FACTOR = 1.5                    # code and LLM estimates agree within this factor -> their mean
 PHYS_CALIB_ROUNDS = 3
+FLOOR_SPAWN_CLEAR_M = 0.03                 # s5: objects standing on the floor (carts, floor containers) spawn this far
+                                           # above scene floor_z; the scanned Kosmo floor runs -1.1 .. +2.8 cm (12-01:
+                                           # a cart spawned 2 mm above floor_z sat 5 mm inside the floor at its high side,
+                                           # depenetration slid it 17 cm in s7). The settle before the episode drops it.
+CART_PUSH_MAX_TURN_DEG = 75.0              # s5 push_then_load / bim_cart_push: heading change from the start to the
+                                           # push end (12-01 cap cart: 55 deg pushed fine 3 of 3, through 117 deg the cart
+                                           # over-rotated after every stop-go push step and pulled out of the rim grips)
 PHYS_CART_MASS_BOUNDS = (6.0, 30.0)        # wheeled container (rolling approximation) calibration range
 PHYS_CART_FLOOR_MU_BOUNDS = (0.03, 0.2)
 PHYS_INCLINE_MU_TOL = 0.3                  # slide angle: |tan - mu| <= tol * mu + 0.03
@@ -259,6 +271,8 @@ SOLVER_BY_CLASS = {
                     "contact_offset": None, "rest_offset": None},
     "wheeled_container": {"pos_iters": 16, "vel_iters": 2, "ccd": False, "max_depenetration": 1.0,
                           "contact_offset": 0.01, "rest_offset": 0.0},
+    # (12-01: an angular_damping 8/s tried here did not help - the L1 cause was crabbing into a booth edge - and it
+    # resisted the turns the robot makes while pushing; removed)
     "large_rigid": {"pos_iters": 16, "vel_iters": 2, "ccd": False, "max_depenetration": 1.0,
                     "contact_offset": None, "rest_offset": None},
     # robot: what the robot USD runs with, recorded in the physics card and kept in the s1b gripper rig (genie loads

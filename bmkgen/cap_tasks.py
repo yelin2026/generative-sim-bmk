@@ -60,8 +60,8 @@ CAP_TEMPLATES: Dict[str, dict] = {
                       "skills": ["navigate(cart)", "hold(cart)", "push_to(src)", "release(cart)"], "mobile": True,
                       "desc": "both hands on the cart handle, push it to the counter"},
     "bim_box_lift": {"caps": ["BIM", "DEX"], "sampler": "bimanual", "card": "bimanual", "t_max": 240, "null": ["never_lifted"],
-                     "skills": ["navigate(src)", "grasp2(obj)", "lift2(obj)", "place2(obj, goal)", "release2(obj)"],
-                     "desc": "box wider than one gripper: squeeze it with both hands"},
+                     "skills": ["navigate(src)", "grasp2(obj)", "lift2(obj)", "navigate(dst)", "place2(obj, goal)", "release2(obj)"],
+                     "desc": "open box wider than one gripper: both hands pinch opposite walls, lift, carry it sideways"},
     # ---- DFM 可变形
     "dfm_soft_in_bowl": {"caps": ["DFM", "DEX"], "sampler": "put", "card": "put", "t_max": 240, "null": ["not_all_in"],
                          "skills": PUT_SKILLS, "desc": "soft sponge into a bowl"},
@@ -416,7 +416,7 @@ def _s_put(S, tp):
         side = 1 if S.rng.random() < 0.5 else -1
         cxy, cyaw, _ = S._container_on_floor(st, side)
         floor[cprim] = {"asset_id": cid, "xy": [round(cxy[0], 4), round(cxy[1], 4)], "yaw_deg": round(math.degrees(cyaw), 2),
-                        "z": round(w.meta.floor_z - ca.lo[2] + 0.002, 4), "lo": ca.lo.tolist(), "hi": ca.hi.tolist()}
+                        "z": round(w.meta.floor_z - ca.lo[2] + rules.FLOOR_SPAWN_CLEAR_M, 4), "lo": ca.lo.tolist(), "hi": ca.hi.tolist()}
         from .schema import Placement
         cpl = Placement(cprim, cid, (floor[cprim]["xy"][0], floor[cprim]["xy"][1], floor[cprim]["z"]), floor[cprim]["yaw_deg"], "floor")
     polys = []
@@ -952,10 +952,69 @@ def _s_handover(S, tp):
                          "body": [round(bxy[0], 4), round(bxy[1], 4)]}
     return L
 
+BIM_SHIFT_M = 0.30           # bim_box_lift: the box goes this far sideways (base strafe while both hands hold it)
+BIM_FWD_M = (0.40, 0.85)     # box centre ahead of the stance: nearest offset whose footprint fits the free region ...
+BIM_FWD_EXTRA_M = 0.04       # ... plus up to this much (layout diversity)
+
 
 def _s_bimanual(S, tp):
+    """open box on the table in front of a stance, its longer side along the robot's lateral axis (the hands pinch the
+    two walls at its ends, primitives.bim_wall_pair); goal = the same box pose BIM_SHIFT_M to the left or right, where
+    the second stance (same yaw, strafed by the same vector) stands. The IRM models one-arm grasps only: the stance
+    comes from the surface's stance candidates and the plan check (HostPlanner.bimanual) decides reach."""
+    np = _np()
     S5 = _S5()
-    raise S5.SampleError("bimanual squeeze grasp: no two-arm planner in the oracle (primitives has only the cart hold)")
+    w, b = S.w, S.b
+    src = S.surf("src")
+    aid = b["obj"]
+    a = w.asset(aid)
+    removed = w.scene_prims_of(aid)
+    cands = w.stances(src)
+    if not cands:
+        raise S5.SampleError(f"no stance at {src.name}")
+    inner = w.free_region(src, removed).buffer(-rules.PLACE_EDGE_MARGIN_M)
+    shift = float(b.get("shift_m", BIM_SHIFT_M))
+    long_x = a.size[0] >= a.size[1]
+    for _ in range(120):
+        q = cands[int(S.rng.integers(len(cands)))]
+        st = (float(q["xy"][0]), float(q["xy"][1]), float(q["yaw"]))
+        fwd = np.array([math.cos(st[2]), math.sin(st[2])])
+        lat = np.array([-fwd[1], fwd[0]])
+        yaw = st[2] + (math.pi / 2 if long_x else 0.0) + math.radians(float(S.rng.uniform(-4.0, 4.0)))
+        off = float(S.rng.uniform(-0.04, 0.04))
+        p = None
+        for fd in np.arange(BIM_FWD_M[0], BIM_FWD_M[1], 0.02):
+            c = np.asarray(st[:2]) + fwd * fd + lat * off
+            if inner.contains(S5.rect_poly(c, yaw, a.lo, a.hi)):
+                p = np.asarray(st[:2]) + fwd * (fd + float(S.rng.uniform(0.0, BIM_FWD_EXTRA_M))) + lat * off
+                break
+        if p is None or not inner.contains(S5.rect_poly(p, yaw, a.lo, a.hi)):
+            continue
+        for sg in ([1.0, -1.0] if S.rng.random() < 0.5 else [-1.0, 1.0]):
+            g = p + lat * sg * shift
+            st2 = (st[0] + lat[0] * sg * shift, st[1] + lat[1] * sg * shift, st[2])
+            if not inner.contains(S5.rect_poly(g, yaw, a.lo, a.hi)):
+                continue
+            if min(w.grid.rect_clearance(np.asarray(st[:2]) + lat * sg * shift * f, st[2], w.fp)
+                   for f in (0.5, 1.0)) < rules.ROBOT_START_CLEARANCE_M:
+                continue
+            break
+        else:
+            continue
+        break
+    else:
+        raise S5.SampleError(f"no box spot with a {shift:.2f} m sideways goal on {src.name}")
+    z = w.plane_z(src, p) - a.lo[2] + 0.002
+    plc = [S5.Placement(S.uprim(aid), aid, (round(float(p[0]), 4), round(float(p[1]), 4), round(float(z), 4)),
+                        round(math.degrees(yaw), 2), src.name)]
+    gz = w.plane_z(src, g)
+    sites = [{"stance": S5._st(st), "targets": []}, {"stance": S5._st(st2), "targets": []}]
+    geo = _common_geo(S, src, st)
+    geo.update(goal_xy=[round(float(g[0]), 4), round(float(g[1]), 4)], shift_m=shift)
+    L = S._layout(st, plc, sites, geo, removed=removed, primary=p)
+    L.params["targets"] = {"goal": [round(float(g[0]), 4), round(float(g[1]), 4), round(float(gz), 4)]}
+    L.params["card_objs"] = {"obj": plc[0].prim}
+    return L
 
 
 # ============================================================================= s4: judge cards
@@ -1234,7 +1293,8 @@ def card(spec, assets, n_roles: dict) -> dict:
         c.update(steps=steps, goal=goal, violations=VIOL, failure_tags={**fails, **_common_fail(["$tool", "$obj"])})
         return c
     if kind == "cart":
-        params = {"cart": _ref("shopping_cart"), "geo": {"type": "text"}}
+        # the asset's own category (contract instances are sampled by it; "shopping_cart" matched none, s9 compile failed)
+        params = {"cart": _ref(cat(b["cart"])), "geo": {"type": "text"}}
         steps = [{"id": "cart_held", "expr": {"not": {"released": {"obj": "$cart"}}}, "progress_only": True},
                  {"id": "cart_at_counter", "hold_s": 1.0, "keep_until": "end", "expr": {"all": [
                      {"footprint_near": {"obj": "$cart", "lo": "$geo.cart_lo", "hi": "$geo.cart_hi", "polygon": "$geo.counter_polygon", "max_cm": 30}},
@@ -1317,7 +1377,7 @@ def card(spec, assets, n_roles: dict) -> dict:
         c["order"] = "sequential"
         c.update(steps=steps, goal={"step_ok": {"id": "placed"}}, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj"])})
         return c
-    if kind == "bimanual":                     # card only: s5 has no two-arm squeeze planner (layouts are not sampled)
+    if kind == "bimanual":                     # both hands on the box (primitives grasp2 .. release2)
         params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}
         both = {"all": [{"holding": {"obj": "$obj", "hand": "left"}}, {"holding": {"obj": "$obj", "hand": "right"}}]}
         steps = [{"id": "both_hands", "expr": both},
