@@ -702,11 +702,11 @@ class Sampler:
             taken.append((p, r))
         return out
 
-    def start_for(self, goal_xy, fp=None, grid=None, cart=None):
-        """aisle point MIN_NAV+ of geodesic path from goal, facing along the path"""
+    def start_for(self, goal_xy, fp=None, grid=None, cart=None, dist=None):
+        """aisle point MIN_NAV+ of geodesic path from goal (or `dist` = (lo, hi) m), facing along the path"""
         g = grid or self.w.grid
         D = self.w.dfield(goal_xy, g)
-        lo, hi = rules.MIN_NAV_DISTANCE_M + 0.2, rules.MIN_NAV_DISTANCE_M + 3.0
+        lo, hi = dist or (rules.MIN_NAV_DISTANCE_M + 0.2, rules.MIN_NAV_DISTANCE_M + 3.0)
         ii, jj = np.nonzero((D >= lo) & (D <= hi))
         if not len(ii):
             raise SampleError("no aisle point at the minimum nav distance")
@@ -1385,7 +1385,7 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
         for j in range(i + 1, len(surf_fp)):
             d = surf_fp[i][1].distance(surf_fp[j][1])
             gaps.append(d)
-            ok &= d >= rules.OBJECT_GAP_M - 1e-6
+            ok &= d >= float(P.get("min_object_gap_m", rules.OBJECT_GAP_M)) - 1e-6   # dense picks set it lower
     cl["min_object_gap"] = round(min(gaps), 4) if gaps else None
     if "door" in P and L.placements:
         mw = L.placements[0]

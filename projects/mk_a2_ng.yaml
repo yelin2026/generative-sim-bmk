@@ -1,0 +1,76 @@
+# Store A-track round 2 (2026-12-02): NAV + GRASP rows of the store task design, one task = one BMK, 2 layouts each.
+name: mk_a2_ng_g2m
+out: "{assets_root}/bmkgen_out/mk_a2_ng_g2m"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/store/return_juice/background.usda"
+  genie_scene_dir: background/sandbox/store/return_juice
+  genie_scene_usd: background/sandbox/store/return_juice/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_store_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: cola, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda"}
+  - {id: sprite, path: "{assets_root}/objects/genie/sprite/Aligned.usda",
+     provided: {annotation: {category: bottle, name_zh: 雪碧, aliases: [sprite bottle]}}}
+  - {id: apple, path: "{assets_root}/objects/access_fruit/apple/apple.usd",
+     provided: {annotation: {category: fruit, name_zh: 苹果, aliases: [apple]}}}
+  - {id: orange, path: "{assets_root}/objects/access_fruit/orange/orange.usd",
+     provided: {annotation: {category: fruit, name_zh: 橙子, aliases: [orange]}}}
+  - {id: basket, path: "{assets_root}/objects/open_world_doc_v1/shopping_basket/Aligned.usda",
+     provided: {annotation: {category: basket, name_zh: 购物篮, aliases: [shopping basket]}}}
+  - {id: can_b, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_002/Aligned.usda"}
+  - {id: can_c, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_003/Aligned.usda"}
+  - {id: storage_bin, path: "{assets_root}/objects/benchmark/storage_bin/benchmark_storage_bin_000/Aligned.usda",
+     provided: {annotation: {category: storage_bin, name_zh: 周转箱, aliases: [tote, storage bin]},
+                physics: {params: {mass_kg: 0.5, static_friction: 0.6, dynamic_friction: 0.5}}}}
+  - {id: trash_can, path: "{assets_root}/objects/benchmark/trash_can/benchmark_trash_can_015/Aligned.usda",
+     provided: {annotation: {category: trash_can, name_zh: 垃圾桶, aliases: [trash can, bin]}}}
+  - {id: box_small, path: "{assets_root}/objects/benchmark/box/benchmark_box_000/Aligned.usda"}
+  - {id: box_big, path: "{assets_root}/objects/benchmark/box/benchmark_box_001/Aligned.usda"}
+  - {id: shopping_cart, path: "{assets_root}/objects/benchmark/shopping_cart/benchmark_shopping_cart_000/Aligned.usda"}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    # ---- NAV (store task design 12-02, A track navigate_to)
+    - {id: a2_nav_goto_point, template: nav_point, src: checkout_counter_main, bind: {landmark: cola},
+       name_zh: "NAV.GOTO_POINT 走到指定地点", zh: ["走到地图上给出的目标点（收银台前），面朝台上的可乐停好"], en: ["Drive to the goal point given on the map (in front of the checkout) and stop facing the cola on the counter."]}
+    - {id: a2_nav_goto_area, template: nav_goto, src: checkout_counter_main, bind: {landmark: cola, distractors: [apple]},
+       name_zh: "NAV.GOTO_AREA 按名字走到区域", zh: ["去收银台那边，面朝台上的可乐停下"], en: ["Go to the checkout area and stop facing the cola on the counter."]}
+    - {id: a2_nav_align, template: nav_align, src: checkout_counter_main, bind: {landmark: cola},
+       name_zh: "NAV.ALIGN 在操作对象前站到能伸手的位置", zh: ["站到收银台前，准备拿台上的可乐"], en: ["Stand at the checkout counter ready to pick up the cola on it."]}
+    - {id: a2_nav_push_cart, template: bim_cart_push, src: checkout_counter_main, bind: {cart: shopping_cart, objs: [cola]},
+       name_zh: "NAV.PUSH_CART 推购物车到指定位置", zh: ["双手扶好购物车，把它推到收银台前"], en: ["Push the shopping cart with both hands to the checkout counter."]}
+    # ---- GRASP (A track grasp)
+    - {id: a2_grasp_counter, template: pick_lift, src: checkout_counter_main, bind: {obj: cola},
+       name_zh: "GRASP.FROM_COUNTER 从台面上拿起一件商品", zh: ["把收银台上的可乐拿起来"], en: ["Pick up the cola from the checkout counter."]}
+    - {id: a2_grasp_shelf, template: pick_lift, src: north_wall_shelf_3_lower, bind: {obj: cola},
+       name_zh: "GRASP.FROM_SHELF 从货架层取出一件商品", zh: ["从北墙货架下层拿一瓶可乐"], en: ["Take a cola from the lower layer of the north wall shelf."]}
+    - {id: a2_grasp_dense, template: pick_lift, src: checkout_counter_main, bind: {obj: cola, distractors: [can_b, can_c], dense: true},
+       name_zh: "GRASP.DENSE_SHELF 从紧挨着的商品里拿一件", zh: ["从这排紧挨着的饮料里拿那瓶可乐，别碰到旁边的"], en: ["Take the cola from the tightly packed drinks without disturbing its neighbours."]}
+    - {id: a2_grasp_tote, template: pick_out, src: checkout_counter_main, bind: {obj: cola, container: storage_bin, others: [apple, orange]},
+       name_zh: "GRASP.FROM_TOTE 从周转箱里取出一件商品", zh: ["从周转箱里把可乐拿出来"], en: ["Take the cola out of the tote."]}
+    - {id: a2_grasp_basket_handle, template: pick_lift, src: checkout_counter_main, bind: {obj: basket},
+       name_zh: "GRASP.BASKET_HANDLE 握住购物篮提手", zh: ["握住购物篮的提手，把篮子提起来"], en: ["Grip the shopping basket by its handle and lift it."]}
+layout: {host: gpu4, per_task: 3, n_try: 400}
+physics: {host: gpu4}
+accept: {oracle: {port_base: 20340}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

@@ -1,0 +1,71 @@
+# Store A-track round 2 (2026-12-02): PLACE rows + bimanual tote of the store task design, one task = one BMK, 2 layouts each.
+name: mk_a2_pl_g2m
+out: "{assets_root}/bmkgen_out/mk_a2_pl_g2m"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/store/return_juice/background.usda"
+  genie_scene_dir: background/sandbox/store/return_juice
+  genie_scene_usd: background/sandbox/store/return_juice/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_store_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: cola, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda"}
+  - {id: sprite, path: "{assets_root}/objects/genie/sprite/Aligned.usda",
+     provided: {annotation: {category: bottle, name_zh: 雪碧, aliases: [sprite bottle]}}}
+  - {id: apple, path: "{assets_root}/objects/access_fruit/apple/apple.usd",
+     provided: {annotation: {category: fruit, name_zh: 苹果, aliases: [apple]}}}
+  - {id: orange, path: "{assets_root}/objects/access_fruit/orange/orange.usd",
+     provided: {annotation: {category: fruit, name_zh: 橙子, aliases: [orange]}}}
+  - {id: basket, path: "{assets_root}/objects/open_world_doc_v1/shopping_basket/Aligned.usda",
+     provided: {annotation: {category: basket, name_zh: 购物篮, aliases: [shopping basket]}}}
+  - {id: can_b, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_002/Aligned.usda"}
+  - {id: can_c, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_003/Aligned.usda"}
+  - {id: storage_bin, path: "{assets_root}/objects/benchmark/storage_bin/benchmark_storage_bin_000/Aligned.usda",
+     provided: {annotation: {category: storage_bin, name_zh: 周转箱, aliases: [tote, storage bin]},
+                physics: {params: {mass_kg: 0.5, static_friction: 0.6, dynamic_friction: 0.5}}}}
+  - {id: trash_can, path: "{assets_root}/objects/benchmark/trash_can/benchmark_trash_can_015/Aligned.usda",
+     provided: {annotation: {category: trash_can, name_zh: 垃圾桶, aliases: [trash can, bin]}}}
+  - {id: box_small, path: "{assets_root}/objects/benchmark/box/benchmark_box_000/Aligned.usda"}
+  - {id: box_big, path: "{assets_root}/objects/benchmark/box/benchmark_box_001/Aligned.usda"}
+  - {id: shopping_cart, path: "{assets_root}/objects/benchmark/shopping_cart/benchmark_shopping_cart_000/Aligned.usda"}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    # ---- PLACE (A track place; 'already holding' start is not supported: the reference first picks it up)
+    - {id: a2_place_checkout, template: place_move, src: checkout_counter_main, dst: checkout_counter_main, bind: {obj: cola},
+       name_zh: "PLACE.ON_CHECKOUT 把商品放到收银台上", zh: ["把可乐放到收银台另一侧的空位上"], en: ["Put the cola on the free spot on the other side of the checkout counter."]}
+    - {id: a2_place_shelf, template: place_on, src: checkout_counter_main, dst: north_wall_shelf_3_lower, bind: {obj: orange},
+       name_zh: "PLACE.ON_SHELF 把商品放到货架层上的空处", zh: ["把橙子放到北墙货架下层的空处"], en: ["Put the orange on the free space of the lower layer of the north wall shelf."]}
+    - {id: a2_place_basket, template: place_in, src: checkout_counter_main, bind: {objs: [cola], container: basket},
+       name_zh: "PLACE.INTO_BASKET 把商品放进购物篮", zh: ["把可乐放进购物篮"], en: ["Put the cola into the shopping basket."]}
+    - {id: a2_place_tote, template: place_in, src: checkout_counter_main, bind: {objs: [orange], container: storage_bin},
+       name_zh: "PLACE.INTO_TOTE 把商品放进周转箱", zh: ["把橙子放进周转箱"], en: ["Put the orange into the tote."]}
+    - {id: a2_place_trash, template: place_in, src: checkout_counter_main, bind: {objs: [cola], container: trash_can},
+       name_zh: "PLACE.INTO_TRASH 把垃圾扔进垃圾桶", zh: ["把这个空瓶扔进垃圾桶"], en: ["Throw the empty bottle into the trash can."]}
+    - {id: a2_place_stack, template: phy_stack, src: checkout_counter_main, bind: {objs: [box_small], container: box_big},
+       name_zh: "PLACE.STACK_BOXES 把盒装商品码到另一件上面", zh: ["把小盒子叠到大盒子上面"], en: ["Stack the small box on top of the big box."]}
+    - {id: a2_grasp_carton_bim, template: bim_box_lift, src: checkout_counter_main, bind: {obj: storage_bin},
+       name_zh: "GRASP.CARTON_BIMANUAL 双手抱起周转箱", zh: ["用两只手把周转箱抬起来，往旁边挪一点放下"], en: ["Lift the tote with both hands, move it a little sideways and put it down."]}
+layout: {host: gpu4b, per_task: 3, n_try: 400}
+physics: {host: gpu4b}
+accept: {oracle: {port_base: 20440}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
