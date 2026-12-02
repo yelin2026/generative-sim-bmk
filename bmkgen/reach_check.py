@@ -674,7 +674,7 @@ class HostPlanner:
                 Q, alive, hand = self.arc(Q, alive, hand, R, s, gstep, stance)
                 err = "door arc: no orientation solves"
             elif op == "release":
-                if g0["op"] == "grasp_handle":
+                if g0["op"] == "grasp_handle" or s.get("axis"):
                     F = T.fk(Q)
                     Rn = F[:, :3, :3]
                     Q, alive = self.march(Q, alive, hand, hand - Rn[:, :, 2] * s["retreat"], Rn)

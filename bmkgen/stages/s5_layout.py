@@ -320,7 +320,15 @@ class World:
                 self.cfg["irm"] = False
         return self._irm if (self.cfg.get("irm") and self.cfg.get("plan_check")) else None
 
-    def grasp_step(self, aid: str, xyz, yaw_deg: float) -> dict:
+    def headroom(self, s: Surface) -> float:
+        """height of the nearest surface above s that covers >= 30 % of it (inf when none)"""
+        from shapely.geometry import Polygon
+        P = Polygon(s.polygon)
+        h = [t.top_z - s.top_z for t in self.meta.surfaces if t.top_z > s.top_z + 0.05
+             and Polygon(t.polygon).intersection(P).area > 0.3 * P.area]
+        return min(h) if h else float("inf")
+
+    def grasp_step(self, aid: str, xyz, yaw_deg: float, side_fwd: bool = False) -> dict:
         """the planner's grasp step of an object (primitives.build_plan obj_step)"""
         m = self.metas().get(aid)
         a = self.asset(aid)
@@ -332,6 +340,8 @@ class World:
         sh = self.shelf_info((float(xyz[0]), float(xyz[1])), float(xyz[2]) - bot)
         if sh is not None:
             out["shelf"] = sh
+        elif side_fwd:                     # to be placed onto a shelf layer: level grasp along the base +x
+            out["side_fwd"] = True
         return out
 
     def shelf_info(self, xy, bottom_z: float) -> Optional[dict]:
@@ -860,13 +870,15 @@ class Sampler:
         if dst.kind == "shelf":
             reg_dst = reg_dst.intersection(self._front_strip(dst, SHELF_FRONT_M))
         st1 = st2 = None
+        # onto a shelf layer under another layer: a level hand (a top-grasp hand + wrist does not fit under the layer)
+        self._side_fwd = dst.kind == "shelf" and w.headroom(dst) < rules.SHELF_HEADROOM_M
         for _ in range(IRM_SPOT_TRIES):
             p = _sample_point(self.rng, reg_src)
             if p is None:
                 raise SampleError(f"no free spot for {aid} on {src.name}")
             yaw = float(self.rng.uniform(-180, 180))
             z = w.plane_z(src, p) - a.lo[2] + 0.002
-            tg = I.Target.from_grasp_step(w.grasp_step(aid, (p[0], p[1], z), yaw))
+            tg = I.Target.from_grasp_step(w.grasp_step(aid, (p[0], p[1], z), yaw, side_fwd=self._side_fwd))
             hand_dz = tg.obj["bottom_offset"] + PR.RELEASE_DZ_M + tg.obj["off"][2]      # place: hand above the support
             if mobile:
                 c1 = M.stances([tg], **q)
@@ -1220,7 +1232,17 @@ class Sampler:
                               "primary_xy": [float(primary[0]), float(primary[1])] if primary is not None else None,
                               "robot_footprint": [self.w.fp.front, self.w.fp.back, self.w.fp.half_width],
                               "nav_radius": self.w.nav_radius, "requires_mobile": self.t.requires_mobile,
-                              "shelf_grasp": self._shelf_grasps(plc)})
+                              "shelf_grasp": self._shelf_grasps(plc), **self._shelf_place(plc, geo)})
+
+    def _shelf_place(self, plc, geo) -> dict:
+        """place onto a shelf layer under another layer: side_fwd (prims grasped level along the base +x) and
+        place_shelf (World.shelf_info of the goal spot) for the planner"""
+        if not getattr(self, "_side_fwd", False) or not geo.get("goal_xy"):
+            return {}
+        info = self.w.shelf_info(tuple(geo["goal_xy"]), float(geo.get("goal_top_z", 0.0)))
+        aid = self.b.get("obj")
+        prims = [p.prim for p in plc if p.asset_id == aid][:1]
+        return {"side_fwd": prims, **({"place_shelf": info} if info else {})}
 
     def _shelf_grasps(self, plc) -> dict:
         """prim -> World.shelf_info of the placements resting on a shelf layer under another layer (planner: shelf
