@@ -12,6 +12,7 @@
 输入一个项目文件（场景 USD + 物体资产 + 机器人），输出：任务和判定卡、每个任务 5 个经过检查的 layout、genie_sim 任务文件、每个 layout 的参考解回合和判定自检结果、训练 / 评测变体、带 sha256 的 manifest、HTML 报告和真机摆放卡。
 
 - 使用说明报告（功能、方法、环境镜像包、使用步骤、验收结果）：`docs/REPORT.html`
+- 学习梳理（过程树、每步方法与要解决的问题、遇到的问题和解决办法）：`docs/LEARNING.html`
 - 功能、方法、环境概览：`docs/OVERVIEW.md`
 - 参考手册（全部命令、项目字段、各阶段产物）：`docs/USAGE.md`
 - 设计（架构、阶段接口、数据结构）：`docs/design.html`

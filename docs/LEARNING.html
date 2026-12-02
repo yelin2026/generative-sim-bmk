@@ -1,0 +1,472 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BMK 生成流水线梳理</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=Space+Grotesk:wght@500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one reading column; the process tree is a collapsible outline with a guide rail; problems are grouped tables that scroll in place */
+:root {
+  --bg: #f6f8f8; --surface: #ffffff; --fg: #1a2124; --muted: #5a666c; --line: #dbe1e3;
+  --accent: #0f6e74; --accent-soft: #e1efef; --warn: #94570a; --warn-soft: #faefdd; --ok: #2b7a3f; --ok-soft: #e2f1e5;
+  --open: #8a3a8a; --open-soft: #f5e8f5; --code-bg: #edf1f2;
+  --f-display: "Space Grotesk", "Noto Sans SC", system-ui, sans-serif;
+  --f-body: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --f-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #121819; --surface: #192123; --fg: #e3e9ea; --muted: #97a4a8; --line: #2b3639;
+  --accent: #5cc3c8; --accent-soft: #1a3436; --warn: #e3a95a; --warn-soft: #3a2c17; --ok: #7acb8b; --ok-soft: #1b3221;
+  --open: #d79ad7; --open-soft: #362336; --code-bg: #20292b; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #121819; --surface: #192123; --fg: #e3e9ea; --muted: #97a4a8; --line: #2b3639;
+  --accent: #5cc3c8; --accent-soft: #1a3436; --warn: #e3a95a; --warn-soft: #3a2c17; --ok: #7acb8b; --ok-soft: #1b3221;
+  --open: #d79ad7; --open-soft: #362336; --code-bg: #20292b; color-scheme: dark }
+body { background: var(--bg); color: var(--fg); font-family: var(--f-body); font-size: 15px; line-height: 1.7; }
+.wrap { max-width: 980px; margin: 0 auto; padding-block: 40px 80px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+h1, h2, h3 { font-family: var(--f-display); text-wrap: balance; line-height: 1.3; }
+h1 { font-size: 32px; margin: 0 0 8px; }
+h2 { font-size: 23px; margin: 56px 0 14px; display: flex; gap: 10px; align-items: baseline; }
+h2 .n { font-family: var(--f-mono); font-size: 14px; color: var(--accent); }
+h3 { font-size: 17px; margin: 28px 0 8px; }
+p { margin: 8px 0; max-width: 72ch; }
+.lede { color: var(--muted); font-size: 16px; max-width: 72ch; }
+code { font-family: var(--f-mono); font-size: 0.86em; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+a { color: var(--accent); }
+.meta { font-size: 13px; color: var(--muted); font-family: var(--f-mono); }
+
+/* pipeline strip */
+.strip { display: flex; flex-wrap: wrap; gap: 6px; margin: 18px 0 6px; }
+.strip span { font-family: var(--f-mono); font-size: 12.5px; padding: 4px 9px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); white-space: nowrap; }
+.strip span.sim { border-color: var(--accent); color: var(--accent); }
+.strip-note { font-size: 13px; color: var(--muted); }
+
+.principle { margin: 18px 0; padding: 14px 16px; background: var(--accent-soft); border-radius: 6px; }
+.principle ol { margin: 6px 0 0; padding-left: 22px; }
+
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin: 18px 0; }
+.fact { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; }
+.fact b { display: block; font-family: var(--f-display); font-size: 20px; font-variant-numeric: tabular-nums; }
+.fact span { font-size: 13px; color: var(--muted); }
+
+/* tree */
+.legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; color: var(--muted); margin: 8px 0 14px; }
+.legend i { font-style: normal; font-family: var(--f-mono); font-size: 11.5px; padding: 1px 6px; border-radius: 3px; margin-right: 4px; }
+.t-m { background: var(--accent-soft); color: var(--accent); }
+.t-p { background: var(--warn-soft); color: var(--warn); }
+.tree { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px 14px; }
+.tree details { margin: 2px 0; }
+.tree details details { margin-left: 18px; padding-left: 12px; border-left: 2px solid var(--line); }
+.tree summary { cursor: pointer; padding: 5px 0; list-style: none; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.tree summary::-webkit-details-marker { display: none; }
+.tree summary::before { content: "▸"; color: var(--accent); width: 12px; flex: none; transition: transform .15s; }
+.tree details[open] > summary::before { transform: rotate(90deg); }
+.tree summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+.tree .nm { font-weight: 700; }
+.tree .id { font-family: var(--f-mono); font-size: 12.5px; color: var(--accent); }
+.tree .gist { color: var(--muted); font-size: 14px; }
+.leaf { margin: 2px 0 8px 22px; display: grid; gap: 3px; font-size: 14px; }
+.leaf div { display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: baseline; }
+.leaf div > i { font-style: normal; font-family: var(--f-mono); font-size: 11.5px; padding: 1px 6px; border-radius: 3px; white-space: nowrap; }
+.leaf div > span { min-width: 0; }
+@media (prefers-reduced-motion: reduce) { .tree summary::before { transition: none; } }
+.tools { display: flex; gap: 8px; margin: 0 0 10px; }
+.tools button { font: inherit; font-size: 13px; padding: 4px 10px; border: 1px solid var(--line); background: var(--surface); color: var(--fg); border-radius: 4px; cursor: pointer; }
+.tools button:hover { border-color: var(--accent); color: var(--accent); }
+.tools button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* tables */
+.tbl { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); margin: 10px 0 18px; }
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; min-width: 760px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 500; color: var(--muted); font-size: 12.5px; background: var(--bg); white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+td.c { font-family: var(--f-mono); font-size: 12px; color: var(--accent); white-space: nowrap; }
+td:first-child { font-weight: 500; width: 17%; }
+.st { font-family: var(--f-mono); font-size: 11.5px; padding: 1px 6px; border-radius: 3px; white-space: nowrap; }
+.st.ok { background: var(--ok-soft); color: var(--ok); }
+.st.op { background: var(--open-soft); color: var(--open); }
+
+.lessons { display: grid; gap: 10px; margin: 10px 0; }
+.lesson { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; }
+.lesson b { font-family: var(--f-display); }
+.lesson p { margin: 4px 0 0; font-size: 14px; }
+
+.tl { display: grid; gap: 0; margin: 10px 0; border-left: 2px solid var(--line); padding-left: 16px; }
+.tl div { position: relative; padding: 6px 0; font-size: 14px; }
+.tl div::before { content: ""; position: absolute; left: -22px; top: 13px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
+.tl b { font-family: var(--f-mono); font-size: 13px; color: var(--accent); margin-right: 8px; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+<header>
+  <h1>BMK 生成流水线梳理</h1>
+  <p class="lede">generative-sim-bmk（代码包 <code>bmkgen</code>，工作站目录 <code>~/codes/create_bmk</code>）从 2026-11-26 到 12-02 的工作总结，用于学习和接手：流水线由哪些过程组成、每个过程用什么方法、解决什么问题，以及一路上踩过的坑和最后的解法。</p>
+  <p class="meta">代码 main 760a2ac · 146 次提交 · 仓库 github.com/yelin2026/generative-sim-bmk · 2026-12-02</p>
+</header>
+
+<section>
+  <h2><span class="n">1</span>一页看懂</h2>
+  <p><b>输入</b>：一个仿真场景（USD）、若干物体资产、一台机器人（默认智元 G2 移动版 crsB 90d）。<b>输出</b>：一套可直接评测的 BMK：genie_sim 任务文件、判定卡、每个任务若干个经过仿真验证的 layout、参考解回合、变体、manifest、报告和回放视频。</p>
+  <div class="strip" aria-label="阶段顺序">
+    <span>s0 接入</span><span>s3 机器人</span><span>s1 标注</span><span>s1b 物理</span><span>s2 场景</span><span>s4 任务</span><span>s5 layout</span><span>s6 生成</span><span class="sim">s7 静置</span><span class="sim">s8 参考解</span><span class="sim">s9 判定自检</span><span>s10 变体</span><span>s11 冻结</span>
+  </div>
+  <p class="strip-note">按实际执行顺序排列（s3 在 s1 之前：标注抓取要先知道夹爪宽度）。带框的三步在 Isaac Sim 里跑，其余在宿主机上用纯几何 / 运动学计算。</p>
+  <div class="principle">
+    <b>贯穿每一步的原则</b>
+    <ol>
+      <li>资产 / 场景 / 机器人已经带了这一步的结果 → 直接用，跳过计算（<code>provided.py</code>）。</li>
+      <li>否则代码计算（几何、运动学、物理测试）。</li>
+      <li>代码算不准的（类别、材质、自然语言指令）→ 大模型提议，代码校验或限幅。</li>
+      <li>仍不可靠 → 进人工审核队列（<code>review.yaml</code>），不静默放过。</li>
+    </ol>
+  </div>
+  <div class="facts">
+    <div class="fact"><b>13 个阶段</b><span>s0–s11（含 s1b），每阶段输入算哈希，改一处只重跑下游</span></div>
+    <div class="fact"><b>201 / 218</b><span>茶水间参考解成功（11-29）；11-28 为 150/208</span></div>
+    <div class="fact"><b>160 余条规则</b><span><code>rules.py</code> 里的阈值，每条注明来源事故</span></div>
+    <div class="fact"><b>−27% / −19%</b><span>仿真提速 / 验收提速的配对 A/B，判定结果不变</span></div>
+  </div>
+</section>
+
+<section>
+  <h2><span class="n">2</span>过程树</h2>
+  <p>点开每个节点看子过程。每个叶子写两件事：<b>方法</b>是怎么做的，<b>问题</b>是它要解决什么。括号里是主要代码文件。</p>
+  <div class="legend"><span><i class="t-m">方法</i>怎么做</span><span><i class="t-p">问题</i>解决什么</span></div>
+  <div class="tools"><button type="button" id="expand">全部展开</button><button type="button" id="collapse">全部收起</button></div>
+  <div class="tree" id="tree">
+
+<details open><summary><span class="nm">A. 公共基础</span><span class="gist">所有阶段共用的骨架</span></summary>
+  <details><summary><span class="nm">项目文件与站点配置</span><span class="id">pipeline.py · sitecfg.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>项目 YAML 只写输入（场景、资产、机器人、模板、数量）；机器相关的路径、主机、GPU 白名单、容器全部放站点文件 <code>site.yaml</code>，<code>sitecfg check</code> 自检。</span></div>
+    <div><i class="t-p">问题</i><span>代码最初写死了工作站和 P110 路径，换台机器就跑不了；交接给同事必须把“项目”和“机器”分开。</span></div></div></details>
+  <details><summary><span class="nm">阶段缓存与增量重跑</span><span class="id">pipeline.py · shared_cache.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>每个阶段对上游产物、本阶段代码及其 import 的包内模块、引用的 rules 常量值、项目段、大模型开关算哈希；不变就跳过。机器人相关的可达图和 IRM 放机器级共享缓存。</span></div>
+    <div><i class="t-p">问题</i><span>改一个阈值要不要全量重跑；早期只哈希阶段自身文件，改了被 import 的模块不触发重跑。新项目重复算 IRM（~17 min）和可达图（~3 min）。</span></div></div></details>
+  <details><summary><span class="nm">大模型层</span><span class="id">llm.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>后端可换（Gemini/Vertex 默认，OpenAI 兼容、Claude 可选，可关闭）；按（模型、提示、schema、图片）哈希落盘缓存；并发上限、墙钟超时、对冲请求、JSON schema 输出。</span></div>
+    <div><i class="t-p">问题</i><span>大模型输出要可复现、可离线重跑；Gemini 偶发长时间卡住拖慢整个阶段。</span></div></div></details>
+  <details><summary><span class="nm">经验规则表</span><span class="id">rules.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>所有阈值集中在一个文件，每条注释写来源事故和测量数据（例如“推车 158 kg”“手掌压瓶盖 130–340 N”）。</span></div>
+    <div><i class="t-p">问题</i><span>阈值散落在各处，没人知道为什么是这个数；改阈值必须知道它在防什么。</span></div></div></details>
+  <details><summary><span class="nm">人工审核队列 · 自带信息</span><span class="id">review.py · provided.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>代码无法确认的值写进 <code>review.yaml</code>，人填 accept/reject/value 后重跑；资产旁的 <code>bmk_provided.json</code> 或项目里的 <code>provided:</code> 直接给出某步结果。</span></div>
+    <div><i class="t-p">问题</i><span>不确定的东西不能静默放过；已有人工标注的资产不该再算一遍。</span></div></div></details>
+</details>
+
+<details><summary><span class="nm">B. 资产与机器人理解</span><span class="id">s0 · s3 · s1 · s1b</span><span class="gist">物体是什么、多重、怎么抓；机器人能做什么</span></summary>
+  <details><summary><span class="nm">s0 资产接入</span><span class="id">stages/s0_ingest.py</span></summary>
+    <details><summary><span class="nm">格式与坐标归一</span></summary><div class="leaf">
+      <div><i class="t-m">方法</i><span>非 USD 网格用 trimesh+pxr 转 USD；读 stage 元数据定朝上轴和单位，读不到就看包围盒 + 大模型看三视图；统一 Z 朝上、米制、刚体根。</span></div>
+      <div><i class="t-p">问题</i><span>genie_sim 物体是 Y 朝上；不同来源单位不一。</span></div></div></details>
+    <details><summary><span class="nm">碰撞体</span></summary><div class="leaf">
+      <div><i class="t-m">方法</i><span>有腔体的（篮子、碗）用贴壁的盒子拼，单体用凸包；高底盘的推车用四个球形脚轮 + 抬高的车身盒。</span></div>
+      <div><i class="t-p">问题</i><span>凸分解把购物篮填实了，东西放不进去；推车车身盒卡在地面凸起上。</span></div></div></details>
+    <details><summary><span class="nm">外来资产适配</span></summary><div class="leaf">
+      <div><i class="t-m">方法</i><span>BEHAVIOR-1K 资产先用 Fernet 密钥解密；忽略 <code>meta__*</code> 虚拟链接，按单刚体处理，1 kg 占位质量标给 s1 重算。</span></div>
+      <div><i class="t-p">问题</i><span>可行性测试引入的新资产库格式不同、质量是假的。</span></div></div></details>
+  </details>
+  <details><summary><span class="nm">s3 机器人能力卡</span><span class="id">stages/s3_robot.py · kin.py · robots/</span></summary>
+    <details><summary><span class="nm">运动链与夹爪</span></summary><div class="leaf">
+      <div><i class="t-m">方法</i><span>从 URDF 读身体关节、双臂链、末端；夹爪最大开口 89.6 mm 从手指几何算；底盘尺寸 760×640 mm。</span></div>
+      <div><i class="t-p">问题</i><span>后面所有可达、抓取宽度、站位间距都依赖这张卡。曾把底盘长宽写反，导致推车贴脸生成、机器人开局自转（见第 3 节）。</span></div></div></details>
+    <details><summary><span class="nm">逆解与可达图</span></summary><div class="leaf">
+      <div><i class="t-m">方法</i><span>纯 numpy 的阻尼最小二乘 IK（关节限位、肘部远离躯干等约束、腰关节多种子搜索），采样左右手、顶抓 / 侧抓可达图；和 genie 的 HardIKFKSolver 做正运动学对比，误差写进卡。</span></div>
+      <div><i class="t-p">问题</i><span>宿主机上快速判断“够不够得着”，不用每次起仿真；保证自己的运动学和仿真器一致。</span></div></div></details>
+    <details><summary><span class="nm">多机器人</span></summary><div class="leaf">
+      <div><i class="t-m">方法</i><span>G2 默认；<code>robot: {preset: g1}</code> 选 G1（分支 g1-wip，未合并）；自带 URDF 的机器人走 s3–s5 的运动学路径。</span></div>
+      <div><i class="t-p">问题</i><span>G1 用自己的 Isaac 运行器，genie_sim 跑不了；评测集要能为不同机器人生成。</span></div></div></details>
+  </details>
+  <details><summary><span class="nm">s1 语义与可操作性标注</span><span class="id">stages/s1_annotate.py · phys_ranges.py</span></summary>
+    <details><summary><span class="nm">类别与名称</span></summary><div class="leaf">
+      <div><i class="t-m">方法</i><span>渲染三视图 + 文件名给大模型判断类别、中英文名、别名。</span></div>
+      <div><i class="t-p">问题</i><span>资产只有文件名，任务指令和判定卡需要语义。</span></div></div></details>
+    <details><summary><span class="nm">抓取点</span></summary><div class="leaf">
+      <div><i class="t-m">方法</i><span>在碰撞网格上采样对向抓取，按夹爪宽度过滤；要求接触点外侧有手指空间、内表面和翻转法线的网格排除；有盒子碰撞体时两个接触点都必须落在碰撞体上；碗盘类下颌留在支撑面以上。</span></div>
+      <div><i class="t-p">问题</i><span>魔方内部面上采到抓取点；量杯所有抓取都在没有碰撞体的把手上，手指合在空气里；盘子边缘的捏取插进桌面。</span></div></div></details>
+    <details><summary><span class="nm">质量与摩擦（物理范围）</span></summary><div class="leaf">
+      <div><i class="t-m">方法</i><span>大模型只回答材质类别和结构（实心 / 装液体 / 空心 / 框架 / 电器），问 3 次投票；代码用网格体积 × 材质密度表算质量，投票分歧变成上下限。资产 USD 自带质量偏离估计 1.5 倍以上就不信。</span></div>
+      <div><i class="t-p">问题</i><span>直接问大模型要数字不可靠；资产自带质量错得离谱（刮刀 1.0 kg vs 估计 0.04–0.06，纸杯 0.165 vs 0.003–0.006），抓起来滑掉。</span></div></div></details>
+    <details><summary><span class="nm">稳定姿态、腔体、铰链</span></summary><div class="leaf">
+      <div><i class="t-m">方法</i><span>几何求稳定朝向、容器开口和内腔；铰接物体识别门 / 抽屉关节和把手（门板凸起处）。</span></div>
+      <div><i class="t-p">问题</i><span>放进容器、开门类任务需要这些结构信息。</span></div></div></details>
+  </details>
+  <details><summary><span class="nm">s1b 物理验证与标定</span><span class="id">stages/s1b_physics.py · physics_tests.py</span></summary>
+    <details><summary><span class="nm">Isaac 物理测试</span></summary><div class="leaf">
+      <div><i class="t-m">方法</i><span>每个资产单独起场景：静置、斜面滑动角、G2 夹爪抓起 + 保持 3 s + 摇晃、带着走（1 m/s²）、放下不滚、推车推力、门开启力与闭门漂移、铰接物体热身保持。</span></div>
+      <div><i class="t-p">问题</i><span>估出来的参数要在仿真里真能用：微波炉门在略倾斜台面上自己开了 4–9°；25.7 kg 的推车推不动。</span></div></div></details>
+    <details><summary><span class="nm">范围角点复测</span></summary><div class="leaf">
+      <div><i class="t-m">方法</i><span>所有参数取下界组合、上界组合各测一遍；失败的一侧向标称值收一半，最多 2 轮，仍失败就固定为标称值并进审核。</span></div>
+      <div><i class="t-p">问题</i><span>变体会在范围内随机抽参数，范围边缘必须也能完成任务。</span></div></div></details>
+    <details><summary><span class="nm">求解器设置按类别</span></summary><div class="leaf">
+      <div><i class="t-m">方法</i><span>小刚体 16/2 次迭代 + CCD + 去穿透限速；铰接物体 32/4；推车接触偏移 1 cm；写成 USD 覆盖层 <code>physics.usda</code>，后续阶段加载它。</span></div>
+      <div><i class="t-p">问题</i><span>PhysX 默认速度迭代 1 次时，微波炉柜体在 0.5 s 静置里扭了 ~29°、门甩到 32.7°；去穿透太快会把瓶子弹飞。</span></div></div></details>
+  </details>
+</details>
+
+<details><summary><span class="nm">C. 场景理解</span><span class="id">s2 · sim_support · nav</span><span class="gist">哪里能放东西、哪里能走</span></summary>
+  <details><summary><span class="nm">台面与层板</span><span class="id">stages/s2_scene.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>对场景碰撞网格做光线投射：找水平面、货架层板（高度差 1 cm 内合并）、2 cm 网格求可放置区（带洞的多边形）、上方净空和家具包围盒。</span></div>
+    <div><i class="t-p">问题</i><span>场景没有语义标注，要自动知道“桌面在哪、多大、上面空多少”。</span></div></div></details>
+  <details><summary><span class="nm">仿真碰撞体支撑探测</span><span class="id">sim_support.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>用 PhysX 射线打仿真器自己烘焙的碰撞体；整体偏移就把台面高度移到仿真高度，倾斜或掉空的格子从可放置区切掉。</span></div>
+    <div><i class="t-p">问题</i><span>仿真碰撞体和网格不一致：home_b 橱柜碰撞体比网格高 3 cm（放上去判“没放到”）；实验室“凳子”的凸包把座面和靠背连成斜坡，东西滑下去。</span></div></div></details>
+  <details><summary><span class="nm">可行走区与导航</span><span class="id">nav.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>把机器人身高范围内的障碍投影成占据栅格；底盘矩形到障碍点的精确距离；A* 带离障代价；最窄可过通道 0.81 m。</span></div>
+    <div><i class="t-p">问题</i><span>移动操作任务要先确认机器人能开到站位。</span></div></div></details>
+</details>
+
+<details><summary><span class="nm">D. 任务生成</span><span class="id">s4 · templates · cap_tasks</span><span class="gist">在这个场景里能出哪些任务、怎么判成败</span></summary>
+  <details><summary><span class="nm">模板枚举</span><span class="id">templates.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>模板 = 技能 × 物体 × 放置位：pick_place、put_in_container、open_articulated、open_then_pick、push_then_load、fetch_from_shelf、倒水、递给人、冰箱开门；按夹爪宽度、铰接类别、是否有层板过滤。</span></div>
+    <div><i class="t-p">问题</i><span>任务要覆盖移动 + 操作（约 60% 需要移动底盘），新增任务类型只加一条数据。</span></div></div></details>
+  <details><summary><span class="nm">能力类短任务</span><span class="id">cap_tasks.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>24 个能力模板（感知、语言、工具、双臂、物理、安全、记忆、规划等），复用参考解动作，新增 <code>answer</code>（写答案通道）和 <code>push</code>（推物体）两个原语；超市 A 轨的 nav_goto、pick_lift、place_on 等也在这里。</span></div>
+    <div><i class="t-p">问题</i><span>评测需要按能力维度拆开测，而不只是长流程的取放。</span></div></div></details>
+  <details><summary><span class="nm">候选筛选与指令</span><span class="id">stages/s4_tasks.py · irm.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>候选先过 IRM 预筛（目标点有没有可行站位），大模型按分层抽样挑选并写自然语言指令；过量生成（80 个候选）再由 s5 淘汰。</span></div>
+    <div><i class="t-p">问题</i><span>大量候选在 s5 才发现无解，浪费时间；指令要自然、不重复。</span></div></div></details>
+  <details><summary><span class="nm">判定卡</span><span class="id">stages/s4_tasks.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>按 evaluate_sim_bmk 的 bmk 规格写 YAML：检查点（抓住、放到目标多边形）、违规（翻倒、掉落、超时）、t_max；用 bmk.cli 校验。</span></div>
+    <div><i class="t-p">问题</i><span>自动生成的任务要能被现有评测器判分，结构与手写的 K01/K02/K03 相同。</span></div></div></details>
+</details>
+
+<details><summary><span class="nm">E. Layout 设计与检验</span><span class="id">s5 · irm · reach_check · gpu_reach</span><span class="gist">每个任务 5 个合格摆放</span></summary>
+  <details><summary><span class="nm">站位：逆可达图 IRM</span><span class="id">irm.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>对规划手臂预先算一次“底盘位姿 → 能抓到的目标”的表，按目标点反查可行站位（x, y, 朝向），再分支定界精确扫描；站位朝向与目标夹角 ≤ 55°。</span></div>
+    <div><i class="t-p">问题</i><span>随机抽站位再逐个检查：茶水间 1904 s、近千次拒绝；侧身站位从来抓不到。</span></div></div></details>
+  <details><summary><span class="nm">摆放采样</span><span class="id">stages/s5_layout.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>按种子并行、确定性抽样：物体在可放置区内，离边 4 cm、物体间 6 cm；移动任务起点到站位路程 ≥ 1.5 m；落地物体高出扫描地面 3 cm。</span></div>
+    <div><i class="t-p">问题</i><span>结果要可复现；扫描地面高低差 −1.4..+3 cm，固定高度生成的物体会嵌进地里。</span></div></div></details>
+  <details><summary><span class="nm">五项静态检查</span><span class="id">stages/s5_layout.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>可达（带 3 cm 余量）、路径（底盘 + 双臂 + 手中物体沿路径扫掠，离场景 ≥ 4 cm，不过就换朝向曲线或加宽 A* 重规划）、间距、开局判定（t=0 不能已满足成功条件）、扰动鲁棒（物体移 3 cm / 转 30° 仍可达）；另有一组故意做坏的 layout 必须被拒。</span></div>
+    <div><i class="t-p">问题</i><span>带着物体转弯时手臂刮到家具；layout 刚好在可达边缘，轻微扰动就失败。</span></div></div></details>
+  <details><summary><span class="nm">规划器一致性复核</span><span class="id">reach_check.py · gpu_reach.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>在容器里用参考解自己的规划器（genie HardIK + WaistChain，同一个 expand）把候选 layout 真规划一遍，不能执行的丢掉重抽；可选 cuRobo 批量 IK 加速；可放到 4 卡开发机上跑。</span></div>
+    <div><i class="t-p">问题</i><span>宿主机可达模型只是近似，s5 通过的 layout 在 s8 上规划失败。</span></div></div></details>
+</details>
+
+<details><summary><span class="nm">F. 生成 genie_sim 任务</span><span class="id">s6 · genie_task.py</span><span class="gist">把设计变成评测器能读的文件</span></summary>
+  <details><summary><span class="nm">任务文件</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>每个 layout 写 eval_tasks json、llm_task 下的 scene.usda / instructions / problems / scene_info、config；只写 <code>bmkgen_*</code> 前缀的文件，清单记进 <code>genie_files.json</code>。</span></div>
+    <div><i class="t-p">问题</i><span>不能污染 genie_sim 里手写的任务；交付时要知道生成了哪些文件。</span></div></div></details>
+  <details><summary><span class="nm">manifest · contract · 参考解计划</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span><code>manifest_g2m.json</code> 每个 layout 一条；contract 写物体类别、prim 路径、控制频率、夹持判定阈值 grip_delta、铰接部件关节号；s6 同时把技能绑定到具体位姿，生成参考解计划。</span></div>
+    <div><i class="t-p">问题</i><span>判定器需要知道物体和关节在哪；导出的评测包要带上 G2 专用的判定阈值。</span></div></div></details>
+  <details><summary><span class="nm">机器人出生高度</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>按轮子位置向下打射线取局部地面高度。</span></div>
+    <div><i class="t-p">问题</i><span>固定高度出生时机器人开局踢一下或卡进地面。</span></div></div></details>
+</details>
+
+<details><summary><span class="nm">G. 仿真验证</span><span class="id">s7 · s8 · s9 · repair · feedback</span><span class="gist">证明每个 layout 物理上稳、任务可完成、判定器判得对</span></summary>
+  <details><summary><span class="nm">s7 静置物理检查</span><span class="id">stages/s7_physics.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>站着不动跑一小段：物体漂移 &lt; 5 mm、倾斜 &lt; 3°、开局无穿透、出生高度没掉；离放置物体远的场景道具不稳报“场景不稳”，不算 layout 失败。</span></div>
+    <div><i class="t-p">问题</i><span>开局就倒的物体、嵌进家具的摆放；genie 实验室场景 70 个杂物自己会倒。</span></div></div></details>
+  <details><summary><span class="nm">s8 通用参考解</span><span class="id">stages/s8_oracle.py</span></summary>
+    <details><summary><span class="nm">动作原语</span><span class="id">primitives.py</span></summary><div class="leaf">
+      <div><i class="t-m">方法</i><span>navigate、grasp、lift、retreat、transit、place、place_in、release、push_to，双臂的 grasp2/lift2/place2；build_plan 绑定位姿，expand 用 genie IK 展开成关节轨迹。抓取细节：顶抓不让手掌压到瓶盖、按实测指尖深度下探、圆形物体抓在赤道以下、悬停接近绕开目标、先张开手指再解除附着。</span></div>
+      <div><i class="t-p">问题</i><span>需要一个不依赖学习的“标准答案”来证明 layout 可解；每类掉落都对应一条抓取规则（第 3 节）。</span></div></div></details>
+    <details><summary><span class="nm">参考解策略服务</span><span class="id">oracle_server.py</span></summary><div class="leaf">
+      <div><i class="t-m">方法</i><span>容器里的 websocket 服务回答 genie 的推理请求；底盘按真值闭环开到位（带物体时每步 0.2 m / 12°，转角按路程比例分配），手臂执行预算轨迹；接近卡住就沿原路退回走悬停路线。</span></div>
+      <div><i class="t-p">问题</i><span>开环执行误差累积；带物体开太快在拐弯时撞家具掉落。</span></div></div></details>
+    <details><summary><span class="nm">轨迹复用 · 空手即停</span><span class="id">traj_reuse.py · grasp_miss.py</span></summary><div class="leaf">
+      <div><i class="t-m">方法</i><span>成功回合的抓取选择按物体坐标系存下，同任务其他 layout 和变体先试它；夹爪合上但手里没东西就停止计划，判定器快进到结束。</span></div>
+      <div><i class="t-p">问题</i><span>每个 layout 重新搜索所有抓取分支很慢；没抓住还把整段运输跑完浪费时间。</span></div></div></details>
+    <details><summary><span class="nm">物理角点回合</span></summary><div class="leaf">
+      <div><i class="t-m">方法</i><span>每个任务额外用物理参数下界和上界各跑一回合。</span></div>
+      <div><i class="t-p">问题</i><span>变体抽到极端参数时任务是否还可完成。</span></div></div></details>
+  </details>
+  <details><summary><span class="nm">s9 判定自检</span><span class="id">stages/s9_judge.py · judge_replay.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>判定卡 validate + compile；参考解必须判成功；站着不动、开局宣布完成、乱挥手三种空策略必须判失败且失败标签对；前两种用 s7 的录制状态离线判定，乱挥手限 60 s；t_max = 最长成功参考解用时 × 2，向上取整到 10 s。</span></div>
+    <div><i class="t-p">问题</i><span>判定器可能误判（夹持阈值不对、门开局就读成已开）；手拍的 t_max（统一 120 s）和实际用时不符。</span></div></div></details>
+  <details><summary><span class="nm">失败修复循环</span><span class="id">repair.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>s7 不稳或 s8 逆解失败 → 拒掉该 layout，s5 重抽；参考解失败但有计划 → 大模型提有界参数修改（代码限幅）后重跑；判定自检不一致只进人工审核；最多 3 轮。</span></div>
+    <div><i class="t-p">问题</i><span>失败的 layout 不能只丢掉，要能自动补齐到 5 个。</span></div></div></details>
+  <details><summary><span class="nm">结果反馈</span><span class="id">feedback.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>按物体资产和目标支撑面统计历史参考解成败，给每个任务分配探测预算（默认关）。</span></div>
+    <div><i class="t-p">问题</i><span>583 个历史回合显示：同一任务内成败和 layout 几何无关（置换检验 p 0.4–0.98），只和资产 / 目标有关，所以几何先验没用；按资产先验后 feas3 墙钟 23.5 → 16.0 min。</span></div></div></details>
+</details>
+
+<details><summary><span class="nm">H. 变体与交付</span><span class="id">s10 · s11 · export · videos</span></summary>
+  <details><summary><span class="nm">s10 变体与分集</span><span class="id">stages/s10_variants.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>每个 layout 在 s5 已证明可达的扰动范围内移动物体、在物理范围内抽参数，用 s5 的检查复核；L4 留作评测（未见过的 layout），其余训练。</span></div>
+    <div><i class="t-p">问题</i><span>评测要测泛化，训练要有数据量（茶水间 867 个变体）。</span></div></div></details>
+  <details><summary><span class="nm">s11 冻结与报告</span><span class="id">stages/s11_freeze.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>所有依赖的 sha256、代码提交号、仿真器版本写进 manifest；HTML 报告；真机摆放卡（物体相对最近台面角的位置和容差）。</span></div>
+    <div><i class="t-p">问题</i><span>评测集要可复现、能核对没被改过；真机上要能按同一 layout 摆。</span></div></div></details>
+  <details><summary><span class="nm">评测包导出</span><span class="id">export_eval.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span><code>cli export</code> 只导参考解成功的 layout（可选全部 + 评测变体），格式 bmkgen-eval/1，可直接装进 evaluate_sim_bmk。</span></div>
+    <div><i class="t-p">问题</i><span>把生成结果交给评测仓库，而不是让评测方去翻输出目录。</span></div></div></details>
+  <details><summary><span class="nm">回放视频</span><span class="id">render_replay.py · videos.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>仿真时不渲染；事后按判定钩子记录的 20 Hz 状态 + 1 Hz 快照逐帧还原（不走物理步），RTX 渲染跟拍和头部相机两路，ffmpeg 编码；每任务 1 个成功 + 全部失败。</span></div>
+    <div><i class="t-p">问题</i><span>s8 不出画面，不看视频不知道 BMK 搭得怎么样；茶水间 61 个视频全部出片，夹爪还原误差中位 1.3 cm。</span></div></div></details>
+</details>
+
+<details><summary><span class="nm">I. 运行与算力</span><span class="id">accept · sim_batch · sim_speed · sim_version</span><span class="gist">无人值守跑完、跑得快、版本变了知道</span></summary>
+  <details><summary><span class="nm">无人值守验收</span><span class="id">accept.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>一条命令：工作站阶段 → 多 GPU 主机批量仿真 → 变体 / 冻结 → 汇总 → 视频；后台运行、断点续跑、<code>--stop</code> 按进程组停。</span></div>
+    <div><i class="t-p">问题</i><span>整轮要 2 小时，不能依赖有人盯着或 Claude 会话在线。</span></div></div></details>
+  <details><summary><span class="nm">批量调度</span><span class="id">tools/sim_batch.py · sim_host_run.sh</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>每个 GPU 槽位一个常驻容器 worker；先探后跑（每任务先跑一个 layout，成功才排其余）；两台主机一个队列；批次快照 = git HEAD + sha256 校验输入。</span></div>
+    <div><i class="t-p">问题</i><span>每回合起一次 Isaac 很慢；无解任务的 5 个 layout 都跑白费 GPU。</span></div></div></details>
+  <details><summary><span class="nm">仿真提速</span><span class="id">sim_speed.py · sim_launch.py · episode_plan.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>不渲染；策略静止后提前结束并快进判定；一个 Isaac 进程跑同一 layout 的多回合（含 s7+s8）；判定钩子只在物体变换变化时重读；底盘到位等待加停滞出口；并行探测、s9 空策略提前排队。</span></div>
+    <div><i class="t-p">问题</i><span>24 任务配对 A/B 墙钟 −27%；验收提速 feas3 −18%、feas2 −19%，逐任务判定相同。</span></div></div></details>
+  <details><summary><span class="nm">仿真版本锁与回归探针</span><span class="id">sim_version.py · sim_regress.py</span></summary><div class="leaf">
+    <div><i class="t-m">方法</i><span>genie_sim 相关代码 + G2 资产内容算版本号，进 s5–s9 缓存键；版本变了，每任务挑一个 layout 先重跑比对，再决定沿用旧结果还是全量重跑。</span></div>
+    <div><i class="t-p">问题</i><span>运控窗口经常更新 genie_sim / G2 控制，旧验收结果会悄悄失效。</span></div></div></details>
+</details>
+
+  </div>
+</section>
+
+<section>
+  <h2><span class="n">3</span>遇到的问题与解决</h2>
+  <p>按领域分组。大部分根因都是从判定钩子录下的 <code>states.jsonl</code>（物体 / 夹爪 / 底盘每帧状态）和服务日志里量出来的，数值也都记在 <code>rules.py</code> 对应规则的注释里。提交号 e79ab90 是骨架提交：那几条规则来自之前手工搭 K01–K03 时的事故，建仓时直接写进了规则表。<span class="st ok">已解决</span> <span class="st op">未解决</span></p>
+
+  <h3>资产与物理参数</h3>
+  <div class="tbl"><table>
+    <thead><tr><th>问题</th><th>现象 / 数据</th><th>根因</th><th>解决</th><th>提交</th></tr></thead>
+    <tbody>
+      <tr><td>资产质量不可信</td><td>推车 158 kg；刮刀 1.0 kg、纸杯 0.165 kg，抓起即滑落</td><td>资产作者随手填的质量；s1 直接信了 USD 里的值</td><td>动态物体 &gt; 30 kg 报警；USD 质量偏离材质估计 1.5 倍以上改用估计并进审核 <span class="st ok">已解决</span></td><td class="c">e79ab90 · 864e544</td></tr>
+      <tr><td>大模型给物理数字不靠谱</td><td>同一物体多次问得到差很多的质量</td><td>语言模型直接估质量 / 摩擦系数准确率低</td><td>大模型只选材质和结构（投票 3 次），代码按体积 × 密度表计算，分歧变成范围，范围两端在 s1b 复测 <span class="st ok">已解决</span></td><td class="c">57da6e0</td></tr>
+      <tr><td>购物篮放不进东西</td><td>物体落在篮口上方</td><td>凸分解把有腔体的物体填实</td><td>有腔体的用贴壁盒子拼碰撞体 <span class="st ok">已解决</span></td><td class="c">e79ab90</td></tr>
+      <tr><td>微波炉门自己开 / 柜体扭曲</td><td>门漂开 4–9°；200 Hz 静置时柜体扭 ~29°、门甩到 32.7°</td><td>铰链静摩擦 0.654 N·m 太小；PhysX 速度迭代默认 1 次</td><td>铰链静摩擦下限 1.5 N·m；铰接物体求解器 32/4 迭代，加闭门漂移测试 <span class="st ok">已解决</span></td><td class="c">e79ab90 · 57da6e0</td></tr>
+      <tr><td>BEHAVIOR-1K 资产不能直接用</td><td>USD 打不开；质量都是 1 kg；杯子带一堆虚拟链接</td><td>资产加密；OmniGibson 加载时才按类别密度设质量</td><td>Fernet 解密；忽略 <code>meta__*</code> 链接按单刚体处理，质量交给 s1 重算 <span class="st ok">已解决</span></td><td class="c">41bd559</td></tr>
+      <tr><td>抓取测试误判失败</td><td>台座拱形下刮刀掉 34 mm、柠檬滚走；碗壁滑进夹爪 32 mm</td><td>测试场景在合爪前就让物体受重力；碗会先下沉一次再卡住</td><td>合爪前物体无重量；允许先下沉 ≤ 40 mm，此后再算滑移 <span class="st ok">已解决</span></td><td class="c">7a1d437</td></tr>
+      <tr><td>抓取点采在不该抓的地方</td><td>魔方内部面；量杯全部抓在没碰撞体的把手上；盘沿捏取插进桌面</td><td>采样只看网格，不看外侧空间和碰撞体</td><td>接触点外侧要有手指空间；翻转内外颠倒的网格；有盒子碰撞体时接触点必须落在上面；下颌高于支撑面 <span class="st ok">已解决</span></td><td class="c">864e544 · 1c4441b · 3a87b7b</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>场景</h3>
+  <div class="tbl"><table>
+    <thead><tr><th>问题</th><th>现象 / 数据</th><th>根因</th><th>解决</th><th>提交</th></tr></thead>
+    <tbody>
+      <tr><td>物体开局掉到地上</td><td>可乐出生在地面（可行性测试 home_b）</td><td>genie 场景家具碰撞体大多 <code>collisionEnabled=false</code></td><td>项目开关 <code>scene.enable_collisions</code>；s7 检查出生高度跌落 &gt; 3 cm <span class="st ok">已解决</span></td><td class="c">41bd559</td></tr>
+      <tr><td>每个 layout 都判翻倒</td><td>laboratory_2 场景每回合都有东西倒</td><td>70 个动态杂物道具自己会倒</td><td><code>scene.freeze_props</code>；远处道具不稳只报“场景不稳” <span class="st ok">已解决</span></td><td class="c">41bd559</td></tr>
+      <tr><td>放到柜子上判“没放到”、凳子上东西滑走</td><td>橱柜碰撞体比网格高 3 cm；凳子凸包是斜坡</td><td>s2 按网格找台面，仿真按烘焙的碰撞近似体碰撞</td><td>s2 加仿真射线支撑探测，整体偏移就移台面高度，坏格子切掉。可行性重跑参考解 10/48 → 50/85 <span class="st ok">已解决</span></td><td class="c">1c4441b</td></tr>
+      <tr><td>推车开局滑走、机器人开局踢一下</td><td>扫描地面高低差 −1.4..+3 cm</td><td>物体和机器人按固定高度出生，嵌进地面</td><td>落地物体高 3 cm 出生；机器人按轮子处射线定高度；s7 和规划都用落定后的高度 <span class="st ok">已解决</span></td><td class="c">dd010b9 · d9e5c59 · ae69fdb</td></tr>
+      <tr><td>卡座靠背比桌边多伸 13 cm</td><td>站位撞靠背</td><td>只看桌面边缘</td><td>家具间隙 5 cm，按完整碰撞体算 <span class="st ok">已解决</span></td><td class="c">e79ab90</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>可达性与 layout</h3>
+  <div class="tbl"><table>
+    <thead><tr><th>问题</th><th>现象 / 数据</th><th>根因</th><th>解决</th><th>提交</th></tr></thead>
+    <tbody>
+      <tr><td>s5 通过、s8 规划不了</td><td>参考解在 IK 阶段失败</td><td>宿主机可达模型和参考解规划器（单 IK 分支、肘部禁区、关节余量）不一致</td><td>s5 在容器里用同一个规划器复核，规划不了的重抽 <span class="st ok">已解决</span></td><td class="c">11b9f9c · 0f844df</td></tr>
+      <tr><td>layout 采样太慢</td><td>茶水间 1904 s，近千次拒绝</td><td>随机抽站位再逐个检查</td><td>逆可达图 IRM 反查站位 + 分支定界扫描 <span class="st ok">已解决</span></td><td class="c">0b3b342 · daa1d23</td></tr>
+      <tr><td>带物体转弯撞家具</td><td>葡萄汁 L0 撞到台面</td><td>导航检查只算底盘，不算伸出的手臂和手中物体</td><td>底盘 + 双臂 + 物体沿路径扫掠，离场景 ≥ 4 cm，不过就换朝向曲线或加宽重规划 <span class="st ok">已解决</span></td><td class="c">e35f88f · b6ae50d</td></tr>
+      <tr><td>侧面目标抓不到</td><td>11 个“没抓住”里 5 个是目标在机器人侧面</td><td>关节空间接近时张开的夹爪扫过桌边（离场景 0–1.9 cm），手臂卡住</td><td>接近路径腕到夹爪轴线离场景 ≥ 3 cm，s5 同样检查 <span class="st ok">已解决</span></td><td class="c">7274bd8</td></tr>
+      <tr><td>推车开局压到机器人</td><td>机器人开局以 740°/s 自转撞车</td><td>机器人卡里底盘长宽写反（前后 0.32、半宽 0.375）</td><td>按实测底盘盒修正；影响所有站位（离边 ≥ 0.43 m） <span class="st ok">已解决</span></td><td class="c">b3f86f3</td></tr>
+      <tr><td>货架层板上取物没有站位</td><td>超市所有“从层板取”任务无解</td><td>上一层层板挡住接近路径，G2 手臂够不到</td><td>放到层板上可行（前沿 18 cm、伸手 ≤ 0.74 m）；取物需要更近站位或其他机器人 <span class="st op">未解决</span></td><td class="c">874c187</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>参考解（s8）</h3>
+  <div class="tbl"><table>
+    <thead><tr><th>问题</th><th>现象 / 数据</th><th>根因</th><th>解决</th><th>提交</th></tr></thead>
+    <tbody>
+      <tr><td>运输中掉落（第二轮 40/214）</td><td>瓶子被压扁挤出、被推开 10–13 cm</td><td>从状态记录看不是夹持力问题：顶抓在物体中心，手掌（夹爪中心以上 5.1 cm）以 130–340 N 压住瓶盖，下探卡在高处，抬起又从计划位置往下推</td><td>顶抓保证物体顶离手掌 ≥ 1 cm；抬起 / 后退从实测手的高度开始；松手后指尖抬过物体顶 <span class="st ok">已解决</span></td><td class="c">124e890</td></tr>
+      <tr><td>接近时把物体撞开</td><td>12 回合物体被推 9–13 cm</td><td>关节空间接近在物体旁 10–35 cm 处下到物体高度</td><td>夹爪进入物体周围就改走悬停路线：先到预抓取点正上方再竖直下降 <span class="st ok">已解决</span></td><td class="c">124e890</td></tr>
+      <tr><td>高瓶子抓前被碰倒</td><td>16.7 cm 果汁瓶 4/50</td><td>预抓取高度只比瓶顶高 4 mm，侧向移动时碰倒</td><td>顶抓预抓取让指尖高出物体顶 3 cm <span class="st ok">已解决</span></td><td class="c">0f844df</td></tr>
+      <tr><td>松手时瓶子被弹飞</td><td>放下瞬间物体飞出</td><td>先解除附着再张手，PhysX 去穿透把它弹开</td><td>先张开手指再解除附着；小刚体去穿透限速 <span class="st ok">已解决</span></td><td class="c">e79ab90 · 57da6e0</td></tr>
+      <tr><td>转大弯翻车</td><td>橙汁 L0 开出 4 s 后倾倒</td><td>平移按每步 1.0 m 限幅，50° 转角却一次发出</td><td>每步转角按剩余路程比例分配 <span class="st ok">已解决</span></td><td class="c">0f844df</td></tr>
+      <tr><td>带物体开太快撞家具</td><td>0.75 m/s、60–96°/s，偏离规划路线 12–25 cm</td><td>规划只留 4 cm 余量</td><td>持物时每步 0.2 m / 12°；41 个 layout 对比：掉落 7 → 3 <span class="st ok">已解决</span></td><td class="c">5d25b9e · 5760f34</td></tr>
+      <tr><td>橙子抓不稳 / 放下判失败</td><td>10 个 layout 里 5 个掉；放好的橙子判 lost</td><td>夹在橙子上半球；顶抓前移时张开的手指把橙子拨歪 35°</td><td>球形物体抓在中心以上 1.5 cm、指尖贴近桌面；只沿夹爪方向偏移 <span class="st ok">已解决</span></td><td class="c">0f844df · 5d25b9e</td></tr>
+      <tr><td>小物体抓起就掉</td><td>笔、螺丝刀 14 次里 13 次抬起时掉</td><td>按估计指尖深度下探，实际合拢的指尖离桌面还有 2 cm，夹的是空气</td><td>从 62 回合 / 2.9 万帧实测“开口 → 指尖深度”表，低物体按它下探 <span class="st ok">已解决</span></td><td class="c">f175d3f · e3d2f9b</td></tr>
+      <tr><td>推车推着推着翻 / 脱手</td><td>L1 从未通过；车每步倾 ~5°，外侧手从 15 mm 车沿滑脱</td><td>先后试过偏航阻尼、跟随控制都是误判；分步子测试才找到：推的方向和 s5 检查的方向差 ~50°，车角骑上卡座边</td><td>推车段朝向沿路径；起点朝向取自推车路径；转弯 &gt; 75° 的路径拒掉 <span class="st ok">已解决</span></td><td class="c">55998e2 · a9ec30f</td></tr>
+      <tr><td>双臂计划时手臂交叉</td><td>推车 s8 判 side_violation</td><td>关节插值时腕和夹爪跨到另一侧</td><td>双臂关节运动各自留在本侧 <span class="st ok">已解决</span></td><td class="c">b0d627d</td></tr>
+      <tr><td>接近途中卡住</td><td>40 次掉落里 8 次手离目标 30–40 cm 停住</td><td>场景间隙、肘部位置都区分不出成败</td><td>执行时检测卡住就退回走悬停路线；根因仍未知 <span class="st op">未解决</span></td><td class="c">5d25b9e</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>判定</h3>
+  <div class="tbl"><table>
+    <thead><tr><th>问题</th><th>现象 / 数据</th><th>根因</th><th>解决</th><th>提交</th></tr></thead>
+    <tbody>
+      <tr><td>抓住了却判没抓</td><td>柠檬进了碗，grasp_1 从不触发</td><td>判定钩子的夹持阈值 0.15 是另一种夹爪的标定；G2 夹 65 mm 柠檬只合到 0.141</td><td>G2 用 0.03，写进 contract 的 grip_delta，导出包自带 <span class="st ok">已解决</span></td><td class="c">81823d5 · 4de2a0b</td></tr>
+      <tr><td>冰箱门开局就算“已打开”</td><td>参考解 17 s 就成功，空策略也成功</td><td>底座的世界固定关节让门开局读到 120° 上限；contract 没写门的关节号</td><td>固定关节换成底座 120 kg 质量；contract 写铰接部件关节号 <span class="st ok">已解决</span></td><td class="c">43d7d48</td></tr>
+      <tr><td>t_max 不合理</td><td>手拍统一 120 s；参考解实际 45–96 s</td><td>s4 只能猜</td><td>s9 按成功参考解用时 × 2 标定 <span class="st ok">已解决</span></td><td class="c">0f844df</td></tr>
+      <tr><td>乱挥手空策略太费时</td><td>105 回合每个都跑满 240 s，没一个碰到检查点</td><td>整段都在挥</td><td>只挥 60 s，之后静止并快进判定 <span class="st ok">已解决</span></td><td class="c">1d4bbbe</td></tr>
+      <tr><td>推车判定卡编译失败</td><td>s9 compile 找不到 shopping_cart</td><td>卡里写的类别名和 contract 不一致</td><td>按资产类别取物体参数 <span class="st ok">已解决</span></td><td class="c">a9ec30f</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>运行、算力与协作</h3>
+  <div class="tbl"><table>
+    <thead><tr><th>问题</th><th>现象 / 数据</th><th>根因</th><th>解决</th><th>提交</th></tr></thead>
+    <tbody>
+      <tr><td>genie 回合启动就崩</td><td>numba 导入失败</td><td>继承了 Kit 的 pip_prebundle 环境</td><td>在干净的登录 shell 里启动 <span class="st ok">已解决</span></td><td class="c">daa1155</td></tr>
+      <tr><td>P110 链路慢且丢包</td><td>~40 KB/s，同步常中断</td><td>跨地域网络</td><td>选择性 rsync + 重试；大文件（states/snapshots）留在远端，只回传结果 <span class="st ok">已解决</span></td><td class="c">37d3c54</td></tr>
+      <tr><td>状态文件损坏</td><td>state.json 被截断</td><td>同步时覆盖到一半</td><td>只用能解析的副本替换；提供重建工具 <span class="st ok">已解决</span></td><td class="c">6fb983f</td></tr>
+      <tr><td>两台主机结果互相覆盖</td><td>最终同步把新结果换成另一台的旧副本</td><td>rsync 不看时间</td><td>回传加 <code>-u</code>；worker 交错启动（顺带修了 list.sort 清空列表的 bug） <span class="st ok">已解决</span></td><td class="c">1a127d6 · 314cb0a</td></tr>
+      <tr><td>开发机上所有批量单元都失败</td><td>“No config matches”</td><td>宿主机模式下 sitecustomize 把镜像目录排在 PYTHONPATH 前；版本目录变量没导出</td><td>修路径顺序和环境变量 <span class="st ok">已解决</span></td><td class="c">41bd559</td></tr>
+      <tr><td>批量跑的不是改过的代码</td><td>改动没生效</td><td>批次快照 = git HEAD，不含未提交改动和相对路径的站点文件</td><td>规定：accept 前先提交；站点文件用绝对路径 <span class="st ok">已解决</span></td><td class="c">511e35f</td></tr>
+      <tr><td>s1b 悄悄跑在工作站 GPU 上</td><td>远程失败后回退到本机 Isaac</td><td>默认允许本地回退</td><td><code>physics.local_fallback: false</code> <span class="st ok">已解决</span></td><td class="c">b3f86f3</td></tr>
+      <tr><td>改了被 import 的模块不重跑</td><td>缓存命中旧结果</td><td>缓存键只含阶段文件</td><td>缓存键加 import 的包内模块和引用的规则值 <span class="st ok">已解决</span></td><td class="c">dfc5b10</td></tr>
+      <tr><td>运控更新后旧结果失效</td><td>不知道哪些结果还能用</td><td>genie_sim / G2 控制版本没进缓存键</td><td>版本号进 s5–s9 缓存键 + 回归探针 <span class="st ok">已解决</span></td><td class="c">507d43a</td></tr>
+      <tr><td>多窗口同时改代码</td><td>批量中途另一窗口改了 <code>p110_run.sh</code>，4 个任务结果没回传</td><td>共享一个工作目录</td><td>各自用 git worktree 和分支，只提交自己的文件；重新挂接补同步 <span class="st ok">已解决</span></td><td class="c">—</td></tr>
+      <tr><td>误删别人的结果、误杀自己的会话</td><td>清理磁盘删了另一窗口还要用的两轮 G2 结果；<code>pkill -f</code> 匹配到自己的 ssh</td><td>按模式批量操作</td><td>删前问产出方；只按 PID 停进程 <span class="st ok">已解决</span></td><td class="c">—</td></tr>
+      <tr><td><code>--until s4</code> 跑过头</td><td>一路跑到本地 s7</td><td>只认完整阶段名</td><td>用完整名 <code>s4_tasks</code>（已写进文档） <span class="st ok">已解决</span></td><td class="c">—</td></tr>
+      <tr><td>机器人开局偶发飞出 / 倒地</td><td>约 4/20 回合，站着不动也会</td><td>genie 侧，低并发也出现</td><td>重跑该回合；原因待查 <span class="st op">未解决</span></td><td class="c">—</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section>
+  <h2><span class="n">4</span>方法上的经验</h2>
+  <div class="lessons">
+    <div class="lesson"><b>代码当裁判，大模型只提议</b><p>大模型负责语义（类别、材质、指令），所有数值由代码计算或在仿真里测；大模型的修改建议一律限幅。这让结果可复现，也让错误能被检查出来。</p></div>
+    <div class="lesson"><b>先量后改</b><p>“运输中掉落”最初看起来像夹持力不够，量了 states.jsonl 才发现物体在手里一直没动，问题出在手掌压瓶盖和接近路线。小物体掉落同理：实测指尖深度表比估计深 1 cm。</p></div>
+    <div class="lesson"><b>连续失败就拆成子测试</b><p>推车 L1 先后加偏航阻尼、跟随控制都是误判；改用脚本化的分步回合逐项测，一轮就找到“推的方向和检查的方向差 50°”和地面高度两个真因。冰箱门、Dex1 手指也是这样定位的。</p></div>
+    <div class="lesson"><b>让数据否定假设</b><p>本以为失败的 layout 在几何上有规律，583 个回合的置换检验说没有，成败只取决于资产和目标面，于是反馈改按资产做。</p></div>
+    <div class="lesson"><b>每个阈值写明来源</b><p><code>rules.py</code> 每条规则都写事故和数据。改阈值的人能知道它在防什么，也能判断新场景下是否还适用。</p></div>
+    <div class="lesson"><b>验证要包括判定器本身</b><p>空策略必须失败这一条，抓出了冰箱门开局即“已开”、夹持阈值不适配 G2 等判定器问题，否则这些任务会被当成“简单任务”交付。</p></div>
+  </div>
+</section>
+
+<section>
+  <h2><span class="n">5</span>时间线</h2>
+  <div class="tl">
+    <div><b>11-26</b>骨架、设计文档、s0–s11 全部阶段首版，Gemini 后端，P110 运行器，修复循环。</div>
+    <div><b>11-27</b>IRM 站位、仿真提速（不渲染、提前结束、多回合进程）、第一轮无人值守验收。</div>
+    <div><b>11-28</b>物理参数改为范围、轨迹复用、常驻 worker 与两机队列、仿真版本锁；第二轮验收 150/208；分析 40 次掉落并修参考解。</div>
+    <div><b>11-29</b>全量验收 201/218（92%），44 个任务都有成功；5 个可行性 BMK 暴露 genie 场景问题，碰撞体支撑探测；回放视频；推到 GitHub。</div>
+    <div><b>11-30</b>验收提速（−18/−19%）、结果反馈、任意大模型、自带信息、评测包导出、24 个能力模板、通用主机名。</div>
+    <div><b>12-01</b>资产质量 / 抓取采样质量修复、双臂抬箱和推车、冰箱开门、递物给人、超市 A 轨任务。</div>
+    <div><b>12-02</b>能力类与双臂分支合入 main（760a2ac）并推送；G1 工作暂存在 g1-wip 分支。</div>
+  </div>
+</section>
+
+<section>
+  <h2><span class="n">6</span>还没解决的</h2>
+  <div class="tbl"><table>
+    <thead><tr><th>问题</th><th>现状</th></tr></thead>
+    <tbody>
+      <tr><td>货架层板取物</td><td>G2 在上层层板下够不到，超市取物任务无站位；需要更近站位或换机器人。</td></tr>
+      <tr><td>接近途中卡住</td><td>能自动退回重试，但根因未知，仍有少量 layout 失败。</td></tr>
+      <tr><td>机器人开局偶发飞出</td><td>约 4/20 回合，genie 侧问题，未定位。</td></tr>
+      <tr><td>G1 支持</td><td>走到站位可行，完整取放回合尚未通过；代码在 g1-wip 分支，需要变基到 main。</td></tr>
+      <tr><td>液体 / 布料</td><td>倒水模板单回合成功，批量 0/3（量杯把手太细，横向余量 0.45 cm 小于误差）；布料没有资产，暂不做。</td></tr>
+      <tr><td>铰接物体覆盖面</td><td>只支持竖直铰链门（柜子、微波炉、冰箱）；翻盖、抽拉式冰柜不支持。</td></tr>
+    </tbody>
+  </table></div>
+</section>
+</div>
+
+<script>
+document.getElementById('expand').addEventListener('click', function () {
+  document.querySelectorAll('#tree details').forEach(function (d) { d.open = true; });
+});
+document.getElementById('collapse').addEventListener('click', function () {
+  document.querySelectorAll('#tree details').forEach(function (d) { d.open = false; });
+});
+</script>
+</body>
+</html>
