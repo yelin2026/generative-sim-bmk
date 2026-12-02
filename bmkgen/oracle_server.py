@@ -56,6 +56,8 @@ ap.add_argument("--flail-s", type=float, default=0.0, help="flail: sweep for thi
 ap.add_argument("--abort-on-miss", action="store_true", help="oracle: the grip closed on the grasp object but the hand "
                 "is empty (no contact, fingers fully closed or the object far from the hand, bmkgen/grasp_miss.py) and no "
                 "later grasp follows -> skip the rest of the plan and hold (lift / drive / place cannot change the outcome)")
+ap.add_argument("--steps-in", default="", help="debug / sub-tests: execute these executor steps instead of planning; json "
+                "{\"episodes\": [[step, ...], ...]}: one list per oracle episode of the process (the last one repeats)")
 ap.add_argument("--episode-policies", default="", help="comma list: policy of the process's 1st, 2nd, ... episode "
                 "(genie --benchmark.num_episode; the last entry holds for the rest), e.g. stand_still,oracle = the s7 hold "
                 "episode, then the s8 oracle episodes in the same Isaac process (bmkgen/episode_plan.py); --policy oracle")
@@ -81,6 +83,7 @@ def log(**kw):
 
 
 STEPS = []
+STEPS_BY_EP = None
 ARM_IK = None
 if (a.policy == "oracle" or a.check) and PLAN.get("error"):
     log(event="plan_error", error="build_plan: " + PLAN["error"])
@@ -95,7 +98,10 @@ if a.policy == "oracle" or a.check:
         except Exception as e:  # noqa: BLE001 - plan without the clearance check rather than not at all
             log(event="scene_fail", error=f"{type(e).__name__}: {e}"[:200])
     try:
-        if a.reuse_lib:                                      # traj_reuse falls back to the planner per block
+        if a.steps_in:                                       # scripted sub-test steps (no planning)
+            STEPS_BY_EP = json.load(open(a.steps_in))["episodes"]
+            STEPS = STEPS_BY_EP[0]
+        elif a.reuse_lib:                                      # traj_reuse falls back to the planner per block
             from bmkgen import traj_reuse as TR
             STEPS = TR.expand(PLAN, a.reuse_lib, log=lambda m: log(event="planner", msg=m), event=log)
         else:
@@ -313,12 +319,15 @@ def lift_start(traj, tg) -> int:
 
 
 def step(req):
-    global st
+    global st, STEPS
     ep = req.get("params", {}).get("episode_idx")
     if ep is not None and ep != EPISODE[0]:     # genie --benchmark.num_episode > 1: same connection, next episode
         if EPISODE[0] is not None:
-            st = new_state()
             EP_N[0] += 1
+            if STEPS_BY_EP:                  # --steps-in: the k-th oracle episode runs the k-th scripted list
+                k = sum(episode_policy(a.episode_policies, i, a.policy) == "oracle" for i in range(EP_N[0]))
+                STEPS = STEPS_BY_EP[min(k, len(STEPS_BY_EP) - 1)]
+            st = new_state()
             log(event="episode", idx=ep, policy=cur_policy())
         EPISODE[0] = ep
     S = req.get("params", {}).get("states", {})
@@ -353,19 +362,29 @@ def step(req):
     st["n"] += 1
     info = {}
     if w["kind"] == "drive":
+        goal = list(w["goal"])
+        fo = w.get("follow")
+        R_obj = ((tg.get("objects_rot") or {}).get(fo)) if fo else None
+        if R_obj is not None:            # cart push: turn with the cart (primitives.follow_yaw_offset)
+            rel = math.atan2(R_obj[1][0], R_obj[0][0])
+            if st.get("follow0") is None:
+                st["follow0"] = rel
+            st["follow_off"] = PR.follow_yaw_offset(rel, st["follow0"], gain=float(w.get("follow_gain", PR.CART_FOLLOW_GAIN)))
+            goal[2] = goal[2] + st["follow_off"]
+            info.update(follow_off_deg=round(st["follow_off"], 2), cart_rel_deg=round(math.degrees(rel), 2))
         # cart push (primitives._plan_cart): smaller steps / chunks per inference while the hands hold the cart
-        cmd, dist, dyaw = wheels_to(tg, w["goal"], w.get("step", a.drive_step), w.get("yaw", a.drive_yaw),
+        cmd, dist, dyaw = wheels_to(tg, goal, w.get("step", a.drive_step), w.get("yaw", a.drive_yaw),
                                     prop_yaw=PROP_YAW)
         n = int(w.get("chunk", a.drive_chunk))
         arms(res, [st["jhold"]], n)
         res["wheels"] = {"values": [cmd] * n, "kind": "POSE_DELTA"}
-        adv = (dist < w["tol"] and dyaw < math.radians(2.0)) or st["n"] >= w.get("max_n", 80)
-        info.update(base=[round(float(bp[0]), 3), round(float(bp[1]), 3), round(math.degrees(byaw), 1)], goal=w["goal"],
+        adv = (dist < w["tol"] and dyaw < math.radians(w.get("yaw_tol_deg", 2.0))) or st["n"] >= w.get("max_n", 80)
+        info.update(base=[round(float(bp[0]), 3), round(float(bp[1]), 3), round(math.degrees(byaw), 1)], goal=goal,
                     dist_cm=dist * 100, dyaw_deg=math.degrees(dyaw))
         if w.get("name") == "push":
             info.update(touching=tg.get("gripper_contacts"), grip_q=S.get("gripper_states"))
         if adv:
-            st["base_goal"] = w["goal"]
+            st["base_goal"] = goal
     elif w["kind"] == "answer":               # capability templates: submit the layout's expected answer, then go on
         if a.targets_file:
             with open(os.path.join(os.path.dirname(a.targets_file), "answers.jsonl"), "a") as f:

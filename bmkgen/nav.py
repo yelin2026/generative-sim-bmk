@@ -51,8 +51,12 @@ class Footprint:
         return loc @ np.array([[c, s], [-s, c]]) + np.asarray(xy, float)[:2]
 
 
-# Agibot G2 wheeled base ~0.75 (wide) x 0.64 (deep) m; arms in the start posture stay inside the width.
-G2 = Footprint("g2", front=0.32, back=0.32, half_width=0.375)
+# Agibot G2 wheeled base: 0.76 m long (x, forward) x 0.64 m wide (spec sheet 760 x 640 mm; robot USD /genie/base_link
+# x -0.375..0.382, y +-0.318 = rules.G2_BASE_BOX_M). Until 12-01 this was front / back 0.32, half width 0.375 (length and
+# width swapped): the base reached 6 cm further than s5 knew, the cart spawned "5 cm" ahead of it (push_then_load /
+# bim_cart_push) overlapped it by 1.2 cm -> the robot shot off spinning (740 deg/s) at t=0 and sent the cart rolling
+# 1.57 m (cap_teahouse bim_cart_push L0 s7). Arms in the start posture stay inside the width.
+G2 = Footprint("g2", front=rules.G2_BASE_BOX_M[1][0], back=-rules.G2_BASE_BOX_M[0][0], half_width=rules.G2_BASE_BOX_M[1][1])
 G2_NAV_RADIUS = 0.37          # aisle erosion radius: the 0.81 m aisle (rules.AISLE_MIN_M) must stay passable
 
 

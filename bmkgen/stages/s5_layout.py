@@ -876,7 +876,7 @@ class Sampler:
             side = 1 if self.rng.random() < 0.5 else -1
             cxy, cyaw, _ = self._container_on_floor(st, side)
             floor[cprim] = {"asset_id": cid, "xy": [round(cxy[0], 4), round(cxy[1], 4)], "yaw_deg": round(math.degrees(cyaw), 2),
-                            "z": round(self.w.meta.floor_z - ca.lo[2] + 0.002, 4), "lo": ca.lo.tolist(), "hi": ca.hi.tolist()}
+                            "z": round(self.w.meta.floor_z - ca.lo[2] + rules.FLOOR_SPAWN_CLEAR_M, 4), "lo": ca.lo.tolist(), "hi": ca.hi.tolist()}
             plc = self.place_objs(src, st, objs, removed)
         else:
             plc_c = self.place_objs(src, st, [cid], removed)
@@ -907,17 +907,33 @@ class Sampler:
         plc = self.place_objs(src, st, objs, removed)
         # the start is drawn until the card's t=0 judge is clean (cart not already "at the counter"); check_layout
         # re-verifies it, so this only saves sampling attempts
-        L = None
+        L, turned = None, []
         for _ in range(12):
-            start = self.start_for(push_end[:2], fp=nav.cart_push_footprint(self.w.fp, cfp.front + cfp.back, cfp.half_width, CART_GAP_M),
-                                   cart=hold)
+            comb = nav.cart_push_footprint(self.w.fp, cfp.front + cfp.back, cfp.half_width, CART_GAP_M)
+            start = self.start_for(push_end[:2], fp=comb, cart=hold)
+            from .. import genie_task
+            # face along the push path (what the cart sweep checks and genie_task._leg_path "push" executes): the
+            # start_for heading is 45 deg quantized + 20 deg jitter (12-01 cap cart L1: 49 deg crab, cart hit a booth)
+            path, _ = nav.astar(self.w.grid, start[:2], push_end[:2], self.w.nav_radius)
+            h = genie_task.push_heading([(float(p[0]), float(p[1])) for p in path]) if path is not None else None
+            if h is None:
+                continue
+            start = (start[0], start[1], h)
+            if (self.w.grid.rect_clearance(start[:2], h, comb) < rules.ROBOT_START_CLEARANCE_M or
+                    self.w.grid.rect_clearance(np.asarray(start[:2]) + _rot(h) @ [hold, 0.0], h, self._cart_fp())
+                    < rules.ROBOT_START_CLEARANCE_M):
+                continue
+            turn = abs((math.degrees(pyaw - start[2]) + 180.0) % 360.0 - 180.0)
+            if turn > rules.CART_PUSH_MAX_TURN_DEG:            # heading change start -> push end (rules: hands slid off)
+                turned.append(round(turn))
+                continue
             cxy = np.asarray(start[:2]) + _rot(start[2]) @ [hold, 0.0]
             cprim = f"/World/Objects/{_name(cid)}"
             floor = {cprim: {"asset_id": cid, "xy": [round(cxy[0], 4), round(cxy[1], 4)], "yaw_deg": round(math.degrees(start[2]), 2),
-                             "z": round(self.w.meta.floor_z - ca.lo[2] + 0.002, 4), "lo": ca.lo.tolist(), "hi": ca.hi.tolist(),
+                             "z": round(self.w.meta.floor_z - ca.lo[2] + rules.FLOOR_SPAWN_CLEAR_M, 4), "lo": ca.lo.tolist(), "hi": ca.hi.tolist(),
                              "held": True, "hold_m": hold}}
             park = {cprim: {"xy": [round(pxy[0], 4), round(pxy[1], 4)], "yaw_deg": round(math.degrees(pyaw), 2),
-                            "z": floor[cprim]["z"]}}
+                            "z": round(self.w.meta.floor_z - ca.lo[2] + 0.002, 4)}}       # settled height
             tg = [{"kind": "grasp", "obj": p.prim, "local": [0, 0, 0], "approach": "side"} for p in plc]
             d = self._drop_target(ca, cprim)
             d["xyz"] = _target_xyz(d, {}, park, stance=st).tolist()
@@ -932,6 +948,8 @@ class Sampler:
             L.params["cart_park"] = park[cprim]
             if judge_t0(self.w, self.t, L)["ok"]:
                 break
+        if L is None:
+            raise SampleError(f"cart push turns more than {rules.CART_PUSH_MAX_TURN_DEG:g} deg from every start ({turned})")
         return L
 
     def _open_articulated(self):

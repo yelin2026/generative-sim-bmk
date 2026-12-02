@@ -142,6 +142,23 @@ def _rdp(pts, eps=0.05):
 
 
 YAW_MODES = ("blend", "turn_first", "follow", "turn_last")
+PUSH_WP_M, PUSH_LOOK_M = 0.3, 0.6          # _leg_path "push": waypoint spacing / heading look-ahead (= s5 _sweep look)
+
+
+def push_heading(xy, look=PUSH_LOOK_M) -> Optional[float]:
+    """heading (rad) from the first point of a path to the point `look` m along it (None for a path shorter than 5 cm)"""
+    acc, prev = 0.0, xy[0]
+    for p in xy[1:]:
+        d = math.dist(prev, p)
+        if acc + d >= look:
+            f = (look - acc) / max(d, 1e-9)
+            p = (prev[0] + (p[0] - prev[0]) * f, prev[1] + (p[1] - prev[1]) * f)
+            break
+        acc, prev = acc + d, p
+    q = p if len(xy) > 1 else xy[0]
+    if math.dist(xy[0], q) < 0.05:
+        return None
+    return math.atan2(q[1] - xy[0][1], q[0] - xy[0][0])
 
 
 def _leg_path(xy, yaw0, stance, mode="blend"):
@@ -151,7 +168,10 @@ def _leg_path(xy, yaw0, stance, mode="blend"):
       turn_first turn in place to the stance yaw at the start, then translate
       follow     base axes aligned with each straight segment (the multiple of 90 deg nearest to the current yaw: the
                  swerve base drives sideways as well), turning in place at the corners and at the stance
-      turn_last  translate at yaw0, turn in place at the stance"""
+      turn_last  translate at yaw0, turn in place at the stance
+      push       cart push legs: waypoints every PUSH_WP_M, each facing the path point PUSH_LOOK_M ahead - the heading
+                 s5's cart sweep (s5_layout._sweep) checked; 12-01 cap cart L1: the blend profile crabbed the cart ~50 deg
+                 off that heading and its corner rode onto a booth edge the sweep had cleared"""
     pts = []
     for p in list(xy) + [stance[:2]]:
         if not pts or math.dist(pts[-1], p) > 1e-3:
@@ -174,6 +194,27 @@ def _leg_path(xy, yaw0, stance, mode="blend"):
         if mode == "turn_first":
             out.append([round(pts[0][0], 4), round(pts[0][1], 4), round(y, 2)])
         out += [[round(p[0], 4), round(p[1], 4), round(y, 2)] for p in pts[1:]]
+    elif mode == "push":
+        P = [tuple(p) for p in pts]
+        cum = [0.0]
+        for a, b in zip(P[:-1], P[1:]):
+            cum.append(cum[-1] + math.dist(a, b))
+        tot = cum[-1]
+
+        def at(sv):
+            sv = min(max(sv, 0.0), tot)
+            k = max(i for i in range(len(cum)) if cum[i] <= sv) if sv < tot else len(cum) - 2
+            k = min(k, len(P) - 2)
+            f = (sv - cum[k]) / max(cum[k + 1] - cum[k], 1e-9)
+            return (P[k][0] + (P[k + 1][0] - P[k][0]) * f, P[k][1] + (P[k + 1][1] - P[k][1]) * f)
+        y = yaw0
+        sv = PUSH_WP_M
+        while sv < tot - 1e-6:
+            p, q = at(sv), at(sv + PUSH_LOOK_M)
+            if math.dist(p, q) > 0.05:
+                y = y + wrap(math.degrees(math.atan2(q[1] - p[1], q[0] - p[0])) - y)
+            out.append([round(p[0], 4), round(p[1], 4), round(y, 2)])
+            sv += PUSH_WP_M
     elif mode == "follow":
         y = yaw0
         for a, b in zip(pts[:-1], pts[1:]):
@@ -218,7 +259,8 @@ def layout_nav(task: TaskSpec, layout: Layout) -> dict:
         st = [float(v) for v in site["stance"]]
         leg = next((g for g in legs if g.get("to") == i + 1), None)
         nav["stances"][key] = st
-        nav["paths"][key] = _leg_path((leg or {}).get("path") or [prev[:2]], prev[2], st, (leg or {}).get("yaw_mode", "blend"))
+        mode = "push" if site.get("push") else (leg or {}).get("yaw_mode", "blend")    # cart: the swept heading
+        nav["paths"][key] = _leg_path((leg or {}).get("path") or [prev[:2]], prev[2], st, mode)
         nav["site_keys"].append(key)
         for t in site.get("targets") or []:
             if t["kind"] in ("place", "drop") and t.get("xyz"):
@@ -503,9 +545,83 @@ def _weld(layer, obj_path: str, ob: dict):
     Sdf.AttributeSpec(j, "physics:localRot1", Sdf.ValueTypeNames.Quatf).default = Gf.Quatf(1, 0, 0, 0)
 
 
+_FLOOR_MESH: Dict[str, Any] = {}
+G2_WHEEL_XY = [(dx, dy) for dx in (-0.23, 0.23) for dy in (-0.218, 0.218)]   # wheel contact points, base frame (USD)
+ROBOT_SPAWN_CLEAR_M = 0.005
+
+
+def floor_heights(usd: str, xy, z0: float = 0.3, margin: float = 0.5) -> List[Optional[float]]:
+    """z (m) of the first static collider surface below z0 at each (x, y) of the scene usd (downward rays; None where
+    nothing is hit). Meshes with an enabled collision API outside moving bodies (as primitives.SceneCloud), loaded
+    once per usd; only the triangles within `margin` of the queries go into the ray mesh."""
+    import numpy as np
+    import trimesh
+    from pxr import Usd, UsdGeom, UsdPhysics
+    from .primitives import _moves
+    if usd not in _FLOOR_MESH:
+        st = Usd.Stage.Open(usd)
+        V, F, n = [], [], 0
+        it = iter(Usd.PrimRange(st.GetPseudoRoot()))
+        for prim in it:
+            if _moves(prim):
+                it.PruneChildren()
+                continue
+            if not prim.IsA(UsdGeom.Mesh) or not prim.HasAPI(UsdPhysics.CollisionAPI):
+                continue
+            en = prim.GetAttribute("physics:collisionEnabled")
+            if en and en.HasAuthoredValue() and en.Get() is False:
+                continue
+            m = UsdGeom.Mesh(prim)
+            pts = np.array(m.GetPointsAttr().Get() or [], float)
+            if not len(pts):
+                continue
+            M = np.array(UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(0), float)
+            cnt = np.array(m.GetFaceVertexCountsAttr().Get()); idx = np.array(m.GetFaceVertexIndicesAttr().Get())
+            tris, o = [], 0
+            for c in cnt:
+                tris += [[idx[o], idx[o + k], idx[o + k + 1]] for k in range(1, c - 1)]
+                o += c
+            V.append(pts @ M[:3, :3] + M[3, :3]); F.append(np.array(tris, int) + n); n += len(pts)
+        _FLOOR_MESH[usd] = (np.concatenate(V), np.concatenate(F)) if V else (np.zeros((0, 3)), np.zeros((0, 3), int))
+    V, F = _FLOOR_MESH[usd]
+    q = np.asarray(xy, float).reshape(-1, 2)
+    if not len(F):
+        return [None] * len(q)
+    T3 = V[F]
+    lo, hi = T3[:, :, :2].min(1), T3[:, :, :2].max(1)
+    keep = np.all(lo <= q.max(0) + margin, 1) & np.all(hi >= q.min(0) - margin, 1) & (T3[:, :, 2].min(1) < z0)
+    if not keep.any():
+        return [None] * len(q)
+    used = np.unique(F[keep])
+    remap = -np.ones(len(V), int); remap[used] = np.arange(len(used))
+    mesh = trimesh.Trimesh(V[used], remap[F[keep]], process=False)
+    O = np.column_stack([q, np.full(len(q), z0)])
+    loc, ri, _ = mesh.ray.intersects_location(O, np.tile([0.0, 0.0, -1.0], (len(q), 1)), multiple_hits=False)
+    out: List[Optional[float]] = [None] * len(q)
+    for k, r in enumerate(ri):
+        out[int(r)] = float(loc[k, 2])
+    return out
+
+
+def robot_spawn_z(usd: Optional[str], start) -> float:
+    """robot init z: ROBOT_SPAWN_CLEAR_M above the highest floor point under the wheels, never below 0 (genie's
+    default). 12-01 Kosmo scan (floor -1.4 .. +3 cm): starts on floor above z 0 spawned the wheels inside it - the robot
+    was kicked at t=0 (flew off at +2.8 cm, turned into the cart at +1.3 cm, wandered / fell at +0.2..0.5 cm); starts
+    on lower floor never did"""
+    if not usd:
+        return 0.0
+    try:
+        c, s = math.cos(math.radians(start[2])), math.sin(math.radians(start[2]))
+        pts = [(start[0] + c * dx - s * dy, start[1] + s * dx + c * dy) for dx, dy in G2_WHEEL_XY]
+        h = [z for z in floor_heights(usd, pts) if z is not None]
+    except Exception:  # noqa: BLE001 - genie's default spawn height rather than no task
+        return 0.0
+    return round(max(0.0, max(h) + ROBOT_SPAWN_CLEAR_M), 4) if h else 0.0
+
+
 def write_task_files(gs: Path, name: str, rc: dict, start, scene_usd: str, scene_dir: str, objs: List[dict],
-                     acts: List[tuple], instruction: str, t_max_steps: int) -> List[Path]:
-    pose = {"position": [float(start[0]), float(start[1]), 0.0], "quaternion": yaw_quat(start[2])}
+                     acts: List[tuple], instruction: str, t_max_steps: int, start_z: float = 0.0) -> List[Path]:
+    pose = {"position": [float(start[0]), float(start[1]), float(start_z)], "quaternion": yaw_quat(start[2])}
     first = objs[0] if objs else {"name": "", "xyz": [0, 0, 0]}
     ev = {
         "generalization": {"init_base": {"enable": True, "num": 0, "poses_by_instance": {"0": pose}, "x_thresh": 0.0, "y_thresh": 0.0},
@@ -714,6 +830,8 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
             objs[-1]["fixed"] = True
             # articulated (fridge): heavy root link; plain rigid body (person): kinematic
             objs[-1]["fixed_link"] = root_link(ctx.local(usd))
+        if pl.support == "floor":      # s5 spawns floor objects rules.FLOOR_SPAWN_CLEAR_M up: s7 expects that drop
+            objs[-1]["spawn_clear_m"] = float(rules.FLOOR_SPAWN_CLEAR_M)
         phys = (layout.params.get("physics") or {}).get(obj_name(pl.prim))
         if phys:                       # s10 variant: physics values drawn inside the s1b ranges
             objs[-1]["physics"] = dict(phys)
@@ -736,8 +854,10 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
     instr = (task.instructions_en or task.instructions_zh or [task.task_id])[0]
     t_max_steps = int(round(task.t_max_s * float(rc["control_hz"])))
     start = (layout.robot_xy[0], layout.robot_xy[1], layout.robot_yaw_deg)
+    su = (p.raw.get("scene") or {}).get("usd")
+    start_z = robot_spawn_z(ctx.local(su) if su else None, start)
     files += write_task_files(gs, name, rc, start, scene_usd, scene_dir, objs, genie_acts(task, layout, scene, rc["arm"], en),
-                              instr, t_max_steps)
+                              instr, t_max_steps, start_z=start_z)
     try:
         plan = primitives.build_plan(task, layout, scene, assets, rc)
     except Exception as e:             # the genie task is still valid (s7 / null policies); s8 reports the plan error
@@ -747,7 +867,7 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
     plan_path.write_text(json.dumps(plan, indent=1))
     return {"task": name, "task_id": task.task_id, "layout": layout.name, "template": task.template,
             "spec": task.card_yaml, "card_id": task.bindings.get("card_id"), "platform": rc["platform"],
-            "bindings": card_bindings(task, layout, scene, assets), "robot": list(start), "arm": rc["arm"],
+            "bindings": card_bindings(task, layout, scene, assets), "robot": list(start), "robot_spawn_z": start_z, "arm": rc["arm"],
             "route": layout.params["_nav"]["paths"], "stances": layout.params["_nav"]["stances"], "scene_usd": scene_usd, "plan": str(plan_path), "instruction": instr,
             "t_max_steps": t_max_steps, "control_hz": rc["control_hz"], "objects": objs,
             "files": [str(f) for f in files], **hook_env(layout)}

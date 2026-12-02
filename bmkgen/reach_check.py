@@ -250,6 +250,29 @@ class HostPlanner:
             ok &= np.all(T.keepout_values(T.full(qa + (qb - qa) * (k / n))) >= -slack, axis=1)
         return ok
 
+    def side_ok(self, side, qa, qb, max_dq=0.06, stride=2):
+        """rows: the joint interpolation qa -> qb (N, 7) of a two-arm plan keeps wrist / flange / gripper centre on the
+        arm's own side (primitives.side_violation, same interpolation as Arm.interp)"""
+        np, PR = self.np, self.PR
+        n = max(1, int(np.ceil(np.abs(qb - qa).max() / max_dq))) if len(qa) else 1
+        ks = list(range(1, n + 1))[::stride] + [n]
+        sgn = 1.0 if side == "left" else -1.0
+        ok = np.ones(len(qa), bool)
+        for k in ks:
+            L = self.link_points(side, qa + (qb - qa) * (k / n))
+            ok &= np.all(PR.SIDE_MARGIN_M - sgn * L[:, 2:, 1] <= 0.0, axis=1)
+        return ok
+
+    def box_clear(self, side, qa, qb, step, stance, max_dq=0.06, stride=2):
+        """rows: the joint interpolation qa -> qb (N, 7) keeps wrist / fingers out of the grasp2 box
+        (primitives.bim_box_intrusion, same sampling as _plan_bimanual)"""
+        np, PR = self.np, self.PR
+        n = max(1, int(np.ceil(np.abs(qb - qa).max() / max_dq))) if len(qa) else 1
+        ok = np.ones(len(qa), bool)
+        for k in list(range(1, n + 1))[::stride] + [n]:
+            ok &= PR.bim_box_intrusion(self.link_points(side, qa + (qb - qa) * (k / n)), step, stance) <= 0.0
+        return ok
+
     def branches(self, T, cands, q0, n_seeds):
         """Arm.branches for every candidate (g, Rc, pre) at once: rng-0 seeds, solve at g, ok, dedupe, march g->pre.
         returns Qg (at g), Qpre, alive, cid, G, R"""
@@ -274,7 +297,8 @@ class HostPlanner:
 
     def cart(self, block, stance0, q0) -> dict:
         """primitives._plan_cart: each arm needs one rim branch that approaches (joint interp), descends, backs off
-        along the fingers + lifts, and returns home; push_to moves the stance; both arms end at home"""
+        along the fingers + lifts, and returns home, the joint moves on the arm's own side (side_ok); push_to moves
+        the stance; both arms end at home"""
         np, PR = self.np, self.PR
         h = block[0]
         try:
@@ -289,10 +313,14 @@ class HostPlanner:
             Qg, Qpre, alive, cid, G, R = self.branches(T, c, qs, 120)
             idx = np.nonzero(alive)[0]
             alive[idx[~self.interp_ok(T, np.repeat(qs[None], idx.size, 0), Qpre[idx][:, T.arm_idx])]] = False
+            idx = np.nonzero(alive)[0]
+            alive[idx[~self.side_ok(sd, np.repeat(qs[None], idx.size, 0), Qpre[idx][:, T.arm_idx])]] = False
             back = G - ZF * PR.CART_PRE_M
             Qr, alive = self.chain_pts(Qg, alive, [G, back, back + [0, 0, PR.CART_RETREAT_UP_M]], R, T=T)
             idx = np.nonzero(alive)[0]
             alive[idx[~self.interp_ok(T, Qr[idx][:, T.arm_idx], np.repeat(home[None], idx.size, 0))]] = False
+            idx = np.nonzero(alive)[0]
+            alive[idx[~self.side_ok(sd, Qr[idx][:, T.arm_idx], np.repeat(home[None], idx.size, 0))]] = False
             if not alive.any():
                 return {"ok": False, "error": f"hold {h.get('obj')}: no {sd}-arm branch reaches the cart rim and backs off",
                         "kind": "ik"}
@@ -306,6 +334,61 @@ class HostPlanner:
             else:
                 return {"ok": False, "error": f"primitive {s['op']} not supported while holding the cart", "kind": "unsupported"}
         return {"ok": False, "error": "hold without release", "kind": "unsupported"}
+
+    def bimanual(self, block, stance0, q0) -> dict:
+        """primitives._plan_bimanual: each arm needs one wall-rim candidate x branch that approaches (joint interp),
+        descends, lifts, moves to / lowers at the release point, backs off and returns home; with a scene the strafe
+        (navigate legs inside the block) sweeps base box + both arms at the lifted posture + the box itself"""
+        np, PR = self.np, self.PR
+        g0 = block[0]
+        try:
+            lift, place, stance1 = PR.bim_block_parts(block)
+            cands = PR.bim_grip_candidates(g0, stance0)
+        except PR.PlanError as e:
+            return {"ok": False, "error": str(e)[:300], "kind": "unsupported"}
+        stance1 = stance1 or list(stance0)
+        n = PR.BIM_BRANCH_SEEDS
+        lifted = {}
+        for sd in ("left", "right"):
+            T, home = self.tracker(sd)
+            qs = q0 if sd == self.side else home
+            c = [(g, Rc, pre) for g, Rc, pre, _ in cands[sd]]
+            GP = np.concatenate([np.repeat(PR.bim_place_point(gw, g0, place, stance1)[None], n, 0) for *_, gw in cands[sd]])
+            Qg, Qpre, alive, cid, G, R = self.branches(T, c, qs, n)
+            PRE = np.concatenate([np.repeat(np.asarray(x[2], float)[None], n, 0) for x in c])
+            Qh, alive = self.march(Qpre, alive, PRE, PRE + np.array([0.0, 0.0, PR.BIM_HOVER_M]), R, T=T)
+            idx = np.nonzero(alive)[0]
+            alive[idx[~self.interp_ok(T, np.repeat(qs[None], idx.size, 0), Qh[idx][:, T.arm_idx])]] = False
+            idx = np.nonzero(alive)[0]
+            alive[idx[~self.side_ok(sd, np.repeat(qs[None], idx.size, 0), Qh[idx][:, T.arm_idx])]] = False
+            idx = np.nonzero(alive)[0]
+            alive[idx[~self.box_clear(sd, np.repeat(qs[None], idx.size, 0), Qh[idx][:, T.arm_idx], g0, stance0)]] = False
+            up = G + np.array([0.0, 0.0, lift])
+            Ql, alive = self.chain_pts(Qg, alive, [G, up], R, T=T)
+            Qr, alive = self.chain_pts(Ql, alive, [up, GP + [0.0, 0.0, lift], GP, GP + [0.0, 0.0, PR.BIM_RETREAT_M]], R, T=T)
+            idx = np.nonzero(alive)[0]
+            alive[idx[~self.interp_ok(T, Qr[idx][:, T.arm_idx], np.repeat(home[None], idx.size, 0))]] = False
+            idx = np.nonzero(alive)[0]
+            alive[idx[~self.side_ok(sd, Qr[idx][:, T.arm_idx], np.repeat(home[None], idx.size, 0))]] = False
+            if not alive.any():
+                return {"ok": False, "kind": "ik",
+                        "error": f"grasp2 {g0.get('obj')}: no {sd}-arm branch pinches the wall, lifts, releases and backs off"}
+            r = int(np.nonzero(alive)[0][0])               # first candidate in the planner's order
+            lifted[sd] = (Ql[r, T.arm_idx], up[r])
+        legs = [s for s in block if s["op"] == "navigate" and s.get("path")]
+        if self.scene is not None and legs:
+            links = [self.link_points(sd, lifted[sd][0][None])[0] for sd in ("left", "right")]
+            pts, rad = PR.drive_envelope(links)
+            pb = PR.bim_box_points(g0, stance0, lift)
+            pts, rad = np.concatenate([pts, pb]), np.concatenate([rad, np.zeros(len(pb))])
+            poses = PR.drive_poses(stance0, legs, start=True)
+            cl, k = PR.sweep_clearance(pts, rad, poses, scene=self.scene, cap=self.drive_clear + 0.05)
+            self.drives.append({"site": legs[-1].get("site"), "holding": True, "clearance": round(cl, 3)})
+            if cl < self.drive_clear:
+                return {"ok": False, "kind": "drive", "site": legs[-1].get("site"), "holding": True, "drives": self.drives,
+                        "error": f"bimanual strafe: base / arms / box {cl:.3f} m from the scene < {self.drive_clear} "
+                                 f"at base {[round(v, 2) for v in poses[k]]}"}
+        return {"ok": True, "error": "", "stance": stance1, "q": self.home.copy()}
 
     # ------------------------------------------------------------------ plan
     def run(self, plan) -> dict:
@@ -331,6 +414,14 @@ class HostPlanner:
                     return bad
                 stance = list(s["path"][-1])
                 i += 1
+                continue
+            if s["op"] == "grasp2":
+                j = next((k for k in range(i + 1, len(steps)) if steps[k]["op"] == "release2"), len(steps) - 1)
+                r = self.bimanual(steps[i:j + 1], stance, q)
+                if not r["ok"]:
+                    return r
+                stance, q = r["stance"], r["q"]
+                i = j + 1
                 continue
             if s["op"] in ("grasp", "grasp_handle", "hold"):
                 j = next((k for k in range(i + 1, len(steps)) if steps[k]["op"] == "release"), len(steps) - 1)

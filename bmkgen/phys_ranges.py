@@ -239,6 +239,8 @@ def author_solver(stage, root_path: str, s: dict) -> List[str]:
              None if s.get("max_depenetration") is None else float(s["max_depenetration"]))
         if s.get("ccd"):
             setv(body, "PhysxRigidBodyAPI", "physxRigidBody:enableCCD", B, True)
+        setv(body, "PhysxRigidBodyAPI", "physxRigidBody:angularDamping", F,
+             None if s.get("angular_damping") is None else float(s["angular_damping"]))
         done.append(f"body {body.GetPath()}")
     if s.get("contact_offset") is not None or s.get("rest_offset") is not None:
         n = 0
