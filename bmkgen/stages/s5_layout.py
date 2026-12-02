@@ -110,6 +110,7 @@ IRM_SCENE_TOP = 12               # stances ranked by the IRM that get the scene-
 IRM_BEARING_MAX_DEG = 55.0       # grasp / place target bearing from the base heading (12-01 store: every stance with the
                                  # target 71-80 deg to the side failed in genie - the arm hits the counter on the way;
                                  # all successes were <= 41 deg)
+SHELF_CLOSE_CLEAR_M = 0.06   # layout.shelf_close_stance: base footprint to the shelf base
 SHELF_FRONT_M = 0.18             # place_on onto a shelf layer: goal centre within this of the aisle-side edge (12-01: goals
                                  # 9-29 cm deep, 0.75-0.87 m from the base, were not reached under the layer above)
 PLACE_REACH_MAX_M = 0.74         # place_on onto a shelf layer: goal to base centre (12-01: 0.75-0.87 m failed, the counter
@@ -852,6 +853,8 @@ class Sampler:
                     break
         if st1 is None or st2 is None:
             raise SampleError(f"no IRM stance for {aid} on {src.name}")
+        if dst.kind == "shelf" and (self.w.ctx.p.raw.get("layout") or {}).get("shelf_close_stance"):
+            st2 = self._close_stance(g, st2)
         prim = f"/World/Objects/{_name(aid)}"
         plc = [Placement(prim, aid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(yaw, 2), src.name)]
         gz = w.plane_z(dst, g)
@@ -866,6 +869,29 @@ class Sampler:
         L = self._layout(start, plc, sites, geo, removed=removed, primary=plc[0].xyz[:2])
         L.params["stance_source"] = "irm"
         return L
+
+    def _close_stance(self, g, st):
+        """shelf place (layout.shelf_close_stance): the IRM stance moved along the line towards the goal until the base
+        is SHELF_CLOSE_CLEAR_M from the shelf base, heading squarely at the goal. 12-02 sub-test: the IRM stance left
+        the G2 front 25 cm from the shelf base and 19 deg skewed; the hand stalled 5 cm short of the shelf edge and the
+        item fell. The plan check (IK) still decides whether the goal is reached from there."""
+        g = np.asarray(g[:2], float)
+        q = np.asarray(st[:2], float)
+        d = g - q
+        n = float(np.linalg.norm(d))
+        if n < 1e-6:
+            return st
+        u = d / n
+        yaw = math.atan2(u[1], u[0])
+        best = None
+        for k in range(0, 40):
+            c = q + u * (0.01 * k)
+            if self.w.grid.rect_clearance(c, yaw, self.w.fp) < SHELF_CLOSE_CLEAR_M:
+                break
+            best = c
+        if best is None:
+            raise SampleError("no clear square stance in front of the shelf goal")
+        return (float(best[0]), float(best[1]), yaw)
 
     def _front_strip(self, s: Surface, depth: float):
         """the part of a surface within `depth` of its aisle-side edges (edges whose outside, 0.45 m out, is main floor)"""
