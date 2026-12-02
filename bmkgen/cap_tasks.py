@@ -874,7 +874,8 @@ def _s_pick_in(S, tp):
                                 round(float(S.rng.uniform(-180, 180)), 2), cprim))
     tgt = next(p for p in plc if p.asset_id == aid and p.prim != cprim)
     geo = _common_geo(S, src, st, cprim, ca)
-    L = S._layout(st, plc, [{"stance": S5._st(st), "targets": [_grasp_tg(S, tgt)]}], geo, removed=removed,
+    tg = dict(_grasp_tg(S, tgt), approach="top")
+    L = S._layout(st, plc, [{"stance": S5._st(st), "targets": [tg]}], geo, removed=removed,
                   primary=tgt.xyz[:2])
     L.params["card_objs"] = {"obj": tgt.prim, "container": cprim,
                              **{f"x{i}": p.prim for i, p in enumerate([p for p in plc[1:] if p is not tgt], 1)}}
@@ -920,6 +921,7 @@ def _s_place_on(S, tp):
     return L
 
 
+CART_GRIP_NEAR_CM = 3.0  # cart_grip: gripper centre to the cart's box (the bar is its rim)
 SLOT_GAP_M = 0.05      # place_slot: free space left on each side of the item in the slot (doc easy level: 5 cm)
 SLOT_REACH_M = 0.04    # place_slot: item centre to the slot centre
 
@@ -960,7 +962,11 @@ def _s_carry_nav(S, tp):
     aid, mark = b["obj"], b["landmark"]
     contents = list(b.get("contents") or [])
     removed = sum((w.scene_prims_of(x) for x in set([aid, mark] + contents)), [])
-    pl, st = _irm_place_and_stance(S, src, aid, removed)
+    try:
+        st = S.stance(src, need_area=_need(S, [aid]), removed=removed, radius=min(w.asset(aid).radius, 0.06))
+        pl = _place_items(S, src, st, [aid], removed)[0]
+    except S5.SampleError:
+        pl, st = _irm_place_and_stance(S, src, aid, removed)
     ca = w.asset(aid)
     plc = [pl]
     lo_box, _ = _box_of(ca)
@@ -976,6 +982,7 @@ def _s_carry_nav(S, tp):
     geo["furniture"] = [src.polygon, dst.polygon]
     sites = [{"stance": S5._st(st), "targets": [_grasp_tg(S, pl)]}, {"stance": S5._st(st2), "targets": []}]
     L = S._layout(st, plc, sites, geo, removed=removed, primary=pl.xyz[:2])
+    L.params["nav_any_leg"] = True        # starts at the grasp stance: the carry leg is the navigation
     L.params["card_objs"] = {"obj": pl.prim, "mark": mpl.prim,
                              **{f"c{i}": p.prim for i, p in enumerate([p for p in plc if p.support == pl.prim], 1)}}
     return L
@@ -1529,6 +1536,8 @@ def card(spec, assets, n_roles: dict) -> dict:
         c = _hdr(spec, "basic", params, ["$tool", "$obj"], instr)
         c.update(steps=steps, goal=goal, violations=VIOL, failure_tags={**fails, **_common_fail(["$tool", "$obj"])})
         return c
+    if kind == "cart" and b.get("grip_only"):   # GRASP.CART_HANDLE on the push task's layouts: only the grip is judged
+        kind = "cart_grip"
     if kind == "cart":
         # the asset's own category (contract instances are sampled by it; "shopping_cart" matched none, s9 compile failed)
         params = {"cart": _ref(cat(b["cart"])), "geo": {"type": "text"}}
@@ -1604,7 +1613,12 @@ def card(spec, assets, n_roles: dict) -> dict:
         return c
     if kind == "cart_grip":
         params = {"cart": _ref(cat(b["cart"])), "geo": {"type": "text"}}
-        both = {"all": [{"holding": {"obj": "$cart", "hand": "left"}}, {"holding": {"obj": "$cart", "hand": "right"}}]}
+        # 12-02: the hook's 'held' (finger-pair pinch) is empty on most frames of a closed bar grip, so 'holding' never
+        # held for both hands; grasp_type is set exactly when a gripper is closed with contact (geniesim_signals)
+        def _grip(h):
+            return {"all": [{"any": [{"grasp_is": {"type": "top", "hand": h}}, {"grasp_is": {"type": "side", "hand": h}}]},
+                            {"gripper_near": {"obj": "$cart", "cm": CART_GRIP_NEAR_CM, "hand": h}}]}
+        both = {"all": [_grip("left"), _grip("right"), {"not": {"released": {"obj": "$cart"}}}]}
         steps = [{"id": "gripped", "expr": both, "hold_s": 2.0}]
         fails = {"never_gripped": {"desc": "两只手没有同时握住推把并保持 2 s", "when": {"not": {"step_done": {"id": "gripped"}}}},
                  "cart_tipped": {"desc": "购物车倾斜 ≥ 15°", "when": {"ever": {"tilted": {"obj": "$cart", "min_deg": 15, "absolute": True}}}}}

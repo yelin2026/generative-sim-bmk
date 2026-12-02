@@ -40,6 +40,9 @@ from . import rules
 PRE_GRASP_M = 0.12            # pre-grasp: back along the approach direction
 TOP_GRASP_FWD_M = 0.01        # top grasp of a round object: 1 cm forward in the base frame so the pads close below the equator
 LIFT_M = rules.LIFT_M         # 0.10
+CONTAINER_LIFT_CLEAR_M = 0.05  # grasp out of a container: lift until the item bottom is this far above the rim
+CONTAINER_KEEP_UP_M = 0.06     # container keep-out reaches this far above the rim (12-02 tote L1: palm clipped the rim
+                               # with the gripper centre 2-4 cm above it)
 CARRY_UP_M = 0.25             # carry pose above the grasp point
 CARRY_BACK_M = 0.20           # carry pose pulled back along base -x (counter facades, orange L0 hit the island wall at 0.10)
 CARRY_FALLBACKS = ((-0.10, 0.0, 0.20), (-0.20, 0.0, 0.15), (0.0, 0.0, 0.15), (-0.10, 0.0, 0.10))   # tried when the first fails
@@ -135,9 +138,14 @@ def carry_options(s):
             + [("abs", tuple(c)) for c in CARRY_ZONE_B])
 
 
-def carry_point(opt, hand):
-    """carry target for hand (3,) or rows (N, 3)"""
+def carry_point(opt, hand, s=None):
+    """carry target for hand (3,) or rows (N, 3); a lift step with keep_up (out of a container) never carries lower
+    than the lifted height (12-02 tote: a fallback carry option put the cola back under the rim)"""
     import numpy as np
+    if s is not None and s.get("keep_up"):
+        c = np.array(carry_point(opt, hand), float)
+        c[..., 2] = np.maximum(c[..., 2], np.asarray(hand, float)[..., 2] + s["dz"])
+        return c
     kind, v = opt
     hand = np.asarray(hand, float)
     return hand + np.asarray(v) if kind == "rel" else np.broadcast_to(np.asarray(v, float), hand.shape).copy()
@@ -213,9 +221,14 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             xyz[2] -= rules.FLOOR_SPAWN_CLEAR_M - 0.002   # (12-01: the cart rim was planned 3 cm high, grips missed)
         if (aid, k) in moved:                           # placed earlier in this plan: grasp it where it was put
             xyz, yaw = moved[(aid, k)]["xyz"], moved[(aid, k)]["yaw"]
-        return {"obj": obj_name(pl.prim), "asset_id": aid, "xyz": xyz, "yaw": yaw, "size": size,
-                "bottom_offset": bot, "center_z": xyz[2] - bot + size[2] / 2, "grasps": grasps,
-                "round": abs(size[0] - size[1]) < 0.01}
+        out = {"obj": obj_name(pl.prim), "asset_id": aid, "xyz": xyz, "yaw": yaw, "size": size,
+               "bottom_offset": bot, "center_z": xyz[2] - bot + size[2] / 2, "grasps": grasps,
+               "round": abs(size[0] - size[1]) < 0.01}
+        cpl = next((c for c in layout.placements if c.prim == pl.support), None)
+        cam = assets.get(cpl.asset_id) if cpl is not None and (aid, k) not in moved else None
+        if cam is not None:                             # resting in a container: the approach must clear it too
+            out["container"] = {"xyz": list(cpl.xyz), "size": list(cam.size_m), "bottom_offset": cam.bottom_offset_m}
+        return out
 
     for prim, args in expand_skills(task.skills, b):
         if prim == "navigate":
@@ -277,7 +290,17 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                 steps.append(s)
                 held[0], held[1] = (aid, k), cur_yaw[0]
         elif prim == "lift":
-            steps.append({"op": "lift", "dz": LIFT_M, "carry": [-CARRY_BACK_M, 0.0, CARRY_UP_M]})
+            dz = LIFT_M
+            g = steps[-1] if steps and steps[-1].get("op") == "grasp" else {}
+            if g.get("container"):          # out of a tote: the item bottom clears the rim (pick_out judges outside)
+                c = g["container"]
+                rim = c["xyz"][2] - c["bottom_offset"] + c["size"][2]
+                dz = max(LIFT_M, rim - (g["xyz"][2] - g["bottom_offset"]) + CONTAINER_LIFT_CLEAR_M)
+            # the carry pose (relative to the grasp hand) must not lower the item back under the rim (12-02 tote L0)
+            st = {"op": "lift", "dz": round(float(dz), 4), "carry": [-CARRY_BACK_M, 0.0, max(CARRY_UP_M, round(float(dz), 4))]}
+            if g.get("container"):
+                st["keep_up"] = True
+            steps.append(st)
         elif prim == "retreat":
             steps.append({"op": "retreat", "dz": RETREAT_M})
         elif prim == "transit":
@@ -1255,6 +1278,17 @@ def object_keepout(gstep, stance):
     return (o[0], o[1]), r, zb, zb + sz[2]
 
 
+def container_keepout(gstep, stance):
+    """keep-out cylinder of the container the grasp target rests in (same form as object_keepout), or None"""
+    c = gstep.get("container")
+    if not c or gstep.get("op") != "grasp":
+        return None
+    sz = c["size"]
+    o = _yaw_to_base(stance, c["xyz"])
+    zb = o[2] - c["bottom_offset"]
+    return (o[0], o[1]), math.hypot(sz[0], sz[1]) / 2, zb, zb + sz[2] + CONTAINER_KEEP_UP_M
+
+
 def approach_object_intrusion(link_seq, keep) -> float:
     """how deep (m) the open gripper (gripper centre .. fingertips along the flange -> centre axis, inflated by
     GRIPPER_OPEN_HALF_M) enters the target object's cylinder + APPROACH_OBJECT_CLEAR_M over the postures of an
@@ -1278,12 +1312,13 @@ def approach_object_intrusion(link_seq, keep) -> float:
     return worst
 
 
-def _approach_route(arm, q, path, pre, Rc, keep, log=print):
+def _approach_route(arm, q, path, pre, Rc, keep, log=print, ckeep=None):
     """joint-space approach q -> pre-grasp (path[0]); when its open gripper sweeps through the target object, a hover
     route instead: joint-space to a point above the pre-grasp (APPROACH_HOVER_M), then straight down to the pre-grasp"""
     import numpy as np
     approach = arm.interp(q, path[0])
-    d = approach_object_intrusion([arm.link_points(x) for x in approach], keep)
+    La = [arm.link_points(x) for x in approach]
+    d = max(approach_object_intrusion(La, keep), approach_object_intrusion(La, ckeep))
     if d <= 0:
         return approach
     err = f"approach: open gripper {d:.3f} m into the target object"
@@ -1295,7 +1330,8 @@ def _approach_route(arm, q, path, pre, Rc, keep, log=print):
             err = f"approach hover {h}: {e}"[:120]
             continue
         down = up[::-1][1:] + [np.asarray(path[0], float)]
-        dh = approach_object_intrusion([arm.link_points(x) for x in route + down], keep)
+        dh = max(approach_object_intrusion([arm.link_points(x) for x in route + down], keep),
+                 approach_object_intrusion([arm.link_points(x) for x in route], ckeep))
         if dh <= 0:
             log(f"[primitives] approach: joint path {d:.3f} m into the object -> hover {h} m above the pre-grasp")
             return route + down
@@ -1327,7 +1363,8 @@ def _hover_alt(arm, q, path, pre, Rc, keep, used, stance):
 def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log=print):
     import numpy as np
     out = []
-    approach = _approach_route(arm, q, path, pre, Rc, object_keepout(gstep, stance), log=log)
+    approach = _approach_route(arm, q, path, pre, Rc, object_keepout(gstep, stance), log=log,
+                               ckeep=container_keepout(gstep, stance))
     if SCENE is not None:              # the open gripper must not sweep through the table on the way (side reach class)
         cl = approach_clearance([arm.link_points(x) for x in approach], stance, cap=rules.APPROACH_AXIS_SCENE_CLEAR_M + 0.05)
         if cl < rules.APPROACH_AXIS_SCENE_CLEAR_M:
@@ -1354,7 +1391,7 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
             poses = drive_poses(stance, block[bi + 1:]) if SCENE is not None else []
             seg, err, best = None, "", None
             for opt in carry_options(s):
-                carry = carry_point(opt, hand)
+                carry = carry_point(opt, hand, s)
                 try:
                     sg = arm.chain(q, [hand, hand + [0, 0, s["dz"]], carry], Rc)
                 except PlanError as e:
