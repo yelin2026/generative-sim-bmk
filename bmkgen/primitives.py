@@ -1066,7 +1066,9 @@ def _grasp_candidates(step, stance):
         g = o.copy()
         if sup is not None:
             g[2] = sup + max(SHELF_GRASP_MIN_UP_M, SHELF_GRASP_HEIGHT_FRAC * size[2])
-        pre_d = max(PRE_GRASP_M, float(sh["front_d"]) + FINGER_TIP_M + SHELF_PRE_OUT_M)
+        r = max(size[0], size[1]) / 2 if step.get("round") else math.hypot(size[0], size[1]) / 2
+        pre_d = max(PRE_GRASP_M, float(sh["front_d"]) + FINGER_TIP_M + SHELF_PRE_OUT_M,
+                    r + rules.GRIPPER_OPEN_HALF_M + rules.APPROACH_OBJECT_CLEAR_M + FINGER_TIP_M + 0.01)   # outside object_keepout
         for up in (1.0, -1.0):
             out.append((g, frame(a, [0.0, 0.0, up]), g - a * pre_d))
         return out
