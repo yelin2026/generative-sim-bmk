@@ -129,6 +129,10 @@ CAP_TEMPLATES: Dict[str, dict] = {
                   "mobile": True, "skills": ["navigate(goal)"], "point": True,
                   "desc": "NAV.GOTO_POINT: drive 1.7-4.5 m to a floor point (layout params goal = x, y, yaw) and stop on it "
                           "(< 0.15 m) facing the landmark (< 10 deg), still 1 s"},
+    "nav_cross": {"caps": ["MOB"], "sampler": "cross", "card": "goto_point", "t_max": 150, "null": ["never_reached"],
+                  "mobile": True, "skills": ["navigate(goal)"], "point": True,
+                  "desc": "NAV.CROSS_TERRAIN: nav_point whose route crosses the floor strip bind.cross = [x0, y0, x1, y1] "
+                          "(a threshold in the scene): the base passes over it, then stops on the point facing the landmark"},
     "nav_avoid": {"caps": ["MOB", "SAF"], "sampler": "avoid", "card": "goto", "t_max": 180, "null": ["never_reached"],
                   "mobile": True, "skills": ["navigate(src)"],
                   "desc": "NAV.AVOID_AISLE: as nav_goto, with 1-2 cartons standing on the aisle path; touching one "
@@ -715,6 +719,20 @@ GOTO_DIST_M = 0.85     # nav_goto: oracle stance to the landmark box (the card a
 GOTO_FACE_DEG = 20.0   # nav_goto: oracle stance heading to the landmark (the card allows NAV_FACE_DEG)
 NAV_REACH_M = 1.0
 NAV_FACE_DEG = 30.0
+
+
+CROSS_DEPTH_M = 0.15      # nav_cross: the strip polygon the base centre must enter, grown this much along the route
+
+
+def _s_cross(S, tp):
+    """_s_goto (point) + the strip polygon: s5 check_layout rejects layouts whose planned path does not cross it
+    (layout params must_cross), the card adds a 'crossed' step"""
+    x0, y0, x1, y1 = (float(v) for v in S.b["cross"])
+    L = _s_goto(S, tp)
+    poly = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    L.params["must_cross"] = poly
+    L.params["geo"]["cross_poly"] = poly
+    return L
 
 
 def _s_goto(S, tp):
@@ -1660,7 +1678,12 @@ def card(spec, assets, n_roles: dict) -> dict:
         there = {"all": [on_pt, {"facing": {"target": "$mark", "max_deg": POINT_FACE_DEG}}]}
         steps = [{"id": "arrived", "expr": there},
                  {"id": "stopped", "expr": {"all": [there, {"robot_still": {}}]}, "hold_s": 1.0, "keep_until": "end"}]
-        fails = {"never_reached": {"desc": f"没到目标点 {POINT_REACH_M:g} m 以内", "when": {"not": {"ever": on_pt}}},
+        xfail = {}
+        if spec.template == "nav_cross":       # the base centre passed over the threshold strip first
+            over = {"robot_in_polygons": {"polygons": ["$geo.cross_poly"], "radius_m": CROSS_DEPTH_M}}
+            steps.insert(0, {"id": "crossed", "expr": over})
+            xfail = {"never_crossed": {"desc": "没有从门槛上开过去", "when": {"not": {"step_done": {"id": "crossed"}}}}}
+        fails = {**xfail, "never_reached": {"desc": f"没到目标点 {POINT_REACH_M:g} m 以内", "when": {"not": {"ever": on_pt}}},
                  "wrong_heading": {"desc": f"位置到了，朝向误差 ≥ {POINT_FACE_DEG:g}°",
                                    "when": {"all": [on_pt, {"not": {"facing": {"target": "$mark", "max_deg": POINT_FACE_DEG}}}]}},
                  "not_stopped": {"desc": "到了但没停稳",

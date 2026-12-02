@@ -1361,12 +1361,18 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
             leg["path"] = [[round(x, 3), round(y, 3)] for x, y in path[:: max(1, len(path) // 40)]] + [[round(path[-1][0], 3), round(path[-1][1], 3)]]
         legs.append(leg)
         ok &= leg["ok"]
+    if L.params.get("must_cross"):       # nav_cross: some planned leg passes over the threshold strip
+        from shapely.geometry import LineString, Polygon
+        strip = Polygon(L.params["must_cross"])
+        crossed = any(len(lg.get("path") or []) > 1 and LineString(lg["path"]).intersects(strip) for lg in legs)
+        ok &= crossed
     first = legs[0]["length"] if legs and legs[0]["length"] is not None else 0.0
     if L.params.get("nav_any_leg"):      # carry_nav: starts at the grasp stance, the longest leg is the navigation
         first = max([lg["length"] or 0.0 for lg in legs] or [0.0])
     if task.requires_mobile:
         ok &= first >= rules.MIN_NAV_DISTANCE_M
-    out["nav"] = {"ok": bool(ok), "detail": {"legs": legs, "first_leg_m": first, "min_required_m": rules.MIN_NAV_DISTANCE_M if task.requires_mobile else 0.0,
+    out["nav"] = {"ok": bool(ok), "detail": {"legs": legs, "first_leg_m": first,
+                                             **({"crossed": bool(crossed)} if L.params.get("must_cross") else {}), "min_required_m": rules.MIN_NAV_DISTANCE_M if task.requires_mobile else 0.0,
                                              "radius": w.nav_radius}}
 
     # ---------------- clearance
