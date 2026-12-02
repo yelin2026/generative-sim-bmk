@@ -41,6 +41,12 @@ PRE_GRASP_M = 0.12            # pre-grasp: back along the approach direction
 TOP_GRASP_FWD_M = 0.01        # top grasp of a round object: 1 cm forward in the base frame so the pads close below the equator
 LIFT_M = rules.LIFT_M         # 0.10
 WAIST_MOVE_CALLS = 10          # 'waist' executor step: policy calls spent commanding the planning posture (~1.2 rad/s)
+SHELF_LIFT_M = 0.03            # shelf front grasp: lift just off the layer before pulling out
+SHELF_PULL_OUT_M = 0.15        # ... then pull back this far beyond the front edge (base -x) ...
+SHELF_CARRY_UP_M = 0.06        # ... rising this much above the grasp point
+SHELF_PRE_OUT_M = 0.03         # pre-grasp: open fingertips this far outside the front edge
+SHELF_GRASP_MIN_UP_M = 0.045   # gripper centre at least this far above the layer
+SHELF_GRASP_HEIGHT_FRAC = 0.45 # ... else at this fraction of the object height
 CONTAINER_LIFT_CLEAR_M = 0.05  # grasp out of a container: lift until the item bottom is this far above the rim
 CONTAINER_KEEP_UP_M = 0.06     # container keep-out reaches this far above the rim (12-02 tote L1: palm clipped the rim
                                # with the gripper centre 2-4 cm above it)
@@ -225,6 +231,9 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
         out = {"obj": obj_name(pl.prim), "asset_id": aid, "xyz": xyz, "yaw": yaw, "size": size,
                "bottom_offset": bot, "center_z": xyz[2] - bot + size[2] / 2, "grasps": grasps,
                "round": abs(size[0] - size[1]) < 0.01}
+        sh = (layout.params.get("shelf_grasp") or {}).get(pl.prim)
+        if sh is not None and (aid, k) not in moved:   # on a shelf layer under another: shelf front grasp
+            out["shelf"] = dict(sh)
         cpl = next((c for c in layout.placements if c.prim == pl.support), None)
         cam = assets.get(cpl.asset_id) if cpl is not None and (aid, k) not in moved else None
         if cam is not None:                             # resting in a container: the approach must clear it too
@@ -301,6 +310,9 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             st = {"op": "lift", "dz": round(float(dz), 4), "carry": [-CARRY_BACK_M, 0.0, max(CARRY_UP_M, round(float(dz), 4))]}
             if g.get("container"):
                 st["keep_up"] = True
+            if g.get("shelf"):              # shelf front grasp: clear the layer, then pull straight out to the aisle
+                st = {"op": "lift", "dz": SHELF_LIFT_M,
+                      "carry": [-(float(g["shelf"]["front_d"]) + SHELF_PULL_OUT_M), 0.0, SHELF_CARRY_UP_M]}
             steps.append(st)
         elif prim == "retreat":
             steps.append({"op": "retreat", "dz": RETREAT_M})
@@ -1019,6 +1031,21 @@ def _grasp_candidates(step, stance):
     # support surface below the object (base_link z); None for handles (no resting object)
     sup = o[2] - step["bottom_offset"] if step.get("bottom_offset") is not None and step.get("op") != "grasp_handle" else None
     out = []
+    if step.get("shelf") and step.get("op") == "grasp":
+        # shelf front grasp: level hand along the shelf's inward direction (world -> base), fingers closing
+        # horizontally across the object axis; pre-grasp with the fingertips outside the front edge
+        sh = step["shelf"]
+        cy, sy = math.cos(math.radians(-stance[2])), math.sin(math.radians(-stance[2]))
+        a = np.array([cy * sh["in"][0] - sy * sh["in"][1], sy * sh["in"][0] + cy * sh["in"][1], 0.0])
+        a /= max(1e-9, np.linalg.norm(a))
+        size = step.get("size") or [0.05, 0.05, 0.1]
+        g = o.copy()
+        if sup is not None:
+            g[2] = sup + max(SHELF_GRASP_MIN_UP_M, SHELF_GRASP_HEIGHT_FRAC * size[2])
+        pre_d = max(PRE_GRASP_M, float(sh["front_d"]) + FINGER_TIP_M + SHELF_PRE_OUT_M)
+        for up in (1.0, -1.0):
+            out.append((g, frame(a, [0.0, 0.0, up]), g - a * pre_d))
+        return out
     if gr.get("kind") == "top" or app[2] < -0.9:
         size = step.get("size") or [0.05, 0.05, 0.1]
         # round-object handling (forward shift, extra yaws, sphere height) only for a grasp at the object's axis: an

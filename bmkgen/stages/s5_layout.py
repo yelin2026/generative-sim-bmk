@@ -326,9 +326,57 @@ class World:
         a = self.asset(aid)
         size = list(m.size_m) if m is not None and any(m.size_m) else [float(v) for v in a.size]
         bot = m.bottom_offset_m if m is not None else size[2] / 2
-        return {"op": "grasp", "obj": _name(aid), "asset_id": aid, "xyz": [float(v) for v in xyz], "yaw": float(yaw_deg),
-                "size": size, "bottom_offset": bot, "grasps": [g.to_dict() for g in (m.grasps if m is not None else [])],
-                "round": abs(size[0] - size[1]) < 0.01}
+        out = {"op": "grasp", "obj": _name(aid), "asset_id": aid, "xyz": [float(v) for v in xyz], "yaw": float(yaw_deg),
+               "size": size, "bottom_offset": bot, "grasps": [g.to_dict() for g in (m.grasps if m is not None else [])],
+               "round": abs(size[0] - size[1]) < 0.01}
+        sh = self.shelf_info((float(xyz[0]), float(xyz[1])), float(xyz[2]) - bot)
+        if sh is not None:
+            out["shelf"] = sh
+        return out
+
+    def shelf_info(self, xy, bottom_z: float) -> Optional[dict]:
+        """an object resting on a shelf layer with another layer above (headroom < rules.SHELF_HEADROOM_M): the
+        inward direction of its nearest aisle-side edge and the distance to that edge (primitives shelf front
+        grasp); None elsewhere"""
+        from shapely.geometry import Point, Polygon
+        key = (round(xy[0], 3), round(xy[1], 3), round(bottom_z, 3))
+        if not hasattr(self, "_shelf_info"):
+            self._shelf_info = {}
+        if key in self._shelf_info:
+            return self._shelf_info[key]
+        res = None
+        for s in self.meta.surfaces:
+            if s.kind != "shelf" or abs(s.top_z - bottom_z) > 0.03:
+                continue
+            P = Polygon(s.polygon)
+            if not P.buffer(0.02).contains(Point(xy)):
+                continue
+            above = [t.top_z - s.top_z for t in self.meta.surfaces if s.top_z + 0.05 < t.top_z < s.top_z + rules.SHELF_HEADROOM_M
+                     and Polygon(t.polygon).intersection(P).area > 0.3 * P.area]
+            if not above:
+                break
+            best = None
+            pts = list(s.polygon)
+            for a, b in zip(pts, pts[1:] + pts[:1]):
+                dx, dy = b[0] - a[0], b[1] - a[1]
+                L = math.hypot(dx, dy)
+                if L < 1e-6:
+                    continue
+                n = (dy / L, -dx / L)
+                mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+                if P.contains(_pt((mid[0] + 0.02 * n[0], mid[1] + 0.02 * n[1]))):
+                    n = (-n[0], -n[1])
+                if not self.on_main((mid[0] + 0.45 * n[0], mid[1] + 0.45 * n[1])):
+                    continue
+                d = abs((xy[0] - a[0]) * n[0] + (xy[1] - a[1]) * n[1])
+                if best is None or d < best[0]:
+                    best = (d, n)
+            if best is not None:
+                res = {"in": [round(-best[1][0], 4), round(-best[1][1], 4)], "front_d": round(float(best[0]), 4),
+                       "headroom": round(float(min(above)), 3)}
+            break
+        self._shelf_info[key] = res
+        return res
 
     def grasp_approach(self, prim_asset: Optional[str]):
         """approach the planner uses for an object grasp: "top" when the asset's first grasp is a top grasp
@@ -1171,7 +1219,21 @@ class Sampler:
                       params={"geo": geo, "sites": sites, "floor_objects": floor or {}, "moved_scene_objects": list(removed),
                               "primary_xy": [float(primary[0]), float(primary[1])] if primary is not None else None,
                               "robot_footprint": [self.w.fp.front, self.w.fp.back, self.w.fp.half_width],
-                              "nav_radius": self.w.nav_radius, "requires_mobile": self.t.requires_mobile})
+                              "nav_radius": self.w.nav_radius, "requires_mobile": self.t.requires_mobile,
+                              "shelf_grasp": self._shelf_grasps(plc)})
+
+    def _shelf_grasps(self, plc) -> dict:
+        """prim -> World.shelf_info of the placements resting on a shelf layer under another layer (planner: shelf
+        front grasp, primitives._grasp_candidates)"""
+        out = {}
+        for p in plc:
+            try:
+                sh = self.w.grasp_step(p.asset_id, p.xyz, p.yaw_deg).get("shelf")
+            except Exception:  # noqa: BLE001 - assets without metadata (floor objects): no shelf grasp
+                sh = None
+            if sh is not None:
+                out[p.prim] = sh
+        return out
 
 
 class SampleError(Exception):
