@@ -334,6 +334,10 @@ def _place_near(S, src, region, center, r_c, aids, taken, gap):
     return out
 
 
+# share of a table containers footprint the stances item sector must hold (s5 stance need_area): 0.5 until 12-02 ->
+# a 0.37 x 0.56 m tote / the shopping basket never found a stance on a 0.6 m deep table (the container is placed in the
+# wider CONT_ZONE, the reach / plan checks still apply)
+CONT_NEED_SHARE = 0.2
 CONT_ZONE_R = (0.35, 0.80)     # container centre: wider ring than the item sector (its rim, not its centre, must be reachable)
 CONT_ZONE_DEG = 80.0
 ITEM_ZONE_R = (0.38, 0.72)     # items: s5 ZONE_R (0.40, 0.70) / +-60 deg is too small for container + 3 items on one table
@@ -421,7 +425,7 @@ def _s_put(S, tp):
     ids = set(movers + distract + pre + [cid])
     removed = sum((w.scene_prims_of(a) for a in ids), [])
     rmax = max(w.asset(o).radius for o in movers + distract)
-    st = S.stance(src, need_area=_need(S, movers + distract) + (0.0 if ca.on_floor else 0.5 * float(ca.size[0] * ca.size[1])),
+    st = S.stance(src, need_area=_need(S, movers + distract) + (0.0 if ca.on_floor else CONT_NEED_SHARE * float(ca.size[0] * ca.size[1])),
                   removed=removed, radius=min(rmax, 0.06))
     cprim = S.uprim(cid)
     floor, plc = {}, []
@@ -785,7 +789,7 @@ def _s_pick_in(S, tp):
     others = list(b.get("others") or [])
     ca = w.asset(cid)
     removed = sum((w.scene_prims_of(x) for x in set([aid, cid] + others)), [])
-    st = S.stance(src, need_area=0.6 * float(ca.size[0] * ca.size[1]), removed=removed, radius=0.06)
+    st = S.stance(src, need_area=CONT_NEED_SHARE * float(ca.size[0] * ca.size[1]) + _need(S, [aid]), removed=removed, radius=0.06)
     cprim = S.uprim(cid)
     cpl, _ = _place_container(S, src, st, cid, removed, prim=cprim)
     inside = [aid] + others
