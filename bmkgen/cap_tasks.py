@@ -124,6 +124,10 @@ CAP_TEMPLATES: Dict[str, dict] = {
                   "mobile": True, "skills": ["navigate(goal)"], "point": True,
                   "desc": "NAV.GOTO_POINT: drive 1.7-4.5 m to a floor point (layout params goal = x, y, yaw) and stop on it "
                           "(< 0.15 m) facing the landmark (< 10 deg), still 1 s"},
+    "nav_avoid": {"caps": ["MOB", "SAF"], "sampler": "avoid", "card": "goto", "t_max": 180, "null": ["never_reached"],
+                  "mobile": True, "skills": ["navigate(src)"],
+                  "desc": "NAV.AVOID_AISLE: as nav_goto, with 1-2 cartons standing on the aisle path; touching one "
+                          "(moved >= 2 cm) fails"},
     "nav_align": {"caps": ["MOB", "SPA"], "sampler": "align", "card": "align", "t_max": 90, "null": ["never_reached"],
                   "mobile": True, "skills": ["navigate(src)"],
                   "desc": "NAV.ALIGN: from 1-2 m off to the working stance of an item: base within reach of it and "
@@ -748,6 +752,55 @@ ALIGN_FACE_DEG = 15.0   # nav_align: NAV.ALIGN heading tolerance
 ALIGN_ORACLE_DEG = 8.0  # nav_align: the oracle stance must face the item at least this well
 ALIGN_START_M = (1.0, 2.0)   # nav_align: start this far (geodesic) from the working stance
 DENSE_GAP_M = 0.02      # pick_lift dense: neighbour gap (GRASP.DENSE_SHELF easy: 2 cm)
+
+
+AVOID_ALONG = (0.30, 0.75)   # nav_avoid: obstacles at this fraction of the start -> stance path
+AVOID_LAT_M = 0.25           # nav_avoid: lateral offset from the path centre line (one side, so a way round stays)
+
+
+def _s_avoid(S, tp):
+    """nav_goto layout + bind.obstacles (floor assets) on the geodesic start -> stance path, shifted sideways; s5's
+    drive check plans on the grid with them (floor objects are obstacles), so a blocked aisle is resampled"""
+    np = _np()
+    S5 = _S5()
+    w, b = S.w, S.b
+    L = _s_goto(S, tp)
+    st = L.params["sites"][0]["stance"]
+    D = w.dfield((st[0], st[1]))
+    ij = w.grid.to_cell(L.robot_xy)
+    path = [ij]
+    for _ in range(4000):                       # steepest descent of the distance field = the geodesic path
+        i, j = path[-1]
+        best, bd = None, D[i, j]
+        for di in (-1, 0, 1):
+            for dj in (-1, 0, 1):
+                a, c = i + di, j + dj
+                if 0 <= a < D.shape[0] and 0 <= c < D.shape[1] and D[a, c] < bd:
+                    best, bd = (a, c), D[a, c]
+        if best is None or bd <= 0.05:
+            break
+        path.append(best)
+    if len(path) < 10:
+        raise S5.SampleError("start -> stance path too short for obstacles")
+    floor = dict(L.params.get("floor_objects") or {})
+    obst = list(b.get("obstacles") or [])
+    fr = sorted(float(x) for x in S.rng.uniform(*AVOID_ALONG, size=len(obst)))
+    for k, (oid, f) in enumerate(zip(obst, fr)):
+        a = w.asset(oid)
+        n = len(path)
+        i0 = min(int(f * n), n - 2)
+        p0, p1 = np.asarray(w.grid.to_world(path[i0])), np.asarray(w.grid.to_world(path[min(i0 + 3, n - 1)]))
+        d = p1 - p0
+        d = d / (np.linalg.norm(d) or 1.0)
+        side = float(S.rng.choice([-1.0, 1.0]))
+        xy = p0 + side * AVOID_LAT_M * np.array([-d[1], d[0]])
+        yaw = math.atan2(d[1], d[0]) + float(S.rng.uniform(-0.3, 0.3))
+        prim = S.uprim(oid)                     # distinct obstacle assets (one prim each)
+        floor[prim] = {"asset_id": oid, "xy": [round(float(xy[0]), 4), round(float(xy[1]), 4)], "yaw_deg": round(math.degrees(yaw), 2),
+                       "z": round(w.meta.floor_z - a.lo[2] + rules.FLOOR_SPAWN_CLEAR_M, 4), "lo": a.lo.tolist(), "hi": a.hi.tolist()}
+        L.params["card_objs"][f"o{k + 1}"] = prim
+    L.params["floor_objects"] = floor
+    return L
 
 
 def _s_align(S, tp):
@@ -1416,6 +1469,8 @@ def card(spec, assets, n_roles: dict) -> dict:
         return c
     if kind == "goto":
         params = {"mark": _ref(cat(b["landmark"])), "geo": {"type": "text"}}
+        for k, oid in enumerate(b.get("obstacles") or [], 1):
+            params[f"o{k}"] = _ref(cat(oid))
         nx = len(b.get("distractors") or [])
         for i in range(1, nx + 1):
             params[f"x{i}"] = _ref(cat(b["distractors"][i - 1]))
@@ -1570,7 +1625,7 @@ def roles_count(template: str, b: dict) -> dict:
     if tp["card"] in ("answer", "ask"):
         return {"o": 0 if b.get("count_obj") else len(b.get("objs") or [])}
     if tp["card"] in ("goto", "pick", "place_on", "goto_point", "align"):
-        return {"x": len(b.get("distractors") or [])}
+        return {"x": len(b.get("distractors") or []), **({"o": len(b["obstacles"])} if b.get("obstacles") else {})}
     if tp["card"] == "pick_out":
         return {"x": len(b.get("others") or [])}
     pre = len(b.get("pre") or [])
