@@ -99,6 +99,18 @@ td:first-child { font-weight: 500; width: 17%; }
 .tl div { position: relative; padding: 6px 0; font-size: 14px; }
 .tl div::before { content: ""; position: absolute; left: -22px; top: 13px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
 .tl b { font-family: var(--f-mono); font-size: 13px; color: var(--accent); margin-right: 8px; font-variant-numeric: tabular-nums; }
+
+/* layout speed-up bars */
+.bars { display: grid; gap: 8px; margin: 12px 0 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
+.bar { display: grid; grid-template-columns: minmax(150px, 13em) 1fr; gap: 10px; align-items: center; font-size: 13.5px; }
+.bar .lb { min-width: 0; }
+.bar .lb small { display: block; color: var(--muted); font-size: 12px; }
+.bar .tr { position: relative; height: 22px; }
+.bar .fl { height: 100%; background: var(--accent); border-radius: 3px; min-width: 3px; }
+.bar .fl.slow { background: var(--warn); }
+.bar .vl { position: absolute; top: 1px; font-family: var(--f-mono); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bars-note { font-size: 13px; color: var(--muted); }
+@media (max-width: 520px) { .bar { grid-template-columns: 1fr; gap: 2px; } }
 </style>
 </head>
 <body>
@@ -130,6 +142,7 @@ td:first-child { font-weight: 500; width: 17%; }
     <div class="fact"><b>13 个阶段</b><span>s0–s11（含 s1b），每阶段输入算哈希，改一处只重跑下游</span></div>
     <div class="fact"><b>201 / 218</b><span>茶水间参考解成功（11-29）；11-28 为 150/208</span></div>
     <div class="fact"><b>160 余条规则</b><span><code>rules.py</code> 里的阈值，每条注明来源事故</span></div>
+    <div class="fact"><b>35.9 → 2.4 s</b><span>每个合格 layout 的 s5 用时（11-26 夜 → 11-28），检查一项没少</span></div>
     <div class="fact"><b>−27% / −19%</b><span>仿真提速 / 验收提速的配对 A/B，判定结果不变</span></div>
   </div>
 </section>
@@ -325,8 +338,45 @@ td:first-child { font-weight: 500; width: 17%; }
   </div>
 </section>
 
+<section id="layout-speed">
+  <h2><span class="n">3</span>Layout 设计与验证提速</h2>
+  <p>s5 是整个流水线里最费时、返工最多的一步：先抽一个摆放，再逐项检查可达、路径、间距、开局判定、扰动，最后用参考解的规划器复核，任何一项不过就重抽。11-26 到 11-28 在本窗口集中做了提速，同时 layout 的质量（能被参考解执行）也提高了。</p>
+  <h3>每个合格 layout 的平均用时</h3>
+  <div class="bars" role="img" aria-label="s5 每个合格 layout 的平均用时，从 11-26 夜的 35.9 秒降到 11-28 的 2.4 秒"><div class="bar"><div class="lb">11-26 白天<small>随机站位，无手臂扫掠检查</small></div><div class="tr"><div class="fl " style="width:15.4%"></div><span class="vl" style="left:calc(15.4% + 8px)">7.1 s · 537 s / 76 个（大量在 s8 失败）</span></div></div><div class="bar"><div class="lb">11-26 夜<small>加上手臂扫掠路径检查</small></div><div class="tr"><div class="fl slow" style="width:78.0%"></div><span class="vl" style="left:calc(78.0% + 8px)">35.9 s · 1904 s / 53 个</span></div></div><div class="bar"><div class="lb">11-27<small>IRM 站位 + 分支定界，工作站</small></div><div class="tr"><div class="fl " style="width:32.4%"></div><span class="vl" style="left:calc(32.4% + 8px)">14.9 s · 3205 s / 215 个</span></div></div><div class="bar"><div class="lb">11-28<small>确定性并行采样，4 卡开发机</small></div><div class="tr"><div class="fl " style="width:5.2%"></div><span class="vl" style="left:calc(5.2% + 8px)">2.4 s · 497 s / 210 个</span></div></div><div class="bar"><div class="lb">11-29 全量验收<small>同上</small></div><div class="tr"><div class="fl " style="width:5.4%"></div><span class="vl" style="left:calc(5.4% + 8px)">2.5 s · 541 s / 220 个</span></div></div></div>
+  <p class="bars-note">s5 总墙钟 ÷ 合格 layout 数，茶水间项目。11-26 白天的 7.1 s 看着快，但那时没有检查带物体行驶时手臂会不会刮家具，很多 layout 到 s8 才失败；加上检查后慢了 5 倍。之后的优化在保留全部检查的前提下降到 2.4 s，比峰值快约 15 倍，合格 layout 也从 53 个增加到 210 个以上。</p>
+
+  <h3>做了哪些优化</h3>
+  <div class="tbl"><table>
+    <thead><tr><th>措施</th><th>方法</th><th>效果（实测）</th><th>提交</th></tr></thead>
+    <tbody>
+      <tr><td>规划器一致性复核</td><td>在宿主机上复刻参考解规划器（HostPlanner：同一条 IK 分支、肘部禁区、2 cm 步进、关节余量），再可选在容器里用 genie IK 复核</td><td>宿主复刻与容器规划结果 36/36 一致；s5 不再交出 s8 规划不了的 layout</td><td class="c">11b9f9c · 0f844df</td></tr>
+      <tr><td>带手臂的扫掠路径检查</td><td>底盘 + 双臂 + 手中物体的包络沿每段路径算到场景点云的距离，不够就换朝向曲线或加宽 A* 重规划（最多 10 次）</td><td>属于正确性修复：带物体转弯刮家具的 layout 被挡在 s5；代价是用时 537 → 1904 s</td><td class="c">b6ae50d</td></tr>
+      <tr><td>逆可达图 IRM 选站位</td><td>预先算一次“底盘位姿 → 手能到的目标”，按目标点反查可行站位，再在腐蚀后的区域里取前 3（对 ±3 cm / 30° 扰动也成立）</td><td>同一批 121 个候选：随机站位 7/128 能规划，IRM 首选 68/121 且全部能被 genie 规划；查表约 1 ms，与 HostPlanner 94% 一致</td><td class="c">0b3b342 · daa1d23</td></tr>
+      <tr><td>分支定界扫掠 + 惰性运输搜索</td><td>先用粗距离场下界剪枝，只对可能碰撞的段精算；运输分支按代价顺序惰性展开</td><td>规划检查 CPU 382 → 248 s，结果与原方法 96/96 完全相同</td><td class="c">daa1d23</td></tr>
+      <tr><td>s4 用 IRM 预筛任务</td><td>没有任何可行站位的任务在 s4 就丢掉，不进 s5</td><td>候选 589 → 181（茶水间的货架取物 48 个全部没有站位）</td><td class="c">daa1d23</td></tr>
+      <tr><td>局部修复</td><td>修复轮只对被拒的 layout 重抽，其余保留</td><td>修复轮不再整任务重算</td><td class="c">daa1d23</td></tr>
+      <tr><td>确定性并行采样</td><td>每次抽样是（任务, 种子）的纯函数；所有任务的抽样在进程池里投机并行，再按种子顺序合并</td><td>采样 1379 → 118 s；1 / 4 / 6 / 64 / 96 / 248 个进程结果逐文件相同（211/211）</td><td class="c">7274bd8</td></tr>
+      <tr><td>放到 4 卡开发机上跑</td><td><code>layout.host</code> / <code>verify_host</code>：采样和 genie 复核整体放到开发机，输入做摘要校验，结果 xz 压缩取回</td><td>genie 复核 1821 → 376 s；s5 总计 3205 → 497 s（工作站 CPU 被多个窗口共用，负载 60–140）</td><td class="c">7274bd8 · a0b64cd</td></tr>
+      <tr><td>场景点云缓存</td><td>场景碰撞点云的 KD 树和距离场按场景层内容哈希存盘</td><td>重跑和多进程不再各自重建</td><td class="c">7274bd8</td></tr>
+      <tr><td>机器级共享缓存（另一窗口）</td><td>可达图和 IRM 按内容哈希放 <code>~/.cache/bmkgen</code>，所有项目共用</td><td>新项目省掉 IRM 约 17 min、可达图约 3 min</td><td class="c">41bd559</td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>提速过程中遇到的问题</h3>
+  <div class="tbl"><table>
+    <thead><tr><th>问题</th><th>现象 / 数据</th><th>根因</th><th>解决</th><th>提交</th></tr></thead>
+    <tbody>
+      <tr><td>cuRobo 逐个算太慢</td><td>与规划器 100% 一致，但 5.6 s / layout</td><td>GPU 批量 IK 的启动和传输开销，单个 layout 用不上并行</td><td>只用于批量打分，可选；逐个检查用 IRM 查表 <span class="st ok">已解决</span></td><td class="c">0b3b342</td></tr>
+      <tr><td>开发机上 Isaac 随机崩溃</td><td>创建线程报 “Resource temporarily unavailable”</td><td>容器外的 pid 上限（7500）；几百个 s5 进程加上多个 Kit 同时启动</td><td>s5 最多 64 个采样 / 48 个复核进程，每进程 1 个数学线程，Kit 错开 30 s 启动 <span class="st ok">已解决</span></td><td class="c">0730e54</td></tr>
+      <tr><td>远程 s5 找不到资产</td><td>开发机上 s0 的相对引用解析失败</td><td>任务输出目录在远端的位置和本地不同</td><td>远端保持输出目录在资产根下的相对位置，并从任务里读取 <span class="st ok">已解决</span></td><td class="c">4c41ab2 · df12ff7</td></tr>
+      <tr><td>中线惩罚反而变差</td><td>权重 0.35 时保留任务 41 个，权重 0 时 42 个</td><td>它针对的“目标在正前方、手横穿胸前”失败类，在 IRM 采样后已经不再出现</td><td>保留开关，默认关闭 <span class="st ok">已解决</span></td><td class="c">7274bd8</td></tr>
+      <tr><td>想用失败 layout 的几何位置指导采样</td><td>583 个参考解回合，同任务内成败与几何无关（置换检验 p 0.4–0.98）</td><td>失败取决于物体和目标面，不取决于摆在哪</td><td>放弃几何先验，改为按资产 / 目标面分配验收探测预算（另一窗口） <span class="st ok">已解决</span></td><td class="c">4f3b76f</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
 <section>
-  <h2><span class="n">3</span>遇到的问题与解决</h2>
+  <h2><span class="n">4</span>遇到的问题与解决</h2>
   <p>按领域分组。大部分根因都是从判定钩子录下的 <code>states.jsonl</code>（物体 / 夹爪 / 底盘每帧状态）和服务日志里量出来的，数值也都记在 <code>rules.py</code> 对应规则的注释里。提交号 e79ab90 是骨架提交：那几条规则来自之前手工搭 K01–K03 时的事故，建仓时直接写进了规则表。<span class="st ok">已解决</span> <span class="st op">未解决</span></p>
 
   <h3>资产与物理参数</h3>
@@ -420,7 +470,7 @@ td:first-child { font-weight: 500; width: 17%; }
 </section>
 
 <section>
-  <h2><span class="n">4</span>方法上的经验</h2>
+  <h2><span class="n">5</span>方法上的经验</h2>
   <div class="lessons">
     <div class="lesson"><b>代码当裁判，大模型只提议</b><p>大模型负责语义（类别、材质、指令），所有数值由代码计算或在仿真里测；大模型的修改建议一律限幅。这让结果可复现，也让错误能被检查出来。</p></div>
     <div class="lesson"><b>先量后改</b><p>“运输中掉落”最初看起来像夹持力不够，量了 states.jsonl 才发现物体在手里一直没动，问题出在手掌压瓶盖和接近路线。小物体掉落同理：实测指尖深度表比估计深 1 cm。</p></div>
@@ -432,7 +482,7 @@ td:first-child { font-weight: 500; width: 17%; }
 </section>
 
 <section>
-  <h2><span class="n">5</span>时间线</h2>
+  <h2><span class="n">6</span>时间线</h2>
   <div class="tl">
     <div><b>11-26</b>骨架、设计文档、s0–s11 全部阶段首版，Gemini 后端，P110 运行器，修复循环。</div>
     <div><b>11-27</b>IRM 站位、仿真提速（不渲染、提前结束、多回合进程）、第一轮无人值守验收。</div>
@@ -445,7 +495,7 @@ td:first-child { font-weight: 500; width: 17%; }
 </section>
 
 <section>
-  <h2><span class="n">6</span>还没解决的</h2>
+  <h2><span class="n">7</span>还没解决的</h2>
   <div class="tbl"><table>
     <thead><tr><th>问题</th><th>现状</th></tr></thead>
     <tbody>
