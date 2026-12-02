@@ -1275,6 +1275,8 @@ def plan_check(w: World, task: TaskSpec, L: Layout) -> dict:
     if legs:
         nd = L.checks["nav"]["detail"]
         nd["first_leg_m"] = legs[0]["length"] if legs[0].get("length") is not None else nd.get("first_leg_m")
+        if L.params.get("nav_any_leg"):  # carry_nav: the carry leg is the navigation (as check_layout)
+            nd["first_leg_m"] = max([g.get("length") or 0.0 for g in legs] or [0.0])
         if ok and task.requires_mobile and (nd["first_leg_m"] or 0.0) < rules.MIN_NAV_DISTANCE_M:
             ok, kind = False, "drive"
     return {"ok": bool(ok), "detail": {"model": "host_expand", "plannable": bool(r["ok"]), "kind": kind,
@@ -1759,11 +1761,13 @@ def run(ctx) -> dict:
     (out / "negative_controls.json").write_text(json.dumps(summary["negative_controls"], indent=1))
     # a task without enough valid layouts is dropped (recorded), not a stage failure: downstream stages only use
     # tasks listed in kept_tasks.json; the stage fails only when no task survives or a negative control slips through
-    kept = [k for k, v in summary["tasks"].items() if v["accepted"] >= rules.LAYOUTS_PER_TASK]
+    # project layout.min_layouts: keep a task with fewer than per_task layouts (A-track BMKs need 2 of 3 drawn)
+    need = int(((getattr(ctx.p, "raw", None) or {}).get("layout") or {}).get("min_layouts", rules.LAYOUTS_PER_TASK))
+    kept = [k for k, v in summary["tasks"].items() if v["accepted"] >= max(1, need)]
     dropped = {k: v.get("rejections", v.get("reasons", {})) for k, v in summary["tasks"].items() if k not in kept}
     (out / "kept_tasks.json").write_text(json.dumps({"kept": kept, "dropped": dropped}, indent=1, ensure_ascii=False))
     for k in dropped:
-        ctx.review.add(f"s5.dropped.{k}", "s5_layout", f"task {k} dropped: fewer than {rules.LAYOUTS_PER_TASK} valid layouts",
+        ctx.review.add(f"s5.dropped.{k}", "s5_layout", f"task {k} dropped: fewer than {max(1, need)} valid layouts",
                        proposed=summary["tasks"][k].get("accepted"), source="code")
     ok = bool(kept) and all(v["rejected_as_expected"] for v in summary["negative_controls"])
     return {"ok": bool(ok), "kept": len(kept), "dropped": len(dropped), "accepted": {k: v["accepted"] for k, v in summary["tasks"].items()},

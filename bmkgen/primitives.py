@@ -40,6 +40,9 @@ from . import rules
 PRE_GRASP_M = 0.12            # pre-grasp: back along the approach direction
 TOP_GRASP_FWD_M = 0.01        # top grasp of a round object: 1 cm forward in the base frame so the pads close below the equator
 LIFT_M = rules.LIFT_M         # 0.10
+CONTAINER_LIFT_CLEAR_M = 0.05  # grasp out of a container: lift until the item bottom is this far above the rim
+CONTAINER_KEEP_UP_M = 0.06     # container keep-out reaches this far above the rim (12-02 tote L1: palm clipped the rim
+                               # with the gripper centre 2-4 cm above it)
 CARRY_UP_M = 0.25             # carry pose above the grasp point
 CARRY_BACK_M = 0.20           # carry pose pulled back along base -x (counter facades, orange L0 hit the island wall at 0.10)
 CARRY_FALLBACKS = ((-0.10, 0.0, 0.20), (-0.20, 0.0, 0.15), (0.0, 0.0, 0.15), (-0.10, 0.0, 0.10))   # tried when the first fails
@@ -282,7 +285,13 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                 steps.append(s)
                 held[0], held[1] = (aid, k), cur_yaw[0]
         elif prim == "lift":
-            steps.append({"op": "lift", "dz": LIFT_M, "carry": [-CARRY_BACK_M, 0.0, CARRY_UP_M]})
+            dz = LIFT_M
+            g = steps[-1] if steps and steps[-1].get("op") == "grasp" else {}
+            if g.get("container"):          # out of a tote: the item bottom clears the rim (pick_out judges outside)
+                c = g["container"]
+                rim = c["xyz"][2] - c["bottom_offset"] + c["size"][2]
+                dz = max(LIFT_M, rim - (g["xyz"][2] - g["bottom_offset"]) + CONTAINER_LIFT_CLEAR_M)
+            steps.append({"op": "lift", "dz": round(float(dz), 4), "carry": [-CARRY_BACK_M, 0.0, CARRY_UP_M]})
         elif prim == "retreat":
             steps.append({"op": "retreat", "dz": RETREAT_M})
         elif prim == "transit":
@@ -1246,7 +1255,7 @@ def container_keepout(gstep, stance):
     sz = c["size"]
     o = _yaw_to_base(stance, c["xyz"])
     zb = o[2] - c["bottom_offset"]
-    return (o[0], o[1]), math.hypot(sz[0], sz[1]) / 2, zb, zb + sz[2]
+    return (o[0], o[1]), math.hypot(sz[0], sz[1]) / 2, zb, zb + sz[2] + CONTAINER_KEEP_UP_M
 
 
 def approach_object_intrusion(link_seq, keep) -> float:

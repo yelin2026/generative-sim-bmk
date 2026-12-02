@@ -52,6 +52,8 @@ EXPECTED = {
 }
 from ..cap_tasks import CAP_TEMPLATES as _CAP   # noqa: E402
 EXPECTED.update({k: v["null"] for k, v in _CAP.items()})
+# bim_cart_push with bind.grip_only is judged by the cart_grip card (GRASP.CART_HANDLE): its nulls end never_gripped
+EXPECTED["bim_cart_push"] = list(EXPECTED.get("bim_cart_push", [])) + ["never_gripped"]
 
 
 def provided(ctx) -> bool:
