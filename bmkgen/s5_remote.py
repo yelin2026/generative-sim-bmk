@@ -101,7 +101,7 @@ def _remote_out(out, rdir: str, path_map) -> tuple:
 def _code_entries() -> list:
     out = []
     for f in sorted((REPO / "bmkgen").rglob("*")):
-        if f.is_file() and "__pycache__" not in f.parts and f.suffix in (".py", ".json", ".yaml", ".txt"):
+        if f.is_file() and "__pycache__" not in f.parts and f.suffix in (".py", ".json", ".yaml", ".txt", ".urdf", ".usda"):
             out.append((f"code/{f.relative_to(REPO)}", f.read_bytes()))
     return out
 

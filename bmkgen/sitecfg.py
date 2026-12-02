@@ -42,6 +42,7 @@ DEFAULTS: Dict[str, Any] = {
         "assets_root": "/home/yelin/codes/genie_sim_assets",            # genie_sim assets (= /geniesim_assets in the container)
         "bmk_repo": "{repo}/evaluate_sim_bmk",                       # evaluate_sim_bmk submodule (bmk spec, judge hook, runner)
         "bmk_mirror": "{genie_sim}/output/evaluate_sim_bmk",       # the copy the container runs
+        "g1_loco": "{repo}/evaluate_sim_bmk/unitree_g1_loco",       # Unitree G1 locomotion (robot.preset g1): nested submodule
         "curobo_python": "/home/yelin/codes/venvs/curobo_bmk/bin/python",   # optional cuRobo venv (requirements-curobo.txt)
         "scene_cache": "~/.cache/bmkgen/scene_cloud",
     },
@@ -251,7 +252,7 @@ def shell_env(devbox: Optional[str] = None) -> Dict[str, str]:
     return {k: str(v) for k, v in e.items() if v}
 
 
-PROJECT_VARS = ("home", "genie_sim", "assets_root", "bmk_repo", "bmk_mirror")
+PROJECT_VARS = ("home", "genie_sim", "assets_root", "bmk_repo", "bmk_mirror", "g1_loco")
 
 
 def project_vars() -> Dict[str, str]:
@@ -261,7 +262,7 @@ def project_vars() -> Dict[str, str]:
 
 
 def expand_project(d: Dict[str, Any]) -> Dict[str, Any]:
-    """a project dict with {genie_sim} {assets_root} {bmk_repo} {bmk_mirror} {home} replaced by the site's values
+    """a project dict with {genie_sim} {assets_root} {bmk_repo} {bmk_mirror} {g1_loco} {home} replaced by the site's values
     (other {...} text is left alone), path_map defaulting to the site's container.path_map and external.{bmk_repo,
     bmk_mirror, genie_sim} to the site paths. A project written with absolute paths comes back unchanged."""
     v = project_vars()

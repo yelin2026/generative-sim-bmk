@@ -61,7 +61,8 @@ from . import s1b_physics
 needs_isaac = False
 SIM_VERSION = True                  # the input hash includes the genie_sim / G2 control version (bmkgen/sim_version.py)
 PROJECT_KEYS: list = ["assets", "robot"]
-CODE_DEPS: list = ["nav.py", "kin.py", "reach_check.py", "primitives.py", "genie_task.py", "irm.py"]
+CODE_DEPS: list = ["nav.py", "kin.py", "reach_check.py", "primitives.py", "genie_task.py", "irm.py",
+                   "robots/g1_reach.py", "robots/g1_task.py", "robots/g1_arm_frames.json"]
 
 PKG = Path(__file__).resolve().parents[1]
 FIXTURE = PKG / "tests" / "fixtures" / "kosmo_tasks.json"
@@ -110,6 +111,31 @@ GIVE_UP_AFTER = 10               # ... and the task is given up after this many 
 FALLBACK_R = (0.35, 0.75)        # horizontal distance from the base centre
 FALLBACK_Z = (0.60, 1.30)        # height above the floor
 FALLBACK_ANG = {"right": (-100.0, 40.0), "left": (-40.0, 100.0)}   # deg, 0 = straight ahead, + = left
+
+
+ZONE_ANG_OTHER_DEG = 40.0        # sector half angle for robots other than the G2 (shorter arms: +-60 deg puts objects
+                                 # beside the body, out of reach; 11-30 G1 / ARX demos)
+
+
+def reach_zone(card, fp=None):
+    """(object ring, stance-to-edge range, sector half angle) for the robot: the G2 constants for a G2 card (genie root
+    prim /genie) or a card without reach summaries; else from the card's counter-height top-grasp reach xmax (s3
+    summary counter_slice_x_range; side reach when there is no top reach) and the footprint front f: the base stands
+    >= f + ROBOT_START_CLEARANCE_M from the edge, objects lie between 5 cm past that and 0.95 xmax within
+    +-ZONE_ANG_OTHER_DEG, the stance range ends 10 cm short of the ring's outer radius (an object >= 10 cm in from the edge)"""
+    if card is None or card.root_prim == "/genie":
+        return ZONE_R, rules.STANCE_TO_EDGE_M, ZONE_ANG_DEG
+    def _x(ap):
+        xs = [((v.get("summary") or {}).get(ap) or {}).get("counter_slice_x_range") for v in (card.reach or {}).values()
+              if isinstance(v, dict)]
+        return max((x[1] for x in xs if x), default=None)
+    xmax = _x("top") or _x("side")
+    if not xmax:
+        return ZONE_R, rules.STANCE_TO_EDGE_M, ZONE_ANG_DEG
+    front = fp.front if fp is not None else float(card.footprint_radius_m or 0.25)
+    lo = round(front + rules.ROBOT_START_CLEARANCE_M, 3)
+    zone = (round(lo + 0.05, 3), round(max(lo + 0.10, 0.95 * float(xmax)), 3))
+    return zone, (lo, round(max(lo, zone[1] - 0.10), 3)), ZONE_ANG_OTHER_DEG
 
 
 # ============================================================================= reach
@@ -222,6 +248,7 @@ class World:
         cp = ctx.art / "s3_robot" / "robot_card.json"
         self.card = RobotCard.load(cp) if cp.exists() else None
         self.fp = nav.footprint_from_card(self.card)
+        self.zone_r, self.stance_dist, self.zone_ang = reach_zone(self.card, self.fp)
         self.assets: Dict[str, AssetInfo] = {}
         self._stances: Dict[str, list] = {}
         self._dfield: Dict[tuple, np.ndarray] = {}
@@ -243,7 +270,19 @@ class World:
         self._planner = None
         self._scene = None
         self._irm = None
-        if self.reach_model == "kin":
+        self.plan_model = "g2"
+        self._g1_kin = None
+        if self.card is not None and (getattr(ctx.p, "robot", None) or {}).get("kind") == "g1":
+            # the G1 reference solution (oracle_server_g1.py) grasps with the runner's arm IK: s5 checks every layout
+            # with that model (robots/g1_reach.check); genie expand / collision scene / IRM are G2 planner parts
+            self.plan_model = "g1"
+            self.cfg.update(verify_expand=False, irm=False, drive_clearance=False)
+            ctx.log("[s5] plan check: G1 reference-solution reach model (robots/g1_reach.py)")
+        elif self.reach_model == "kin" and self.card.root_prim != "/genie":
+            # the plan check runs the reference-solution planner (bmkgen/primitives.py): G2 arms and genie robot config
+            ctx.log(f"[s5] plan check off: the reference-solution planner models the G2 only ({self.card.robot_id})")
+            self.cfg["plan_check"] = False
+        elif self.reach_model == "kin":
             try:
                 from .. import genie_task
                 self.rc = genie_task.robot_cfg(ctx.p, self.card)
@@ -430,7 +469,7 @@ class World:
     def stances(self, s: Surface) -> list:
         """stance candidates of a surface that connect to the main walkable region (not behind walls)"""
         if s.name not in self._stances:
-            c = nav.stance_candidates(s, self.fp.front, rules.STANCE_TO_EDGE_M, self.grid, step=0.10, n_dist=4, fp=self.fp)
+            c = nav.stance_candidates(s, self.fp.front, self.stance_dist, self.grid, step=0.10, n_dist=4, fp=self.fp)
             self._stances[s.name] = [q for q in c if self.on_main(q["xy"])]
         return self._stances[s.name]
 
@@ -591,7 +630,7 @@ class Sampler:
         c = self.w.stances(s)
         if need_area > 0:
             reg = self.w.free_region(s, removed).buffer(-(radius + rules.PLACE_EDGE_MARGIN_M))
-            c = [q for q in c if reg.intersection(_sector(q["xy"], q["yaw"])).area >= need_area]
+            c = [q for q in c if reg.intersection(_sector(q["xy"], q["yaw"], self.w.zone_r, self.w.zone_ang)).area >= need_area]
         if not c:
             raise SampleError(f"no stance at {s.name}")
         if need_targets is not None:
@@ -603,7 +642,7 @@ class Sampler:
 
     def place_objs(self, s: Surface, stance, aids, removed=(), taken=None) -> List[Placement]:
         region = self.w.free_region(s, removed)
-        zone = _sector(stance[:2], stance[2])
+        zone = _sector(stance[:2], stance[2], self.w.zone_r, self.w.zone_ang)
         out, taken = [], list(taken or [])
         for aid in aids:
             a = self.w.asset(aid)
@@ -678,7 +717,7 @@ class Sampler:
             st2 = self.stance(dst, need_area=0.005, removed=removed, radius=a.radius)
         else:
             st2 = st1
-        region = self.w.free_region(dst, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M)).intersection(_sector(st2[:2], st2[2]))
+        region = self.w.free_region(dst, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M)).intersection(_sector(st2[:2], st2[2], self.w.zone_r, self.w.zone_ang))
         if dst.name == src.name:
             region = region.difference(_pt(plc[0].xyz[:2]).buffer(0.30))
         g = _sample_point(self.rng, region)
@@ -921,7 +960,7 @@ class Sampler:
         L.params["sites"][0]["targets"].append({"kind": "grasp", "obj": pin.prim, "local": [0, 0, 0], "approach": [float(-a.front[0]), float(-a.front[1]), 0.0]})
         dst = self.surf("dst")
         st2 = self.stance(dst)
-        g = _sample_point(self.rng, self.w.free_region(dst).buffer(-(oa.radius + rules.PLACE_EDGE_MARGIN_M)).intersection(_sector(st2[:2], st2[2])))
+        g = _sample_point(self.rng, self.w.free_region(dst).buffer(-(oa.radius + rules.PLACE_EDGE_MARGIN_M)).intersection(_sector(st2[:2], st2[2], self.w.zone_r, self.w.zone_ang)))
         if g is None:
             raise SampleError(f"no goal spot on {dst.name}")
         L.params["sites"].append({"stance": _st(st2), "targets": [{"kind": "place", "obj": None,
@@ -1007,10 +1046,36 @@ def _reach_tg(w: World, tg, plc, floor, st, p, perturb, margin, gcls=None) -> di
     return reach(w.card, _to_base(st, p, w.base_z), ap, margin, arms=w.plan_arms)
 
 
+def g1_plan_check(w: World, task: TaskSpec, L: Layout) -> dict:
+    """G1: the oracle's grasp / place reach at the s5 stances (robots/g1_reach.check). detail.kind: grasp_reach,
+    grasp_margin (fails when the stand is 4 cm off on 2+ sides), place_reach, no_grasp, unsupported (template the G1
+    reference solution does not run yet: kept unless reject_unsupported), crash"""
+    from ..robots import g1 as G1, g1_reach, g1_task
+    try:
+        p = g1_task.plan(task, L, w.metas())
+        if p.get("error"):
+            unsupported = task.template not in g1_task.PLAN_TEMPLATES
+            ok = unsupported and not w.cfg.get("reject_unsupported")
+            return {"ok": bool(ok), "detail": {"model": "g1_oracle_ik", "plannable": False,
+                                               "kind": "unsupported" if unsupported else "no_grasp",
+                                               "unsupported": unsupported, "error": p["error"][:300]}}
+        pl = next(x for x in L.placements if x.prim == p["obj_prim"])
+        To = g1_reach.planar_T(pl.xyz[0], pl.xyz[1], math.radians(pl.yaw_deg), pl.xyz[2])
+        if w._g1_kin is None:
+            w._g1_kin = g1_reach.ArmKin.from_json()
+        r = g1_reach.check(w._g1_kin, p, To, G1.PELVIS_Z, jitter_m=float(w.cfg.get("g1_jitter_m", 0.04)))
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "detail": {"model": "g1_oracle_ik", "plannable": False, "kind": "crash",
+                                        "unsupported": False, "error": f"{type(e).__name__}: {e}"[:300]}}
+    return {"ok": bool(r["ok"]), "detail": {**r, "plannable": bool(r["ok"]), "unsupported": False, "error": ""}}
+
+
 def plan_check(w: World, task: TaskSpec, L: Layout) -> dict:
     """reference-solution feasibility: primitives.build_plan on the layout (needs L.checks.nav legs), then the host
     replica of primitives.expand (reach_check.HostPlanner). detail.kind: "ik" (layout problem), "build" /
     "unsupported" (template / planner limitation the layout cannot fix), "crash"."""
+    if getattr(w, "plan_model", "g2") == "g1":
+        return g1_plan_check(w, task, L)
     from .. import genie_task, reach_check
     legs = ((L.checks.get("nav") or {}).get("detail") or {}).get("legs") or []
     keys = genie_task.layout_nav(task, L).get("site_keys") or []
@@ -1472,7 +1537,7 @@ def run(ctx) -> dict:
     if prev is not None:
         ctx.log(f"[s5] incremental: kept {sum(len(v['acc']) for v in states.values())} layouts, resampling "
                 f"{sum(not v['done'] for v in states.values())} tasks ({prev['n_rejected']} rejected layouts)")
-    if w.cfg.get("plan_check"):
+    if w.cfg.get("plan_check") and w.plan_model == "g2":
         w.scene()                            # built once before the sampling workers fork
         w.irm_map()
     _fill_all(w, states, list(states), n_workers(w), ctx.log, ctx=ctx)

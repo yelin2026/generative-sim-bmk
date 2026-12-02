@@ -1,0 +1,33 @@
+# Unitree G1 (robot.preset g1, walking Dex1 G1) on the feas3 scene and objects: tasks, layouts and reach maps for the
+# G1; the simulator stages run once the G1 backend is in (docs/G1_PLAN.md).
+name: demo_g1_feas3
+out: "{assets_root}/bmkgen_out/demo_g1_feas3"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/laboratory/laboratory_2/background.usda"
+  genie_scene_dir: background/laboratory/laboratory_2
+  enable_collisions: true
+  freeze_props: true
+assets:
+  - {id: pen, path: "{assets_root}/objects/benchmark/pen/benchmark_pen_000/Aligned.usda"}
+  - {id: pen_cup, path: "{assets_root}/objects/iros/pen_cup/iros_pen_cup_000/Aligned.usda"}
+  - {id: keycap, path: "{assets_root}/objects/benchmark/keycap/benchmark_keycap_002/Aligned.usda"}
+  - {id: block, path: "{assets_root}/objects/benchmark/building_blocks/benchmark_building_blocks_000/Aligned.usda"}
+  - {id: screwdriver, path: "{assets_root}/objects/behavior1k_dec/screwdriver/irtslw/usd/irtslw.usd"}
+  - {id: tray, path: "{assets_root}/objects/benchmark/material_tray/benchmark_material_tray_000/Aligned.usda"}
+robot: {preset: g1}
+tasks:
+  templates: [put_in_container, pick_place]
+  require_mobile_share: 0.5
+  max_tasks: 8
+layout: {}
+physics: {host: gpu4, remote: {gpu4: {ssh: mm-dev4b}}}   # gpu4 paths (shared CPFS), run on the second devbox
+llm: {enabled: false}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

@@ -1,0 +1,630 @@
+#usda 1.0
+(
+    doc = """BMK1 physics overrides for the Kosmo G1 task scenes (kosmo/physics, calibrated by the tests next to it).
+Use it as a session-layer sublayer (strongest, wins over the task file and the assets):
+    stage.GetSessionLayer().subLayerPaths.append(".../kosmo/physics/physics_overrides.usda")
+Prim paths are the ones the task USDs use: /World/Robot (G1 + Dex1 base-fix), /World/Objects/<Name>.
+Numbers and test results: kosmo/physics/README.md."""
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+over "World"
+{
+    # CCD for the drinks (fast drops into the thin basket floor)
+    over "PhysicsScene" (prepend apiSchemas = ["PhysxSceneAPI"])
+    {
+        bool physxScene:enableCCD = true
+    }
+
+    def Scope "PhysicsMaterials"
+    {
+        # rubber finger pads on the Dex1 fingers (the robot USD binds no physics material -> PhysX default 0.5)
+        def Material "dex1_finger_pad" (
+            prepend apiSchemas = ["PhysicsMaterialAPI", "PhysxMaterialAPI"]
+        )
+        {
+            float physics:dynamicFriction = 1.0
+            float physics:restitution = 0
+            float physics:staticFriction = 1.2
+            uniform token physxMaterial:frictionCombineMode = "average"
+            uniform token physxMaterial:restitutionCombineMode = "min"
+        }
+
+        # shopping-cart casters, modelled as low-friction skids (min combine: the floor's 0.5 does not matter).
+        # Front (swivel) 0.10, rear (fixed casters, resist sliding sideways -> the cart goes straight) 0.20:
+        # effective rolling resistance ~0.15 x 12 kg x g = 18 N.
+        def Material "cart_caster" (
+            prepend apiSchemas = ["PhysicsMaterialAPI", "PhysxMaterialAPI"]
+        )
+        {
+            float physics:dynamicFriction = 0.1
+            float physics:restitution = 0
+            float physics:staticFriction = 0.1
+            uniform token physxMaterial:frictionCombineMode = "min"
+        }
+        def Material "cart_caster_rear" (
+            prepend apiSchemas = ["PhysicsMaterialAPI", "PhysxMaterialAPI"]
+        )
+        {
+            float physics:dynamicFriction = 0.2
+            float physics:restitution = 0
+            float physics:staticFriction = 0.2
+            uniform token physxMaterial:frictionCombineMode = "min"
+        }
+
+        # wire basket / handle of the cart
+        def Material "cart_wire" (
+            prepend apiSchemas = ["PhysicsMaterialAPI", "PhysxMaterialAPI"]
+        )
+        {
+            float physics:dynamicFriction = 0.4
+            float physics:restitution = 0
+            float physics:staticFriction = 0.5
+            uniform token physxMaterial:restitutionCombineMode = "min"
+        }
+    }
+
+    over "Robot"
+    {
+        over "joints"
+        {
+            # Dex1 fingers = one motor in the real gripper: finger 2 is coupled to finger 1 (mimic, gearing -1:
+            # q2 = q1), only finger 1 is driven. Drive: towards the closed limit (+0.0245 m), 3000 N/m, cap 60 N
+            # (the cap covers both fingers through the coupling): measured ~28-30 N per finger on bottles/can,
+            # ~19 N on thin parts. Uncoupled fingers capped at 30 N each let the object + fingers shift ~1 cm
+            # sideways in the hand when the robot turned (no common-mode stiffness); coupled: 0.9 mm.
+            # Damping 300 -> closes in ~0.3 s. Policies still command both finger joints; finger 2's target is ignored.
+            # Armature 0.03 kg on both finger joints (2026-11-30): the finger links weigh 8-40 g with inertia ~1e-7, and a
+            # hard mimic + limits + drive on such near-massless bodies blew up (finger 1 jumped to -1.2 / +1.3 a few s
+            # after opening -> G1 fell in K01 L2 and both diag_20261129c K03 falls). With it: no explosion; grasp tests
+            # all pass, closing disturbance 3.4-5.3 -> 1.2-2.3 mm, hold slip 0.8 -> 0.0 mm (README.md, "Dex1 armature").
+            over "right_hand_Joint1_1" (prepend apiSchemas = ["PhysxJointAPI"])
+            {
+                float physxJoint:armature = 0.03
+                float drive:linear:physics:damping = 300
+                float drive:linear:physics:maxForce = 60
+                float drive:linear:physics:stiffness = 3000
+            }
+            over "right_hand_Joint2_1" (prepend apiSchemas = ["PhysxMimicJointAPI:rotX", "PhysxJointAPI"])
+            {
+                float physxJoint:armature = 0.03
+                float drive:linear:physics:damping = 0
+                float drive:linear:physics:maxForce = 0
+                float drive:linear:physics:stiffness = 0
+                rel physxMimicJoint:rotX:referenceJoint = </World/Robot/joints/right_hand_Joint1_1>
+                uniform token physxMimicJoint:rotX:referenceJointAxis = "rotX"
+                float physxMimicJoint:rotX:gearing = -1
+                float physxMimicJoint:rotX:offset = 0
+            }
+            over "left_hand_Joint1_1" (prepend apiSchemas = ["PhysxJointAPI"])
+            {
+                float physxJoint:armature = 0.03
+                float drive:linear:physics:damping = 300
+                float drive:linear:physics:maxForce = 60
+                float drive:linear:physics:stiffness = 3000
+            }
+            over "left_hand_Joint2_1" (prepend apiSchemas = ["PhysxMimicJointAPI:rotX", "PhysxJointAPI"])
+            {
+                float physxJoint:armature = 0.03
+                float drive:linear:physics:damping = 0
+                float drive:linear:physics:maxForce = 0
+                float drive:linear:physics:stiffness = 0
+                rel physxMimicJoint:rotX:referenceJoint = </World/Robot/joints/left_hand_Joint1_1>
+                uniform token physxMimicJoint:rotX:referenceJointAxis = "rotX"
+                float physxMimicJoint:rotX:gearing = -1
+                float physxMimicJoint:rotX:offset = 0
+            }
+        }
+
+        over "right_hand_Link1_2"
+        {
+            # finger body: its convex hull fills the concave inner side and reaches 3.5-8 mm past the pad, so
+            # objects were squeezed by the hull, off-centre (one finger touched ~8 mm early on a centred box).
+            # Contacts go to the rubber pads (Link*_3) only.
+            over "collisions" (instanceable = false)
+            {
+                bool physics:collisionEnabled = 0
+
+                over "Link1_2"
+                {
+                    over "mesh" (prepend apiSchemas = ["PhysicsCollisionAPI"])
+                    {
+                        bool physics:collisionEnabled = 0
+                    }
+                }
+            }
+        }
+        over "right_hand_Link2_2"
+        {
+            # finger body: its convex hull fills the concave inner side and reaches 3.5-8 mm past the pad, so
+            # objects were squeezed by the hull, off-centre (one finger touched ~8 mm early on a centred box).
+            # Contacts go to the rubber pads (Link*_3) only.
+            over "collisions" (instanceable = false)
+            {
+                bool physics:collisionEnabled = 0
+
+                over "Link2_2"
+                {
+                    over "mesh" (prepend apiSchemas = ["PhysicsCollisionAPI"])
+                    {
+                        bool physics:collisionEnabled = 0
+                    }
+                }
+            }
+        }
+        over "left_hand_Link1_2"
+        {
+            # finger body: its convex hull fills the concave inner side and reaches 3.5-8 mm past the pad, so
+            # objects were squeezed by the hull, off-centre (one finger touched ~8 mm early on a centred box).
+            # Contacts go to the rubber pads (Link*_3) only.
+            over "collisions" (instanceable = false)
+            {
+                bool physics:collisionEnabled = 0
+
+                over "Link1_2"
+                {
+                    over "mesh" (prepend apiSchemas = ["PhysicsCollisionAPI"])
+                    {
+                        bool physics:collisionEnabled = 0
+                    }
+                }
+            }
+        }
+        over "left_hand_Link2_2"
+        {
+            # finger body: its convex hull fills the concave inner side and reaches 3.5-8 mm past the pad, so
+            # objects were squeezed by the hull, off-centre (one finger touched ~8 mm early on a centred box).
+            # Contacts go to the rubber pads (Link*_3) only.
+            over "collisions" (instanceable = false)
+            {
+                bool physics:collisionEnabled = 0
+
+                over "Link2_2"
+                {
+                    over "mesh" (prepend apiSchemas = ["PhysicsCollisionAPI"])
+                    {
+                        bool physics:collisionEnabled = 0
+                    }
+                }
+            }
+        }
+        # finger pads: de-instance the pad collisions so the pad material can be bound on the meshes
+        over "right_hand_Link1_3"
+        {
+            over "collisions" (instanceable = false)
+            {
+                over "Link1_3"
+                {
+                    over "mesh" (prepend apiSchemas = ["MaterialBindingAPI", "PhysxCollisionAPI"])
+                    {
+                        rel material:binding:physics = </World/PhysicsMaterials/dex1_finger_pad> (bindMaterialAs = "strongerThanDescendants")
+                        float physxCollision:contactOffset = 0.002
+                        float physxCollision:restOffset = 0
+                        # rubber pad contact patch: torsional friction about the pad normal (= closing axis), so an
+                        # object pinched off its centre of mass (thermos by the handle) does not swing in the grip
+                        float physxCollision:torsionalPatchRadius = 0.02
+                        float physxCollision:minTorsionalPatchRadius = 0.01
+                    }
+                }
+            }
+        }
+        over "right_hand_Link2_3"
+        {
+            over "collisions" (instanceable = false)
+            {
+                over "Link2_3"
+                {
+                    over "mesh" (prepend apiSchemas = ["MaterialBindingAPI", "PhysxCollisionAPI"])
+                    {
+                        rel material:binding:physics = </World/PhysicsMaterials/dex1_finger_pad> (bindMaterialAs = "strongerThanDescendants")
+                        float physxCollision:contactOffset = 0.002
+                        float physxCollision:restOffset = 0
+                        # rubber pad contact patch: torsional friction about the pad normal (= closing axis), so an
+                        # object pinched off its centre of mass (thermos by the handle) does not swing in the grip
+                        float physxCollision:torsionalPatchRadius = 0.02
+                        float physxCollision:minTorsionalPatchRadius = 0.01
+                    }
+                }
+            }
+        }
+        over "left_hand_Link1_3"
+        {
+            over "collisions" (instanceable = false)
+            {
+                over "Link1_3"
+                {
+                    over "mesh" (prepend apiSchemas = ["MaterialBindingAPI", "PhysxCollisionAPI"])
+                    {
+                        rel material:binding:physics = </World/PhysicsMaterials/dex1_finger_pad> (bindMaterialAs = "strongerThanDescendants")
+                        float physxCollision:contactOffset = 0.002
+                        float physxCollision:restOffset = 0
+                        # rubber pad contact patch: torsional friction about the pad normal (= closing axis), so an
+                        # object pinched off its centre of mass (thermos by the handle) does not swing in the grip
+                        float physxCollision:torsionalPatchRadius = 0.02
+                        float physxCollision:minTorsionalPatchRadius = 0.01
+                    }
+                }
+            }
+        }
+        over "left_hand_Link2_3"
+        {
+            over "collisions" (instanceable = false)
+            {
+                over "Link2_3"
+                {
+                    over "mesh" (prepend apiSchemas = ["MaterialBindingAPI", "PhysxCollisionAPI"])
+                    {
+                        rel material:binding:physics = </World/PhysicsMaterials/dex1_finger_pad> (bindMaterialAs = "strongerThanDescendants")
+                        float physxCollision:contactOffset = 0.002
+                        float physxCollision:restOffset = 0
+                        # rubber pad contact patch: torsional friction about the pad normal (= closing axis), so an
+                        # object pinched off its centre of mass (thermos by the handle) does not swing in the grip
+                        float physxCollision:torsionalPatchRadius = 0.02
+                        float physxCollision:minTorsionalPatchRadius = 0.01
+                    }
+                }
+            }
+        }
+    }
+
+    over "Objects"
+    {
+        # ---- drinks: realistic mass, convex hull, more solver iterations, slow depenetration (no flinging)
+        over "GrapeJuice"
+        {
+            over "entity" (prepend apiSchemas = ["PhysxRigidBodyAPI"])
+            {
+                float physics:mass = 0.45
+                int physxRigidBody:solverPositionIterationCount = 16
+                int physxRigidBody:solverVelocityIterationCount = 2
+                float physxRigidBody:maxDepenetrationVelocity = 1.0
+                bool physxRigidBody:enableCCD = true
+
+                over "body"
+                {
+                    over "visual" (prepend apiSchemas = ["PhysxCollisionAPI"])
+                    {
+                        uniform token physics:approximation = "convexHull"
+                        float physxCollision:contactOffset = 0.004
+                        float physxCollision:restOffset = 0
+                    }
+                }
+                over "PhysicsMaterial" (prepend apiSchemas = ["PhysxMaterialAPI"])
+                {
+                    float physics:dynamicFriction = 0.4
+                    float physics:restitution = 0.05
+                    float physics:staticFriction = 0.5
+                    uniform token physxMaterial:frictionCombineMode = "average"
+                }
+            }
+        }
+        over "OrangeJuice"
+        {
+            over "entity" (prepend apiSchemas = ["PhysxRigidBodyAPI"])
+            {
+                float physics:mass = 0.45
+                int physxRigidBody:solverPositionIterationCount = 16
+                int physxRigidBody:solverVelocityIterationCount = 2
+                float physxRigidBody:maxDepenetrationVelocity = 1.0
+                bool physxRigidBody:enableCCD = true
+
+                over "body"
+                {
+                    over "visual" (prepend apiSchemas = ["PhysxCollisionAPI"])
+                    {
+                        uniform token physics:approximation = "convexHull"
+                        float physxCollision:contactOffset = 0.004
+                        float physxCollision:restOffset = 0
+                    }
+                }
+                over "PhysicsMaterial" (prepend apiSchemas = ["PhysxMaterialAPI"])
+                {
+                    float physics:dynamicFriction = 0.4
+                    float physics:restitution = 0.05
+                    float physics:staticFriction = 0.5
+                    uniform token physxMaterial:frictionCombineMode = "average"
+                }
+            }
+        }
+        over "Cola"
+        {
+            over "entity" (prepend apiSchemas = ["PhysxRigidBodyAPI"])
+            {
+                float physics:mass = 0.35
+                int physxRigidBody:solverPositionIterationCount = 16
+                int physxRigidBody:solverVelocityIterationCount = 2
+                float physxRigidBody:maxDepenetrationVelocity = 1.0
+                bool physxRigidBody:enableCCD = true
+
+                over "body"
+                {
+                    over "visual" (prepend apiSchemas = ["PhysxCollisionAPI"])
+                    {
+                        uniform token physics:approximation = "convexHull"
+                        float physxCollision:contactOffset = 0.004
+                        float physxCollision:restOffset = 0
+                    }
+                }
+                over "PhysicsMaterial" (prepend apiSchemas = ["PhysxMaterialAPI"])
+                {
+                    float physics:dynamicFriction = 0.4
+                    float physics:restitution = 0.05
+                    float physics:staticFriction = 0.5
+                    uniform token physxMaterial:frictionCombineMode = "average"
+                }
+            }
+        }
+        # ---- thermoses (kettle asset, articulation vessel + lid): no explosive depenetration in a pinch grasp
+        over "KettleFrontLeft"
+        {
+            over "Model"
+            {
+                over "Links"
+                {
+                    over "vessel" (prepend apiSchemas = ["PhysxRigidBodyAPI", "PhysxArticulationAPI"])
+                    {
+                        # flat box over the straight vertical part of the handle (vessel frame; 1 mm proud of the
+                        # rounded hull on each side): the flat pads get an area contact with a real lever against
+                        # the thermos turning in the pinch (line contact on the rounded bar let it creep 15 deg / 5 cm)
+                        over "Collisions"
+                        {
+                            def Cube "handle_bar_box" (prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"])
+                            {
+                                double size = 1
+                                uniform token purpose = "guide"
+                                double3 xformOp:translate = (-0.0819, -0.0335, 0.193)
+                                float xformOp:rotateZ = -160.91
+                                float3 xformOp:scale = (0.022, 0.030, 0.072)
+                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:scale"]
+                                rel material:binding:physics = </World/Objects/KettleFrontLeft/Model/PhysicsMaterials/molded_polymer> (bindMaterialAs = "strongerThanDescendants")
+                            }
+                        }
+                        float physxRigidBody:maxDepenetrationVelocity = 0.5
+                        int physxArticulation:solverPositionIterationCount = 32
+                        int physxArticulation:solverVelocityIterationCount = 4
+                    }
+                    over "lid" (prepend apiSchemas = ["PhysxRigidBodyAPI"])
+                    {
+                        float physxRigidBody:maxDepenetrationVelocity = 0.5
+                    }
+                }
+            }
+        }
+        over "KettleFrontRight"
+        {
+            over "Model"
+            {
+                over "Links"
+                {
+                    over "vessel" (prepend apiSchemas = ["PhysxRigidBodyAPI", "PhysxArticulationAPI"])
+                    {
+                        # flat box over the straight vertical part of the handle (vessel frame; 1 mm proud of the
+                        # rounded hull on each side): the flat pads get an area contact with a real lever against
+                        # the thermos turning in the pinch (line contact on the rounded bar let it creep 15 deg / 5 cm)
+                        over "Collisions"
+                        {
+                            def Cube "handle_bar_box" (prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"])
+                            {
+                                double size = 1
+                                uniform token purpose = "guide"
+                                double3 xformOp:translate = (-0.0819, -0.0335, 0.193)
+                                float xformOp:rotateZ = -160.91
+                                float3 xformOp:scale = (0.022, 0.030, 0.072)
+                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:scale"]
+                                rel material:binding:physics = </World/Objects/KettleFrontRight/Model/PhysicsMaterials/molded_polymer> (bindMaterialAs = "strongerThanDescendants")
+                            }
+                        }
+                        float physxRigidBody:maxDepenetrationVelocity = 0.5
+                        int physxArticulation:solverPositionIterationCount = 32
+                        int physxArticulation:solverVelocityIterationCount = 4
+                    }
+                    over "lid" (prepend apiSchemas = ["PhysxRigidBodyAPI"])
+                    {
+                        float physxRigidBody:maxDepenetrationVelocity = 0.5
+                    }
+                }
+            }
+        }
+        over "KettleRearLeft"
+        {
+            over "Model"
+            {
+                over "Links"
+                {
+                    over "vessel" (prepend apiSchemas = ["PhysxRigidBodyAPI", "PhysxArticulationAPI"])
+                    {
+                        # flat box over the straight vertical part of the handle (vessel frame; 1 mm proud of the
+                        # rounded hull on each side): the flat pads get an area contact with a real lever against
+                        # the thermos turning in the pinch (line contact on the rounded bar let it creep 15 deg / 5 cm)
+                        over "Collisions"
+                        {
+                            def Cube "handle_bar_box" (prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"])
+                            {
+                                double size = 1
+                                uniform token purpose = "guide"
+                                double3 xformOp:translate = (-0.0819, -0.0335, 0.193)
+                                float xformOp:rotateZ = -160.91
+                                float3 xformOp:scale = (0.022, 0.030, 0.072)
+                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:scale"]
+                                rel material:binding:physics = </World/Objects/KettleRearLeft/Model/PhysicsMaterials/molded_polymer> (bindMaterialAs = "strongerThanDescendants")
+                            }
+                        }
+                        float physxRigidBody:maxDepenetrationVelocity = 0.5
+                        int physxArticulation:solverPositionIterationCount = 32
+                        int physxArticulation:solverVelocityIterationCount = 4
+                    }
+                    over "lid" (prepend apiSchemas = ["PhysxRigidBodyAPI"])
+                    {
+                        float physxRigidBody:maxDepenetrationVelocity = 0.5
+                    }
+                }
+            }
+        }
+        over "KettleRearRight"
+        {
+            over "Model"
+            {
+                over "Links"
+                {
+                    over "vessel" (prepend apiSchemas = ["PhysxRigidBodyAPI", "PhysxArticulationAPI"])
+                    {
+                        # flat box over the straight vertical part of the handle (vessel frame; 1 mm proud of the
+                        # rounded hull on each side): the flat pads get an area contact with a real lever against
+                        # the thermos turning in the pinch (line contact on the rounded bar let it creep 15 deg / 5 cm)
+                        over "Collisions"
+                        {
+                            def Cube "handle_bar_box" (prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"])
+                            {
+                                double size = 1
+                                uniform token purpose = "guide"
+                                double3 xformOp:translate = (-0.0819, -0.0335, 0.193)
+                                float xformOp:rotateZ = -160.91
+                                float3 xformOp:scale = (0.022, 0.030, 0.072)
+                                uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateZ", "xformOp:scale"]
+                                rel material:binding:physics = </World/Objects/KettleRearRight/Model/PhysicsMaterials/molded_polymer> (bindMaterialAs = "strongerThanDescendants")
+                            }
+                        }
+                        float physxRigidBody:maxDepenetrationVelocity = 0.5
+                        int physxArticulation:solverPositionIterationCount = 32
+                        int physxArticulation:solverVelocityIterationCount = 4
+                    }
+                    over "lid" (prepend apiSchemas = ["PhysxRigidBodyAPI"])
+                    {
+                        float physxRigidBody:maxDepenetrationVelocity = 0.5
+                    }
+                }
+            }
+        }
+        # ---- shopping cart: wheels (low-friction 8x5x4 cm skid boxes), their
+        # bottoms 3.5 mm above the cart's spawn floor level, like the original chassis box, raised chassis, handle bar, basket walls fitted to the mesh.
+        # Entity-local frame is y-up: x = length (+x = handle end), y = height (floor at -0.4135), z = width.
+        # The simple_collision boxes are created by kosmo/build_tasks.py::add_cart_colliders; this re-fits them.
+        over "Microwave"
+        {
+            over "Model"
+            {
+                over "Links"
+                {
+                    # free articulation on the counter: PhysX default 1 velocity iteration let the cabinet twist ~29 deg
+                    # and the door swing to 32.7 deg during the 0.5 s settle at 200 Hz (G1 floating base, 2ad4c5b)
+                    over "cabinet" (prepend apiSchemas = ["PhysxArticulationAPI"])
+                    {
+                        int physxArticulation:solverVelocityIterationCount = 4
+                    }
+                }
+            }
+        }
+
+        over "ShoppingCart"
+        {
+            over "entity" (prepend apiSchemas = ["PhysxRigidBodyAPI"])
+            {
+                float physics:mass = 12
+                int physxRigidBody:solverPositionIterationCount = 16
+                int physxRigidBody:solverVelocityIterationCount = 2
+                float physxRigidBody:maxDepenetrationVelocity = 1.0
+
+                over "body"
+                {
+                    over "visual"
+                    {
+                        bool physics:collisionEnabled = 0
+                    }
+                }
+                over "simple_collision"
+                {
+                    over "floor" (prepend apiSchemas = ["MaterialBindingAPI"])
+                    {
+                        double3 xformOp:translate = (-0.045, 0.035, 0)
+                        float3 xformOp:scale = (0.69, 0.07, 0.37)
+                        rel material:binding:physics = </World/PhysicsMaterials/cart_wire> (bindMaterialAs = "strongerThanDescendants")
+                    }
+                    over "wall_l" (prepend apiSchemas = ["MaterialBindingAPI"])
+                    {
+                        double3 xformOp:translate = (-0.05, 0.19, 0.2)
+                        float3 xformOp:scale = (0.72, 0.26, 0.02)
+                        rel material:binding:physics = </World/PhysicsMaterials/cart_wire> (bindMaterialAs = "strongerThanDescendants")
+                    }
+                    over "wall_r" (prepend apiSchemas = ["MaterialBindingAPI"])
+                    {
+                        double3 xformOp:translate = (-0.05, 0.19, -0.2)
+                        float3 xformOp:scale = (0.72, 0.26, 0.02)
+                        rel material:binding:physics = </World/PhysicsMaterials/cart_wire> (bindMaterialAs = "strongerThanDescendants")
+                    }
+                    over "wall_f" (prepend apiSchemas = ["MaterialBindingAPI"])
+                    {
+                        double3 xformOp:translate = (0.3, 0.19, 0)
+                        float3 xformOp:scale = (0.02, 0.26, 0.42)
+                        rel material:binding:physics = </World/PhysicsMaterials/cart_wire> (bindMaterialAs = "strongerThanDescendants")
+                    }
+                    over "wall_b" (prepend apiSchemas = ["MaterialBindingAPI"])
+                    {
+                        double3 xformOp:translate = (-0.4, 0.19, 0)
+                        float3 xformOp:scale = (0.02, 0.26, 0.42)
+                        rel material:binding:physics = </World/PhysicsMaterials/cart_wire> (bindMaterialAs = "strongerThanDescendants")
+                    }
+                    over "chassis" (prepend apiSchemas = ["MaterialBindingAPI"])
+                    {
+                        double3 xformOp:translate = (-0.05, -0.29, 0)
+                        float3 xformOp:scale = (0.7, 0.08, 0.36)
+                        rel material:binding:physics = </World/PhysicsMaterials/cart_wire> (bindMaterialAs = "strongerThanDescendants")
+                    }
+                    def Cube "handle" (prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"])
+                    {
+                        double size = 1
+                        uniform token purpose = "guide"
+                        double3 xformOp:translate = (0.385, 0.385, 0)
+                        float3 xformOp:scale = (0.035, 0.035, 0.42)
+                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+                        rel material:binding:physics = </World/PhysicsMaterials/cart_wire> (bindMaterialAs = "strongerThanDescendants")
+                    }
+                    def Cube "wheel_fl" (prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI", "PhysxCollisionAPI"])
+                    {
+                        double size = 1
+                        uniform token purpose = "guide"
+                        double3 xformOp:translate = (-0.37, -0.39, 0.14)
+                        float3 xformOp:scale = (0.08, 0.04, 0.05)
+                        float physxCollision:contactOffset = 0.01
+                        float physxCollision:restOffset = 0
+                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+                        rel material:binding:physics = </World/PhysicsMaterials/cart_caster> (bindMaterialAs = "strongerThanDescendants")
+                    }
+                    def Cube "wheel_fr" (prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI", "PhysxCollisionAPI"])
+                    {
+                        double size = 1
+                        uniform token purpose = "guide"
+                        double3 xformOp:translate = (-0.37, -0.39, -0.14)
+                        float3 xformOp:scale = (0.08, 0.04, 0.05)
+                        float physxCollision:contactOffset = 0.01
+                        float physxCollision:restOffset = 0
+                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+                        rel material:binding:physics = </World/PhysicsMaterials/cart_caster> (bindMaterialAs = "strongerThanDescendants")
+                    }
+                    def Cube "wheel_rl" (prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI", "PhysxCollisionAPI"])
+                    {
+                        double size = 1
+                        uniform token purpose = "guide"
+                        double3 xformOp:translate = (0.17, -0.39, 0.2)
+                        float3 xformOp:scale = (0.08, 0.04, 0.05)
+                        float physxCollision:contactOffset = 0.01
+                        float physxCollision:restOffset = 0
+                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+                        rel material:binding:physics = </World/PhysicsMaterials/cart_caster_rear> (bindMaterialAs = "strongerThanDescendants")
+                    }
+                    def Cube "wheel_rr" (prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI", "PhysxCollisionAPI"])
+                    {
+                        double size = 1
+                        uniform token purpose = "guide"
+                        double3 xformOp:translate = (0.17, -0.39, -0.2)
+                        float3 xformOp:scale = (0.08, 0.04, 0.05)
+                        float physxCollision:contactOffset = 0.01
+                        float physxCollision:restOffset = 0
+                        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+                        rel material:binding:physics = </World/PhysicsMaterials/cart_caster_rear> (bindMaterialAs = "strongerThanDescendants")
+                    }
+                }
+            }
+        }
+    }
+}

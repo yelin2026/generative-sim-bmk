@@ -309,6 +309,8 @@ class Scene:
         for _ in range(int(n)):
             if fn is not None:
                 fn()
+            for g in getattr(self, "guards", ()):     # per-step gripper rules (Dex1 empty close)
+                g()
             self.sim.step(render=False)
             self.t += DT
 
@@ -873,15 +875,32 @@ def _robot(sc, rig, R_des, p_des):
     R = "/World/Robot"
     g = UsdGeom.Xform.Define(st, R)
     g.GetPrim().GetReferences().AddReference(rig["usd"])
+    if rig.get("physics_layer"):          # robot physics opinions the robot USD lacks (Dex1: mimic, pads), strongest
+        from .kin import resolve
+        st.GetSessionLayer().subLayerPaths.append(resolve(rig["physics_layer"]))
+    if rig.get("articulation"):           # robot solver settings of its own runner (G1: sonic.configure_usd 8 / 4, no self collision)
+        from pxr import PhysxSchema
+        ar = rig["articulation"]
+        api = PhysxSchema.PhysxArticulationAPI.Apply(st.GetPrimAtPath(f"{R}/{ar['root']}"))
+        api.CreateSolverPositionIterationCountAttr().Set(int(ar["iters"][0]))
+        api.CreateSolverVelocityIterationCountAttr().Set(int(ar["iters"][1]))
+        api.CreateEnabledSelfCollisionsAttr().Set(bool(ar.get("self_collision", False)))
     _update(3)
-    cen = st.GetPrimAtPath(f"{R}/{rig['center_link']}")
+
+    def centre_T():
+        """gripper centre frame in the world: the centre link (G2) or base link x rig centre_offset (Dex1: TCP 0.12 m
+        along the fingers from the hand base link, no prim there)"""
+        if rig.get("center_offset") is not None:
+            T_b = np.array(UsdGeom.Xformable(st.GetPrimAtPath(f"{R}/{rig['base_link']}")).ComputeLocalToWorldTransform(0)).T
+            return T_b @ np.asarray(rig["center_offset"], float).reshape(4, 4)
+        return np.array(UsdGeom.Xformable(st.GetPrimAtPath(f"{R}/{rig['center_link']}")).ComputeLocalToWorldTransform(0)).T
     T_des = np.eye(4)
     T_des[:3, :3], T_des[:3, 3] = R_des, p_des
     M = np.eye(4)
     for _ in range(2):   # the referenced robot root may carry its own transform: correct with the measured frame
         set_xform(g.GetPrim(), M[:3, 3], M[:3, :3])
         _update(1)
-        Tc = np.array(UsdGeom.Xformable(cen).ComputeLocalToWorldTransform(0)).T
+        Tc = centre_T()
         M = T_des @ np.linalg.inv(Tc) @ M
     set_xform(g.GetPrim(), M[:3, 3], M[:3, :3])
     _update(2)
@@ -897,14 +916,24 @@ def _robot(sc, rig, R_des, p_des):
     fj.CreateLocalRot0Attr(Gf.Quatf(float(qb.GetReal()), *[float(v) for v in qb.GetImaginary()]))
     fj.CreateLocalPos1Attr(Gf.Vec3f(0, 0, 0))
     fj.CreateLocalRot1Attr(Gf.Quatf(1, 0, 0, 0))
-    drv = st.GetPrimAtPath(f"{R}/joints/{rig['drive_joint']}")
-    if not drv.IsValid():
-        drv = find_joint(st, R, rig["drive_joint"])
-    drv.GetAttribute("drive:angular:physics:maxForce").Set(float(rig["drive_max_force"]))
-    lo = drv.GetAttribute("physics:lowerLimit").Get()
-    rig.setdefault("q_closed", math.radians(float(lo)) if lo is not None else -0.91)
+    for k, jn in enumerate(rig.get("drive_joints") or [rig["drive_joint"]]):   # Dex1: both fingers (no mimic in the USD)
+        drv = st.GetPrimAtPath(f"{R}/joints/{jn}")
+        if not drv.IsValid():
+            drv = find_joint(st, R, jn)
+        lo = drv.GetAttribute("physics:lowerLimit").Get()
+        if drv.GetTypeName() == "PhysicsPrismaticJoint":       # metres; open at the lower limit (Dex1, run_episode --grip-open)
+            drv.GetAttribute("drive:linear:physics:maxForce").Set(float(rig["drive_max_force"]))
+            hi = drv.GetAttribute("physics:upperLimit").Get()
+            if k == 0:
+                rig.setdefault("q_open", float(lo))
+                rig.setdefault("q_closed", min(float(hi), float(rig.get("q_closed_max", hi))))
+        else:
+            drv.GetAttribute("drive:angular:physics:maxForce").Set(float(rig["drive_max_force"]))
+            if k == 0:
+                rig.setdefault("q_closed", math.radians(float(lo)) if lo is not None else -0.91)
+    rig.setdefault("q_open", 0.0)
     T_gb = np.array(UsdGeom.Xformable(st.GetPrimAtPath(f"{R}/{rig['base_link']}")).ComputeLocalToWorldTransform(0)).T
-    Tc = np.array(UsdGeom.Xformable(st.GetPrimAtPath(f"{R}/{rig['center_link']}")).ComputeLocalToWorldTransform(0)).T
+    Tc = centre_T()
     pads = {k: collision_points(st, f"{R}/{n}", rel_to=f"{R}/{n}") for k, n in enumerate(rig["pad_links"])}
     return R, np.linalg.inv(T_gb) @ Tc, pads
 
@@ -916,21 +945,56 @@ class _Gripper:
         self.AA = ArticulationAction
         self.robot = SingleArticulation(R)
         self.robot.initialize()
-        self.jd = self.robot.get_dof_index(rig["drive_joint"])
+        # driven joints + joints coupled to them (Dex1 finger 2: PhysX mimic of finger 1, q2 = q1): all start at the
+        # open position and get the same target, a coupled joint left at 0 is snapped 2 cm by the mimic -> PhysX blow-up
+        self.jds = [self.robot.get_dof_index(j) for j in (rig.get("drive_joints") or [rig["drive_joint"]]) + list(rig.get("mimic_joints") or [])]
+        self.jd = self.jds[0]
         self.gb = RigidPrim(f"{R}/{rig['base_link']}")
         self.gb.initialize()
         self.padv = {k: RigidPrim(f"{R}/{n}") for k, n in enumerate(rig["pad_links"])}
         for v in self.padv.values():
             v.initialize()
         self.T_cen_in_gb, self.pads = T_cen_in_gb, pads
+        # empty-close guard (Dex1, the G1 runner's rule): the target stays the joint's other limit (full clamp force on
+        # thin parts), but once finger 1 is past the pads' meeting point (nothing in the hand) it is pulled back there
+        self.ec = rig.get("empty_close_q")
+        self.ec_hyst = float(rig.get("empty_close_hyst", 0.001))
+        # finger speed limit (run_episode FINGER_V): the target ramps at this rate; without it 60 N on the light Dex1
+        # fingers crosses the 1 mm guard band in one 5 ms step and hits the 0.05 limit (sub-test T6: blow-up)
+        self.fv = rig.get("finger_v")
+        self.cmd, self.ec_on, self.cur = None, False, None
+        if self.ec is not None or self.fv:
+            sc.guards = list(getattr(sc, "guards", [])) + [self.guard]
         q0 = np.zeros_like(self.robot.get_joint_positions())
+        q0[self.jds] = float(rig.get("q_open", 0.0))
         self.robot.set_joint_positions(q0)
         self.target = q0.copy()
         self.robot.apply_action(self.AA(joint_positions=self.target))
 
     def set_finger(self, q):
-        self.target[self.jd] = q
-        self.robot.apply_action(self.AA(joint_positions=self.target))
+        self.cmd, self.ec_on = float(q), False
+        if self.cur is None:
+            self.cur = float(self.target[self.jd])
+        if not self.fv:
+            self.target[self.jds] = q
+            self.robot.apply_action(self.AA(joint_positions=self.target))
+
+    def guard(self):
+        if self.cmd is None:
+            return
+        want = self.cmd
+        if self.ec is not None and self.cmd > self.ec:
+            q = self.q()
+            self.ec_on = (q > self.ec - self.ec_hyst) if self.ec_on else (q > self.ec + self.ec_hyst)
+            if self.ec_on:
+                want = self.ec
+        if self.fv:                        # ramp the commanded target towards `want`
+            step = float(self.fv) * DT
+            self.cur = float(np.clip(want, self.cur - step, self.cur + step))
+            want = self.cur
+        if abs(float(self.target[self.jd]) - want) > 1e-9:
+            self.target[self.jds] = want
+            self.robot.apply_action(self.AA(joint_positions=self.target))
 
     def q(self):
         return float(self.robot.get_joint_positions()[self.jd])
@@ -966,7 +1030,8 @@ def rig_table(rig):
     gr = _Gripper(sc, rig, R, Tcg, pads)
     sc.step(int(0.5 / DT))
     rows = []
-    for qd in np.linspace(0.0, rig["q_closed"], 12):
+    q_air = min(rig["q_closed"], rig["empty_close_q"]) if rig.get("empty_close_q") is not None else rig["q_closed"]
+    for qd in np.linspace(float(rig.get("q_open", 0.0)), q_air, 12):     # air close: up to the pads' meeting point
         gr.set_finger(float(qd))
         sc.step(int(0.25 / DT))
         ps = gr.pad_state()
@@ -1044,7 +1109,10 @@ def grasp_trial(a, values, rig, g):
     p_cl = trace[-1][3]
     close_push = float(np.linalg.norm(p_cl - p_set))
     q_end = gr.q()
-    closed_on = q_end > rig["q_closed"] + 0.03
+    # the fingers stopped short of the closed limit by more than closed_tol (G2: 0.03 rad; Dex1: metres)
+    sgn = 1.0 if rig["q_closed"] > float(rig.get("q_open", 0.0)) else -1.0
+    q_stop = rig["q_closed"] if rig.get("empty_close_q") is None else min(rig["q_closed"], rig["empty_close_q"])
+    closed_on = (q_stop - q_end) * sgn > float(rig.get("closed_tol", 0.03))     # an empty close ends at q_stop
     rel0, Rrel0 = trace[-1][1], trace[-1][2]
     pp, pq = ped.get_world_poses()
     pp, pq = np.asarray(pp).reshape(3), np.asarray(pq).reshape(4)

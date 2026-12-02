@@ -512,18 +512,68 @@ class IRMProbe:
         return ""
 
 
+STANCE_PROBE_DRAWS = 16      # s5 sampler draws per candidate in the no-IRM prefilter (a draw is ~2 ms)
+
+
+def stance_prefilter(ctx, cands, scene, world=None) -> dict:
+    """without an IRM (robots other than the G2): drop a candidate whose source or destination surface has no base
+    stance on the main walkable region, or for which STANCE_PROBE_DRAWS draws of the s5 sampler all fail (no stance
+    with enough free area in reach, ...): s5 would spend its whole budget on it (11-30 ARX demo: 8/8 tasks, 120 tries
+    each, 0 layouts)"""
+    import numpy as np
+    try:
+        from . import s5_layout as S5
+        if world is None:
+            world = S5.World(ctx)
+        world.S5 = S5
+    except Exception as e:  # noqa: BLE001 - no world: every candidate stays (s5 decides)
+        ctx.log(f"[s4] stance prefilter off ({type(e).__name__}: {e})")
+        return {}
+    surf = {s.name: s for s in scene.surfaces}
+    dropped = {}
+    for c in cands:
+        b = c["bindings"]
+        for key in ("src", "shelf", "dst"):
+            s = surf.get(b.get(key) or "")
+            if s is not None and not world.stances(s):
+                c["irm"] = f"no stance at {key} {s.name}"
+                break
+        if not c.get("irm"):
+            spec = TaskSpec(task_id="probe", template=c["template"], name_zh="", instructions_zh=[], instructions_en=[],
+                            bindings=dict(c["bindings"], geo_keys=GEO_KEYS[c["template"]]),
+                            skills=list(TEMPLATES[c["template"]]["skills"]), capabilities=[], requires_mobile=c["mobile"])
+            why = {}
+            for seed in range(STANCE_PROBE_DRAWS):
+                try:
+                    world.S5.Sampler(world, spec, np.random.default_rng(seed)).sample()
+                    why = None
+                    break
+                except world.S5.SampleError as e:
+                    k = str(e).split(" on ")[0].split(" for ")[0]
+                    why[k] = why.get(k, 0) + 1
+                except KeyError as e:
+                    why[f"binding {e}"] = 1
+                    break
+            if why:
+                c["irm"] = f"s5 sampler: {max(why, key=why.get)} ({STANCE_PROBE_DRAWS} draws)"
+        if c.get("irm"):
+            dropped[c["template"]] = dropped.get(c["template"], 0) + 1
+    ctx.log(f"[s4] stance prefilter: dropped {sum(dropped.values())}/{len(cands)} candidates {dropped}")
+    return dropped
+
+
 def irm_prefilter(ctx, cands, scene) -> dict:
     """mark / drop IRM-infeasible candidates; returns {template: dropped count}"""
     import time
     t0 = time.time()
     try:
         pr = IRMProbe(ctx)
-    except Exception as e:  # noqa: BLE001 - no IRM: every candidate stays (s5 decides)
+    except Exception as e:  # noqa: BLE001 - no IRM: the stance check below
         ctx.log(f"[s4] IRM prefilter off ({type(e).__name__}: {e})")
-        return {}
+        return stance_prefilter(ctx, cands, scene)
     if not pr.ok():
         ctx.log("[s4] IRM prefilter off (no planner model / IRM)")
-        return {}
+        return stance_prefilter(ctx, cands, scene, pr.w)
     dropped = {}
     for c in cands:
         why = pr.check(c, scene)

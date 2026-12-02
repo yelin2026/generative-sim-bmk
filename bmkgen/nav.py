@@ -64,12 +64,17 @@ def cart_push_footprint(robot: Footprint = G2, cart_len: float = 0.95, cart_half
 
 
 def footprint_from_card(card) -> Footprint:
-    """G2 dimensions unless the robot card carries a measured footprint (spec_sheet.footprint_m = [deep, wide])"""
+    """G2 dimensions unless the robot card carries a measured footprint (spec_sheet.footprint_m = [deep, wide]);
+    a robot that is not a G2 (card root prim other than genie's /genie) without one: a square of its
+    footprint_radius_m (s3: base links' bounding radius, or robot.footprint_radius_m)"""
     try:
         fp = (card.spec_sheet or {}).get("footprint_m") if card else None
         if fp and len(fp) == 2:
             d, w = float(fp[0]), float(fp[1])
             return Footprint(card.robot_id, d / 2, d / 2, w / 2)
+        if card is not None and card.root_prim != "/genie" and card.footprint_radius_m:
+            r = float(card.footprint_radius_m)
+            return Footprint(card.robot_id, r, r, r)
     except Exception:
         pass
     return G2
