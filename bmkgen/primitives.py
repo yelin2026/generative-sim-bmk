@@ -40,6 +40,7 @@ from . import rules
 PRE_GRASP_M = 0.12            # pre-grasp: back along the approach direction
 TOP_GRASP_FWD_M = 0.01        # top grasp of a round object: 1 cm forward in the base frame so the pads close below the equator
 LIFT_M = rules.LIFT_M         # 0.10
+WAIST_MOVE_CALLS = 10          # 'waist' executor step: policy calls spent commanding the planning posture (~1.2 rad/s)
 CONTAINER_LIFT_CLEAR_M = 0.05  # grasp out of a container: lift until the item bottom is this far above the rim
 CONTAINER_KEEP_UP_M = 0.06     # container keep-out reaches this far above the rim (12-02 tote L1: palm clipped the rim
                                # with the gripper centre 2-4 cm above it)
@@ -381,7 +382,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             raise ValueError(f"unknown primitive {prim}")
         idx[prim] = idx.get(prim, 0) + 1
     return {"task_id": task.task_id, "layout": layout.name, "template": task.template, "arm": rc["arm"],
-            "ik_cfg": rc["ik_cfg"], "init_state": rc["init_state"], "start": start, "steps": steps}
+            "ik_cfg": rc["ik_cfg"], "init_state": rc["init_state"], "start": start, "steps": steps,
+            **({"spawn_body_state": rc["spawn_body_state"]} if rc.get("spawn_body_state") else {})}
 
 
 # ============================================================================ arm planning (container)
@@ -1146,6 +1148,10 @@ def expand(plan: dict, log=print) -> List[dict]:
     stance = list(plan["start"])
     q = home.copy()
     out: List[dict] = []
+    if plan.get("spawn_body_state") and any(abs(float(a) - float(b)) > 1e-3
+                                            for a, b in zip(plan["spawn_body_state"], st["body_state"])):
+        # POSTURE: the robot spawns with spawn_body_state; every arm plan below assumes init body_state -> move first
+        out.append({"kind": "waist", "values": [float(v) for v in st["body_state"]], "n": WAIST_MOVE_CALLS})
     i = 0
     while i < len(steps):
         s = steps[i]
