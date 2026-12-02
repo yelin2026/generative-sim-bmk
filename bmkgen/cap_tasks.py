@@ -132,6 +132,16 @@ CAP_TEMPLATES: Dict[str, dict] = {
                   "mobile": True, "skills": ["navigate(src)"],
                   "desc": "NAV.ALIGN: from 1-2 m off to the working stance of an item: base within reach of it and "
                           "squarely facing it (< 15 deg), still 1 s"},
+    "place_slot": {"caps": ["DEX", "MOB", "SPA"], "sampler": "place_slot", "card": "place_on", "t_max": 300,
+                   "null": ["never_grasped"], "mobile": True,
+                   "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "navigate(dst)", "place(obj, dst)", "release(obj)"],
+                   "desc": "PLACE.TO_SHELF_SLOT: put the item into the empty slot between two neighbours on surface B "
+                           "(< SLOT_REACH_M of the slot centre, upright, neighbours not moved >= 2 cm)"},
+    "carry_nav": {"caps": ["MOB", "DEX"], "sampler": "carry_nav", "card": "carry_nav", "t_max": 240,
+                  "null": ["never_grasped"], "mobile": True,
+                  "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "navigate(dst)"],
+                  "desc": "NAV.CARRY_BASKET: lift the basket (items inside) by its handle and carry it to the landmark on "
+                          "another surface; held all the way, tilt < 30 deg, items stay in"},
     "pick_out": {"caps": ["DEX", "PER"], "sampler": "pick_in", "card": "pick_out", "t_max": 150, "null": ["never_grasped"],
                  "skills": ["navigate(src)", "grasp(obj)", "lift(obj)"],
                  "desc": "GRASP.FROM_TOTE: the named item lies in a tote / basket among other items; take it out "
@@ -906,6 +916,67 @@ def _s_place_on(S, tp):
     return L
 
 
+SLOT_GAP_M = 0.05      # place_slot: free space left on each side of the item in the slot (doc easy level: 5 cm)
+SLOT_REACH_M = 0.04    # place_slot: item centre to the slot centre
+
+
+def _s_place_slot(S, tp):
+    """place_on layout, then bind.neighbors on the goal surface on both sides of the goal along the stance's lateral
+    axis, SLOT_GAP_M clear of the item"""
+    np = _np()
+    S5 = _S5()
+    w, b = S.w, S.b
+    L = _s_place_on(S, tp)
+    dst = S.surf("dst")
+    g = np.asarray(L.params["geo"]["goal_xy"], float)
+    yaw = math.radians(L.params["sites"][-1]["stance"][2])
+    lat = np.array([-math.sin(yaw), math.cos(yaw)])
+    ra = w.asset(b["obj"]).radius
+    reg = w.free_region(dst, L.params.get("moved_scene_objects") or [])
+    out = []
+    for k, (nid, side) in enumerate(zip(b["neighbors"], (1.0, -1.0))):
+        a = w.asset(nid)
+        q = g + side * (ra + SLOT_GAP_M + a.radius) * lat
+        if not reg.buffer(-(a.radius + 0.01)).contains(S5._pt(q)):
+            raise S5.SampleError(f"no room for neighbour {nid} beside the slot on {dst.name}")
+        z = w.plane_z(dst, q) - a.lo[2] + 0.002
+        out.append(S5.Placement(S.uprim(nid), nid, (round(float(q[0]), 4), round(float(q[1]), 4), round(float(z), 4)),
+                                round(float(S.rng.uniform(-180, 180)), 2), dst.name))
+    L.placements = list(L.placements) + out
+    L.params["card_objs"].update({f"n{k}": p.prim for k, p in enumerate(out, 1)})
+    return L
+
+
+def _s_carry_nav(S, tp):
+    """the carried container (+ bind.contents inside) on src at a grasp stance; the landmark on dst in front of a
+    second (geometric) stance where the robot stops holding the container"""
+    S5 = _S5()
+    w, b = S.w, S.b
+    src, dst = S.surf("src"), S.surf("dst")
+    aid, mark = b["obj"], b["landmark"]
+    contents = list(b.get("contents") or [])
+    removed = sum((w.scene_prims_of(x) for x in set([aid, mark] + contents)), [])
+    pl, st = _irm_place_and_stance(S, src, aid, removed)
+    ca = w.asset(aid)
+    plc = [pl]
+    lo_box, _ = _box_of(ca)
+    for x, q in zip(contents, _inside_points(S, ca, pl, len(contents))):
+        a = w.asset(x)
+        z = pl.xyz[2] + lo_box[2] - a.lo[2] + 0.005
+        plc.append(S5.Placement(S.uprim(x), x, (round(float(q[0]), 4), round(float(q[1]), 4), round(float(z), 4)), 0.0, pl.prim))
+    mpl, st2 = _face_stance(S, dst, mark, removed)
+    if math.hypot(st2[0] - st[0], st2[1] - st[1]) < rules.MIN_NAV_DISTANCE_M:
+        raise S5.SampleError("carry distance below the minimum nav distance")
+    plc.append(mpl)
+    geo = _common_geo(S, src, st)
+    geo["furniture"] = [src.polygon, dst.polygon]
+    sites = [{"stance": S5._st(st), "targets": [_grasp_tg(S, pl)]}, {"stance": S5._st(st2), "targets": []}]
+    L = S._layout(st, plc, sites, geo, removed=removed, primary=pl.xyz[:2])
+    L.params["card_objs"] = {"obj": pl.prim, "mark": mpl.prim,
+                             **{f"c{i}": p.prim for i, p in enumerate([p for p in plc if p.support == pl.prim], 1)}}
+    return L
+
+
 def _s_cart(S, tp):
     """push_then_load geometry (items on the counter mark where the cart must go), no loading: the loading site keeps
     its stance (the plan walks there after releasing the cart) but not its grasp / drop targets, which push_then_load
@@ -1526,6 +1597,31 @@ def card(spec, assets, n_roles: dict) -> dict:
                                             {"not": {"ever": {"others_moved": {"exclude": [], "min_cm": 2.0}}}}]},
                  violations=["knock_over", "fallen"], failure_tags={**fails, **_common_fail(["$mark"])})
         return c
+    if kind == "carry_nav":
+        params = {"obj": _ref(cat(b["obj"])), "mark": _ref(cat(b["landmark"])), "geo": {"type": "text"}}
+        cs = []
+        for i, x in enumerate(b.get("contents") or [], 1):
+            params[f"c{i}"] = _ref(cat(x))
+            cs.append(f"$c{i}")
+        held = {"all": [{"holding": {"obj": "$obj"}}, {"not": {"tilted": {"obj": "$obj", "min_deg": 30}}}]}
+        there = {"all": [held, {"robot_near": {"target": "$mark", "dist_m": NAV_REACH_M}},
+                         {"facing": {"target": "$mark", "max_deg": NAV_FACE_DEG}}]}
+        kept = {"all": [{"inside": {"a": x, "b": "$obj", "ratio": 0.5}} for x in cs]} if cs else None
+        steps = [{"id": "grasp", "expr": {"all": [{"holding": {"obj": "$obj"}}, {"lifted": {"obj": "$obj", "min_cm": 3}}]},
+                  "keep_until": "end", "keep": {"holding": {"obj": "$obj"}}},
+                 {"id": "arrived", "expr": {"all": [there, {"robot_still": {}}]}, "hold_s": 1.0, "keep_until": "end"}]
+        goal = {"all": [{"step_ok": {"id": "arrived"}}] + ([kept] if kept else [])}
+        fails = {"never_grasped": {"desc": "一直没提起篮子", "when": {"not": {"step_done": {"id": "grasp"}}}},
+                 "dropped": {"desc": "提起后半路掉了 / 松手了", "when": {"step_lost": {"id": "grasp"}}},
+                 "tilted": {"desc": "篮子倾斜 ≥ 30°", "when": {"ever": {"tilted": {"obj": "$obj", "min_deg": 30}}}},
+                 "never_reached": {"desc": "没提着篮子走到目标前停稳",
+                                   "when": {"all": [{"step_done": {"id": "grasp"}}, {"not": {"step_done": {"id": "arrived"}}}]}}}
+        if kept:
+            fails["spilled"] = {"desc": "篮里商品掉出来了", "when": {"not": kept}}
+        c = _hdr(spec, "basic", params, ["$obj", "$mark"], instr)
+        c["order"] = "sequential"
+        c.update(steps=steps, goal=goal, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj"] + cs)})
+        return c
     if kind == "pick_out":
         params = {"obj": _ref(cat(b["obj"])), "container": _ref(cat(b["container"])), "geo": {"type": "text"}}
         no = len(b.get("others") or [])
@@ -1580,6 +1676,10 @@ def card(spec, assets, n_roles: dict) -> dict:
         params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}
         placed = {"all": [{"on_polygon": {"obj": "$obj", "polygon": "$geo.goal_polygon", "top_z": "$geo.goal_top_z", "gap_cm": 2.0}},
                           {"released": {"obj": "$obj"}}, {"not": {"tilted": {"obj": "$obj", "min_deg": 30}}}]}
+        if spec.template == "place_slot":         # into the slot between the neighbours
+            placed = {"all": [{"near_point": {"obj": "$obj", "xy": "$geo.goal_xy", "dist_m": SLOT_REACH_M}},
+                              {"on_polygon": {"obj": "$obj", "polygon": "$geo.goal_polygon", "top_z": "$geo.goal_top_z", "gap_cm": 2.0}},
+                              {"released": {"obj": "$obj"}}, {"not": {"tilted": {"obj": "$obj", "min_deg": 10}}}]}
         if spec.template == "place_move":         # same surface: on_polygon holds at t=0 (s5 judge_t0) -> the marked spot
             placed = {"all": [{"near_point": {"obj": "$obj", "xy": "$geo.goal_xy", "dist_m": 0.08}},
                               {"released": {"obj": "$obj"}}, {"not": {"tilted": {"obj": "$obj", "min_deg": 30}}}]}
@@ -1601,9 +1701,17 @@ def card(spec, assets, n_roles: dict) -> dict:
                                  "when": {"all": [{"released": {"obj": "$obj"}}, {"tilted": {"obj": "$obj", "min_deg": 30}}]}}}
         if spec.template == "place_move":         # s5 judge_t0 also rejects distance leaves that hold at t=0
             steps[2]["expr"] = {"all": [{"holding": {"obj": "$obj"}}, {"displaced": {"obj": "$obj", "min_cm": 10}}]}
+        goal = {"step_ok": {"id": "placed"}}
+        nb = [f"$n{k}" for k in range(1, len(b.get("neighbors") or []) + 1)]
+        for k, nid in enumerate(b.get("neighbors") or [], 1):
+            params[f"n{k}"] = _ref(cat(nid))
+        if nb:
+            bump = {"any": [{"ever": {"moved_from_start": {"obj": x, "min_cm": 2.0}}} for x in nb]}
+            fails["neighbour_disturbed"] = {"desc": "货位两边的商品被碰动 ≥ 2 cm", "when": bump}
+            goal = {"all": [goal, {"not": bump}]}
         c = _hdr(spec, "basic", params, ["$obj"], instr)
         c["order"] = "sequential"
-        c.update(steps=steps, goal={"step_ok": {"id": "placed"}}, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj"])})
+        c.update(steps=steps, goal=goal, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj"])})
         return c
     if kind == "bimanual":                     # both hands on the box (primitives grasp2 .. release2)
         params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}
@@ -1625,9 +1733,12 @@ def roles_count(template: str, b: dict) -> dict:
     if tp["card"] in ("answer", "ask"):
         return {"o": 0 if b.get("count_obj") else len(b.get("objs") or [])}
     if tp["card"] in ("goto", "pick", "place_on", "goto_point", "align"):
-        return {"x": len(b.get("distractors") or []), **({"o": len(b["obstacles"])} if b.get("obstacles") else {})}
+        return {"x": len(b.get("distractors") or []), **({"o": len(b["obstacles"])} if b.get("obstacles") else {}),
+                **({"n": len(b["neighbors"])} if b.get("neighbors") else {})}
     if tp["card"] == "pick_out":
         return {"x": len(b.get("others") or [])}
+    if tp["card"] == "carry_nav":
+        return {"c": len(b.get("contents") or [])}
     pre = len(b.get("pre") or [])
     return {"d": len(b.get("objs") or []), "x": len(b.get("distractors") or []), "p": pre}
 
