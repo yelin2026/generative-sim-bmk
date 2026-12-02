@@ -921,6 +921,7 @@ def _s_place_on(S, tp):
     return L
 
 
+CART_GRIP_NEAR_CM = 3.0  # cart_grip: gripper centre to the cart's box (the bar is its rim)
 SLOT_GAP_M = 0.05      # place_slot: free space left on each side of the item in the slot (doc easy level: 5 cm)
 SLOT_REACH_M = 0.04    # place_slot: item centre to the slot centre
 
@@ -981,6 +982,7 @@ def _s_carry_nav(S, tp):
     geo["furniture"] = [src.polygon, dst.polygon]
     sites = [{"stance": S5._st(st), "targets": [_grasp_tg(S, pl)]}, {"stance": S5._st(st2), "targets": []}]
     L = S._layout(st, plc, sites, geo, removed=removed, primary=pl.xyz[:2])
+    L.params["nav_any_leg"] = True        # starts at the grasp stance: the carry leg is the navigation
     L.params["card_objs"] = {"obj": pl.prim, "mark": mpl.prim,
                              **{f"c{i}": p.prim for i, p in enumerate([p for p in plc if p.support == pl.prim], 1)}}
     return L
@@ -1610,7 +1612,12 @@ def card(spec, assets, n_roles: dict) -> dict:
         return c
     if kind == "cart_grip":
         params = {"cart": _ref(cat(b["cart"])), "geo": {"type": "text"}}
-        both = {"all": [{"holding": {"obj": "$cart", "hand": "left"}}, {"holding": {"obj": "$cart", "hand": "right"}}]}
+        # 12-02: the hook's 'held' (finger-pair pinch) is empty on most frames of a closed bar grip, so 'holding' never
+        # held for both hands; grasp_type is set exactly when a gripper is closed with contact (geniesim_signals)
+        def _grip(h):
+            return {"all": [{"any": [{"grasp_is": {"type": "top", "hand": h}}, {"grasp_is": {"type": "side", "hand": h}}]},
+                            {"gripper_near": {"obj": "$cart", "cm": CART_GRIP_NEAR_CM, "hand": h}}]}
+        both = {"all": [_grip("left"), _grip("right"), {"not": {"released": {"obj": "$cart"}}}]}
         steps = [{"id": "gripped", "expr": both, "hold_s": 2.0}]
         fails = {"never_gripped": {"desc": "两只手没有同时握住推把并保持 2 s", "when": {"not": {"step_done": {"id": "gripped"}}}},
                  "cart_tipped": {"desc": "购物车倾斜 ≥ 15°", "when": {"ever": {"tilted": {"obj": "$cart", "min_deg": 15, "absolute": True}}}}}

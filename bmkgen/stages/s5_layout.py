@@ -1360,6 +1360,8 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
         legs.append(leg)
         ok &= leg["ok"]
     first = legs[0]["length"] if legs and legs[0]["length"] is not None else 0.0
+    if L.params.get("nav_any_leg"):      # carry_nav: starts at the grasp stance, the longest leg is the navigation
+        first = max([lg["length"] or 0.0 for lg in legs] or [0.0])
     if task.requires_mobile:
         ok &= first >= rules.MIN_NAV_DISTANCE_M
     out["nav"] = {"ok": bool(ok), "detail": {"legs": legs, "first_leg_m": first, "min_required_m": rules.MIN_NAV_DISTANCE_M if task.requires_mobile else 0.0,

@@ -213,9 +213,14 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             xyz[2] -= rules.FLOOR_SPAWN_CLEAR_M - 0.002   # (12-01: the cart rim was planned 3 cm high, grips missed)
         if (aid, k) in moved:                           # placed earlier in this plan: grasp it where it was put
             xyz, yaw = moved[(aid, k)]["xyz"], moved[(aid, k)]["yaw"]
-        return {"obj": obj_name(pl.prim), "asset_id": aid, "xyz": xyz, "yaw": yaw, "size": size,
-                "bottom_offset": bot, "center_z": xyz[2] - bot + size[2] / 2, "grasps": grasps,
-                "round": abs(size[0] - size[1]) < 0.01}
+        out = {"obj": obj_name(pl.prim), "asset_id": aid, "xyz": xyz, "yaw": yaw, "size": size,
+               "bottom_offset": bot, "center_z": xyz[2] - bot + size[2] / 2, "grasps": grasps,
+               "round": abs(size[0] - size[1]) < 0.01}
+        cpl = next((c for c in layout.placements if c.prim == pl.support), None)
+        cam = assets.get(cpl.asset_id) if cpl is not None and (aid, k) not in moved else None
+        if cam is not None:                             # resting in a container: the approach must clear it too
+            out["container"] = {"xyz": list(cpl.xyz), "size": list(cam.size_m), "bottom_offset": cam.bottom_offset_m}
+        return out
 
     for prim, args in expand_skills(task.skills, b):
         if prim == "navigate":
@@ -1233,6 +1238,17 @@ def object_keepout(gstep, stance):
     return (o[0], o[1]), r, zb, zb + sz[2]
 
 
+def container_keepout(gstep, stance):
+    """keep-out cylinder of the container the grasp target rests in (same form as object_keepout), or None"""
+    c = gstep.get("container")
+    if not c or gstep.get("op") != "grasp":
+        return None
+    sz = c["size"]
+    o = _yaw_to_base(stance, c["xyz"])
+    zb = o[2] - c["bottom_offset"]
+    return (o[0], o[1]), math.hypot(sz[0], sz[1]) / 2, zb, zb + sz[2]
+
+
 def approach_object_intrusion(link_seq, keep) -> float:
     """how deep (m) the open gripper (gripper centre .. fingertips along the flange -> centre axis, inflated by
     GRIPPER_OPEN_HALF_M) enters the target object's cylinder + APPROACH_OBJECT_CLEAR_M over the postures of an
@@ -1256,12 +1272,13 @@ def approach_object_intrusion(link_seq, keep) -> float:
     return worst
 
 
-def _approach_route(arm, q, path, pre, Rc, keep, log=print):
+def _approach_route(arm, q, path, pre, Rc, keep, log=print, ckeep=None):
     """joint-space approach q -> pre-grasp (path[0]); when its open gripper sweeps through the target object, a hover
     route instead: joint-space to a point above the pre-grasp (APPROACH_HOVER_M), then straight down to the pre-grasp"""
     import numpy as np
     approach = arm.interp(q, path[0])
-    d = approach_object_intrusion([arm.link_points(x) for x in approach], keep)
+    La = [arm.link_points(x) for x in approach]
+    d = max(approach_object_intrusion(La, keep), approach_object_intrusion(La, ckeep))
     if d <= 0:
         return approach
     err = f"approach: open gripper {d:.3f} m into the target object"
@@ -1273,7 +1290,8 @@ def _approach_route(arm, q, path, pre, Rc, keep, log=print):
             err = f"approach hover {h}: {e}"[:120]
             continue
         down = up[::-1][1:] + [np.asarray(path[0], float)]
-        dh = approach_object_intrusion([arm.link_points(x) for x in route + down], keep)
+        dh = max(approach_object_intrusion([arm.link_points(x) for x in route + down], keep),
+                 approach_object_intrusion([arm.link_points(x) for x in route], ckeep))
         if dh <= 0:
             log(f"[primitives] approach: joint path {d:.3f} m into the object -> hover {h} m above the pre-grasp")
             return route + down
@@ -1305,7 +1323,8 @@ def _hover_alt(arm, q, path, pre, Rc, keep, used, stance):
 def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log=print):
     import numpy as np
     out = []
-    approach = _approach_route(arm, q, path, pre, Rc, object_keepout(gstep, stance), log=log)
+    approach = _approach_route(arm, q, path, pre, Rc, object_keepout(gstep, stance), log=log,
+                               ckeep=container_keepout(gstep, stance))
     if SCENE is not None:              # the open gripper must not sweep through the table on the way (side reach class)
         cl = approach_clearance([arm.link_points(x) for x in approach], stance, cap=rules.APPROACH_AXIS_SCENE_CLEAR_M + 0.05)
         if cl < rules.APPROACH_AXIS_SCENE_CLEAR_M:
