@@ -207,7 +207,13 @@ class Encoder:
         cmd = ["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
                "-r", str(fps), "-i", "-", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
                "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(self.tmp)]
-        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+        env = dict(os.environ)
+        r = env.get("GENIESIM_ROOTFS")
+        if r:   # devbox host mode: the image ffmpeg links pulseaudio / blas / lapack from subdirectories the host env
+            #     LD_LIBRARY_PATH does not list (exit 127 -> BrokenPipe on the first frame, mm-dev4 12-03)
+            sub = [f"{r}/usr/lib/x86_64-linux-gnu/{d}" for d in ("pulseaudio", "blas", "lapack", "atlas")]
+            env["LD_LIBRARY_PATH"] = ":".join([env.get("LD_LIBRARY_PATH", "")] + sub).strip(":")
+        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, env=env)
 
     def write(self, rgb):
         self.p.stdin.write(rgb.tobytes())
@@ -265,6 +271,11 @@ class Replay:
             for path in (root + "/entity", root):
                 prim = stage.GetPrimAtPath(path)
                 if prim and prim.IsValid() and prim.HasAPI(UsdPhysics.RigidBodyAPI):
+                    en = prim.GetAttribute("physics:rigidBodyEnabled")
+                    if en and en.HasAuthoredValue() and not en.Get():
+                        # static furniture with a disabled rigid body (the store work table): PhysX has no body for it, a
+                        # SingleRigidPrim on it left the physics view None ('max_shapes', mm-dev4 12-03); shown as authored
+                        break
                     self.objects[name] = self.world.scene.add(SingleRigidPrim(path, name=f"o_{name}", reset_xform_properties=False))
                     break
             else:
