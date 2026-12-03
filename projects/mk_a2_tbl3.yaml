@@ -51,7 +51,7 @@ tasks:
     - {id: a2_grasp_tote, template: pick_out, src: S12, bind: {obj: cola, container: storage_bin, others: [can_b, can_c]},
        name_zh: "GRASP.FROM_TOTE 从周转箱里取出一件商品", zh: ["从工作台上的周转箱里把可乐拿出来"], en: ["Take the cola out of the tote on the work table."]}
     - {id: a2_place_trash, template: place_in, src: S12, bind: {objs: [cola], container: trash_can2},
-       name_zh: "PLACE.INTO_TRASH 把垃圾扔进垃圾桶", zh: ["把这个空瓶扔进垃圾桶"], en: ["Throw the empty bottle into the trash can."]}
+       name_zh: "PLACE.INTO_TRASH 把垃圾扔进垃圾桶", zh: ["把这罐可乐扔进垃圾桶"], en: ["Throw the cola can into the trash can."]}
     - {id: a2_place_basket, template: place_in, src: S12, bind: {objs: [cola], container: basket},
        name_zh: "PLACE.INTO_BASKET 把商品放进购物篮", zh: ["把可乐放进购物篮"], en: ["Put the cola into the shopping basket."]}
     - {id: a2_place_tote, template: place_in, src: S12, bind: {objs: [orange], container: storage_bin},
