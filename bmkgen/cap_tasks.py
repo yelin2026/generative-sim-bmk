@@ -62,6 +62,11 @@ CAP_TEMPLATES: Dict[str, dict] = {
     "bim_box_lift": {"caps": ["BIM", "DEX"], "sampler": "bimanual", "card": "bimanual", "t_max": 240, "null": ["never_lifted"],
                      "skills": ["navigate(src)", "grasp2(obj)", "lift2(obj)", "navigate(dst)", "place2(obj, goal)", "release2(obj)"],
                      "desc": "open box wider than one gripper: both hands pinch opposite walls, lift, carry it sideways"},
+    "bim_carry": {"caps": ["BIM", "MOB"], "sampler": "bim_carry", "card": "bimanual", "t_max": 300, "null": ["never_lifted"],
+                  "skills": ["navigate(src)", "grasp2(obj)", "lift2(obj)", "navigate(dst)", "place2(obj, goal)", "release2(obj)"],
+                  "mobile": True,
+                  "desc": "NAV.CARRY_CARTON: both hands lift the carton on surface A, carry it >= 1.5 m to surface B and set "
+                          "it down there (< BIM_CARRY_REACH_M of the marked spot, not tilted)"},
     # ---- DFM 可变形
     "dfm_soft_in_bowl": {"caps": ["DFM", "DEX"], "sampler": "put", "card": "put", "t_max": 240, "null": ["not_all_in"],
                          "skills": PUT_SKILLS, "desc": "soft sponge into a bowl"},
@@ -124,6 +129,10 @@ CAP_TEMPLATES: Dict[str, dict] = {
                   "mobile": True, "skills": ["navigate(goal)"], "point": True,
                   "desc": "NAV.GOTO_POINT: drive 1.7-4.5 m to a floor point (layout params goal = x, y, yaw) and stop on it "
                           "(< 0.15 m) facing the landmark (< 10 deg), still 1 s"},
+    "nav_cross": {"caps": ["MOB"], "sampler": "cross", "card": "goto_point", "t_max": 150, "null": ["never_reached"],
+                  "mobile": True, "skills": ["navigate(goal)"], "point": True,
+                  "desc": "NAV.CROSS_TERRAIN: nav_point whose route crosses the floor strip bind.cross = [x0, y0, x1, y1] "
+                          "(a threshold in the scene): the base passes over it, then stops on the point facing the landmark"},
     "nav_avoid": {"caps": ["MOB", "SAF"], "sampler": "avoid", "card": "goto", "t_max": 180, "null": ["never_reached"],
                   "mobile": True, "skills": ["navigate(src)"],
                   "desc": "NAV.AVOID_AISLE: as nav_goto, with 1-2 cartons standing on the aisle path; touching one "
@@ -712,6 +721,20 @@ NAV_REACH_M = 1.0
 NAV_FACE_DEG = 30.0
 
 
+CROSS_DEPTH_M = 0.15      # nav_cross: the strip polygon the base centre must enter, grown this much along the route
+
+
+def _s_cross(S, tp):
+    """_s_goto (point) + the strip polygon: s5 check_layout rejects layouts whose planned path does not cross it
+    (layout params must_cross), the card adds a 'crossed' step"""
+    x0, y0, x1, y1 = (float(v) for v in S.b["cross"])
+    L = _s_goto(S, tp)
+    poly = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    L.params["must_cross"] = poly
+    L.params["geo"]["cross_poly"] = poly
+    return L
+
+
 def _s_goto(S, tp):
     """landmark item on the goal surface in front of a stance; the robot starts on an aisle point 1.7-4.5 m (geodesic)
     away. The goal is "stand at the surface, facing the landmark, still"; the oracle stance must meet it with margin."""
@@ -1261,6 +1284,88 @@ def _s_bimanual(S, tp):
     return L
 
 
+BIM_CARRY_REACH_M = 0.15     # bim_carry: carton centre to the goal spot on surface B
+BIM_CARRY_MIN_GAP_M = 0.8    # bim_carry: stances at least this far apart (the nav check wants a >= 1.5 m route)
+
+
+def _bim_box_spot(S, src, aid, removed):
+    """(stance, box xy, box yaw) on src for a two-hand grip: _s_bimanual's box rule (longer side along the lateral
+    axis, BIM_FWD_M in front of a stance candidate)"""
+    np = _np()
+    S5 = _S5()
+    w = S.w
+    a = w.asset(aid)
+    cands = w.stances(src)
+    if not cands:
+        raise S5.SampleError(f"no stance at {src.name}")
+    inner = w.free_region(src, removed).buffer(-rules.PLACE_EDGE_MARGIN_M)
+    long_x = a.size[0] >= a.size[1]
+    for _ in range(120):
+        q = cands[int(S.rng.integers(len(cands)))]
+        st = (float(q["xy"][0]), float(q["xy"][1]), float(q["yaw"]))
+        fwd = np.array([math.cos(st[2]), math.sin(st[2])])
+        lat = np.array([-fwd[1], fwd[0]])
+        yaw = st[2] + (math.pi / 2 if long_x else 0.0) + math.radians(float(S.rng.uniform(-4.0, 4.0)))
+        off = float(S.rng.uniform(-0.04, 0.04))
+        for fd in np.arange(BIM_FWD_M[0], BIM_FWD_M[1], 0.02):
+            c = np.asarray(st[:2]) + fwd * fd + lat * off
+            if inner.contains(S5.rect_poly(c, yaw, a.lo, a.hi)):
+                p = np.asarray(st[:2]) + fwd * (fd + float(S.rng.uniform(0.0, BIM_FWD_EXTRA_M))) + lat * off
+                if inner.contains(S5.rect_poly(p, yaw, a.lo, a.hi)):
+                    return st, p, yaw
+                break
+    raise S5.SampleError(f"no two-hand box spot on {src.name}")
+
+
+def _s_bim_carry(S, tp):
+    """carton on src at a two-hand grip stance (start there); the goal pose on dst keeps the carton where it is held
+    relative to the base: goal = st2 (+) (box - st) rotated by the yaw change; the drive between is the A* path"""
+    np = _np()
+    S5 = _S5()
+    w, b = S.w, S.b
+    src, dst = S.surf("src"), S.surf("dst")
+    aid = b["obj"]
+    a = w.asset(aid)
+    removed = w.scene_prims_of(aid)
+    st, p, yaw = _bim_box_spot(S, src, aid, removed)
+    cands = w.stances(dst)
+    if not cands:
+        raise S5.SampleError(f"no stance at {dst.name}")
+    inner2 = w.free_region(dst, removed).buffer(-rules.PLACE_EDGE_MARGIN_M)
+    g = None
+    for _ in range(60):                   # the box keeps its yaw relative to the base; the planner lowers it to any
+        q = cands[int(S.rng.integers(len(cands)))]      # point ahead (bim_place_point), so search forward like src
+        st2 = (float(q["xy"][0]), float(q["xy"][1]), float(q["yaw"]))
+        if math.hypot(st2[0] - st[0], st2[1] - st[1]) < BIM_CARRY_MIN_GAP_M:
+            continue
+        d = st2[2] - st[2]
+        fwd2 = np.array([math.cos(st2[2]), math.sin(st2[2])])
+        lat2 = np.array([-fwd2[1], fwd2[0]])
+        off = float(S.rng.uniform(-0.04, 0.04))
+        for fd in np.arange(BIM_FWD_M[0], BIM_FWD_M[1], 0.02):
+            c = np.asarray(st2[:2]) + fwd2 * fd + lat2 * off
+            if inner2.contains(S5.rect_poly(c, yaw + d, a.lo, a.hi)):
+                g = c
+                break
+        if g is not None:
+            break
+    if g is None:
+        raise S5.SampleError(f"no goal spot for the held carton on {dst.name}")
+    z = w.plane_z(src, p) - a.lo[2] + 0.002
+    plc = [S5.Placement(S.uprim(aid), aid, (round(float(p[0]), 4), round(float(p[1]), 4), round(float(z), 4)),
+                        round(math.degrees(yaw), 2), src.name)]
+    gz = w.plane_z(dst, g)
+    sites = [{"stance": S5._st(st), "targets": []}, {"stance": S5._st(st2), "targets": []}]
+    geo = _common_geo(S, src, st)
+    geo.update(goal_xy=[round(float(g[0]), 4), round(float(g[1]), 4)])
+    geo["furniture"] = [src.polygon, dst.polygon]
+    L = S._layout(st, plc, sites, geo, removed=removed, primary=p)
+    L.params["targets"] = {"goal": [round(float(g[0]), 4), round(float(g[1]), 4), round(float(gz), 4)]}
+    L.params["nav_any_leg"] = True        # starts at the grip stance: the carry leg is the navigation
+    L.params["card_objs"] = {"obj": plc[0].prim}
+    return L
+
+
 # ============================================================================= s4: judge cards
 def _hdr(spec, kind, params, related, instr):
     return {"id": spec.bindings["card_id"], "version": "0.1.0", "level": "task", "kind": kind, "name_zh": spec.name_zh,
@@ -1581,7 +1686,12 @@ def card(spec, assets, n_roles: dict) -> dict:
         there = {"all": [on_pt, {"facing": {"target": "$mark", "max_deg": POINT_FACE_DEG}}]}
         steps = [{"id": "arrived", "expr": there},
                  {"id": "stopped", "expr": {"all": [there, {"robot_still": {}}]}, "hold_s": 1.0, "keep_until": "end"}]
-        fails = {"never_reached": {"desc": f"没到目标点 {POINT_REACH_M:g} m 以内", "when": {"not": {"ever": on_pt}}},
+        xfail = {}
+        if spec.template == "nav_cross":       # the base centre passed over the threshold strip first
+            over = {"robot_in_polygons": {"polygons": ["$geo.cross_poly"], "radius_m": CROSS_DEPTH_M}}
+            steps.insert(0, {"id": "crossed", "expr": over})
+            xfail = {"never_crossed": {"desc": "没有从门槛上开过去", "when": {"not": {"step_done": {"id": "crossed"}}}}}
+        fails = {**xfail, "never_reached": {"desc": f"没到目标点 {POINT_REACH_M:g} m 以内", "when": {"not": {"ever": on_pt}}},
                  "wrong_heading": {"desc": f"位置到了，朝向误差 ≥ {POINT_FACE_DEG:g}°",
                                    "when": {"all": [on_pt, {"not": {"facing": {"target": "$mark", "max_deg": POINT_FACE_DEG}}}]}},
                  "not_stopped": {"desc": "到了但没停稳",
@@ -1749,6 +1859,8 @@ def card(spec, assets, n_roles: dict) -> dict:
                  {"id": "lifted", "expr": {"all": [both, {"lifted": {"obj": "$obj", "min_cm": 5}}]}},
                  {"id": "placed", "hold_s": 1.0, "keep_until": "end", "expr": {"all": [{"displaced": {"obj": "$obj", "min_cm": 25}},
                   {"released": {"obj": "$obj"}}, {"not": {"tilted": {"obj": "$obj", "min_deg": 15}}}]}}]
+        if spec.template == "bim_carry":       # carried to surface B: set down at the marked spot
+            steps[2]["expr"]["all"][0] = {"near_point": {"obj": "$obj", "xy": "$geo.goal_xy", "dist_m": BIM_CARRY_REACH_M}}
         fails = {"never_lifted": {"desc": "没用双手抬起来", "when": {"not": {"step_done": {"id": "lifted"}}}}}
         c = _hdr(spec, "basic", params, ["$obj"], instr)
         c.update(steps=steps, goal={"step_ok": {"id": "placed"}}, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj"])})

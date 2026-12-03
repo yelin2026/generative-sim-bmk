@@ -210,6 +210,13 @@ class Target:
         g = np.asarray(cands[0][0], float)
         xyz = [step["xyz"][0] + g[0], step["xyz"][1] + g[1], g[2] + PR.BASE_Z_M]
         frames = [(Rc.as_matrix()[:, 2].tolist(), Rc.as_matrix()[:, 0].tolist()) for _, Rc, _ in cands]
+        if step.get("side_fwd") and not step.get("shelf"):   # level grasp along the base +x: base-fixed hand classes
+            cb = [int(c) for c in classify(np.array([f[0] for f in frames]), np.array([f[1] for f in frames])) if c >= 0]
+            size = step.get("size") or [0.05, 0.05, 0.1]
+            obj = {"size": size, "bottom_offset": step.get("bottom_offset", size[2] / 2), "round": step.get("round"),
+                   "off": [float(g[0]), float(g[1]), float(g[2] - (step["xyz"][2] - PR.BASE_Z_M))]}
+            return cls(xyz=[step["xyz"][0] + g[0], step["xyz"][1] + g[1], g[2] + PR.BASE_Z_M], frames=frames, kind=kind,
+                       classes_base=cb or None, obj=obj)
         size = step.get("size") or [0.05, 0.05, 0.1]
         obj = {"size": size, "bottom_offset": step.get("bottom_offset", size[2] / 2), "round": step.get("round"),
                "off": [float(g[0]), float(g[1]), float(g[2] - (step["xyz"][2] - PR.BASE_Z_M))]}

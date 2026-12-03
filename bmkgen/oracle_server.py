@@ -193,6 +193,8 @@ def arms(res, qs, n, grip=None):
     go = st["grip_other"]                          # the second gripper (closed only while both hands hold the cart)
     res["left_effector"] = [[go if ARM == "right" else g]] * n
     res["right_effector"] = [[g if ARM == "right" else go]] * n
+    if st.get("waist") is not None:                # POSTURE: keep commanding the planning waist once it was set
+        res["waist"] = {"values": [list(st["waist"])] * n, "kind": "JOINT_ABS"}
 
 
 def zero_wheels(res, n):
@@ -395,6 +397,13 @@ def step(req):
             arms(res, [st["jhold"]], n)
         base_hold(res, tg, n)
         adv = True
+    elif w["kind"] == "waist":                    # POSTURE: move the waist to the planning posture, arms held
+        st["waist"] = [float(v) for v in w["values"]]
+        n = a.hold_chunk
+        arms(res, [st["jhold"]], n)
+        base_hold(res, tg, n)
+        adv = st["n"] >= w["n"]
+        info.update(waist=st["waist"])
     elif w["kind"] == "grip":
         st["grip"] = a.closed if w["grip"] == "closed" else a.open
         if w.get("both"):

@@ -153,6 +153,8 @@ BASE_LINK_Z_M = 0.04               # IK frame base_link is 4 cm above the floor 
                                    # = 0.0385); world z used as base z put grasps 3.6 cm high and dropped placed objects 4 cm
 FINGER_TIP_BELOW_CENTER_M = 0.05   # G2 90d fingertips below gripper_*_center_link (closed on 5-6 cm bottles: 0.039-0.049)
 GRASP_SUPPORT_CLEAR_M = 0.015      # top grasp: fingertips at least this far above the support surface
+SHELF_HEADROOM_M = 0.60      # shelf front grasp: a layer above within this height -> grasp level from the aisle side
+                             # (a top grasp needs object + pre-grasp + gripper + wrist > 0.5 m; store layers 0.45-0.48 m)
 SIDE_GRASP_MIN_ABOVE_SUPPORT_M = 0.035   # side grasp: gripper centre at least this far above the support surface
 CARRY_SCENE_CLEAR_M = 0.04         # carried object + arm vs static scene colliders along the drive (grape juice L0 hit a
                                    # booth backrest: nav paths only keep the base 0.37 m clear, the hand is 0.6 m forward)
