@@ -41,6 +41,8 @@ PRE_GRASP_M = 0.12            # pre-grasp: back along the approach direction
 TOP_GRASP_FWD_M = 0.01        # top grasp of a round object: 1 cm forward in the base frame so the pads close below the equator
 LIFT_M = rules.LIFT_M         # 0.10
 WAIST_MOVE_CALLS = 10          # 'waist' executor step: policy calls spent commanding the planning posture (~1.2 rad/s)
+UPRIGHT_RELEASE_DZ_M = 0.004  # upright: item bottom above the surface at release
+UPRIGHT_RETREAT_M = 0.10       # upright: back off along the (now level) gripper axis after release
 SHELF_LIFT_M = 0.03            # shelf front grasp: lift just off the layer before pulling out
 SHELF_PULL_OUT_M = 0.15        # ... then pull back this far beyond the front edge (base -x) ...
 SHELF_CARRY_UP_M = 0.10        # ... rising this much above the grasp point (0.06: posture L0 lifted 5.4 cm vs the card 5 cm, 12-02)
@@ -232,6 +234,9 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
         out = {"obj": obj_name(pl.prim), "asset_id": aid, "xyz": xyz, "yaw": yaw, "size": size,
                "bottom_offset": bot, "center_z": xyz[2] - bot + size[2] / 2, "grasps": grasps,
                "round": abs(size[0] - size[1]) < 0.01}
+        lie = (layout.params.get("lie") or {}).get(pl.prim)
+        if lie is not None and (aid, k) not in moved:   # lying on its side (upright template)
+            out["lie"] = float(lie)
         if pl.prim in (layout.params.get("side_fwd") or []) and (aid, k) not in moved:
             out["side_fwd"] = True         # placed onto a shelf layer later: level grasp along the base +x
         sh = (layout.params.get("shelf_grasp") or {}).get(pl.prim)
@@ -357,9 +362,15 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                 bot = am.bottom_offset_m if am else 0.0
                 moved[held[0]] = {"xyz": [tgt[0], tgt[1], tgt[2] + bot + steps[-1]["release_dz"]],
                                   "yaw": yaw0 + (cur_yaw[0] - held[1])}
+        elif prim == "upright":
+            g = next((x for x in reversed(steps) if x["op"] == "grasp"), {})
+            steps.append({"op": "upright", "obj": g.get("asset_id"), "roll": float(g.get("lie") or 0.0),
+                          "release_dz": UPRIGHT_RELEASE_DZ_M, "above": PLACE_ABOVE_M})
         elif prim == "release":
             plc_sh = next((x.get("shelf") for x in reversed(steps) if x["op"] in ("place", "place_in")), None)
-            if plc_sh:                     # released on a shelf layer: back out along the gripper axis
+            if any(x["op"] == "upright" for x in steps):   # set down upright with a level hand: back off along its axis
+                steps.append({"op": "release", "retreat": UPRIGHT_RETREAT_M, "axis": True})
+            elif plc_sh:                     # released on a shelf layer: back out along the gripper axis
                 steps.append({"op": "release", "retreat": float(plc_sh["front_d"]) + FINGER_TIP_M + SHELF_RELEASE_OUT_M,
                               "axis": True})
             else:
@@ -1041,6 +1052,14 @@ def _grasp_candidates(step, stance):
     # support surface below the object (base_link z); None for handles (no resting object)
     sup = o[2] - step["bottom_offset"] if step.get("bottom_offset") is not None and step.get("op") != "grasp_handle" else None
     out = []
+    if step.get("lie") is not None and step.get("op") == "grasp":
+        # lying on its side (roll about its x axis): the same top grasp as an upright box whose height is the item's
+        # y extent and whose horizontal extents are its x (closing axis, the object x stays horizontal) and z
+        sx, sy, sz = (list(step.get("size") or [0.05, 0.05, 0.1]) + [0.1])[:3]
+        st2 = dict(step, size=[sx, sz, sy], bottom_offset=sy / 2.0, round=False, lie=None,
+                   grasps=[{"pos": [0.0, 0.0, 0.0], "approach": [0.0, 0.0, -1.0], "closing": [1.0, 0.0, 0.0],
+                            "kind": "top", "width_m": float(sx)}])
+        return _grasp_candidates(st2, stance)
     if step.get("side_fwd") and not step.get("shelf") and step.get("op") == "grasp":
         # to be placed onto a shelf layer: level hand along the base +x (the place keeps the base-frame hand)
         size = step.get("size") or [0.05, 0.05, 0.1]
@@ -1322,7 +1341,10 @@ def _plan_block(arm, block, stance0, q0, home, log):
                     n_clear += 1
                     if n_clear >= rules.CARRY_STRICT_BRANCHES:
                         break
-    raise PlanError(f"{len(cands)} grasp branches, none completes the block: " + "; ".join(errs[:3]))
+    from collections import Counter
+    kinds = Counter(e.split(" @")[0].split(":")[0][:40] for e in errs)
+    raise PlanError(f"{len(cands)} grasp branches, none completes the block: " + "; ".join(errs[:3])
+                    + " | by kind: " + ", ".join(f"{k} x{v}" for k, v in kinds.most_common(6)))
 
 
 def object_keepout(gstep, stance):
@@ -1331,6 +1353,10 @@ def object_keepout(gstep, stance):
     if gstep.get("bottom_offset") is None or gstep.get("op") != "grasp":
         return None
     sz = gstep.get("size") or [0.05, 0.05, 0.1]
+    if gstep.get("lie") is not None:     # lying on its side: height = its y extent, footprint x by z (origin = centre)
+        o = _yaw_to_base(stance, gstep["xyz"])
+        zb = o[2] - sz[1] / 2.0
+        return (o[0], o[1]), math.hypot(sz[0], sz[2]) / 2, zb, zb + sz[1]
     o = _yaw_to_base(stance, [gstep["xyz"][0], gstep["xyz"][1], gstep.get("center_z", gstep["xyz"][2])])
     zb = _yaw_to_base(stance, gstep["xyz"])[2] - gstep["bottom_offset"]
     r = max(sz[0], sz[1]) / 2 if gstep.get("round") else math.hypot(sz[0], sz[1]) / 2
@@ -1494,6 +1520,28 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
             seg = arm.chain(q, [hand, dst], Rc)
             out.append(_jt(seg, "transit", slow=True))
             q, hand = seg[-1], dst
+        elif op == "upright":
+            # turn the held item back by -roll about its own x axis (world: horizontal, the closing axis) while moving
+            # to the spot above where it lay, then lower it upright (object origin = box centre)
+            from scipy.spatial.transform import Rotation as _R
+            psi = math.radians(float(gstep.get("yaw", 0.0)) - float(stance[2]))
+            u = np.array([math.cos(psi), math.sin(psi), 0.0])
+            rot = _R.from_rotvec(u * math.radians(-float(s["roll"])))
+            Rf = rot * Rc
+            o0 = np.array(_yaw_to_base(stance, gstep["xyz"]))
+            size = list(gstep.get("size") or [0.05, 0.05, 0.1])
+            sup = o0[2] - size[1] / 2.0
+            c2 = rot.apply(-np.asarray(off, float))          # object origin relative to the hand after the turn
+            origin_f = np.array([o0[0], o0[1], sup + float(gstep.get("bottom_offset", size[2] / 2.0)) + s["release_dz"]])
+            hand_f = origin_f - c2
+            above = hand_f + [0, 0, s["above"]]
+            try:
+                seg = arm.chain(q, [hand, above], Rf, R0=Rc)
+                down = arm.chain(seg[-1], [above, hand_f], Rf)
+            except PlanError as e:
+                raise PlanError(f"upright turn: {e}")
+            out += [_jt(seg, "upright_turn", slow=True), _jt(down, "down", slow=True)]
+            q, hand, Rc = down[-1], hand_f, Rf
         elif op in ("place", "place_in"):
             t = np.array(_yaw_to_base(stance, s["target"]))
             gd = np.array([t[0], t[1], t[2] + s["bottom_offset"] + s["release_dz"]]) + [0, 0, off[2]]

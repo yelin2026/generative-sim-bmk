@@ -115,6 +115,10 @@ CAP_TEMPLATES: Dict[str, dict] = {
     "pick_lift": {"caps": ["DEX", "PER"], "sampler": "pick", "card": "pick", "t_max": 120, "null": ["never_grasped"],
                   "skills": ["navigate(src)", "grasp(obj)", "lift(obj)"],
                   "desc": "grasp the named item on the surface in front of the robot (distractors around it) and hold it up"},
+    "upright": {"caps": ["DEX", "PHY"], "sampler": "upright", "card": "upright", "t_max": 180, "null": ["never_grasped"],
+                "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "upright(obj)", "release(obj)"],
+                "desc": "GRASP.UPRIGHT_TOPPLED: the item lies on its side; pick it up, turn it upright and set it down "
+                        "(tilt vs world up < UPRIGHT_MAX_DEG, released, 2 s)"},
     "place_on": {"caps": ["DEX", "MOB", "SPA"], "sampler": "place_on", "card": "place_on", "t_max": 300, "null": ["never_grasped"],
                  "mobile": True,
                  "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "navigate(dst)", "place(obj, dst)", "release(obj)"],
@@ -944,6 +948,67 @@ def _s_place_on(S, tp):
     return L
 
 
+UPRIGHT_MAX_DEG = 10.0   # upright: item up axis to world up at the end
+UPRIGHT_HAND_FWD_DEG = 60.0   # upright: the level hand after the turn within this of the stance heading
+
+
+def _rotvec_apply(rv, v):
+    from scipy.spatial.transform import Rotation as R
+    return tuple(float(x) for x in R.from_rotvec(rv).apply(v))
+
+
+def _s_upright(S, tp):
+    """the item lying on its side on src (roll +-90 deg about its own x axis, random yaw), an IRM stance that reaches
+    the top grasp across its width; start = that stance (layout params lie: prim -> roll)"""
+    S5 = _S5()
+    w, b = S.w, S.b
+    M = w.irm_map()
+    if M is None:
+        raise S5.SampleError("upright needs the IRM")
+    from . import irm as I
+    src = S.surf("src")
+    aid = b["obj"]
+    a = w.asset(aid)
+    removed = w.scene_prims_of(aid)
+    r_lie = math.hypot(a.size[0], a.size[2]) / 2       # lying footprint (x and the long axis horizontal)
+    reg = w.free_region(src, removed).buffer(-(r_lie + rules.PLACE_EDGE_MARGIN_M))
+    for _ in range(40):
+        p = S5._sample_point(S.rng, reg)
+        if p is None:
+            break
+        roll = 90.0 if S.rng.random() < 0.5 else -90.0
+        yaw = float(S.rng.uniform(-180, 180))
+        # Rx(+90): z' = y -> bottom at lo_y; Rx(-90): z' = -y -> bottom at -hi_y
+        z = w.plane_z(src, p) + (-float(a.lo[1]) if roll > 0 else float(a.hi[1])) + 0.002
+        step = w.grasp_step(aid, (p[0], p[1], z), yaw)
+        step["lie"] = roll
+        tg = I.Target.from_grasp_step(step)
+        cands = M.stances([tg], grid=w.grid, fp=w.fp, k=S5.IRM_TOP, scene=w.scene(), walkable=w.on_main,
+                          scene_top=S5.IRM_SCENE_TOP, robust=True)
+        if not cands:
+            continue
+        _, st = S._irm_pick(cands, p)
+        # the turn leaves the hand level, pointing along the item long axis: keep it pointing away from the robot
+        # (as the shelf front grasp; pointing back at the body ran joint 6 into its limit, mk_a2_up 12-03). The top
+        # grasp frames are symmetric under a 180 deg yaw, so flipping the item keeps the IRM stance valid.
+        u = (math.cos(math.radians(yaw)), math.sin(math.radians(yaw)), 0.0)
+        a_f = _rotvec_apply([c * math.radians(-roll) for c in u], (0.0, 0.0, -1.0))
+        fwd = (math.cos(st[2]), math.sin(st[2]))
+        d = a_f[0] * fwd[0] + a_f[1] * fwd[1]
+        if d < 0:
+            yaw, d = (yaw + 360.0) % 360.0 - 180.0, -d
+        if d < math.cos(math.radians(UPRIGHT_HAND_FWD_DEG)):
+            continue
+        pl = S5.Placement(S.uprim(aid), aid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(yaw, 2), src.name)
+        geo = _common_geo(S, src, st)
+        L = S._layout(st, [pl], [{"stance": S5._st(st), "targets": [_grasp_tg(S, pl)]}], geo, removed=removed,
+                      primary=pl.xyz[:2])
+        L.params["lie"] = {pl.prim: roll}
+        L.params["card_objs"] = {"obj": pl.prim}
+        return L
+    raise S5.SampleError(f"no IRM stance for the lying {aid} on {src.name}")
+
+
 CART_GRIP_NEAR_CM = 3.0  # cart_grip: gripper centre to the cart's box (the bar is its rim)
 SLOT_GAP_M = 0.05      # place_slot: free space left on each side of the item in the slot (doc easy level: 5 cm)
 SLOT_REACH_M = 0.04    # place_slot: item centre to the slot centre
@@ -1721,6 +1786,19 @@ def card(spec, assets, n_roles: dict) -> dict:
                                             {"not": {"ever": {"others_moved": {"exclude": [], "min_cm": 2.0}}}}]},
                  violations=["knock_over", "fallen"], failure_tags={**fails, **_common_fail(["$mark"])})
         return c
+    if kind == "upright":
+        params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}
+        up = {"all": [{"not": {"tilted": {"obj": "$obj", "min_deg": UPRIGHT_MAX_DEG, "absolute": True}}},
+                      {"released": {"obj": "$obj"}}]}
+        steps = [{"id": "grasp", "expr": {"all": [{"holding": {"obj": "$obj"}}, {"lifted": {"obj": "$obj", "min_cm": 3}}]}},
+                 {"id": "upright", "expr": up, "hold_s": 2.0, "keep_until": "end"}]
+        fails = {"never_grasped": {"desc": "没有把倒下的商品拿起来", "when": {"not": {"step_done": {"id": "grasp"}}}},
+                 "not_upright": {"desc": f"拿起来了，但最后没有立正（倾斜 ≥ {UPRIGHT_MAX_DEG:g}°）或没松手",
+                                 "when": {"all": [{"step_done": {"id": "grasp"}}, {"not": {"step_done": {"id": "upright"}}}]}}}
+        c = _hdr(spec, "basic", params, ["$obj"], instr)
+        c["order"] = "sequential"
+        c.update(steps=steps, goal={"step_ok": {"id": "upright"}}, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj"])})
+        return c
     if kind == "cart_grip":
         params = {"cart": _ref(cat(b["cart"])), "geo": {"type": "text"}}
         # 12-02: the hook's 'held' (finger-pair pinch) is empty on most frames of a closed bar grip, so 'holding' never
@@ -1885,7 +1963,7 @@ def roles_count(template: str, b: dict) -> dict:
 
 
 # t=0 judge: checkpoints a sequential card gates behind earlier ones may hold at t=0 (put it back where it was)
-T0_SKIP = {"mem_return_origin": ["back"]}
+T0_SKIP = {"mem_return_origin": ["back"], "upright": ["upright"]}
 # t=0 judge: leaves on these card objects describe a state that must persist (the item stays on the carried plate);
 # they hold at t=0 by design and are not "already solved" signals
 T0_KEEP = {"tool_carry": ["$obj"]}
