@@ -207,15 +207,26 @@ class Encoder:
         cmd = ["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
                "-r", str(fps), "-i", "-", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
                "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(self.tmp)]
+        self.cv = None
+        if os.environ.get("BMKGEN_VIDEO_ENCODER") == "cv2":   # hosts whose ffmpeg cannot load its libraries (devbox host mode)
+            import cv2
+            self.cv = cv2.VideoWriter(str(self.tmp), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+            return
         self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
 
     def write(self, rgb):
+        if self.cv is not None:
+            self.cv.write(rgb[:, :, ::-1].copy())
+            return
         self.p.stdin.write(rgb.tobytes())
 
     def close(self):
-        self.p.stdin.close()
-        if self.p.wait() != 0:
-            raise RuntimeError(f"ffmpeg exit {self.p.returncode}")
+        if self.cv is not None:
+            self.cv.release()
+        else:
+            self.p.stdin.close()
+            if self.p.wait() != 0:
+                raise RuntimeError(f"ffmpeg exit {self.p.returncode}")
         os.replace(self.tmp, self.path)
 
 
@@ -250,7 +261,8 @@ class Replay:
         self.physx = omni.physx.get_physx_interface()
         self.world = World(stage_units_in_meters=1, physics_dt=1 / 120, device="cpu")
         add_reference_to_stage(inputs["background"], "/World")
-        add_reference_to_stage(inputs["scene"], "/Workspace")
+        if inputs.get("scene") and Path(inputs["scene"]).exists():   # hand-built kosmo tasks keep their objects in the background
+            add_reference_to_stage(inputs["scene"], "/Workspace")
         add_reference_to_stage(inputs["robot"], inputs["robot_prim"])
         stage = self.stage = get_current_stage()
         rp = inputs["robot_prim"]
@@ -356,7 +368,7 @@ def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
     period = speed / fps
     t0 = time.time()
     frames = read_frames(hook, period, episode_end(result))
-    inputs = task_inputs(task)
+    inputs = ep.get("inputs") or task_inputs(task)       # hand-built genie tasks: give background / scene / robot directly
     rec = {"hook": str(hook), "out": str(out), "task": task, "frames": len(frames), "speed": speed, "fps": fps,
            "sim_s": round(frames[-1]["t"] - frames[0]["t"], 2), "success": res.get("success"),
            "end_reason": res.get("end_reason"), "inputs": inputs, "read_s": round(time.time() - t0, 1)}
