@@ -1319,7 +1319,10 @@ def _plan_block(arm, block, stance0, q0, home, log):
                     n_clear += 1
                     if n_clear >= rules.CARRY_STRICT_BRANCHES:
                         break
-    raise PlanError(f"{len(cands)} grasp branches, none completes the block: " + "; ".join(errs[:3]))
+    from collections import Counter
+    kinds = Counter(e.split(" @")[0].split(":")[0][:40] for e in errs)
+    raise PlanError(f"{len(cands)} grasp branches, none completes the block: " + "; ".join(errs[:3])
+                    + " | by kind: " + ", ".join(f"{k} x{v}" for k, v in kinds.most_common(6)))
 
 
 def object_keepout(gstep, stance):
@@ -1328,6 +1331,10 @@ def object_keepout(gstep, stance):
     if gstep.get("bottom_offset") is None or gstep.get("op") != "grasp":
         return None
     sz = gstep.get("size") or [0.05, 0.05, 0.1]
+    if gstep.get("lie") is not None:     # lying on its side: height = its y extent, footprint x by z (origin = centre)
+        o = _yaw_to_base(stance, gstep["xyz"])
+        zb = o[2] - sz[1] / 2.0
+        return (o[0], o[1]), math.hypot(sz[0], sz[2]) / 2, zb, zb + sz[1]
     o = _yaw_to_base(stance, [gstep["xyz"][0], gstep["xyz"][1], gstep.get("center_z", gstep["xyz"][2])])
     zb = _yaw_to_base(stance, gstep["xyz"])[2] - gstep["bottom_offset"]
     r = max(sz[0], sz[1]) / 2 if gstep.get("round") else math.hypot(sz[0], sz[1]) / 2
@@ -1506,8 +1513,11 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
             origin_f = np.array([o0[0], o0[1], sup + float(gstep.get("bottom_offset", size[2] / 2.0)) + s["release_dz"]])
             hand_f = origin_f - c2
             above = hand_f + [0, 0, s["above"]]
-            seg = arm.chain(q, [hand, above], Rf, R0=Rc)
-            down = arm.chain(seg[-1], [above, hand_f], Rf)
+            try:
+                seg = arm.chain(q, [hand, above], Rf, R0=Rc)
+                down = arm.chain(seg[-1], [above, hand_f], Rf)
+            except PlanError as e:
+                raise PlanError(f"upright turn: {e}")
             out += [_jt(seg, "upright_turn", slow=True), _jt(down, "down", slow=True)]
             q, hand, Rc = down[-1], hand_f, Rf
         elif op in ("place", "place_in"):

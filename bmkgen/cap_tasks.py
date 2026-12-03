@@ -949,6 +949,12 @@ def _s_place_on(S, tp):
 
 
 UPRIGHT_MAX_DEG = 10.0   # upright: item up axis to world up at the end
+UPRIGHT_HAND_FWD_DEG = 60.0   # upright: the level hand after the turn within this of the stance heading
+
+
+def _rotvec_apply(rv, v):
+    from scipy.spatial.transform import Rotation as R
+    return tuple(float(x) for x in R.from_rotvec(rv).apply(v))
 
 
 def _s_upright(S, tp):
@@ -982,6 +988,17 @@ def _s_upright(S, tp):
         if not cands:
             continue
         _, st = S._irm_pick(cands, p)
+        # the turn leaves the hand level, pointing along the item long axis: keep it pointing away from the robot
+        # (as the shelf front grasp; pointing back at the body ran joint 6 into its limit, mk_a2_up 12-03). The top
+        # grasp frames are symmetric under a 180 deg yaw, so flipping the item keeps the IRM stance valid.
+        u = (math.cos(math.radians(yaw)), math.sin(math.radians(yaw)), 0.0)
+        a_f = _rotvec_apply([c * math.radians(-roll) for c in u], (0.0, 0.0, -1.0))
+        fwd = (math.cos(st[2]), math.sin(st[2]))
+        d = a_f[0] * fwd[0] + a_f[1] * fwd[1]
+        if d < 0:
+            yaw, d = (yaw + 360.0) % 360.0 - 180.0, -d
+        if d < math.cos(math.radians(UPRIGHT_HAND_FWD_DEG)):
+            continue
         pl = S5.Placement(S.uprim(aid), aid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(yaw, 2), src.name)
         geo = _common_geo(S, src, st)
         L = S._layout(st, [pl], [{"stance": S5._st(st), "targets": [_grasp_tg(S, pl)]}], geo, removed=removed,
