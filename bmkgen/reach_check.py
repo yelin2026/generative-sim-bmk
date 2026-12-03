@@ -668,6 +668,8 @@ class HostPlanner:
                 Q, alive = self.chain_pts(Q, alive, pts + [gd], R)
                 hand = gd
                 err = f"{op}: IK / limits"
+            elif op == "upright":               # in-hand turn: checked by primitives.expand (verify_expand)
+                continue
             elif op == "push":                  # held-tool push: checked by primitives.expand (verify_expand)
                 continue
             elif op == "follow_joint":

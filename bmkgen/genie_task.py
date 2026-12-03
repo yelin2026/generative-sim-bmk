@@ -434,8 +434,10 @@ def write_scene(d: Path, objs: List[dict], overrides: Optional[str], note: str, 
         spec.SetInfo("apiSchemas", Sdf.TokenListOp.Create(prependedItems=["PhysxContactReportAPI"]))
         Sdf.AttributeSpec(spec, "physxContactReport:threshold", Sdf.ValueTypeNames.Float).default = 0.0
         h = math.radians(ob["yaw"]) / 2
+        r = math.radians(float(ob.get("roll") or 0.0)) / 2     # lying items (upright template): Rz(yaw) * Rx(roll)
         Sdf.AttributeSpec(spec, "xformOp:translate", Sdf.ValueTypeNames.Double3).default = Gf.Vec3d(*ob["xyz"])
-        Sdf.AttributeSpec(spec, "xformOp:orient", Sdf.ValueTypeNames.Quatf).default = Gf.Quatf(math.cos(h), 0, 0, math.sin(h))
+        Sdf.AttributeSpec(spec, "xformOp:orient", Sdf.ValueTypeNames.Quatf).default = Gf.Quatf(
+            math.cos(h) * math.cos(r), math.cos(h) * math.sin(r), math.sin(h) * math.sin(r), math.sin(h) * math.cos(r))
         Sdf.AttributeSpec(spec, "xformOp:scale", Sdf.ValueTypeNames.Float3).default = Gf.Vec3f(1, 1, 1)
         Sdf.AttributeSpec(spec, "xformOpOrder", Sdf.ValueTypeNames.TokenArray, variability=Sdf.VariabilityUniform).default = \
             ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
@@ -822,7 +824,7 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
         a = assets.get(pl.asset_id)
         usd = a.usd if a and a.usd else next((x["path"] for x in p.assets if x["id"] == pl.asset_id), "")
         objs.append({"name": obj_name(pl.prim), "asset_id": pl.asset_id, "usd": ctx.ctr(usd), "xyz": [float(v) for v in pl.xyz],
-                     "yaw": float(pl.yaw_deg)})
+                     "yaw": float(pl.yaw_deg), "roll": float((layout.params.get("lie") or {}).get(pl.prim, 0.0))})
         try:
             objs[-1]["rigid_links"] = rigid_links(ctx.local(usd))
         except Exception:  # noqa: BLE001 - unreadable asset: the hook applies the API as before
