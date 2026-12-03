@@ -112,6 +112,79 @@ def _chunks(xs, n):
     return [xs[i::n] for i in range(n)]
 
 
+def _hostenv_cmd(ctx, jf: Path, stamp: str, log=print):
+    """ssh command rendering job jf on the sim host when the site marks it kind hostenv; None otherwise"""
+    from . import sitecfg
+    name = os.environ.get("BMKGEN_SIMHOST") or (sitecfg.accept_host() or "").split(",")[0]
+    h = sitecfg.host(name) if name and name != "local" else {}
+    if h.get("kind") != "hostenv" or not h.get("ssh"):
+        return None
+    try:
+        vid = json.loads((ctx.out / "sim_version.json").read_text())["id"]
+    except (OSError, ValueError, KeyError):
+        log("videos: no sim_version.json: cannot pick the genie_sim version dir on the devbox")
+        return None
+    code = f"{h['tmp_root']}/bmkgen_videos_{stamp}"
+    rj = f"{code}/{jf.name}"
+    subprocess.run(["ssh", h["ssh"], f"mkdir -p {code}"], check=True, timeout=120)
+    subprocess.run(["rsync", "-a", "--exclude", "__pycache__", str(REPO / "bmkgen"), str(REPO / "tools"), f"{h['ssh']}:{code}/"],
+                   check=True, timeout=600)
+    subprocess.run(["scp", "-q", str(jf), f"{h['ssh']}:{rj}"], check=True, timeout=120)
+    gpus = [str(g) for g in h.get("gpus") or [0] if str(g) not in {str(x) for x in h.get("forbidden_gpus") or []}]
+    q = subprocess.run(["ssh", h["ssh"], "nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits"],
+                       capture_output=True, text=True, timeout=120)
+    used = {ln.split(",")[0].strip(): float(ln.split(",")[1]) for ln in q.stdout.splitlines() if "," in ln}
+    gpu = min(gpus, key=lambda g: used.get(g, 1e9)) if gpus else "0"
+    genie = f"{h['genie_versions']}/{vid}"
+    log(f"videos: {name} (hostenv) GPU {gpu}, genie {genie}")
+    return ["ssh", h["ssh"], f"cd {code} && BMKGEN_GENIE_ROOT={genie} CUDA_VISIBLE_DEVICES={gpu} "
+                             f"{h['isaac_python']} -m bmkgen.render_replay {rj}"], h
+
+
+def _fetch_back(h: dict, rows: List[dict], log=print) -> int:
+    """copy the videos (+ receipts) a hostenv job wrote under the host's assets root back to the workstation run dirs"""
+    n = 0
+    for r in rows:
+        ws = str(r["video"])
+        remote = next((hp + ws[len(wp):] for wp, hp in (h.get("path_map") or []) if ws.startswith(wp)), None)
+        if remote is None:
+            continue
+        for suf in (".mp4", ".json"):
+            src, dst = remote[: -len(".mp4")] + suf, ws[: -len(".mp4")] + suf
+            Path(dst).parent.mkdir(parents=True, exist_ok=True)
+            rc = subprocess.run(["rsync", "-a", f"{h['ssh']}:{src}", dst], capture_output=True, text=True, timeout=600).returncode
+            n += int(rc == 0 and suf == ".mp4")
+    log(f"videos: fetched {n}/{len(rows)} video(s) back from {h.get('ssh')}")
+    return n
+
+
+def _pull_states(rows: List[dict], log=print) -> int:
+    """--on local: copy the hook dirs (states.jsonl / snapshots.jsonl / meta) of remote episodes from the sim host into
+    the workstation run dirs, so the local container renders them; rows switch to where=local"""
+    from . import sitecfg
+    hour = time.localtime().tm_hour
+    if 9 <= hour < 21:
+        log("videos: warning - rendering on the GPU workstation during the day (site rule: 21:00-09:00 only)")
+    name = os.environ.get("BMKGEN_SIMHOST") or (sitecfg.accept_host() or "").split(",")[0]
+    h = sitecfg.host(name) if name and name != "local" else {}
+    n = 0
+    for r in rows:
+        if r["where"] != "remote" or not h.get("ssh"):
+            continue
+        ws = str(r["hook"])
+        remote = next((hp + ws[len(wp):] for wp, hp in (h.get("path_map") or []) if ws.startswith(wp)), None)
+        if remote is None:
+            continue
+        Path(ws).mkdir(parents=True, exist_ok=True)
+        rc = subprocess.run(["rsync", "-a", f"{h['ssh']}:{remote}/", ws + "/"], capture_output=True, text=True,
+                            timeout=1800).returncode
+        if rc == 0 and (Path(ws) / "states.jsonl").exists():
+            r["where"] = "local"
+            n += 1
+    log(f"videos: pulled the episode records of {n} remote episode(s) from {h.get('ssh') or '-'} for a local render")
+    return n
+
+
 def render(ctx, rows: List[dict], project_json: Path, speed: float, fps: int, size, parallel: int, force: bool,
            log=print) -> dict:
     """launch the render jobs (local container / 8-GPU host) and wait for them"""
@@ -120,7 +193,7 @@ def render(ctx, rows: List[dict], project_json: Path, speed: float, fps: int, si
     stamp = time.strftime("%Y%m%d_%H%M%S")
     todo = [r for r in rows if r["where"] and (force or not Path(r["video"]).exists())]
     groups = {"local": [r for r in todo if r["where"] == "local"], "remote": [r for r in todo if r["where"] == "remote"]}
-    procs = []
+    procs, fetch = [], []
     for where, rs in groups.items():
         if not rs:
             continue
@@ -130,7 +203,11 @@ def render(ctx, rows: List[dict], project_json: Path, speed: float, fps: int, si
                    "speed": speed, "fps": fps, "size": list(size), "force": force}
             jf = jobs_dir / f"{stamp}_{where}_{k}.json"
             jf.write_text(json.dumps(job, indent=1))
-            if where == "remote":
+            hcmd = _hostenv_cmd(ctx, jf, stamp, log) if where == "remote" else None
+            if hcmd is not None:
+                cmd, hentry = hcmd
+                fetch.append((hentry, chunk))
+            elif where == "remote":
                 cmd = [str(REPO / "tools/sim_host_run.sh"), "-m", "bmkgen.render_replay", "run", ctx.ctr(str(project_json)),
                        "--job", ctx.ctr(str(jf))]
             else:
@@ -149,6 +226,8 @@ def render(ctx, rows: List[dict], project_json: Path, speed: float, fps: int, si
     for where, k, p, lf in procs:
         rcs[f"{where}_{k}"] = p.wait()
         lf.close()
+    for hentry, chunk in fetch:          # hostenv: rendered under the devbox assets root, the index reads the ws copy
+        _fetch_back(hentry, chunk, log)
     return {"queued": len(todo), "jobs": rcs, "no_states": sum(1 for r in rows if not r["where"])}
 
 
@@ -224,10 +303,15 @@ def main(argv=None) -> int:
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--index-only", action="store_true")
+    ap.add_argument("--on", choices=("auto", "local"), default="auto",
+                    help="auto: render where the states are (sim host for devbox runs); local: copy the episode records "
+                         "from the sim host and render in this workstation's container (GPU workstation: evenings only)")
     a = ap.parse_args(argv)
     from .pipeline import Ctx, Project
     ctx = Ctx(Project.load(a.project), llm_enabled=False)
     rows = select(collect(ctx, a.tasks), a.per_task, not a.no_failures, a.all)
+    if a.on == "local" and not a.dry_run and not a.index_only:
+        _pull_states(rows)
     where = {k: sum(1 for r in rows if r["where"] == k) for k in ("local", "remote", None)}
     print(f"videos: {len(rows)} episode(s) selected (local {where['local']}, remote {where['remote']}, no states {where[None]})")
     if a.dry_run:

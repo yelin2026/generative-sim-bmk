@@ -276,7 +276,35 @@ class Accept:
         if self.a.no_videos:
             self.log("videos: skipped (--no-videos)")
             return 0
-        return self.sh([sys.executable, "-m", "bmkgen.cli", "videos", self.project])
+        rc = self.sh([sys.executable, "-m", "bmkgen.cli", "videos", self.project])
+        self._video_line(rc)
+        return rc
+
+    def _video_line(self, rc: int):
+        """append the video outcome to summary.txt / summary.json: until 12-03 a failed render (devbox host mode) only
+        left 'videos: exit 1' in run.log and every accept since 11-30 shipped without videos unnoticed"""
+        idx = self.out / "videos" / "index.json"
+        try:
+            items = json.loads(idx.read_text())
+        except (OSError, ValueError):
+            items = []
+        n = len(items)
+        have = sum(1 for it in items if Path(it.get("video", "")).exists())
+        if rc == 0 and n and have == n:
+            line = f"videos: {have}/{n} episodes with video -> {self.out / 'videos' / 'index.html'}"
+        else:
+            line = (f"videos: FAILED (exit {rc}, {have}/{n} episodes with video) - see run.log; "
+                    f"rerun: python -m bmkgen.cli videos {self.project}")
+        self.log(line)
+        try:
+            with open(self.dir / "summary.txt", "a") as f:
+                f.write(line + "\n")
+            sj = self.dir / "summary.json"
+            s = json.loads(sj.read_text()) if sj.exists() else {}
+            s["videos"] = {"exit": rc, "episodes": n, "with_video": have, "index": str(self.out / "videos" / "index.html")}
+            sj.write_text(json.dumps(s, indent=1, ensure_ascii=False))
+        except (OSError, ValueError) as e:
+            self.log(f"videos: could not update the summary ({e})")
 
     def version(self):
         from . import sim_version
