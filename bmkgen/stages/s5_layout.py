@@ -1290,6 +1290,9 @@ def _irm_reach(w: World, tg, plc, floor, st, p, perturb, gcls) -> Optional[dict]
         lie = ((gcls or {}).get("lie") or {}).get(prim)
         if lie is not None:                                        # lying on its side (upright template)
             gst["lie"] = lie
+        sh = ((gcls or {}).get("shelf") or {}).get(prim)
+        if sh is not None and "shelf" not in gst:                  # inside an appliance (cooler_pick): the sampler shelf grasp
+            gst["shelf"] = sh
         t = I.Target.from_grasp_step(gst)
         cls = M.target_classes(t, stance)
         if gcls is not None and perturb is None:
@@ -1418,7 +1421,8 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
 
     # ---------------- reach
     det, ok = [], True
-    gcls: dict = {"side_fwd": list(L.params.get("side_fwd") or []), "lie": dict(L.params.get("lie") or {})}   # IRM: hand classes the grasp reached (the place keeps them)
+    gcls: dict = {"side_fwd": list(L.params.get("side_fwd") or []), "lie": dict(L.params.get("lie") or {}),
+                  "shelf": dict(L.params.get("shelf_grasp") or {})}   # IRM: hand classes the grasp reached (the place keeps them)
     for si, s in enumerate(sites):
         st = (s["stance"][0], s["stance"][1], math.radians(s["stance"][2]))
         for tg in s["targets"]:
