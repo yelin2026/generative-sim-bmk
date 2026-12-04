@@ -1295,8 +1295,15 @@ def _grasp_candidates(step, stance):
         if sup is not None:
             g[2] = max(g[2], sup + rules.SIDE_GRASP_MIN_ABOVE_SUPPORT_M)
         x = np.cross(app, clo)                     # centre-frame x is normal to the closing axis (as for top grasps)
+        pre_d = PRE_GRASP_M
+        if step.get("pour_grasp") == "body":
+            # around the body: the open fingertips at the pre-grasp stay outside object_keepout (12-04 nine_liq1: at
+            # PRE_GRASP_M every route ended inside it, s5 plan:approach 2121/3000)
+            size = step.get("size") or [0.05, 0.05, 0.1]
+            r = max(size[0], size[1]) / 2 if step.get("round") else math.hypot(size[0], size[1]) / 2
+            pre_d = max(PRE_GRASP_M, r + rules.GRIPPER_OPEN_HALF_M + rules.APPROACH_OBJECT_CLEAR_M + FINGER_TIP_M + 0.01)
         for flip in (1.0, -1.0):
-            out.append((g, frame(app, flip * x), g - app * PRE_GRASP_M))
+            out.append((g, frame(app, flip * x), g - app * pre_d))
     return out
 
 
