@@ -1187,13 +1187,26 @@ class Sampler:
         lat_dir = np.array([-n[1], n[0]])
         hs = 1.0 if np.dot(hw, lat_dir) > 0 else -1.0
         st = None
-        for d in self.rng.permutation(np.linspace(MW_STANCE_M[0], MW_STANCE_M[1], 7)):
-            shift = float(self.rng.uniform(*MW_HANDLE_SHIFT_M))
-            sxy = center + n * d + lat_dir * hs * shift
-            yaw_r = math.atan2(-n[1], -n[0])
-            if self.w.grid.rect_clearance(sxy, yaw_r, self.w.fp) >= rules.ROBOT_START_CLEARANCE_M:
-                st = (float(sxy[0]), float(sxy[1]), yaw_r)
-                break
+        yaw_r = math.atan2(-n[1], -n[0])
+        fwd, left = -n, np.array([-math.sin(yaw_r), math.cos(yaw_r)])
+        h_w = center + hw
+        if self.w.cfg.get("door_handle_window", True) and hs > 0:
+            # handle right of the hinge (as seen by the robot): the right arm's door window of the floor fridges (sub-test
+            # T1b 12-01). The centre-distance rule put the handle at base y -0.11: the 70 deg arc then crossed the body
+            # (hand at base x 0.38, y +0.11), the arm lagged 0.56 rad, slid up the bar and dragged the microwave (12-04 L0/L2)
+            for _ in range(12):
+                xb, yb = float(self.rng.uniform(*FLOOR_ART_HANDLE_X)), float(self.rng.uniform(*FLOOR_ART_HANDLE_Y))
+                sxy = h_w - fwd * xb - left * yb
+                if self.w.grid.rect_clearance(sxy, yaw_r, self.w.fp) >= rules.ROBOT_START_CLEARANCE_M:
+                    st = (float(sxy[0]), float(sxy[1]), yaw_r)
+                    break
+        else:
+            for d in self.rng.permutation(np.linspace(MW_STANCE_M[0], MW_STANCE_M[1], 7)):
+                shift = float(self.rng.uniform(*MW_HANDLE_SHIFT_M))
+                sxy = center + n * d + lat_dir * hs * shift
+                if self.w.grid.rect_clearance(sxy, yaw_r, self.w.fp) >= rules.ROBOT_START_CLEARANCE_M:
+                    st = (float(sxy[0]), float(sxy[1]), yaw_r)
+                    break
         if st is None:
             raise SampleError(f"no stance in front of {aid}")
         z = self.w.plane_z(s, center) - a.lo[2] + 0.002
