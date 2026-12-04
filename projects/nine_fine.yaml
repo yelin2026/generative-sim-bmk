@@ -10,20 +10,23 @@ scene:
   genie_scene_dir: background/kosmo_appliances/genie_g2
   provided: {scene_meta: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s2_scene/scene_meta.json"}
 assets:
-  - {id: pen, path: "{assets_root}/objects/benchmark/pen/benchmark_pen_000/Aligned.usda",
+  # FINE-1: the benchmark pen through a Y-up wrapper (its long axis = the asset +z, so the judge tilt is the pen axis)
+  - {id: pen, path: "{assets_root}/objects/nine_fine/pen_upright/Aligned.usda",
      provided: {annotation: {category: pen, name_zh: 笔, aliases: [pen]}}}
   - {id: pen_cup, path: "{assets_root}/objects/iros/pen_cup/iros_pen_cup_000/Aligned.usda",
-     provided: {annotation: {category: pen_holder, name_zh: 笔筒, aliases: [pen holder, pen cup]}}}
+     provided: {annotation: {category: pen_holder, name_zh: 笔筒, aliases: [pen holder, pen cup],
+                             container_inner: {lo: [-0.030, -0.030, -0.042], hi: [0.030, 0.030, 0.0456]}}}}
   - {id: med_bottle, path: "{assets_root}/objects/benchmark/medicine_bottle/benchmark_medicine_bottle_000/Aligned.usda",
      provided: {annotation: {category: bottle, name_zh: 药瓶, aliases: [medicine bottle, pill bottle]}}}
-  - {id: cup_holder, path: "{assets_root}/objects/benchmark/cup_holder/benchmark_cup_holder_000/Aligned.usda",
-     provided: {annotation: {category: holder, name_zh: 杯托, aliases: [cup holder]}}}
-  - {id: block_s, path: "{assets_root}/objects/benchmark/building_blocks/benchmark_building_blocks_000/Aligned.usda",
-     provided: {annotation: {category: block, name_zh: 小积木, aliases: [small block]}}}
-  - {id: block_b, path: "{assets_root}/objects/benchmark/building_blocks/benchmark_building_blocks_003/Aligned.usda",
-     provided: {annotation: {category: block, name_zh: 积木, aliases: [block]}}}
-  - {id: lemon, path: "{assets_root}/objects/benchmark/lemon/benchmark_lemon_030/Aligned.usda",
-     provided: {annotation: {category: fruit, name_zh: 柠檬, aliases: [lemon]}}}
+  # FINE-2: benchmark cup_holder_000 is a 35 cm mug tree -> ring holder made for the 6.2 cm bottle (inner 7.6 cm, rim 3.5 cm)
+  - {id: cup_holder, path: "{assets_root}/objects/nine_fine/ring_cup_holder/Aligned.usda",
+     provided: {annotation: {category: holder, name_zh: 杯托, aliases: [cup holder, bottle holder],
+                             container_inner: {lo: [-0.020, -0.020, -0.0145], hi: [0.020, 0.020, 0.0205]}}}}
+  # FINE-3: 4 cm red cube onto a 5 cm blue cube (building_blocks_000 was a 14 cm shape sorter, 003 a star)
+  - {id: block_s, path: "{assets_root}/objects/benchmark/building_blocks/benchmark_building_blocks_073/Aligned.usda",
+     provided: {annotation: {category: block, name_zh: 小积木, aliases: [small block, small red cube]}}}
+  - {id: block_b, path: "{assets_root}/objects/benchmark/building_blocks/benchmark_building_blocks_078/Aligned.usda",
+     provided: {annotation: {category: block_base, name_zh: 大积木, aliases: [big block, blue cube]}}}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
@@ -36,12 +39,15 @@ tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
-    - {id: fine_pen_cup, template: place_in, src: bar_inner_low_counter, bind: {objs: [pen], container: pen_cup},
+    - {id: fine_pen_cup, template: place_in_upright, src: bar_inner_low_counter,
+       bind: {objs: [pen], container: pen_cup, end_upright_deg: 30},
        name_zh: "FINE-1 把笔插进笔筒", zh: ["把桌上的笔插进笔筒里"], en: ["Put the pen into the pen holder."]}
-    - {id: fine_cup_holder, template: place_in, src: bar_inner_low_counter, bind: {objs: [med_bottle], container: cup_holder},
+    - {id: fine_cup_holder, template: place_in, src: bar_inner_low_counter,
+       bind: {objs: [med_bottle], container: cup_holder, end_upright_deg: 10, release_dz: 0.012},
        name_zh: "FINE-2 把药瓶放进杯托", zh: ["把药瓶立着放进杯托里"], en: ["Put the medicine bottle upright into the cup holder."]}
-    - {id: fine_stack, template: phy_stack, src: bar_inner_low_counter, bind: {objs: [block_s], container: block_b},
-       name_zh: "FINE-3 积木对齐叠放", zh: ["把小积木叠到大积木正上方"], en: ["Stack the small block squarely on top of the big block."]}
+    - {id: fine_stack, template: phy_stack, src: bar_inner_low_counter,
+       bind: {objs: [block_s], container: block_b, center_cm: 1.0, hold_s: 2.0, release_dz: 0.005},
+       name_zh: "FINE-3 积木对齐叠放", zh: ["把红色小积木对齐叠到蓝色大积木正上方"], en: ["Stack the small red block squarely on top of the big blue block."]}
 layout: {host: gpu4b, per_task: 8, min_layouts: 5, n_try: 1500}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 21420}}
