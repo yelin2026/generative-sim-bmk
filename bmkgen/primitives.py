@@ -245,6 +245,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             gu = (layout.params.get("grip_up") or {}).get(pl.prim)
             if gu:                                      # place_in_upright: grasp toward the item's top end
                 out["grip_up"] = float(gu)
+            if b.get("grasp_dz") is not None:           # project bind: hand height offset of the lying grasp
+                out["grasp_dz"] = float(b["grasp_dz"])
         if pl.prim in (layout.params.get("side_fwd") or []) and (aid, k) not in moved:
             out["side_fwd"] = True         # placed onto a shelf layer later: level grasp along the base +x
         sh = (layout.params.get("shelf_grasp") or {}).get(pl.prim)
@@ -1084,7 +1086,8 @@ def _grasp_candidates(step, stance):
         st2 = dict(step, size=[sx, sz, sy], bottom_offset=sy / 2.0, round=False, lie=None,
                    grasps=[{"pos": [0.0, gu, 0.0], "approach": [0.0, 0.0, -1.0], "closing": [1.0, 0.0, 0.0],
                             "kind": "top", "width_m": float(sx)}])
-        return _grasp_candidates(st2, stance)
+        dz = np.array([0.0, 0.0, float(step.get("grasp_dz") or 0.0)])
+        return [(g_ + dz, R_, p_ + dz) for g_, R_, p_ in _grasp_candidates(st2, stance)]
     if step.get("side_fwd") and not step.get("shelf") and step.get("op") == "grasp":
         # to be placed onto a shelf layer: level hand along the base +x (the place keeps the base-frame hand)
         size = step.get("size") or [0.05, 0.05, 0.1]
