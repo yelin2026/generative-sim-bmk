@@ -163,6 +163,16 @@ CAP_TEMPLATES: Dict[str, dict] = {
                  "skills": ["navigate(src)", "grasp(obj)", "lift(obj)"],
                  "desc": "GRASP.FROM_TOTE: the named item lies in a tote / basket among other items; take it out "
                          "(held, fully outside the container, 2 s), the others stay inside"},
+    # ---- 商超 9 类（12-04）：购物车当容器 / 当来源
+    "shelf_to_cart": {"caps": ["DEX", "SPA"], "sampler": "pick_cart", "card": "put", "t_max": 240, "null": ["not_all_in"],
+                      "skills": ["navigate(src)", "for o in objs: grasp(o), lift(o), place_in(o, container), release(o)"],
+                      "desc": "GRASP.SHELF_TO_CART: take the item from the shelf layer (shelf front grasp under a layer) and "
+                              "drop it into the basket of the shopping cart parked beside the robot (in the basket, released)"},
+    "cart_to_surface": {"caps": ["DEX", "SPA"], "sampler": "cart_place", "card": "place_on", "t_max": 240,
+                        "null": ["never_grasped"],
+                        "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "place(obj, dst)", "release(obj)"],
+                        "desc": "PLACE.CART_TO_SURFACE: take the item out of the basket of the cart parked beside the robot and "
+                                "put it down upright on the surface in front (shelf layer with headroom / checkout counter)"},
     # ---- PLN 规划
     "pln_clear_spot": {"caps": ["PLN", "DEX"], "sampler": "clear", "card": "clear", "t_max": 360, "null": ["not_all_in"],
                        "skills": ["navigate(src)", "grasp(blocker)", "lift(blocker)", "place(blocker, aside)", "release(blocker)",
@@ -906,6 +916,171 @@ def _s_pick_in(S, tp):
                   primary=tgt.xyz[:2])
     L.params["card_objs"] = {"obj": tgt.prim, "container": cprim,
                              **{f"x{i}": p.prim for i, p in enumerate([p for p in plc[1:] if p is not tgt], 1)}}
+    return L
+
+
+CART_PARK_GAP_M = 0.07        # cart parked beside the stance: robot footprint to the cart box (check_layout >= 0.05)
+CART_FWD_M = (-0.10, 0.30)    # cart box centre along the stance heading (base x), drawn per layout
+CART_ITEM_EDGE_M = 0.03       # items in the basket: this far inside the inner walls
+CART_DROP_ABOVE_RIM_M = 0.01  # into the cart: place_in target (support z) this far above the basket rim; place_in adds the
+                              # 3 cm release_dz -> released ~4 cm above the rim (the level shelf hand cannot go into the basket)
+CART_NEAR_SHARE = 0.35        # item / drop spot: drawn among this share of the basket points nearest the arm shoulder
+
+
+def _arm_side(S) -> float:
+    arm = ((S.w.plan_arms or ["right"])[0] or "right").lower()
+    return -1.0 if arm.startswith("r") else 1.0
+
+
+def _park_cart(S, st, cid, tries=60):
+    """the cart parked beside the stance on the planning arm's side (sometimes the other side), its long axis along
+    the heading or across it (basket end next to the robot), clear of the scene and of the robot footprint.
+    Returns (floor_objects entry, settled origin z)"""
+    np = _np()
+    S5 = _S5()
+    w = S.w
+    a = w.asset(cid)
+    cfp, off = S5.rect_fp(a.lo, a.hi)
+    side0 = _arm_side(S)
+    for _ in range(tries):
+        side = side0 if S.rng.random() < 0.85 else -side0
+        if S.rng.random() < 0.5:                     # long axis along the heading (handle ahead or behind)
+            yaw = st[2] + (0.0 if S.rng.random() < 0.5 else math.pi)
+            half_lat = cfp.half_width
+        else:                                        # across: local -x (basket end) towards the robot
+            yaw = st[2] + side * math.pi / 2
+            half_lat = 0.5 * (cfp.front + cfp.back)
+        fwd = float(S.rng.uniform(*CART_FWD_M))
+        lat = w.fp.half_width + CART_PARK_GAP_M + half_lat + float(S.rng.uniform(0.0, 0.04))
+        c = np.asarray(st[:2], float) + S5._rot(st[2]) @ [fwd, side * lat]
+        if w.grid.rect_clearance(c, yaw, cfp) < rules.ROBOT_START_CLEARANCE_M + 0.02:
+            continue
+        if S5._rect_rect_dist(w.fp, st[:2], st[2], cfp, c, yaw) < rules.ROBOT_START_CLEARANCE_M + 0.01:
+            continue
+        xy = c - S5._rot(yaw) @ np.asarray(off, float)
+        z = w.meta.floor_z - float(a.lo[2]) + rules.FLOOR_SPAWN_CLEAR_M
+        fl = {"asset_id": cid, "xy": [round(float(xy[0]), 4), round(float(xy[1]), 4)], "yaw_deg": round(math.degrees(yaw), 2),
+              "z": round(float(z), 4), "lo": a.lo.tolist(), "hi": a.hi.tolist()}
+        return fl, z - rules.FLOOR_SPAWN_CLEAR_M + 0.002
+    raise S5.SampleError(f"no clear spot for the cart {cid} beside the stance")
+
+
+def _cart_spot(S, ca, fl, st, r):
+    """a basket point (cart frame xy) for an item of radius r, among the CART_NEAR_SHARE nearest the planning shoulder"""
+    np = _np()
+    S5 = _S5()
+    inner = ca.container_inner or {"lo": list(ca.lo), "hi": list(ca.hi)}
+    lo, hi = np.asarray(inner["lo"], float), np.asarray(inner["hi"], float)
+    m = r + CART_ITEM_EDGE_M
+    l2, h2 = lo[:2] + m, hi[:2] - m
+    if np.any(h2 <= l2):
+        raise S5.SampleError(f"item radius {r:.3f} does not fit the basket of {ca.id}")
+    yaw = math.radians(fl["yaw_deg"])
+    xy = np.asarray(fl["xy"], float)
+    sh = np.asarray(st[:2], float) + S5._rot(st[2]) @ [0.0, _arm_side(S) * 0.20]
+    pts = [l2 + (h2 - l2) * S.rng.uniform(0, 1, 2) for _ in range(40)]
+    pts.sort(key=lambda q: float(np.linalg.norm(S5._rot(yaw) @ q + xy - sh)))
+    q = pts[int(S.rng.integers(max(1, int(len(pts) * CART_NEAR_SHARE))))]
+    wq = S5._rot(yaw) @ q + xy
+    return q, wq, lo, hi
+
+
+def _s_pick_cart(S, tp):
+    """GRS shelf -> cart: the item on the src layer at an IRM stance (shelf front grasp under a layer), the cart parked
+    beside that stance; the drop point is a basket point near the planning shoulder, released above the rim"""
+    S5 = _S5()
+    w, b = S.w, S.b
+    src = S.surf("src")
+    aid = (b.get("objs") or [b.get("obj")])[0]
+    cid = b["container"]
+    ca = w.asset(cid)
+    removed = sum((w.scene_prims_of(x) for x in set([aid, cid])), [])
+    err = None
+    for _ in range(8):
+        try:
+            try:
+                st = S.stance(src, need_area=_need(S, [aid]), removed=removed, radius=min(w.asset(aid).radius, 0.06))
+                pl = _place_items(S, src, st, [aid], removed)[0]
+            except S5.SampleError:
+                pl, st = _irm_place_and_stance(S, src, aid, removed)
+            fl, cz = _park_cart(S, st, cid)
+            break
+        except S5.SampleError as e:
+            err = e
+    else:
+        raise err
+    cprim = S.uprim(cid)
+    q, wq, lo, hi = _cart_spot(S, ca, fl, st, w.asset(aid).radius)
+    drop = {"kind": "drop", "obj": cprim, "local": [float(q[0]), float(q[1]), float(hi[2]) + 0.08], "approach": "top",
+            "inner_lo": lo.tolist(), "inner_hi": hi.tolist()}
+    geo = _common_geo(S, src, st, cprim, ca)
+    L = S._layout(st, [pl], [{"stance": S5._st(st), "targets": [_grasp_tg(S, pl), drop]}], geo, floor={cprim: fl},
+                  removed=removed, primary=pl.xyz[:2])
+    L.params["targets"] = {"container": [round(float(wq[0]), 4), round(float(wq[1]), 4),
+                                         round(float(cz + hi[2] + CART_DROP_ABOVE_RIM_M), 4)]}
+    L.params["card_objs"] = {"container": cprim, "d1": pl.prim}
+    geo["n_inside_end"] = 1
+    return L
+
+
+def _s_cart_place(S, tp):
+    """PLC cart -> surface: a goal spot on dst (front strip of a shelf layer), an IRM stance that puts the item down
+    there with a top hand, the cart parked beside that stance with the item in its basket near the planning shoulder"""
+    S5 = _S5()
+    w, b = S.w, S.b
+    from . import irm as I, primitives as PR
+    dst = S.surf("dst")
+    aid, cid = b["obj"], b["container"]
+    a, ca = w.asset(aid), w.asset(cid)
+    if dst.kind == "shelf" and w.headroom(dst) < rules.SHELF_HEADROOM_M:
+        raise S5.SampleError(f"{dst.name}: headroom {w.headroom(dst):.2f} m < {rules.SHELF_HEADROOM_M} (top hand from the "
+                             f"cart cannot go under the layer above)")
+    M = w.irm_map()
+    if M is None:
+        raise S5.SampleError("cart_to_surface needs the IRM")
+    removed = sum((w.scene_prims_of(x) for x in set([aid, cid])), [])
+    reg = w.free_region(dst, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M))
+    if dst.kind == "shelf":
+        reg = reg.intersection(S._front_strip(dst, S5.SHELF_FRONT_M))
+    q_ = dict(grid=w.grid, fp=w.fp, k=S5.IRM_TOP, scene=w.scene(), walkable=w.on_main, scene_top=S5.IRM_SCENE_TOP, robust=True)
+    reach = float((w.ctx.p.raw.get("layout") or {}).get("place_reach_max_m", S5.PLACE_REACH_MAX_M))
+    got = None
+    for _ in range(S5.IRM_SPOT_TRIES * 4):
+        g = S5._sample_point(S.rng, reg)
+        if g is None:
+            raise S5.SampleError(f"no goal spot on {dst.name}")
+        yaw = float(S.rng.uniform(-180, 180))
+        z = w.plane_z(dst, g) - a.lo[2] + 0.002
+        tg = I.Target.from_grasp_step(w.grasp_step(aid, (g[0], g[1], z), yaw))
+        hand_dz = tg.obj["bottom_offset"] + PR.RELEASE_DZ_M + tg.obj["off"][2]
+        pt = I.Target(xyz=[g[0], g[1], dst.top_z + hand_dz], kind="place", frames=tg.frames)
+        cands = M.stances([pt], **q_)
+        if not cands:
+            continue
+        try:
+            _, st = S._irm_pick(cands, g, reach if dst.kind == "shelf" else None)
+            fl, cz = _park_cart(S, st, cid, tries=20)
+        except S5.SampleError:
+            continue
+        got = (g, st, fl, cz)
+        break
+    if got is None:
+        raise S5.SampleError(f"no IRM place stance with room for the cart at {dst.name}")
+    g, st, fl, cz = got
+    cprim = S.uprim(cid)
+    q, wq, lo, hi = _cart_spot(S, ca, fl, st, a.radius)
+    zi = float(fl["z"]) + float(lo[2]) - float(a.lo[2]) + 0.005
+    item = S5.Placement(S.uprim(aid), aid, (round(float(wq[0]), 4), round(float(wq[1]), 4), round(zi, 4)),
+                        round(float(S.rng.uniform(-180, 180)), 2), cprim)
+    gz = w.plane_z(dst, g)
+    tg_g = dict(_grasp_tg(S, item), approach="top")
+    tg_p = {"kind": "place", "obj": None, "xyz": [float(g[0]), float(g[1]), float(gz - a.lo[2] + 0.01)], "approach": "top"}
+    geo = {"goal_polygon": dst.polygon, "goal_top_z": dst.top_z, "goal_xy": [round(float(g[0]), 4), round(float(g[1]), 4)],
+           "furniture": [dst.polygon]}
+    L = S._layout(st, [item], [{"stance": S5._st(st), "targets": [tg_g, tg_p]}], geo, floor={cprim: fl}, removed=removed,
+                  primary=item.xyz[:2])
+    L.params["stance_source"] = "irm"
+    L.params["card_objs"] = {"obj": item.prim}
     return L
 
 

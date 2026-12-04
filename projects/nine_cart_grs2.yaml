@@ -1,0 +1,42 @@
+# 9 类 GRS-2 货架 -> 购物车 (12-04): shelf front grasp on the north wall lower layer, drop into the cart parked beside
+name: nine_cart_grs2_g2m
+out: "{assets_root}/bmkgen_out/20261204/nine_cart_grs2_g2m"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/store/return_juice/background.usda"
+  genie_scene_dir: background/sandbox/store/return_juice
+  genie_scene_usd: background/sandbox/store/return_juice/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_store_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: cola, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda"}
+  - {id: shopping_cart, path: "{assets_root}/objects/benchmark/shopping_cart/benchmark_shopping_cart_000/Aligned.usda"}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: grs2_shelf_to_cart, template: shelf_to_cart, src: north_wall_shelf_3_lower, bind: {objs: [cola], container: shopping_cart},
+       name_zh: "GRS-2 货架→购物车：从货架层上拿一瓶饮料放进购物车", zh: ["把货架上的可乐拿下来，放进旁边的购物车里"],
+       en: ["Take the cola from the shelf and put it into the shopping cart next to you."]}
+layout: {host: gpu4b, per_task: 8, min_layouts: 5, n_try: 3000}
+physics: {host: gpu4b}
+accept: {oracle: {port_base: 22300}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

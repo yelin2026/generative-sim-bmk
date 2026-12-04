@@ -245,7 +245,15 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
         cpl = next((c for c in layout.placements if c.prim == pl.support), None)
         cam = assets.get(cpl.asset_id) if cpl is not None and (aid, k) not in moved else None
         if cam is not None:                             # resting in a container: the approach must clear it too
-            out["container"] = {"xyz": list(cpl.xyz), "size": list(cam.size_m), "bottom_offset": cam.bottom_offset_m}
+            cxyz = list(cpl.xyz)
+            if cpl.support == "floor":                  # floor container (cart): it and its contents settle together
+                cxyz[2] -= rules.FLOOR_SPAWN_CLEAR_M - 0.002
+                out["xyz"][2] -= rules.FLOOR_SPAWN_CLEAR_M - 0.002
+                out["center_z"] -= rules.FLOOR_SPAWN_CLEAR_M - 0.002
+            out["container"] = {"xyz": cxyz, "size": list(cam.size_m), "bottom_offset": cam.bottom_offset_m}
+            ci = getattr(cam, "container_inner", None)
+            if ci and ci.get("hi") is not None:        # basket rim (cart: the handle top is 9 cm higher)
+                out["container"]["rim"] = cxyz[2] + float(ci["hi"][2])
         return out
 
     for prim, args in expand_skills(task.skills, b):
@@ -312,7 +320,7 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             g = steps[-1] if steps and steps[-1].get("op") == "grasp" else {}
             if g.get("container"):          # out of a tote: the item bottom clears the rim (pick_out judges outside)
                 c = g["container"]
-                rim = c["xyz"][2] - c["bottom_offset"] + c["size"][2]
+                rim = c.get("rim", c["xyz"][2] - c["bottom_offset"] + c["size"][2])
                 dz = max(LIFT_M, rim - (g["xyz"][2] - g["bottom_offset"]) + CONTAINER_LIFT_CLEAR_M)
             # the carry pose (relative to the grasp hand) must not lower the item back under the rim (12-02 tote L0)
             st = {"op": "lift", "dz": round(float(dz), 4), "carry": [-CARRY_BACK_M, 0.0, max(CARRY_UP_M, round(float(dz), 4))]}
