@@ -1,6 +1,6 @@
 # 9 类 x 3 BMK（12-04，主会话部分），每个 BMK 5 个 layout：精细操作 笔入笔筒 / 药瓶入杯托 / 积木对齐叠放（Kosmo 茶室）
 name: nine_fine_g2m
-out: "{assets_root}/bmkgen_out/nine_fine_g2m"
+out: "{assets_root}/bmkgen_out/20261204/nine_fine_g2m"
 path_map:
   - ["{assets_root}", /geniesim_assets]
   - ["{genie_sim}", /workspace]

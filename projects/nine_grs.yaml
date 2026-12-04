@@ -1,6 +1,6 @@
 # 9 类 x 3 BMK（12-04，主会话部分），每个 BMK 5 个 layout：GRS-1 从工作台抓苹果，走到收银台放下（超市 + 工作台）
 name: nine_grs_g2m
-out: "{assets_root}/bmkgen_out/nine_grs_g2m"
+out: "{assets_root}/bmkgen_out/20261204/nine_grs_g2m"
 path_map:
   - ["{assets_root}", /geniesim_assets]
   - ["{genie_sim}", /workspace]
