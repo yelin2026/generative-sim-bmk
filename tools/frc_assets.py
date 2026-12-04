@@ -23,7 +23,7 @@ from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade
 # ---- calibration knobs (sub-tests T1-T3, see the report)
 CAP_FRICTION_NM = 0.10        # bottle cap static friction effort (N*m)
 LID_FRICTION_NM = 0.10        # jar lid
-SCREW_FRICTION_NM = 0.02      # screw: tip friction torque mu*F*r_patch must beat it -> needs axial force
+SCREW_FRICTION_NM = 0.015     # screw: tip friction torque mu*F*r_patch must beat it -> needs axial force
 TORSION_PATCH_M = 0.004
 JOINT_DAMPING = 0.002         # viscous (N*m*s/rad): no free spinning after a release
 
