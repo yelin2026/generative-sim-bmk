@@ -328,7 +328,11 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             g = steps[-1] if steps and steps[-1].get("op") == "grasp" else {}
             if g.get("container"):          # out of a tote: the item bottom clears the rim (pick_out judges outside)
                 c = g["container"]
-                rim = c.get("rim", c["xyz"][2] - c["bottom_offset"] + c["size"][2])
+                rim = c["xyz"][2] - c["bottom_offset"] + c["size"][2]
+                if c.get("rim") is not None and c.get("inner_xy") is None:
+                    rim = c["rim"]          # table container: its rim; floor container (cart): its full height - the
+                                            # carry leg is not swept against floor objects and a cola carried just over
+                                            # the basket rim hit the cart handle while turning away (12-04 plc1 L0)
                 dz = max(LIFT_M, rim - (g["xyz"][2] - g["bottom_offset"]) + CONTAINER_LIFT_CLEAR_M)
             # the carry pose (relative to the grasp hand) must not lower the item back under the rim (12-02 tote L0)
             st = {"op": "lift", "dz": round(float(dz), 4), "carry": [-CARRY_BACK_M, 0.0, max(CARRY_UP_M, round(float(dz), 4))]}
