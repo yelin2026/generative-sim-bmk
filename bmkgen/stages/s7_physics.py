@@ -116,12 +116,40 @@ def rate_check(want: tuple, got: dict) -> list:
     return bad
 
 
+_POSE_DZ = {}
+
+
+def _pose_dz(usd) -> float:
+    """z of the prim the judge hook reads an object's pose from, relative to the asset root at rest: the hook uses the
+    root when it is a rigid body (or has /entity), else the first rigid body under it (Kosmo assets: the root is a
+    static Xform, the cabinet link sits 0.131 m below it - 12-04 microwave: s7 read that as a 13 cm start drop)"""
+    if not usd:
+        return 0.0
+    if usd not in _POSE_DZ:
+        dz = 0.0
+        try:
+            from pxr import Usd, UsdGeom, UsdPhysics
+            st = Usd.Stage.Open(str(usd))
+            root = st.GetDefaultPrim()
+            if root and not root.HasAPI(UsdPhysics.RigidBodyAPI) and not st.GetPrimAtPath(root.GetPath().AppendChild("entity")).IsValid():
+                body = next((q for q in Usd.PrimRange(root) if q.HasAPI(UsdPhysics.RigidBodyAPI)), None)
+                if body is not None:
+                    xc = UsdGeom.XformCache()
+                    rel = xc.GetLocalToWorldTransform(body) * xc.GetLocalToWorldTransform(root).GetInverse()
+                    dz = float(rel.ExtractTranslation()[2]) * UsdGeom.GetStageMetersPerUnit(st)
+        except Exception:  # noqa: BLE001 - no pxr / unreadable: the root pose
+            dz = 0.0
+        _POSE_DZ[usd] = dz
+    return _POSE_DZ[usd]
+
+
 def report(ctx, e: dict, r: dict, states, rate_want: tuple) -> dict:
     """s7 verdict of layout e from its hold episode (run summary r, the episode's states.jsonl)"""
     names = {o["name"] for o in e.get("objects") or [] if o.get("name")}
     # expected settled position: floor objects spawn spawn_clear_m above the floor on purpose (s5, scanned floors);
     # fixed floor objects (fridge, person) are not checked for a start drop
-    placed = {o["name"]: [o["xyz"][0], o["xyz"][1], o["xyz"][2] - float(o.get("spawn_clear_m") or 0.0)]
+    placed = {o["name"]: [o["xyz"][0], o["xyz"][1], o["xyz"][2] - float(o.get("spawn_clear_m") or 0.0)
+                          + _pose_dz(ctx.local(o["usd"]) if o.get("usd") else None)]
               for o in e.get("objects") or [] if o.get("name") and o.get("xyz") and not o.get("fixed")}
     rep = analyze(Path(states), names or None, placed) if states and Path(states).exists() else \
         {"ok": False, "error": "no states.jsonl", "end": r.get("end_reason")}
