@@ -50,8 +50,8 @@ tasks:
   capability:
     - {id: a2_grasp_pull_front, template: pull_front, src: north_wall_shelf_3_lower, dst: north_wall_shelf_3_lower, bind: {obj: cola},
        name_zh: "GRASP.PULL_TO_FRONT 把货架深处的商品拨到前沿", zh: ["把北墙货架下层靠里面的可乐挪到货架最前面"], en: ["Bring the cola at the back of the lower layer of the north wall shelf to the front edge of the layer."]}
-    - {id: a2_grasp_pull_front_b, template: pull_front, src: central_gondola_west_south_middle, dst: central_gondola_west_south_middle, bind: {obj: cola},
-       name_zh: "GRASP.PULL_TO_FRONT 把货架深处的商品拨到前沿", zh: ["把中间货架中层靠里面的可乐挪到货架最前面"], en: ["Bring the cola at the back of the middle layer of the central gondola to the front edge of the layer."]}
+    - {id: a2_grasp_pull_front_b, template: pull_front, src: north_wall_shelf_2_lower, dst: north_wall_shelf_2_lower, bind: {obj: cola},
+       name_zh: "GRASP.PULL_TO_FRONT 把货架深处的商品拨到前沿", zh: ["把北墙二号货架下层靠里面的可乐挪到货架最前面"], en: ["Bring the cola at the back of the lower layer of north wall shelf 2 to the front edge of the layer."]}
 layout: {host: gpu4, per_task: 4, min_layouts: 2, n_try: 1500, place_reach_max_m: 0.95}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 23740}}

@@ -290,7 +290,9 @@ class Accept:
             items = []
         n = len(items)
         have = sum(1 for it in items if Path(it.get("video", "")).exists())
-        if rc == 0 and n and have == n:
+        if rc == 0 and n == 0:
+            line = "videos: none (no oracle episode ran in this acceptance)"
+        elif rc == 0 and have == n:
             line = f"videos: {have}/{n} episodes with video -> {self.out / 'videos' / 'index.html'}"
         else:
             line = (f"videos: FAILED (exit {rc}, {have}/{n} episodes with video) - see run.log; "

@@ -956,6 +956,7 @@ def _s_place_on(S, tp):
 PULL_DEEP_M = 0.15        # pull_front: item centre at least this far behind the aisle-side edge at the start
 PULL_FRONT_M = 0.07       # pull_front: reference puts the item centre this far behind the edge
 PULL_FRONT_ZONE_M = 0.10  # pull_front: judge's front strip (from the edge into the layer)
+PULL_BEARING_MAX_DEG = 75.0  # pull_front: item bearing from the stance heading
 
 
 def _s_pull_front(S, tp):
@@ -993,9 +994,15 @@ def _s_pull_front(S, tp):
         pt = I.Target(xyz=[g[0], g[1], src.top_z + hand_dz], kind="place", frames=tg.frames)
         cands = M.stances([tg, pt], grid=w.grid, fp=w.fp, k=S5.IRM_TOP, scene=w.scene(), walkable=w.on_main,
                           scene_top=S5.IRM_SCENE_TOP, robust=True)
+        # one stance for the deep grasp and the front place: the right hand reaches forward-right, so allow the item up
+        # to PULL_BEARING_MAX_DEG off the heading (the s5 55 deg rule kept 1 of 1500 draws, mk_a2_pf 12-04)
+        def _bear(c):
+            x, y, yw = c["stance"]
+            return abs((math.degrees(math.atan2(p[1] - y, p[0] - x)) - yw + 180.0) % 360.0 - 180.0)
+        cands = [c for c in cands if _bear(c) <= PULL_BEARING_MAX_DEG]
         if not cands:
             continue
-        _, st = S._irm_pick(cands, p)
+        _, st = S._irm_pick(cands)
         pl = S5.Placement(S.uprim(aid), aid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(yaw, 2), src.name)
         poly = front if front.geom_type == "Polygon" else max(front.geoms, key=lambda q: q.distance(S5._pt(g)) == 0)
         geo = _common_geo(S, src, st)
