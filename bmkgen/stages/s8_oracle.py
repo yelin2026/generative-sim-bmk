@@ -161,32 +161,16 @@ def _summ(res_path: Optional[Path]) -> dict:
 
 
 def run_posture(ctx, run: Optional[dict], plan: dict) -> Optional[dict]:
-    """bmkgen/posture.py on the arm joints the sim recorded in the first oracle episode (server_log.jsonl step events,
-    "q"); runs logged before that field existed: the executed reference trajectory (steps.json) instead.
-    -> {"ok", "source", "text", "violations"} or None (check off / nothing to check)"""
+    """bmkgen/posture.check_run on the first oracle episode (recorded arm joints of server_log.jsonl, else
+    steps.json). Paths through ctx.local (s8 runs on the sim host). Never fails s8: errors -> ok None"""
     from .. import posture as PO
-    if not PO.enabled() or not run or not run.get("run_dir"):
+    if not run or not run.get("run_dir"):
         return None
     try:
-        W = Path(run["run_dir"])
-        card = json.loads((ctx.art / "s3_robot" / "robot_card.json").read_text())
-        urdf = card.get("urdf") or ""
-        if not Path(urdf).is_file():
-            return {"ok": True, "source": "none", "text": f"robot urdf {urdf!r} not found: not checked"}
-        segs, src, jump = (PO.recorded_segments(W / "server_log.jsonl"), "recorded", False) \
-            if (W / "server_log.jsonl").exists() else ([], "", False)
-        if not segs and (W / "steps.json").exists():
-            segs, src, jump = PO.jt_segments(json.loads((W / "steps.json").read_text())), "reference", True
-        if not segs:
-            return None
-        arms = PO.arms_for_plan(dict(plan, robot_id=card.get("robot_id")), urdf)
-        if not arms:
-            return {"ok": True, "source": "off", "text": "posture check off for this project (robot.posture: false)"}
-        res = PO.check_segments(segs, arms, jump=jump)
-        return {"ok": res["ok"], "source": src, "text": PO.summary(res), "violations": res["violations"],
-                "n_frames": res["n_frames"]}
+        card = json.loads(Path(ctx.local(str(ctx.art / "s3_robot" / "robot_card.json"))).read_text())
+        return PO.check_run(Path(ctx.local(run["run_dir"])), plan, card)
     except Exception as ex:  # noqa: BLE001 - a report, never a reason to fail s8
-        return {"ok": True, "source": "error", "text": f"posture check failed: {type(ex).__name__}: {ex}"[:300]}
+        return {"ok": None, "source": "error", "text": f"posture check failed: {type(ex).__name__}: {ex}"[:300]}
 
 
 def run_episode(ctx, e: dict, policy: str = "oracle", tag: str = "", judge: bool = True, extra_env: Optional[dict] = None,

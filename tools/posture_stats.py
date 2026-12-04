@@ -127,7 +127,9 @@ def report(rows) -> str:
     for k, w in (("elbow_rel", "max"), ("hand_up", "max"), ("hand_x", "min"), ("cross", "max"),
                  ("|q3|", "max"), ("|q5|", "max")):
         v = [d[w][k] for _, _, d in arms]
-        out.append(f"- {k} ({w}): " + " / ".join(f"{x:.2f}" for x in np.percentile(v, P)))
+        pp = P if w == "max" else [100 - x for x in P]                # min: the low tail (50/10/2/0)
+        out.append(f"- {k} ({w}, percentiles " + "/".join(map(str, pp)) + "): "
+                   + " / ".join(f"{x:.2f}" for x in np.percentile(v, pp)))
     out.append("- jump (max): " + " / ".join(f"{x:.2f}" for x in np.percentile([d["jump"] for _, _, d in arms], P)))
     return "\n".join(out)
 

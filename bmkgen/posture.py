@@ -289,3 +289,40 @@ def recorded_segments(server_log) -> List[dict]:
     if cur:
         segs.append(cur)
     return segs
+
+
+def resolve_urdf(urdf: str) -> Optional[str]:
+    """the robot URDF on this machine: as given, else the same file under this site's genie_sim checkout
+    (s8 runs on a sim host where the workstation's card path does not exist)"""
+    cands = [urdf or ""]
+    if urdf and "/source/" in urdf:
+        from . import sitecfg
+        gs = sitecfg.path("genie_sim")
+        if gs:
+            cands.append(os.path.join(gs, "source", urdf.split("/source/", 1)[1]))
+    return next((c for c in cands if c and os.path.isfile(c)), None)
+
+
+def check_run(run_dir, plan: dict, card: dict) -> Optional[dict]:
+    """posture of one oracle run: the recorded arm joints of its server_log.jsonl (first episode), else the executed
+    reference trajectory (steps.json). -> {"ok", "source", "text", "violations", "n_frames"}; None = nothing to
+    check; source "off" (project robot.posture: false) / "error" (not checked: ok None)"""
+    import json
+    from pathlib import Path
+    W = Path(run_dir)
+    urdf = resolve_urdf(card.get("urdf") or "")
+    if urdf is None:
+        return {"ok": None, "source": "error", "text": f"robot urdf {card.get('urdf')!r} not found here: not checked"}
+    arms = arms_for_plan(dict(plan, robot_id=card.get("robot_id")), urdf)
+    if not arms:
+        return {"ok": True, "source": "off", "text": "posture check off for this project (robot.posture: false)"}
+    segs, src, jump = [], "", False
+    if (W / "server_log.jsonl").exists():
+        segs, src = recorded_segments(W / "server_log.jsonl"), "recorded"
+    if not segs and (W / "steps.json").exists():
+        segs, src, jump = jt_segments(json.loads((W / "steps.json").read_text())), "reference", True
+    if not segs:
+        return None
+    res = check_segments(segs, arms, jump=jump)
+    return {"ok": res["ok"], "source": src, "text": summary(res), "violations": res["violations"],
+            "n_frames": res["n_frames"]}

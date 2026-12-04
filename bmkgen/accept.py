@@ -36,6 +36,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Optional
 
 from . import sitecfg, state_tools
 
@@ -89,6 +90,23 @@ def sim_project(project: str, out: Path, local: bool = False) -> Path:
     return dst
 
 
+def _posture_here(out: Path, task: str, summ: dict) -> Optional[dict]:
+    """bmkgen/posture.check_run on the workstation copy of the layout's first oracle run (<out>/runs/<genie task>/<tag>)"""
+    from . import posture as PO
+    try:
+        rd = (summ.get("runs") or [{}])[0].get("run_dir")
+        if not rd:
+            return None
+        local = out / "runs" / Path(rd).parent.name / Path(rd).name
+        art = out / "artifacts"
+        pf = art / "s8_oracle" / task / f"{summ.get('layout')}_plan.json"
+        pf = pf if pf.exists() else art / "s6_build" / task / f"{summ.get('layout')}_plan.json"
+        card = json.loads((art / "s3_robot" / "robot_card.json").read_text())
+        return PO.check_run(local, json.loads(pf.read_text()), card)
+    except Exception as e:  # noqa: BLE001 - a report line, never a reason to fail the summary
+        return {"ok": None, "source": "error", "text": f"posture recheck failed: {type(e).__name__}: {e}"[:300]}
+
+
 def summarize(out: Path) -> dict:
     art = out / "artifacts"
     kp = art / "s5_layout" / "kept_tasks.json"
@@ -106,13 +124,17 @@ def summarize(out: Path) -> dict:
         tot_ok += ok
         tot += len(sums)
         s9 = rep.get(t, {}) if isinstance(rep.get(t), dict) else {}
-        # s8 posture check (bmkgen/posture.py) of the recorded arm joints: layouts whose oracle moves non-human
+        # s8 posture check (bmkgen/posture.py) of the recorded arm joints: layouts whose oracle moves non-human;
+        # where s8 could not check (sim host without the URDF / card, older s8), recheck the synced-back run here
+        for s in sums:
+            if (s.get("posture") or {}).get("source") in (None, "error", "none"):
+                s["posture"] = _posture_here(out, t, s) or s.get("posture")
         bad_post = {s.get("layout"): (s.get("posture") or {}).get("text") for s in sums
                     if (s.get("posture") or {}).get("ok") is False}
         rows.append({"task": t, "ok": ok, "layouts": len(sums), "s9_ok": s9.get("ok"),
                      "nulls": {k: v.get("ok") for k, v in (s9.get("null_policies") or {}).items()},
                      "posture_bad": bad_post,
-                     "posture_checked": sum(1 for s in sums if s.get("posture"))})
+                     "posture_checked": sum(1 for s in sums if (s.get("posture") or {}).get("source") in ("recorded", "reference"))})
     return {"tasks": len(kept), "oracle_ok": tot_ok, "oracle_layouts": tot,
             "tasks_with_success": sum(1 for r in rows if r["ok"] > 0),
             "tasks_all_ok": sum(1 for r in rows if r["layouts"] and r["ok"] == r["layouts"]),
