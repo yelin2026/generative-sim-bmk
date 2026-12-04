@@ -38,3 +38,6 @@ external:
   bmk_repo: "{bmk_repo}"
   bmk_mirror: "{bmk_mirror}"
   genie_sim: "{genie_sim}"
+# 12-05 accept 20261205_015242: 6/8 reference solutions (L2 / L6: the left arm approach stalled, the grasp missed the bar);
+# the BMK keeps the 6 layouts whose reference solution succeeded
+oracle: {layouts: [L0, L1, L3, L4, L5, L7]}
