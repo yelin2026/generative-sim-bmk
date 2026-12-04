@@ -193,6 +193,8 @@ def enumerate_candidates(assets, scene, card, allowed, cfg=None):
                 for s in tables:
                     if any(k in s.name.lower() for k in POUR_SKIP_NAME):
                         continue
+                    if pc.get("surfaces") and s.name not in pc["surfaces"]:     # tasks.pour.surfaces: only these
+                        continue
                     if _fits(a, s) and _fits(r, s):
                         add("pour", {"obj": a.asset_id, "container": r.asset_id, "src": s.name}, False)
     for a in arts:
@@ -450,6 +452,9 @@ def _build_card(spec: TaskSpec, assets) -> dict:
             {"id": "put_back", "expr": {"all": [{"step_done": {"id": "poured"}}, back]}, "hold_s": 1.0, "keep_until": "end"},
         ]
         goal = {"all": [poured, {"fluid_le": {"key": "spilled", "max": mx}}, upright, back]}
+        if f.get("put_back") is False:     # tasks.pour.put_back false (12-04 nine_liq): judged on the water only
+            steps = steps[:-1]
+            goal = {"all": [poured, {"fluid_le": {"key": "spilled", "max": mx}}, upright]}
         fails = {
             "never_grasped": {"desc": "一直没抓住盛水的容器", "when": {"not": {"step_done": {"id": "grasp"}}}},
             "nothing_poured": {"desc": f"接水容器里从没超过 {m0:.0%} 的水",
@@ -464,6 +469,8 @@ def _build_card(spec: TaskSpec, assets) -> dict:
                              "when": {"all": [{"step_done": {"id": "poured"}}, {"not": back}]}},
             "object_on_floor": {"desc": "有容器掉到地上", "when": {"event": {"type": "drop_outside"}}},
         }
+        if f.get("put_back") is False:
+            fails.pop("not_put_back")
         related = ["$obj", "$container"]
         card = _hdr(spec.bindings["card_id"], spec.name_zh, "basic", spec.capabilities, params, related, spec.t_max_s, spec.instructions_zh)
         card.update(steps=steps, goal=goal, violations=VIOL, failure_tags={**fails, **_common_fail(related)})
@@ -789,10 +796,12 @@ def run(ctx) -> dict:
         task_id = key.replace(" ", "_")[:80]
         zh = c.get("instructions_zh") or [_fill(p, c["bindings"], an, sn, "zh") for p in tp["instructions_zh"]]
         en = c.get("instructions_en") or [_fill(p, c["bindings"], an, sn, "en") for p in tp["instructions_en"]]
+        if c["template"] == "pour" and pour_cfg(cfg).get("zh"):      # tasks.pour.zh / en: the project's wording
+            zh, en = list(pour_cfg(cfg)["zh"]), list(pour_cfg(cfg).get("en") or en)
         caps = list(tp["capabilities"])
         if c["mobile"] and "MOB" not in caps:
             caps.append("MOB")
-        spec = TaskSpec(task_id=task_id, template=c["template"], name_zh=c.get("name_zh") or zh[0],
+        spec = TaskSpec(task_id=task_id, template=c["template"], name_zh=(pour_cfg(cfg).get("name_zh") if c["template"] == "pour" else None) or c.get("name_zh") or zh[0],
                         instructions_zh=zh, instructions_en=en,
                         bindings=dict(c["bindings"], geo_keys=GEO_KEYS[c["template"]], card_id=f"K{card_start + ci:02d}",
                                       **({"fluid": pour_cfg(cfg)} if c["template"] == "pour" else {})),

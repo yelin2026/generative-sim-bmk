@@ -114,6 +114,7 @@ POUR_FLOW_DEG = (50.0, 105.0)  # tilt range where the water leaves the jug: POUR
 POUR_FLOW_STEP_DEG = 4.0       # (0.1 s each). 1.5 deg: 44 % spilled although the lip was 0.8 cm off the mouth centre;
                                # 3 deg: 31 % (11-30: a slow stream runs down the outside of the jug)
 POUR_HOLD_PTS = 50
+POUR_BODY_GRASPS = 4         # body grasp: side grasps tried
 POUR_PAD_DEPTH_M = 0.0        # the handle bar this far along the fingers from the gripper centre (11-30 hook link boxes:
                               # the fingertips reach ~4.5 cm ahead of it on a horizontal pinch; 0 and 3.5 cm both
                               # closed on nothing)
@@ -394,9 +395,13 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             aid, k = obj_ref(args[0])
             hid = b.get(args[1])
             src_pl, dst_pl = placement_for(layout, aid, k), placement_for(layout, hid)
-            steps.append(pour_step(aid, hid, src_pl, dst_pl, assets))
+            mode = (b.get("fluid") or {}).get("grasp", "side")
+            steps.append(pour_step(aid, hid, src_pl, dst_pl, assets, mode))
             for x in steps:                               # the grasp of the jug: side pinch on the handle
-                if x.get("op") == "grasp" and x.get("asset_id") == aid:
+                if x.get("op") == "grasp" and x.get("asset_id") == aid and mode == "body":
+                    x["grasp_pref"] = "pour"              # round container held around its body (no pre-shape)
+                    x["pour_grasp"] = "body"
+                elif x.get("op") == "grasp" and x.get("asset_id") == aid:
                     x["grasp_pref"] = "pour"
                     x["keepout_local"] = {"off": True}
                     x["aabb_c"] = steps[-1]["aabb_c"]
@@ -452,12 +457,46 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
         else:
             raise ValueError(f"unknown primitive {prim}")
         idx[prim] = idx.get(prim, 0) + 1
+    if (b.get("fluid") or {}).get("template") and task.template != "pour":
+        # liq_carry (12-04): a filled open container is held around its body from the side (a top grasp puts the
+        # fingers into the water / pinches the rim), as the pour body grasp
+        for x in steps:
+            if x.get("op") == "grasp" and x.get("asset_id") == b.get("obj"):
+                x["grasp_pref"], x["pour_grasp"] = "pour", "body"
     return {"task_id": task.task_id, "layout": layout.name, "template": task.template, "arm": rc["arm"],
             "ik_cfg": rc["ik_cfg"], "init_state": rc["init_state"], "start": start, "steps": steps,
             **({"spawn_body_state": rc["spawn_body_state"]} if rc.get("spawn_body_state") else {})}
 
 
-def pour_step(aid, hid, src_pl, dst_pl, assets) -> dict:
+POUR_BODY_DESCEND_DEG = 60.0  # body grasp: the lip reaches the mouth centre at this tilt (its bottom swings back / up)
+POUR_TABLE_CLEAR_M = 0.02     # body grasp: the source's lowest point stays this far above the table it stands on
+POUR_RIM_CLEAR_M = 0.015      # body grasp: pre-pour lip this far outside the receiver's outer radius
+
+
+def _r_out(ra, hid, assets) -> float:
+    try:
+        from .genie_task import fluid_cavity
+        return float(fluid_cavity(ra.usd)["r_out"])
+    except Exception:  # noqa: BLE001
+        return max(ra.size_m[0], ra.size_m[1]) / 2 if ra else 0.06
+
+
+def pour_clearance(H: float, mouth_h: float, r_out: float):
+    """(clear, pre_up, pre_back, descend) for a source H tall (rim = lip) pouring into a receiver whose mouth is mouth_h
+    above the table: tilting about the lip by th the source's lowest point is H cos(th) below it, so the lip keeps
+    T = mouth + clear >= H cos(descend) + table clearance at the end of the descend and pre_up more before it
+    (12-04: a 19 cm carafe over a 7 cm cup would have pushed its bottom through the table)"""
+    desc = POUR_BODY_DESCEND_DEG
+    clear = max(POUR_LIP_CLEAR_M, H * math.cos(math.radians(desc)) + POUR_TABLE_CLEAR_M - mouth_h)
+    pre_up = 0.0
+    for k in range(0, int(desc) + 1, 5):
+        f = 1.0 - k / desc
+        if f > 1e-6:
+            pre_up = max(pre_up, (H * math.cos(math.radians(k)) + POUR_TABLE_CLEAR_M - mouth_h - clear) / f)
+    return round(clear, 4), round(max(0.0, pre_up), 4), round(max(POUR_PRE_BACK_M, r_out + POUR_RIM_CLEAR_M), 4), desc
+
+
+def pour_step(aid, hid, src_pl, dst_pl, assets, mode: str = "side") -> dict:
     """plan step of pour(obj, container): receiver mouth centre (world), spout lip in the source's frame (the rim point
     farthest from its grasp, at its top), source yaw. Cavities from the assets' Wall_* colliders (bmkgen/fluid.py),
     the bounding box when there are none."""
@@ -468,6 +507,7 @@ def pour_step(aid, hid, src_pl, dst_pl, assets) -> dict:
         mouth, cxy = rc_["mouth"], rc_["c"]
     except Exception:  # noqa: BLE001 - no colliders readable: bbox top / centre
         mouth, cxy = (ra.size_m[2] if ra else 0.15), [0.0, 0.0]
+    sc = None
     try:
         from .genie_task import fluid_cavity
         sc = fluid_cavity(sa.usd)
@@ -475,23 +515,38 @@ def pour_step(aid, hid, src_pl, dst_pl, assets) -> dict:
     except Exception:  # noqa: BLE001
         sz = list(sa.size_m) if sa else [0.1, 0.1, 0.1]
         lo, hi = [-sz[0] / 2, -sz[1] / 2, 0.0], [sz[0] / 2, sz[1] / 2, sz[2]]
-    g = (sa.grasps[0].pos if sa and sa.grasps else [lo[0], 0.0, 0.0])
-    d = [-g[0], -g[1]]                                  # spout: away from the handle / grasp
+    if mode == "body":
+        # body grasp (round container, no spout: 12-04 nine_liq): pour over the rim point facing the receiver
+        ys = math.radians(src_pl.yaw_deg)
+        dw = [dst_pl.xyz[0] - src_pl.xyz[0], dst_pl.xyz[1] - src_pl.xyz[1]]
+        d = [math.cos(ys) * dw[0] + math.sin(ys) * dw[1], -math.sin(ys) * dw[0] + math.cos(ys) * dw[1]]
+    else:
+        g = (sa.grasps[0].pos if sa and sa.grasps else [lo[0], 0.0, 0.0])
+        d = [-g[0], -g[1]]                              # spout: away from the handle / grasp
     n = math.hypot(*d) or 1.0
     d = [d[0] / n, d[1] / n]
-    ext = max((x * d[0] + y * d[1]) for x in (lo[0], hi[0]) for y in (lo[1], hi[1]))
-    lip = [d[0] * ext, d[1] * ext, hi[2]]
+    if mode == "body":
+        cc = sc["c"] if sc else [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2]
+        r_rim = min(hi[0] - lo[0], hi[1] - lo[1]) / 2
+        lip = [cc[0] + d[0] * r_rim, cc[1] + d[1] * r_rim, hi[2]]
+    else:
+        ext = max((x * d[0] + y * d[1]) for x in (lo[0], hi[0]) for y in (lo[1], hi[1]))
+        lip = [d[0] * ext, d[1] * ext, hi[2]]
     try:
         body = {"c": sc["c"], "r": sc["r_ring"] + 0.005}           # the jug's wall ring (spout / handle stick out)
     except Exception:  # noqa: BLE001
         body = {"c": [0.0, 0.0], "r": min(hi[0] - lo[0], hi[1] - lo[1]) / 2}
     yw = math.radians(dst_pl.yaw_deg)
     c = [dst_pl.xyz[0] + math.cos(yw) * cxy[0] - math.sin(yw) * cxy[1], dst_pl.xyz[1] + math.sin(yw) * cxy[0] + math.cos(yw) * cxy[1]]
+    clear, pre_up, pre_back, desc = POUR_LIP_CLEAR_M, POUR_PRE_UP_M, POUR_PRE_BACK_M, POUR_DESCEND_DEG
+    if mode == "body":
+        clear, pre_up, pre_back, desc = pour_clearance(hi[2] - lo[2], dst_pl.xyz[2] + mouth - (src_pl.xyz[2] + lo[2]),
+                                                       _r_out(ra, hid, assets))
     return {"op": "pour", "obj": aid, "container": hid, "mouth": [c[0], c[1], dst_pl.xyz[2] + mouth],
             "lip_local": [round(v, 4) for v in lip], "spout_local": [round(d[0], 4), round(d[1], 4)],
             "obj_yaw": src_pl.yaw_deg, "obj_xyz": list(src_pl.xyz), "tilt_deg": POUR_TILT_DEG,
-            "min_tilt_deg": POUR_MIN_TILT_DEG, "descend_deg": POUR_DESCEND_DEG, "clear": POUR_LIP_CLEAR_M,
-            "pre_up": POUR_PRE_UP_M, "pre_back": POUR_PRE_BACK_M, "hold_pts": POUR_HOLD_PTS, "body": body,
+            "min_tilt_deg": POUR_MIN_TILT_DEG, "descend_deg": desc, "clear": clear,
+            "pre_up": pre_up, "pre_back": pre_back, "hold_pts": POUR_HOLD_PTS, "body": body, "mode": mode,
             "aabb_c": [round((lo[0] + hi[0]) / 2, 4), round((lo[1] + hi[1]) / 2, 4)]}
 
 
@@ -1133,6 +1188,14 @@ def _grasp_candidates(step, stance):
         # project tasks.pour.grasp: side (default) | top | any. top = the handle's top bar from above: with the G2 90d
         # gripper the wrist roll j7 is then vertical and the tilt stops at ~30 deg with the elbow in the torso (11-30)
         mode = step.get("pour_grasp") or "side"
+        if mode == "body":
+            # around the body: the horizontal grasps most along base +x (j7 = approach ~ the tilt axis when the
+            # receiver stands to the side), highest first (more room under the hand while the source swings up)
+            fw = sorted(side, key=lambda x: -rot(x["approach"])[0])[:POUR_BODY_GRASPS * 3]
+            fw = [x for x in fw if rot(x["approach"])[0] > 0.7] or fw[:1]
+            picks = sorted(fw, key=lambda x: -x["pos"][2])[:POUR_BODY_GRASPS]
+            if picks:
+                return [c for x in picks for c in _grasp_candidates(dict(step, grasps=[x], grasp_pref=None), stance)]
         picks = ([max(side, key=lambda x: (rot(x["approach"])[0], x.get("score", 0.0)))] if side and mode != "top" else []) + \
                 ([max(top, key=lambda x: x.get("score", 0.0))] if top and mode != "side" else [])
         if picks:

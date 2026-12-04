@@ -286,7 +286,7 @@ def geo_for(task: TaskSpec, layout: Layout, scene: SceneMeta, assets: Dict[str, 
     b = task_bindings(task, layout)
     keys = b.get("geo_keys") or []
     if keys == "all":                                 # capability templates: s5 computed every key the card uses
-        keys = list((layout.params.get("geo") or {}).keys())
+        keys = list((layout.params.get("geo") or {}).keys()) + (["fluid"] if b.get("fluid") else [])
     g: Dict[str, Any] = {"layout": layout.name}
     names = {n for n in (b.get("src"), b.get("dst"), b.get("shelf")) if isinstance(n, str)}
     furn = [[list(p) for p in surface(scene, n).polygon] for n in names if any(s.name == n for s in scene.surfaces)]
@@ -355,9 +355,10 @@ def fluid_geo(b: dict, layout: Layout, assets: Dict[str, AssetMeta]) -> dict:
     from . import fluid
     fc = b.get("fluid") or {}
     tpl = fluid_template(fc)
-    sid, did = b["obj"], b["container"]
-    return fluid.geo_fluid(fc, obj_name(placement_for(layout, sid).prim), obj_name(placement_for(layout, did).prim),
-                           fluid_cavity(assets[sid].usd), fluid_cavity(assets[did].usd), tpl["count"])
+    sid, did = b["obj"], b.get("container")         # no container: carry a filled source (cap template liq_carry)
+    return fluid.geo_fluid(fc, obj_name(placement_for(layout, sid).prim),
+                           obj_name(placement_for(layout, did).prim) if did else None,
+                           fluid_cavity(assets[sid].usd), fluid_cavity(assets[did].usd) if did else None, tpl["count"])
 
 
 def card_bindings(task: TaskSpec, layout: Layout, scene: SceneMeta, assets: Dict[str, AssetMeta]) -> dict:
@@ -903,7 +904,7 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
     ov = p.scene.get("physics_overrides")
     bnd = task_bindings(task, layout)
     fl, app = None, None
-    if task.template == "pour":
+    if task.template == "pour" or (bnd.get("fluid") or {}).get("template"):     # pour / liq_carry: the filled source
         fc = bnd.get("fluid") or {}
         pl = placement_for(layout, bnd["obj"])
         fl = {"tpl": fluid_template(fc), "xyz": list(pl.xyz), "yaw": pl.yaw_deg}

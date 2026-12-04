@@ -123,6 +123,12 @@ CAP_TEMPLATES: Dict[str, dict] = {
                  "mobile": True,
                  "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "navigate(dst)", "place(obj, dst)", "release(obj)"],
                  "desc": "take the item from surface A and put it down on surface B (another table / the checkout counter)"},
+    "liq_carry": {"caps": ["DEX", "MOB", "PHY"], "sampler": "place_on", "card": "place_on", "t_max": 300,
+                  "null": ["never_grasped"], "mobile": True,
+                  "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "navigate(dst)", "place(obj, dst)", "release(obj)"],
+                  "desc": "LIQ carry: take a container filled with PBD water (bind.fluid: tools/fluid_prep.py template) from "
+                          "surface A to surface B and set it down upright; spilled water (outside the container) <= "
+                          "bind.fluid.max_spill"},
     "place_move": {"caps": ["DEX", "SPA"], "sampler": "place_on", "card": "place_on", "t_max": 180, "null": ["never_grasped"],
                    "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "place(obj, dst)", "release(obj)"],
                    "desc": "move the item to a marked spot >= 0.3 m away on the same surface, without moving the base"},
@@ -1919,6 +1925,15 @@ def card(spec, assets, n_roles: dict) -> dict:
         if spec.template == "place_move":         # s5 judge_t0 also rejects distance leaves that hold at t=0
             steps[2]["expr"] = {"all": [{"holding": {"obj": "$obj"}}, {"displaced": {"obj": "$obj", "min_cm": 10}}]}
         goal = {"step_ok": {"id": "placed"}}
+        if b.get("fluid"):                        # liq_carry: the water stays in the container (bmkgen/fluid.py)
+            mx = float(b["fluid"].get("max_spill", 0.10))
+            dry = {"fluid_le": {"key": "spilled", "max": mx}}
+            goal = {"all": [goal, dry]}
+            fails["spilled"] = {"desc": f"洒出（不在杯里）的水超过 {mx:.0%}", "when": {"not": dry}}
+            for st_ in steps:                     # set down upright: the water card is stricter than 30 deg
+                if st_["id"] == "placed":
+                    st_["expr"]["all"] = [x if "not" not in x else {"not": {"tilted": {"obj": "$obj", "min_deg": 15}}}
+                                          for x in st_["expr"]["all"]]
         nb = [f"$n{k}" for k in range(1, len(b.get("neighbors") or []) + 1)]
         for k, nid in enumerate(b.get("neighbors") or [], 1):
             params[f"n{k}"] = _ref(cat(nid))

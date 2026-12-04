@@ -93,6 +93,9 @@ def cavity(asset_usd: str) -> dict:
     r_ring = dmin[int(0.9 * (len(dmin) - 1))]                 # body wall ring (spout / handle walls stick out)
     floors = [float(a[2]) for a, b in walls]
     r_out = float(np.hypot(*(np.array([[x, y] for x in (lo_all[0], hi_all[0]) for y in (lo_all[1], hi_all[1])]) - c).T).max())
+    ov = root.GetCustomDataByKey("bmkgen_cavity") or {}      # tools/fluid_prep.py: profile-following rings
+    if ov.get("r_in"):
+        r_in = float(ov["r_in"])
     return {"r_in": round(r_in, 4), "r_ring": round(r_ring, 4), "floor": round(min(floors), 4), "mouth": round(float(hi[2]), 4),
             "r_out": round(r_out, 4), "top": round(float(hi_all[2]), 4), "c": [round(float(c[0]), 4), round(float(c[1]), 4)],
             "lo": [round(float(v), 4) for v in lo_all], "hi": [round(float(v), 4) for v in hi_all]}
@@ -164,8 +167,9 @@ def geo_fluid(cfg: dict, src_obj: str, dst_obj: str, src_cav: dict, dst_cav: dic
             "src": src_obj, "dst": dst_obj,
             "src_env": {"c": src_cav["c"], "r": round(src_cav.get("r_ring", src_cav["r_out"]) + ENV_PAD_M, 4),
                         "z0": round(src_cav["floor"] - 0.003, 4), "z1": round(src_cav["top"] + 3 * ENV_PAD_M, 4)},
-            "dst_cav": {"c": dst_cav["c"], "r": dst_cav["r_in"], "z0": round(dst_cav["floor"] - 0.005, 4),
-                        "z1": round(dst_cav["mouth"] + CAVITY_RIM_PAD_M, 4)}, "dst_r_out": dst_cav["r_out"]}
+            **({"dst_cav": {"c": dst_cav["c"], "r": dst_cav["r_in"], "z0": round(dst_cav["floor"] - 0.005, 4),
+                            "z1": round(dst_cav["mouth"] + CAVITY_RIM_PAD_M, 4)}, "dst_r_out": dst_cav["r_out"]}
+               if dst_cav else {})}
 
 
 # ============================================================================ measurement (hook + tests)
@@ -192,7 +196,8 @@ def measure(P, geo: dict, objects: Dict[str, tuple]) -> Dict[str, float]:
     import numpy as np
     n0 = max(1, int(geo.get("count") or len(P)))
     P = np.asarray(P, float).reshape(-1, 3)
-    ind = inside_cyl(P, *objects[geo["dst"]], geo["dst_cav"]) if geo["dst"] in objects else np.zeros(len(P), bool)
+    # no receiver (carry a filled container, 12-04): only in_src / spilled
+    ind = inside_cyl(P, *objects[geo["dst"]], geo["dst_cav"]) if geo.get("dst") in objects else np.zeros(len(P), bool)
     ins = inside_cyl(P, *objects[geo["src"]], geo["src_env"]) if geo["src"] in objects else np.zeros(len(P), bool)
     ins &= ~ind
     sp = ~ind & ~ins
@@ -203,7 +208,7 @@ def measure(P, geo: dict, objects: Dict[str, tuple]) -> Dict[str, float]:
     if geo["src"] in objects:
         e = dict(geo["src_env"], r=geo["src_env"]["r"] + DIAG_PAD_M, z0=geo["src_env"]["z0"] - 0.2, z1=geo["src_env"]["z1"] + DIAG_PAD_M)
         out["fluid.spill_at_src"] = round(float((sp & inside_cyl(P, *objects[geo["src"]], e)).sum()) / n0, 4)
-    if geo["dst"] in objects:
+    if geo.get("dst") in objects:
         d = geo["dst_cav"]
         e = dict(d, r=geo.get("dst_r_out", d["r"] + 0.04) + DIAG_PAD_M, z0=d["z0"] - 0.05, z1=d["z1"] + 0.05)
         out["fluid.spill_at_dst"] = round(float((sp & inside_cyl(P, *objects[geo["dst"]], e)).sum()) / n0, 4)
@@ -230,7 +235,7 @@ class FluidSignals:
                     raise KeyError(f"no particle prim {self.geo['particles']}")
                 self.attr = UsdGeom.PointInstancer(prim).GetPositionsAttr()
             P = np.array(self.attr.Get(), float)
-            objs = {k: (o.pos, o.quat) for k, o in s.objects.items() if k in (self.geo["src"], self.geo["dst"])}
+            objs = {k: (o.pos, o.quat) for k, o in s.objects.items() if k in (self.geo["src"], self.geo.get("dst"))}
             s.coverage.update(measure(P, self.geo, objs))
         except Exception as e:  # noqa: BLE001 - no signal -> the fluid predicates stay False (never a silent pass)
             self.err = f"{type(e).__name__}: {e}"
