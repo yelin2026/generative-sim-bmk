@@ -61,7 +61,7 @@ from . import s1b_physics
 needs_isaac = False
 SIM_VERSION = True                  # the input hash includes the genie_sim / G2 control version (bmkgen/sim_version.py)
 PROJECT_KEYS: list = ["assets", "robot"]
-CODE_DEPS: list = ["nav.py", "kin.py", "reach_check.py", "primitives.py", "genie_task.py", "irm.py", "cap_tasks.py"]
+CODE_DEPS: list = ["nav.py", "kin.py", "reach_check.py", "primitives.py", "genie_task.py", "irm.py", "cap_tasks.py", "posture.py"]
 
 PKG = Path(__file__).resolve().parents[1]
 FIXTURE = PKG / "tests" / "fixtures" / "kosmo_tasks.json"
@@ -2197,12 +2197,14 @@ def _verify_rounds(ctx, w: World, states: Dict[str, dict]) -> List[dict]:
         for key, (tid, L) in where.items():
             r = res.get(key) or {"ok": False, "error": "no result"}
             L.checks["verify"] = {"ok": bool(r["ok"]), "detail": {"model": "genie_expand", "error": r.get("error", "")[:300],
-                                                                  "sec": r.get("sec")}}
+                                                                  "sec": r.get("sec"), "kind": r.get("kind", "")}}
             if not r["ok"]:
                 n_bad += 1
                 st = states[tid]
                 st["acc"].remove(L)
                 st["rej"]["verify_expand"] = st["rej"].get("verify_expand", 0) + 1
+                if r.get("kind") == "posture":            # bmkgen/posture.py: only non-human reference postures
+                    st["rej"]["verify_expand:posture"] = st["rej"].get("verify_expand:posture", 0) + 1
                 refill.add(tid)
         log.append({"round": rnd, "verified": len(where), "failed": n_bad})
         ctx.log(f"[s5] verify round {rnd}: {len(where) - n_bad}/{len(where)} plannable in genie; resampling {len(refill)} tasks")

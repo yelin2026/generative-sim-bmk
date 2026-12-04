@@ -106,12 +106,19 @@ def summarize(out: Path) -> dict:
         tot_ok += ok
         tot += len(sums)
         s9 = rep.get(t, {}) if isinstance(rep.get(t), dict) else {}
+        # s8 posture check (bmkgen/posture.py) of the recorded arm joints: layouts whose oracle moves non-human
+        bad_post = {s.get("layout"): (s.get("posture") or {}).get("text") for s in sums
+                    if (s.get("posture") or {}).get("ok") is False}
         rows.append({"task": t, "ok": ok, "layouts": len(sums), "s9_ok": s9.get("ok"),
-                     "nulls": {k: v.get("ok") for k, v in (s9.get("null_policies") or {}).items()}})
+                     "nulls": {k: v.get("ok") for k, v in (s9.get("null_policies") or {}).items()},
+                     "posture_bad": bad_post,
+                     "posture_checked": sum(1 for s in sums if s.get("posture"))})
     return {"tasks": len(kept), "oracle_ok": tot_ok, "oracle_layouts": tot,
             "tasks_with_success": sum(1 for r in rows if r["ok"] > 0),
             "tasks_all_ok": sum(1 for r in rows if r["layouts"] and r["ok"] == r["layouts"]),
-            "s9_ok": sum(1 for r in rows if r["s9_ok"]), "rows": rows}
+            "s9_ok": sum(1 for r in rows if r["s9_ok"]),
+            "posture_bad_layouts": sum(len(r["posture_bad"]) for r in rows),
+            "posture_checked_layouts": sum(r["posture_checked"] for r in rows), "rows": rows}
 
 
 class Accept:
@@ -261,8 +268,12 @@ class Accept:
                  f"({s['skipped_units']} batch units skipped by probe-first / s9 gating)",
                  f"tasks with >=1 success: {s['tasks_with_success']}; all run layouts ok: {s['tasks_all_ok']}; s9 ok: {s['s9_ok']}",
                  self._version_lines(sv, reg).rstrip("\n")]
+        lines.append(f"posture (s8 recorded arm joints, bmkgen/posture.py): {s['posture_bad_layouts']} of "
+                     f"{s['posture_checked_layouts']} checked layouts NON-HUMAN")
         for r in sorted(s["rows"], key=lambda r: (-r["ok"], r["task"])):
             lines.append(f"  {r['ok']}/{r['layouts']}  {r['task']}  s9 {r['s9_ok']} nulls {r['nulls']}")
+            for lay, txt in (r.get("posture_bad") or {}).items():
+                lines.append(f"      POSTURE {lay}: {txt}")
         if s.get("batch_timing"):
             lines.append("batch timing: " + json.dumps(s["batch_timing"]))
         (self.dir / "summary.txt").write_text("\n".join(lines) + "\n")

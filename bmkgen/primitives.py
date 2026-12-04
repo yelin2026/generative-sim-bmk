@@ -416,7 +416,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
         idx[prim] = idx.get(prim, 0) + 1
     return {"task_id": task.task_id, "layout": layout.name, "template": task.template, "arm": rc["arm"],
             "ik_cfg": rc["ik_cfg"], "init_state": rc["init_state"], "start": start, "steps": steps,
-            **({"spawn_body_state": rc["spawn_body_state"]} if rc.get("spawn_body_state") else {})}
+            **({"spawn_body_state": rc["spawn_body_state"]} if rc.get("spawn_body_state") else {}),
+            **({"posture": rc["posture"]} if rc.get("posture") is not None else {})}
 
 
 # ============================================================================ arm planning (container)
@@ -466,7 +467,7 @@ def frame(z, x):
 class Arm:
     """one G2 arm (right / left) with the waist fixed at the init body state; poses = gripper centre in base_link"""
 
-    def __init__(self, side: str, waist, ik_cfg: str):
+    def __init__(self, side: str, waist, ik_cfg: str, posture=None):
         import contextlib
         import io
         import numpy as np
@@ -486,6 +487,10 @@ class Arm:
         self.waist = list(waist)
         self.Tab = self.wc.transform(dict(zip(self.wc.actuated_joint_names, self.waist)))
         self._quiet = lambda: contextlib.redirect_stdout(io.StringIO())
+        from . import posture as _PO
+        # human-like posture filter (bmkgen/posture.py): a violation kills the branch like a joint limit
+        pr = _PO.plan_rules(posture, ik_cfg)          # posture = plan["posture"] (project robot.posture)
+        self.posture = _PO.Posture(urdf, side, self.waist, pr) if pr is not None else None
 
     def _eef6(self, e):
         from scipy.spatial.transform import Rotation as R
@@ -535,6 +540,29 @@ class Arm:
         r = self.np.asarray(q[self.sl])
         return self.elbow_out(q) >= 0 and self.np.all(r > self.lo + JOINT_MARGIN) and self.np.all(r < self.hi - JOINT_MARGIN)
 
+    def posture_error(self, qs, ends_up=None, prev=None) -> Optional[str]:
+        """None or 'posture: <criterion> ...' for arm postures qs (n, 14) (posture.Posture; ends_up = height of the
+        motion's end points above the shoulder, None = each frame's own); prev = the point before qs[0] (jump)"""
+        if self.posture is None:
+            return None
+        from . import posture as _PO
+        np = self.np
+        Q7 = np.atleast_2d(np.asarray(qs, float))[:, self.sl]
+        if prev is not None:
+            seq = np.concatenate([np.asarray(prev, float)[None, self.sl], Q7])
+            ok = _PO.jump_ok(seq[:-1], seq[1:], self.posture.R)
+            if not ok.all():
+                k = int(np.argmin(ok))
+                return f"posture: jump {np.abs(seq[k + 1] - seq[k]).max():.2f} rad @{k}"
+        return self.posture.violation(Q7, ends_up)
+
+    def posture_cost(self, path) -> float:
+        """branch ranking term: rules.POSTURE_BRANCH_W x soft penalty of the pre-grasp and grasp postures"""
+        if self.posture is None:
+            return 0.0
+        Q7 = self.np.array([path[0][self.sl], path[-1][self.sl]], float)
+        return float(rules.POSTURE_BRANCH_W * self.posture.soft_penalty(Q7).sum())
+
     def march(self, p0, p1, R1, seed, R0=None, step=0.02):
         from scipy.spatial.transform import Rotation as R, Slerp
         np = self.np
@@ -542,7 +570,9 @@ class Arm:
         n = max(1, int(np.ceil(np.linalg.norm(np.subtract(p1, p0)) / step)), int(np.ceil(np.degrees((R1 * R0.inv()).magnitude()) / 6.0)))
         sl = Slerp([0, 1], R.concatenate([R0, R1]))
         q, out = np.asarray(seed, float), []
+        up = float(self.posture.up_of_base([p0, p1]).max()) if self.posture is not None else None
         for k in range(1, n + 1):
+            qp = q
             try:
                 q = self.solve(np.asarray(p0) + np.subtract(p1, p0) * k / n, sl(k / n), q)
             except self.IKErr as e:
@@ -551,6 +581,9 @@ class Arm:
                 r = self.np.asarray(q[self.sl])
                 lim = [j + 1 for j in range(7) if not (self.lo[j] + JOINT_MARGIN < r[j] < self.hi[j] - JOINT_MARGIN)]
                 raise PlanError(f"elbow / joint limit @{k}/{n}: elbow_out {self.elbow_out(q):.3f} joints at limit {lim}")
+            pe = self.posture_error(q[None], up, prev=qp)
+            if pe:
+                raise PlanError(f"{pe} @{k}/{n}")
             out.append(q.copy())
         return out
 
@@ -573,7 +606,7 @@ class Arm:
             except self.IKErr:
                 continue
             key = tuple(np.round(q[self.sl], 1))
-            if key in seen or not self.ok(q):
+            if key in seen or not self.ok(q) or self.posture_error(q[None]):
                 continue
             seen.add(key)
             try:
@@ -581,7 +614,7 @@ class Arm:
             except PlanError:
                 continue
             path = ([q] + seg)[::-1]
-            out.append((float(np.abs(path[0][self.sl] - np.asarray(home)[self.sl]).max()), path))
+            out.append((float(np.abs(path[0][self.sl] - np.asarray(home)[self.sl]).max()) + self.posture_cost(path), path))
         out.sort(key=lambda v: v[0])
         return [p for _, p in out]
 
@@ -593,6 +626,11 @@ class Arm:
         for q in out:
             if self.elbow_out(q) < -0.05:            # 5 cm slack on the way (still outside the torso)
                 raise PlanError(f"joint interpolation: elbow {self.elbow_out(q):.3f}")
+        if self.posture is not None and out:
+            up = float(self.posture.hand_up(np.array([q0[self.sl], q1[self.sl]])).max())
+            pe = self.posture_error(np.array(out), up)
+            if pe:
+                raise PlanError(f"{pe} (joint interpolation)")
         return out
 
 
@@ -1237,7 +1275,7 @@ def expand(plan: dict, log=print) -> List[dict]:
     import numpy as np
     st = plan["init_state"]
     home = np.array(st["init_arm"], float)
-    arm = Arm(plan["arm"], st["body_state"], plan["ik_cfg"])
+    arm = Arm(plan["arm"], st["body_state"], plan["ik_cfg"], plan.get("posture"))
     steps = plan["steps"]
     stance = list(plan["start"])
     q = home.copy()
@@ -1321,7 +1359,7 @@ def _plan_block(arm, block, stance0, q0, home, log):
     cands = []
     for g, Rc, pre in _grasp_candidates(gstep, stance0):
         for path in arm.branches(g, Rc, [pre], q0):
-            cands.append((float(np.abs(path[0][arm.sl] - q0[arm.sl]).max()), g, Rc, pre, path))
+            cands.append((float(np.abs(path[0][arm.sl] - q0[arm.sl]).max()) + arm.posture_cost(path), g, Rc, pre, path))
     cands.sort(key=lambda v: v[0])
     if not cands:
         raise PlanError(f"no IK branch reaches the grasp of {gstep.get('obj')}")
@@ -1753,7 +1791,7 @@ def _plan_cart(plan: dict, block: List[dict], stance0, q0, home, log):
     import numpy as np
     h = block[0]
     waist = plan["init_state"]["body_state"]
-    arms = {sd: Arm(sd, waist, plan["ik_cfg"]) for sd in ("left", "right")}
+    arms = {sd: Arm(sd, waist, plan["ik_cfg"], plan.get("posture")) for sd in ("left", "right")}
     cands = _cart_grip_candidates(h, stance0)
     sel, errs = {}, []
     for sd, arm in arms.items():
@@ -1923,7 +1961,7 @@ def _plan_bimanual(plan: dict, block: List[dict], stance0, q0, home, log):
     lift, place, stance1 = bim_block_parts(block)
     stance1 = stance1 or list(stance0)
     waist = plan["init_state"]["body_state"]
-    arms = {sd: Arm(sd, waist, plan["ik_cfg"]) for sd in ("left", "right")}
+    arms = {sd: Arm(sd, waist, plan["ik_cfg"], plan.get("posture")) for sd in ("left", "right")}
     cands = bim_grip_candidates(g0, stance0)
     sel, errs = {}, []
     for sd, arm in arms.items():

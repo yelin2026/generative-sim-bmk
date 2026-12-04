@@ -84,6 +84,9 @@ def robot_cfg(project, card: Optional[RobotCard]) -> dict:
     sb = (project.robot or {}).get("spawn_body_state")
     if sb:
         c["spawn_body_state"] = [float(v) for v in sb]
+    # human-like posture filter of the planner (bmkgen/posture.py): false = off, dict = threshold overrides
+    if (project.robot or {}).get("posture") is not None:
+        c["posture"] = (project.robot or {})["posture"]
     return c
 
 

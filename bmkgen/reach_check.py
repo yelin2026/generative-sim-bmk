@@ -131,8 +131,47 @@ class HostPlanner:
         self.carry_clear = rules.CARRY_SCENE_CLEAR_M
         self.idle = "left" if side == "right" else "right"
         self.drives = []
+        # human-like posture filter (bmkgen/posture.py), as primitives.Arm: kills branches; _pk counts the rows it
+        # killed in the current block (block failure kind "posture" instead of "ik")
+        from . import posture as PO
+        self.PO = PO
+        self._post = {}
+        self._post_cfg = None                 # plan["posture"] of the plan being run (project robot.posture)
+        self._pk = 0
 
     LINKS = ("link2", "link4", "link6", "end_link")      # + gripper centre: primitives.Arm.link_points
+
+    def posture(self, side: str):
+        """posture.Posture of one arm (None when the check is off)"""
+        pr = self.PO.plan_rules(self._post_cfg, getattr(self.card, "robot_id", None) or self.card.urdf)
+        if pr is None:
+            return None
+        if side not in self._post:
+            self._post[side] = self.PO.Posture(self.card.urdf, side, self.body_state, pr)
+        return self._post[side]
+
+    def _side_of(self, T) -> str:
+        return next((s for s, (t, _) in self._trackers.items() if t is T), self.side)
+
+    def posture_ok(self, T, Q, ends_up=None, prev=None):
+        """rows: full-chain Q (N, n) hold the posture criteria (and no jump from prev); counts posture-only kills"""
+        np = self.np
+        pa = self.posture(self._side_of(T))
+        if pa is None or not len(Q):
+            return np.ones(len(Q), bool)
+        A = Q[:, T.arm_idx]
+        ok = pa.ok(A, ends_up)
+        if prev is not None:
+            ok &= self.PO.jump_ok(prev[:, T.arm_idx], A, pa.R)
+        return ok
+
+    def posture_cost(self, *Qs):
+        """rows: rules.POSTURE_BRANCH_W x soft penalty summed over the given arm postures (N, 7) (primitives.Arm.posture_cost)"""
+        from . import rules
+        pa = self.posture(self.side)
+        if pa is None:
+            return 0.0
+        return rules.POSTURE_BRANCH_W * sum(pa.soft_penalty(q) for q in Qs)
 
     def link_points(self, side: str, Qa):
         """(N, 5, 3) base_link points of shoulder, elbow, wrist, flange, gripper centre for arm joints Qa (N, 7)"""
@@ -189,6 +228,8 @@ class HostPlanner:
         d = np.linalg.norm(p1 - p0, axis=1)
         n = max(1, int(np.ceil((d[alive].max() if alive.any() else 0.0) / step)))
         Q = Q.copy()
+        pa = self.posture(self._side_of(T))
+        up = np.broadcast_to(np.maximum(pa.up_of_base(p0), pa.up_of_base(p1)), (len(Q),)) if pa is not None else None
         for k in range(1, n + 1):
             idx = np.nonzero(alive)[0]
             if idx.size == 0:
@@ -196,6 +237,10 @@ class HostPlanner:
             p = p0[idx] + (p1[idx] - p0[idx]) * (k / n)
             Qn, conv = T.solve(p, R[idx], Q[idx])
             good = conv & T.ok(Qn)
+            if pa is not None:
+                pg = self.posture_ok(T, Qn, up[idx], prev=Q[idx])
+                self._pk += int((good & ~pg).sum())
+                good &= pg
             Q[idx[good]] = Qn[good]
             alive[idx[~good]] = False
         return Q, alive
@@ -222,6 +267,7 @@ class HostPlanner:
         bad = [idx[j] for k, j in enumerate(live)
                if max(PR.approach_object_intrusion(L[k], keep), PR.approach_object_intrusion(L[k], ckeep)) > 0]
         todo = set(bad)
+        pa = self.posture(self.side)
         for h in rules.APPROACH_HOVER_M:
             if not todo:
                 break
@@ -235,6 +281,8 @@ class HostPlanner:
                 qs = np.stack([q0 + (qb - q0) * (k / n) for k in range(1, n + 1)])
                 if np.any(T.keepout_values(T.full(qs)) < -0.05):
                     continue
+                if pa is not None and not pa.ok(qs, float(pa.hand_up(np.stack([q0, qb])).max())).all():
+                    continue                                  # primitives.Arm.interp posture check
                 Lq = self.link_points(self.side, qs)
                 Lr = np.concatenate([Lq, self.link_points(self.side, Qpre[r_, T.arm_idx][None])])
                 if PR.approach_object_intrusion(Lr, keep) <= 0 and PR.approach_object_intrusion(Lq, ckeep) <= 0:
@@ -397,6 +445,8 @@ class HostPlanner:
     def run(self, plan) -> dict:
         """-> {"ok": bool, "error": str}; mirrors primitives.expand step by step"""
         np = self.np
+        if plan.get("posture") != self._post_cfg:      # project posture config changed: rebuild the arm models
+            self._post_cfg, self._post = plan.get("posture"), {}
         if plan.get("error"):
             return {"ok": False, "error": plan["error"], "kind": "build"}
         for T, _ in self._trackers.values():          # same retry perturbations for every plan (deterministic)
@@ -450,6 +500,16 @@ class HostPlanner:
         return {"ok": True, "error": "", "drives": self.drives}
 
     def block(self, block, stance0, q0) -> dict:
+        """grasp .. release block; an IK failure where the posture filter killed branches is reported as kind
+        "posture" (without the filter a branch would have gone on: the layout only allows non-human postures)"""
+        self._pk = 0
+        r = self._block(block, stance0, q0)
+        if not r["ok"] and r.get("kind") in ("ik", "approach") and self._pk:
+            r = dict(r, kind="posture", error=f"posture: {self._pk} IK rows rejected as non-human postures; "
+                                              + r.get("error", ""))
+        return r
+
+    def _block(self, block, stance0, q0) -> dict:
         np, PR, T = self.np, self.PR, self.T
         from scipy.spatial.transform import Rotation as Rot
         g0 = block[0]
@@ -478,6 +538,9 @@ class HostPlanner:
         G, R, PRE = np.concatenate(Gs), np.concatenate(Rs), np.concatenate(Pre)
         Q, conv = T.solve(G, R, T.full(np.concatenate(S)))
         alive = conv & T.ok(Q)
+        pg = self.posture_ok(T, Q)                  # the grasp posture itself (primitives.Arm.branches)
+        self._pk += int((alive & ~pg).sum())
+        alive &= pg
         cid = np.asarray(cid)
         seen = set()
         for r in np.nonzero(alive)[0]:
@@ -493,13 +556,20 @@ class HostPlanner:
             return {"ok": False, "error": f"no IK branch reaches the grasp of {gstep.get('obj')}", "kind": "ik"}
         idx = np.nonzero(alive)[0]
         cost = np.full(len(Q), np.inf)
-        cost[idx] = np.abs(Qpre[idx][:, T.arm_idx] - q0[None]).max(axis=1)
-        # ---- joint-space approach q0 -> pre: elbow slack 5 cm (Arm.interp, max_dq 0.06)
-        n = max(1, int(np.ceil(cost[idx].max() / 0.06)))
+        dq = np.abs(Qpre[idx][:, T.arm_idx] - q0[None]).max(axis=1)
+        cost[idx] = dq + self.posture_cost(Qpre[idx][:, T.arm_idx], Qg[idx][:, T.arm_idx])
+        # ---- joint-space approach q0 -> pre: elbow slack 5 cm (Arm.interp, max_dq 0.06) + posture (Arm.interp)
+        n = max(1, int(np.ceil(dq.max() / 0.06)))
         appr = []
+        pa = self.posture(self.side)
+        up = np.maximum(pa.hand_up(q0[None])[0], pa.hand_up(Qpre[idx][:, T.arm_idx])) if pa is not None else None
         for k in range(1, n + 1):
             qa = q0[None] + (Qpre[idx][:, T.arm_idx] - q0[None]) * (k / n)
             bad = np.any(T.keepout_values(T.full(qa)) < -0.05, axis=1)
+            if pa is not None:
+                pb = ~pa.ok(qa, up)
+                self._pk += int((pb & ~bad & alive[idx]).sum())
+                bad |= pb
             alive[idx[bad]] = False
             appr.append(qa)
         # ---- approach vs the target object (primitives._approach_route): a joint path whose open gripper enters the
@@ -761,6 +831,25 @@ def _alarm(signum, frame):
     raise _PlanTimeout()
 
 
+def posture_of_steps(plan: dict, steps: list, urdf: Optional[str] = None) -> Optional[dict]:
+    """posture.check_segments over the jt trajectories of primitives.expand (both arms); None when the check is off.
+    urdf: default the genie solver's (container)"""
+    from . import posture as PO
+    if PO.plan_rules(plan.get("posture")) is None or not plan.get("ik_cfg") or not (plan.get("init_state") or {}).get("body_state"):
+        return None
+    segs = PO.jt_segments([s for s in steps if isinstance(s, dict)])
+    if not segs:
+        return None
+    try:
+        if urdf is None:
+            from . import primitives as PR
+            urdf = str(PR._genie(plan["ik_cfg"])[0].urdf_path)
+        return PO.check_segments(segs, PO.arms_for_plan(plan, urdf))
+    except Exception as e:  # noqa: BLE001 - a broken check must not make a plannable layout unplannable
+        print(f"[reach_check] posture check failed ({type(e).__name__}: {e})"[:300])
+        return None
+
+
 def _expand_one(item) -> tuple:
     import contextlib
     import io
@@ -776,11 +865,17 @@ def _expand_one(item) -> tuple:
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             steps = PR.expand(plan, log=lambda m: None)
+        post = posture_of_steps(plan, steps)
+        if post and not post["ok"]:
+            from . import posture as PO
+            return key, {"ok": False, "kind": "posture", "error": f"posture of the expanded plan: {PO.summary(post)}"[:300],
+                         "sec": round(time.time() - t0, 1), "posture": post}
         return key, {"ok": True, "error": "", "sec": round(time.time() - t0, 1), "n_steps": len(steps)}
     except _PlanTimeout:
         return key, {"ok": False, "error": f"expand timeout: no plan within {PLAN_TIMEOUT_S} s", "sec": round(time.time() - t0, 1)}
     except PR.PlanError as e:
-        return key, {"ok": False, "error": str(e)[:300], "sec": round(time.time() - t0, 1)}
+        return key, {"ok": False, "error": str(e)[:300], "sec": round(time.time() - t0, 1),
+                     "kind": "posture" if "posture" in str(e) else "ik"}
     except Exception as e:  # noqa: BLE001 - any planner crash = not plannable
         return key, {"ok": False, "error": f"{type(e).__name__}: {e}"[:300], "sec": round(time.time() - t0, 1)}
     finally:

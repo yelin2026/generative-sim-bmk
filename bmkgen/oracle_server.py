@@ -109,7 +109,7 @@ if a.policy == "oracle" or a.check:
     except PR.PlanError as e:
         log(event="plan_error", error=str(e))
         sys.exit(2)
-    ARM_IK = PR.Arm(ARM, PLAN["init_state"]["body_state"], PLAN["ik_cfg"])
+    ARM_IK = PR.Arm(ARM, PLAN["init_state"]["body_state"], PLAN["ik_cfg"], PLAN.get("posture"))
     log(event="plan", sec=round(time.time() - t0, 1), n=len(STEPS),
         kinds=[s["kind"] + (":" + s["name"] if s["kind"] == "jt" else "") for s in STEPS])
     if a.steps_out:
@@ -472,6 +472,8 @@ def step(req):
             log(event="approach_stall", i=st["i"], jerr=jerr, back=len(done), alt=len(w["alt"]))
             adv = False
         info.update(name=w["name"], k=st["k"], jerr=jerr, hand_b=(tg.get("gripper_center") or {}).get(ARM))
+        if len(q) == 14:                      # recorded arm joints: s8 posture check (bmkgen/posture.recorded_segments)
+            info["q"] = [round(float(v), 4) for v in q]
     log(event="step", i=st["i"], kind=w["kind"], n=st["n"], **info)
     if adv:
         log(event="waypoint_done", i=st["i"], kind=w["kind"], n=st["n"], **info)

@@ -56,7 +56,7 @@ needs_isaac = True
 SIM_VERSION = True                  # the input hash includes the genie_sim / G2 control version (bmkgen/sim_version.py)
 PROJECT_KEYS: list = ["oracle", "external"]
 CODE_DEPS: list = ["primitives.py", "oracle_server.py", "genie_task.py", "sim_launch.py", "sim_speed.py", "judge_replay.py", "traj_reuse.py",
-             "grasp_miss.py"]
+             "grasp_miss.py", "posture.py"]
 GPU_FREE_MB = 20000
 # genie's free-base settle wait (PiEnv._wait_robot_settled, before every inference): ~40 % of the waits on the G2 never
 # converge (arm held off target by contact, chassis parked 0.1-0.2 deg off) and run genie's full 2.0 sim-s timeout,
@@ -158,6 +158,35 @@ def _summ(res_path: Optional[Path]) -> dict:
             "early_stop": r.get("bmkgen_early_stop"), "physics_ticks": (r.get("diag") or {}).get("ticks"),
             "sim_s": round(((r.get("diag") or {}).get("sim_time_last") or 0) - ((r.get("diag") or {}).get("sim_time_first") or 0), 2),
             "episode_wall_s": round(((r.get("diag") or {}).get("wall_end") or 0) - ((r.get("diag") or {}).get("wall_start") or 0), 1)}
+
+
+def run_posture(ctx, run: Optional[dict], plan: dict) -> Optional[dict]:
+    """bmkgen/posture.py on the arm joints the sim recorded in the first oracle episode (server_log.jsonl step events,
+    "q"); runs logged before that field existed: the executed reference trajectory (steps.json) instead.
+    -> {"ok", "source", "text", "violations"} or None (check off / nothing to check)"""
+    from .. import posture as PO
+    if not PO.enabled() or not run or not run.get("run_dir"):
+        return None
+    try:
+        W = Path(run["run_dir"])
+        card = json.loads((ctx.art / "s3_robot" / "robot_card.json").read_text())
+        urdf = card.get("urdf") or ""
+        if not Path(urdf).is_file():
+            return {"ok": True, "source": "none", "text": f"robot urdf {urdf!r} not found: not checked"}
+        segs, src, jump = (PO.recorded_segments(W / "server_log.jsonl"), "recorded", False) \
+            if (W / "server_log.jsonl").exists() else ([], "", False)
+        if not segs and (W / "steps.json").exists():
+            segs, src, jump = PO.jt_segments(json.loads((W / "steps.json").read_text())), "reference", True
+        if not segs:
+            return None
+        arms = PO.arms_for_plan(dict(plan, robot_id=card.get("robot_id")), urdf)
+        if not arms:
+            return {"ok": True, "source": "off", "text": "posture check off for this project (robot.posture: false)"}
+        res = PO.check_segments(segs, arms, jump=jump)
+        return {"ok": res["ok"], "source": src, "text": PO.summary(res), "violations": res["violations"],
+                "n_frames": res["n_frames"]}
+    except Exception as ex:  # noqa: BLE001 - a report, never a reason to fail s8
+        return {"ok": True, "source": "error", "text": f"posture check failed: {type(ex).__name__}: {ex}"[:300]}
 
 
 def run_episode(ctx, e: dict, policy: str = "oracle", tag: str = "", judge: bool = True, extra_env: Optional[dict] = None,
@@ -506,6 +535,11 @@ def run(ctx) -> dict:
                 "duration_s": round(max(steps) / hz, 1) if steps else None, "steps_used": steps}
         ru = traj_reuse.reuse_info(runs[0]["run_dir"]) if runs and runs[0].get("run_dir") else None
         summ["reuse"] = dict(ru or {}, enabled=traj_reuse.enabled(ocfg(ctx)), plan_s=runs[0].get("plan_s") if runs else None)
+        summ["posture"] = run_posture(ctx, runs[0] if runs else None, plan)
+        if summ["posture"] and not summ["posture"].get("ok", True):
+            ctx.review.add(f"s8.{e['task']}.posture", "s8_oracle", f"oracle of {e['task']} moves the arm through "
+                           f"non-human postures: {summ['posture'].get('text')}", source="code",
+                           evidence={"run": runs[0].get("run_dir")}, blocking=False)
         if summ["ok"] and traj_reuse.enabled(ocfg(ctx)):
             summ["reuse"]["stored"] = traj_reuse.store(ctx, e, runs[0], _write_shared)
         n_ext += len(ext_runs)

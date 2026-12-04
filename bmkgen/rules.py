@@ -436,3 +436,34 @@ PRE_GRASP_KEEP_HEIGHT = True
 # already present at the episode start larger than this is treated as a frame offset; only the motion since the start
 # is corrected.
 FIX_START_OFFSET_MAX_M = 0.015
+
+# ---------------------------------------------------------------------------- human-like arm postures (bmkgen/posture.py)
+# 12-04: the user saw reference solutions with the arms raised over the head / crossed; planner + s5 + s8 now reject
+# postures no person would take. Per robot family (substring of the robot id / ik_cfg path). Thresholds from
+# tools/posture_stats.py over 1034 existing G2 reference arm trajectories (31 projects, docs/posture.md): rejection
+# rate of each criterion alone on that set: elbow_high 2.2 %, over_head 0.8 %, behind 7.7 %, cross 3.2 %,
+# elbow_flip 2.6 %, comfort 7.0 %, jump 2.1 % (any: ~20 %; the planner then picks another branch).
+POSTURE_CHECK = True               # env BMKGEN_POSTURE=0 switches it off
+POSTURE_BRANCH_W = 2.0             # branch cost = max |dq| to the current posture [rad] + W x soft penalty [m]
+POSTURE_RULES = {
+    "g2": {
+        "torso_link": "body_link5",
+        "links": {"shoulder": "arm_{s}_link2", "elbow": "arm_{s}_link4", "wrist": "arm_{s}_link6"},
+        "ee_link": "gripper_{s}_center_link",
+        "joints": "idx{i}{k}_arm_{s}_joint{k}",          # i = 2 (left) / 6 (right), k = 1..7
+        "body_joints": ["idx01_body_joint1", "idx02_body_joint2", "idx03_body_joint3", "idx04_body_joint4",
+                        "idx05_body_joint5"],
+        # G2 top grasps lift the elbow 0.1-0.3 m above link2 (median 0.22: the arm hangs from a sideways shoulder);
+        # 0.25 beyond the hand height leaves the carry poses with the elbow next to the head (kosmo / feas2 lift_carry)
+        "elbow_up_m": 0.25,
+        "head_above_shoulder_m": 0.30,   # head top ~0.41 above link2: hand at the eyes (tote approach swung to 0.46)
+        "over_head_slack_m": 0.10,       # ... unless the motion's own end point is up there (+ this)
+        "behind_x_m": -0.15,             # hand / wrist 0.15 m behind the spine axis (side-back reach: cap low counter
+                                         # transit 0.3 m behind, tote approach swing 0.5 m behind)
+        "cross_m": 0.20,                 # right hand 0.20 m left of the midline (approach swings across the belly)
+        "elbow_flip_m": 0.10,            # elbow 0.10 m above the shoulder-wrist line ...
+        "elbow_flip_deg": 120.0,         # ... pointing up and inward (0 = outward, 90 = up)
+        "comfort": {3: 2.9, 5: 2.9},     # |q| of the upper-arm / forearm rotations (hardware 3.07 rad)
+        "jump_rad": 0.7,                 # between consecutive trajectory points (2 cm march / 0.06 rad interpolation)
+    },
+}
