@@ -30,7 +30,7 @@ tasks:
     - {id: plc3_cart_to_checkout, template: cart_to_surface, src: checkout_counter_main, dst: checkout_counter_main, bind: {obj: cola, container: shopping_cart},
        name_zh: "PLC-3 购物车→收银台：把购物车里的商品放到收银台上", zh: ["把购物车里的可乐拿出来，放到收银台台面上"],
        en: ["Take the cola out of the shopping cart and put it on the checkout counter."]}
-layout: {host: gpu4b, per_task: 8, min_layouts: 5, n_try: 3000}
+layout: {host: gpu4b, per_task: 12, min_layouts: 5, n_try: 3000}
 physics: {host: gpu4b}
 accept: {oracle: {port_base: 22450}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

@@ -78,6 +78,7 @@ FLOOR_ART_HANDLE_X = (0.62, 0.80)  # handle in the robot base frame (right arm, 
 FLOOR_ART_HANDLE_Y = (-0.36, -0.20)  # ... and to the right  # stance shifted towards the handle side (away from the door swing)
 CART_GAP_M = 0.05                # robot front to the handle of the cart it pushes
 PARK_GAP_M = 0.08                # robot to a parked cart beside it (> ROBOT_START_CLEARANCE_M)
+DIVERSE_EXTRA_M = 0.25           # ... or their params.diverse_xy (a second layout variable: the parked cart) by this
 DIVERSE_M = 0.10                 # accepted layouts differ by at least this (primary object or stance)
 # planner-consistent reachability (project `layout:` section overrides; env BMKGEN_S5_VERIFY=1 turns verify on):
 #   plan_check        host replica of primitives.expand (reach_check.HostPlanner) on every layout that passed the
@@ -2217,6 +2218,9 @@ def _similar(a: Layout, b: Layout) -> bool:
     d1 = math.dist(pa, pb) if pa and pb else 9
     d2 = math.dist(a.stance_xy, b.stance_xy)
     d3 = math.dist(a.robot_xy, b.robot_xy)
+    ea, eb = a.params.get("diverse_xy"), b.params.get("diverse_xy")    # e.g. the parked cart (cap cart templates)
+    if ea and eb and math.dist(ea, eb) >= DIVERSE_EXTRA_M:
+        return False
     return d1 < DIVERSE_M and d2 < DIVERSE_M and d3 < 0.3
 
 

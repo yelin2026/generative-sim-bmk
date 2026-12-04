@@ -927,7 +927,8 @@ CART_FWD_ANY_M = (-0.45, 0.45) # ... when a second stance serves the cart (two-s
 CART_PLACE_HAND_UP_M = 0.30  # cart -> shelf (top hand): the layer above must clear item + this (hand, wrist, 6 cm approach);
                               # 12-04: north_wall_shelf_4_lower (no layer above in the scan) dropped the cola through its
                               # surface in 3/3 runs; shelf 3 lower (0.49 m headroom) holds items (mk_a2 sh2 / sh5)
-CART_ITEM_EDGE_M = 0.03       # items in the basket: this far inside the inner walls
+CART_ITEM_EDGE_M = 0.07       # items in the basket: this far inside the inner walls (open jaw; 12-04 plc3 L1: 3 cm -> the
+                              # descending fingers landed on the basket wire, never grasped)
 CART_DROP_ABOVE_RIM_M = 0.01  # into the cart: place_in target (support z) this far above the basket rim; place_in adds the
                               # 3 cm release_dz -> released ~4 cm above the rim (the level shelf hand cannot go into the basket)
 CART_NEAR_SHARE = 0.35        # item / drop spot: drawn among this share of the basket points nearest CART_REACH_B
@@ -1086,6 +1087,7 @@ def _s_pick_cart(S, tp):
     L.params["targets"] = {"container": [round(float(wq[0]), 4), round(float(wq[1]), 4), round(float(zc), 4)]}
     L.params["card_objs"] = {"container": cprim, "d1": pl.prim}
     L.params["stance_source"] = "irm"
+    L.params["diverse_xy"] = list(fl["xy"])
     geo["n_inside_end"] = 1
     return L
 
@@ -1165,6 +1167,7 @@ def _s_cart_place(S, tp):
     L = S._layout(st1, [item], sites, geo, floor={cprim: fl}, removed=removed, primary=item.xyz[:2])
     L.params["stance_source"] = "irm"
     L.params["card_objs"] = {"obj": item.prim}
+    L.params["diverse_xy"] = list(fl["xy"])
     return L
 
 
