@@ -253,7 +253,10 @@ def build(project_path: str, select: str = "passed", variants: bool = False, des
             "t_max_steps": e.get("t_max_steps"), "control_hz": e.get("control_hz", 30.0),
             "gripper_force": gf, "stepout_scale": 1, "objects": e.get("objects"), "scene_usd": e.get("scene_usd"),
             "ref": r, "split": "eval_variant" if "_s" in e["layout"] else "base",
-            "source": "generative-sim-bmk", "project": name})
+            "source": "generative-sim-bmk", "project": name,
+            # judge hook environment of the layout (BMK_HUMAN hand-over person, BMK_CLOTH FEM cloth signals): the runner
+            # must set it for the episode, as s7-s9 did
+            **({"hook_env": e["hook_env"]} if e.get("hook_env") else {})})
     reg = genie / REGISTRY_REL
     begin, end = f"# >>> bmkgen {reg_name}", f"# <<< bmkgen {reg_name}"
     m = re.search(rf"^{re.escape(begin)}(?=[ \t]|$).*?^{re.escape(end)}$", reg.read_text() if reg.exists() else "", re.S | re.M)
@@ -269,6 +272,16 @@ def build(project_path: str, select: str = "passed", variants: bool = False, des
         d.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(f, d)
 
+    runtime = []
+    if any("BMK_CLOTH" in (x.get("hook_env") or {}) for x in entries):
+        # FEM cloth: the judge signals + cloth-pin device fix live in bmkgen/cloth.py (installed by bmkgen/sim_launch.py in
+        # s7-s9); the evaluator loads the shipped copy when BMK_CLOTH is set (see BMK_PACKAGE.json runtime)
+        d = root / "runtime" / "bmkgen_cloth.py"
+        d.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(Path(__file__).with_name("cloth.py"), d)
+        runtime.append({"file": "runtime/bmkgen_cloth.py", "when": "hook_env BMK_CLOTH",
+                        "install": "after the judge hook is patched in (geniesim_launch._patch): import the file and call "
+                                   "install(); it wraps bmk.adapters.geniesim_hook.StateReader.read"})
     base = [x for x in entries if x["split"] == "base"]
     ok = sum(1 for x in base if (x["ref"] or {}).get("ok"))
     all_base = [e for e in man if "_s" not in e["layout"]]
@@ -285,7 +298,7 @@ def build(project_path: str, select: str = "passed", variants: bool = False, des
         "sim_version": sv.get("id") or sv, "requires": sorted(clo.outside),
         "genie_registry": [{"file": REGISTRY_REL, "block": "genie_sim_registry/robot_init_states.block.py",
                             "begin": begin, "end": end}],
-        "skipped": skipped, "t_max_not_applied": sorted(set(stale))}
+        "skipped": skipped, "t_max_not_applied": sorted(set(stale)), **({"runtime": runtime} if runtime else {})}
     (root / "BMK_PACKAGE.json").write_text(json.dumps(info, indent=1, ensure_ascii=False))
     files = sorted(f for f in root.rglob("*") if f.is_file() and f.name != "SHA256SUMS")
     (root / "SHA256SUMS").write_text("".join(f"{_sha(f)}  {f.relative_to(root)}\n" for f in files))

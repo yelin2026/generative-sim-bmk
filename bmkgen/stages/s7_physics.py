@@ -34,7 +34,7 @@ from . import s8_oracle as S8
 needs_isaac = True
 SIM_VERSION = True                  # the input hash includes the genie_sim / G2 control version (bmkgen/sim_version.py)
 PROJECT_KEYS: list = ["oracle"]
-CODE_DEPS: list = ["genie_task.py", "oracle_server.py", "stages/s8_oracle.py", "sim_launch.py", "stages/s1b_physics.py"]
+CODE_DEPS: list = ["cloth.py", "genie_task.py", "oracle_server.py", "stages/s8_oracle.py", "sim_launch.py", "stages/s1b_physics.py"]
 FIRST_STEPOUT = 900          # genie_task.genie_acts: first ActionSetWaitAny StepOut
 
 

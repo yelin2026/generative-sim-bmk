@@ -426,13 +426,16 @@ def write_scene(d: Path, objs: List[dict], overrides: Optional[str], note: str, 
     w = Sdf.CreatePrimInLayer(layer, "/World"); w.specifier = Sdf.SpecifierDef
     o = Sdf.CreatePrimInLayer(layer, "/World/Objects"); o.specifier = Sdf.SpecifierDef
     for ob in objs:
-        _copy_physics(src, layer, ob["name"])
+        cloth = bool(ob.get("cloth_usd"))     # FEM towel (bmkgen/cloth.py): the deformable asset, no rigid-body extras
+        if not cloth:
+            _copy_physics(src, layer, ob["name"])
         spec = Sdf.CreatePrimInLayer(layer, f"/World/Objects/{ob['name']}")
         spec.specifier, spec.typeName = Sdf.SpecifierDef, "Xform"
-        spec.payloadList.Prepend(Sdf.Payload(ob["usd"]))
-        # contact report pre-applied: applying it when the hook starts invalidates the physics view (2026-11-24)
-        spec.SetInfo("apiSchemas", Sdf.TokenListOp.Create(prependedItems=["PhysxContactReportAPI"]))
-        Sdf.AttributeSpec(spec, "physxContactReport:threshold", Sdf.ValueTypeNames.Float).default = 0.0
+        spec.payloadList.Prepend(Sdf.Payload(ob["cloth_usd"] if cloth else ob["usd"]))
+        if not cloth:
+            # contact report pre-applied: applying it when the hook starts invalidates the physics view (2026-11-24)
+            spec.SetInfo("apiSchemas", Sdf.TokenListOp.Create(prependedItems=["PhysxContactReportAPI"]))
+            Sdf.AttributeSpec(spec, "physxContactReport:threshold", Sdf.ValueTypeNames.Float).default = 0.0
         h = math.radians(ob["yaw"]) / 2
         r = math.radians(float(ob.get("roll") or 0.0)) / 2     # lying items (upright template): Rz(yaw) * Rx(roll)
         Sdf.AttributeSpec(spec, "xformOp:translate", Sdf.ValueTypeNames.Double3).default = Gf.Vec3d(*ob["xyz"])
@@ -441,7 +444,7 @@ def write_scene(d: Path, objs: List[dict], overrides: Optional[str], note: str, 
         Sdf.AttributeSpec(spec, "xformOp:scale", Sdf.ValueTypeNames.Float3).default = Gf.Vec3f(1, 1, 1)
         Sdf.AttributeSpec(spec, "xformOpOrder", Sdf.ValueTypeNames.TokenArray, variability=Sdf.VariabilityUniform).default = \
             ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
-        if ob.get("physics"):
+        if ob.get("physics") and not cloth:
             from . import phys_ranges
             phys_ranges.sdf_override(layer, f"/World/Objects/{ob['name']}", ob["physics"])
         if ob.get("rigid_links"):
@@ -652,9 +655,11 @@ def write_task_files(gs: Path, name: str, rc: dict, start, scene_usd: str, scene
     p = gs / f"benchmark/config/eval_tasks/{name}.json"
     p.write_text(json.dumps(ev, indent=2)); files.append(p)
     p = gs / f"config/{name}.yaml"
-    p.write_text("app:\n  physics_step: %d\n  enable_rate_limit: true\n  enable_ros: false\nbenchmark:\n"
-                 "  task_name: %s\n  platform: %s\n  sub_task_name: %s\n  seed: 1\n  model_arc: corobot\n"
-                 "  num_episode: 1\n  record: false\n" % (rc["physics_step"], name, rc["platform"], name))
+    # FEM cloth: genie's deformable mode (GPU dynamics / broadphase, cuda World, per-step cloth pin; bmkgen/cloth.py)
+    dfm = "  enable_deformable: true\n" if any(o.get("cloth_usd") for o in objs) else ""
+    p.write_text(("app:\n  physics_step: %d\n  enable_rate_limit: true\n  enable_ros: false\n" % rc["physics_step"]) + dfm
+                 + ("benchmark:\n  task_name: %s\n  platform: %s\n  sub_task_name: %s\n  seed: 1\n  model_arc: corobot\n"
+                    "  num_episode: 1\n  record: false\n" % (name, rc["platform"], name)))
     files.append(p)
     d = gs / "benchmark/config/llm_task" / name / "0"
     d.mkdir(parents=True, exist_ok=True)
@@ -828,10 +833,14 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
         usd = a.usd if a and a.usd else next((x["path"] for x in p.assets if x["id"] == pl.asset_id), "")
         objs.append({"name": obj_name(pl.prim), "asset_id": pl.asset_id, "usd": ctx.ctr(usd), "xyz": [float(v) for v in pl.xyz],
                      "yaw": float(pl.yaw_deg), "roll": float((layout.params.get("lie") or {}).get(pl.prim, 0.0))})
-        try:
-            objs[-1]["rigid_links"] = rigid_links(ctx.local(usd))
-        except Exception:  # noqa: BLE001 - unreadable asset: the hook applies the API as before
-            pass
+        ce = next((x for x in p.assets if x["id"] == pl.asset_id), {}).get("cloth")
+        if ce:                         # FEM towel: s0..s5 used the rigid proxy, genie gets the deformable (bmkgen/cloth.py)
+            objs[-1]["cloth_usd"] = ctx.ctr(ce["usd"])
+        else:
+            try:
+                objs[-1]["rigid_links"] = rigid_links(ctx.local(usd))
+            except Exception:  # noqa: BLE001 - unreadable asset: the hook applies the API as before
+                pass
         fo = (layout.params.get("floor_objects") or {}).get(pl.prim) or {}
         if fo.get("fixed"):            # fixed floor object (fridge, person): not checked for a start drop (s7)
             objs[-1]["fixed"] = True
@@ -882,10 +891,16 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
 
 def hook_env(layout: Layout) -> dict:
     """{"hook_env": {VAR: value}} for the judge hook of every episode of this layout (s7 / s8 / s9 / export), or {}:
-    BMK_HUMAN = the scripted person of a hand-over layout (evaluate_sim_bmk bmk/human.py)"""
+    BMK_HUMAN = the scripted person of a hand-over layout (evaluate_sim_bmk bmk/human.py)
+    BMK_CLOTH = FEM cloth signal config (bmkgen/cloth.py)"""
     env = {}
     if layout.params.get("human"):
         env["BMK_HUMAN"] = json.dumps(layout.params["human"])
+    if layout.params.get("cloth"):     # FEM cloth judge signals (bmkgen/cloth.py; container prim -> contract id)
+        c = dict(layout.params["cloth"])
+        if c.get("container"):
+            c["container"] = obj_name(c["container"])
+        env["BMK_CLOTH"] = json.dumps(c)
     return {"hook_env": env} if env else {}
 
 

@@ -39,6 +39,9 @@ BMKGEN_EPISODE_ENV=<json file>  (s7 hold episode + s8 oracle episodes in one pro
   StepOut / TimeOut limits for that episode only (what BMK_STEPOUT_SCALE does for a whole process; the limits are
   applied when they are checked, so StepOut objects built before the episode's hooks are covered too).
 
+BMK_CLOTH=<json>  (FEM cloth tasks, layout hook_env): cloth judge signals in WorldState.coverage + cloth pin device fix
+  (bmkgen/cloth.py)
+
 BMKGEN_FAST_HOOK=1|verify, BMKGEN_SETTLE=<json>  (per-process speed-ups: bmkgen/sim_speed.py)
   judge hook reads objects only when their transforms change (frames unchanged); genie's free-base settle wait timeout.
 """
@@ -350,6 +353,10 @@ def bmkgen_patches(mod) -> None:
         sys.path.insert(0, PKG_ROOT)
         from bmkgen import sim_speed       # BMKGEN_FAST_HOOK / BMKGEN_SETTLE (bmkgen/sim_speed.py)
         sim_speed.install()
+    if os.environ.get("BMK_CLOTH"):        # after sim_speed (it inspects StateReader.read's source)
+        sys.path.insert(0, PKG_ROOT)
+        from bmkgen import cloth           # FEM cloth judge signals + pin device fix (bmkgen/cloth.py)
+        cloth.install()
 
 
 def main():

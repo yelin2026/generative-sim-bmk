@@ -72,6 +72,17 @@ CAP_TEMPLATES: Dict[str, dict] = {
                          "skills": PUT_SKILLS, "desc": "soft sponge into a bowl"},
     "dfm_towel_in_basket": {"caps": ["DFM", "DEX"], "sampler": "put", "card": "put", "t_max": 240, "null": ["not_all_in"],
                        "skills": PUT_SKILLS, "desc": "folded towel into a basket (no cloth physics: rigid mesh)"},
+    # ---- DFM 可变形（FEM 布料，bmkgen/cloth.py：genie 的表面形变体 + 合爪自动 pin；12-04 nine_dfm）
+    "dfm_cloth_in": {"caps": ["DFM", "DEX"], "sampler": "cloth_put", "card": "cloth_in", "t_max": 240, "null": ["not_in"],
+                     "skills": ["navigate(src)", "cloth_carry(obj, container)"], "cloth_mode": "in",
+                     "desc": "FEM towel flat on the table: pick it up and put it into the basket (>= 80 % of the nodes inside)"},
+    "dfm_cloth_fold": {"caps": ["DFM", "BIM"], "sampler": "cloth_flat", "card": "cloth_fold", "t_max": 240,
+                       "null": ["not_folded"], "skills": ["navigate(src)", "cloth_fold(obj)"], "cloth_mode": "fold",
+                       "desc": "FEM towel spread flat: fold it in half (far edge onto the near edge; corners < 5 cm, area ~ half)"},
+    "dfm_cloth_cover": {"caps": ["DFM", "DEX"], "sampler": "cloth_put", "card": "cloth_cover", "t_max": 240,
+                        "null": ["not_covered"], "skills": ["navigate(src)", "cloth_carry(obj, container)"],
+                        "cloth_mode": "cover",
+                        "desc": "FEM towel flat on the table: lay it over the bowl so it covers >= 70 % of the opening"},
     # ---- PHY 物理推理
     "phy_stack": {"caps": ["PHY", "DEX"], "sampler": "put", "card": "stack", "t_max": 240, "null": ["not_on_top"],
                   "skills": PUT_SKILLS, "desc": "put a cube on top of a box so that it stays"},
@@ -508,6 +519,122 @@ def _s_put(S, tp):
     L.params["card_objs"] = roles
     L.params["answers"] = {"count": len(pre) + len(movers)}
     geo["n_inside_end"] = len(pre) + len(movers)
+    return L
+
+
+CLOTH_ZONE_R = (0.48, 0.66)    # cloth centre: distance from the stance (top-down reach of the G2 right arm at table height)
+CLOTH_ZONE_DEG = 30.0
+CLOTH_YAW_JITTER_DEG = 8.0
+CLOTH_NEED_AREA = 0.03       # stance prefilter (s5 item sector 0.40-0.70 m): the towel itself is placed by _place_rect in its own
+                             # zone; its 0.11 m2 never fits the item sector of a tea-room table (best 0.06, 12-05)
+
+
+CLOTH_EDGE_MAX_M = 0.50       # stance at most this far from the table edge: the G2 top-down reach at table height ends at
+                              # ~0.65 m ahead of the base (tools/cloth_reachmap.py, 12-05), the towel lies >= its half size in
+
+
+def _cloth_stance(S, src, removed):
+    """a stance close to the table edge (rules.STANCE_TO_EDGE_M offers 0.35-0.60 m)"""
+    S5 = _S5()
+    from shapely.geometry import Point, Polygon
+    edge = Polygon(src.polygon).exterior
+    for _ in range(40):
+        st = S.stance(src, need_area=CLOTH_NEED_AREA, removed=removed, radius=0.06)
+        if edge.distance(Point(st[0], st[1])) <= CLOTH_EDGE_MAX_M:
+            return st
+    raise S5.SampleError(f"no stance within {CLOTH_EDGE_MAX_M} m of the edge of {src.name}")
+
+
+def _place_rect(S, src, st, aid, removed, zone, yaw, avoid=(), prim=None, tries=120):
+    """an asset by its rectangle footprint at a given yaw inside zone (polygon), clear of `avoid` footprints"""
+    S5 = _S5()
+    w = S.w
+    a = w.asset(aid)
+    free = w.free_region(src, removed)
+    reg = free.buffer(-(0.5 * min(a.size[0], a.size[1]))).intersection(zone)
+    for q in avoid:
+        reg = reg.difference(q.buffer(0.5 * min(a.size[0], a.size[1]) + rules.OBJECT_GAP_M))
+    for _ in range(tries):
+        p = S5._sample_point(S.rng, reg)
+        if p is None:
+            break
+        poly = S5.rect_poly(p, yaw, a.lo, a.hi)
+        if free.buffer(1e-6).contains(poly.buffer(0.01)) and all(poly.distance(q) >= rules.OBJECT_GAP_M + 0.002 for q in avoid):
+            z = w.plane_z(src, p) - a.lo[2] + 0.002
+            return S5.Placement(prim or S.uprim(aid), aid, (round(p[0], 4), round(p[1], 4), round(z, 4)),
+                                round(math.degrees(yaw), 2), src.name), poly
+    raise S5.SampleError(f"no spot for {aid} on {src.name}")
+
+
+def _cloth_cfg(S, tp, cpl, ca=None, kpl=None):
+    """layout.params.cloth (judge signals, bmkgen/cloth.py) for the towel placement cpl (+ container kpl / asset ca)"""
+    a = S.w.asset(cpl.asset_id)
+    c = {"mode": tp["cloth_mode"], "center": [cpl.xyz[0], cpl.xyz[1]], "yaw_deg": cpl.yaw_deg,
+         "half": [round(float(a.size[0]) / 2, 4), round(float(a.size[1]) / 2, 4)], "top_z": round(float(cpl.xyz[2] + float(a.lo[2])), 4)}
+    if tp["cloth_mode"] == "fold":
+        c["fold_axis"] = "y"
+    if kpl is not None:
+        c["container"] = kpl.prim
+        lo, hi = _box_of(ca)
+        c["box_lo"], c["box_hi"] = [round(float(v), 4) for v in lo], [round(float(v), 4) for v in hi]
+        inner = ca.container_inner or {"lo": list(ca.lo), "hi": list(ca.hi)}
+        ilo, ihi = inner["lo"], inner["hi"]
+        c["disc"] = {"local": [round((ilo[0] + ihi[0]) / 2, 4), round((ilo[1] + ihi[1]) / 2, 4)],
+                     "r": round(0.5 * min(ihi[0] - ilo[0], ihi[1] - ilo[1]), 4)}
+    return c
+
+
+def _s_cloth_put(S, tp):
+    """FEM towel (rigid proxy for s5) flat on the table in front of the stance, a container beside it"""
+    S5 = _S5()
+    w, b = S.w, S.b
+    src = S.surf("src")
+    tid, cid = b["obj"], b["container"]
+    ta, ca = w.asset(tid), w.asset(cid)
+    removed = sum((w.scene_prims_of(x) for x in (tid, cid)), [])
+    st = _cloth_stance(S, src, removed)
+    yaw = st[2] + math.pi / 2 + math.radians(float(S.rng.uniform(-CLOTH_YAW_JITTER_DEG, CLOTH_YAW_JITTER_DEG)))
+    tpl, tpoly = _place_rect(S, src, st, tid, removed, S5._sector(st[:2], st[2], r=CLOTH_ZONE_R, ang=CLOTH_ZONE_DEG), yaw)
+    cpl, cpoly = _place_container(S, src, st, cid, removed, avoid=[tpoly])
+    top = tpl.xyz[2] + float(ta.lo[2])
+    tgt = _container_target(S, ca, cpl)
+    sites = [{"stance": S5._st(st), "targets": [
+        {"kind": "cloth_grasp", "obj": None, "xyz": [tpl.xyz[0], tpl.xyz[1], round(top + 0.03, 4)], "approach": "top"},
+        {"kind": "cloth_release", "obj": None, "xyz": [tgt[0], tgt[1], round(cpl.xyz[2] + float(ca.hi[2]) + 0.15, 4)],
+         "approach": "top"}]}]
+    geo = _common_geo(S, src, st)
+    L = S._layout(st, [tpl, cpl], sites, geo, removed=removed, primary=tpl.xyz[:2])
+    L.params["targets"] = {"container": tgt}
+    L.params["cloth"] = _cloth_cfg(S, tp, tpl, ca, cpl)
+    L.params["card_objs"] = {"obj": tpl.prim, "container": cpl.prim}
+    return L
+
+
+def _s_cloth_flat(S, tp):
+    """FEM towel spread flat in front of the stance, long side across (fold: the far edge comes onto the near one)"""
+    S5 = _S5()
+    w, b = S.w, S.b
+    src = S.surf("src")
+    tid = b["obj"]
+    ta = w.asset(tid)
+    removed = w.scene_prims_of(tid)
+    st = _cloth_stance(S, src, removed)
+    yaw = st[2] + math.pi / 2 + math.radians(float(S.rng.uniform(-CLOTH_YAW_JITTER_DEG, CLOTH_YAW_JITTER_DEG)))
+    tpl, _ = _place_rect(S, src, st, tid, removed, S5._sector(st[:2], st[2], r=(0.48, 0.64), ang=22.0), yaw)
+    top = tpl.xyz[2] + float(ta.lo[2])
+    hx, hy = float(ta.size[0]) / 2, float(ta.size[1]) / 2
+    c, s_ = math.cos(math.radians(tpl.yaw_deg)), math.sin(math.radians(tpl.yaw_deg))
+    tg = []
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            lx, ly = sx * (hx - 0.02), sy * (hy - 0.02)
+            tg.append({"kind": "cloth_grasp", "obj": None, "approach": "top",
+                       "xyz": [round(tpl.xyz[0] + c * lx - s_ * ly, 4), round(tpl.xyz[1] + s_ * lx + c * ly, 4), round(top + 0.03, 4)]})
+    sites = [{"stance": S5._st(st), "targets": tg}]
+    geo = _common_geo(S, src, st)
+    L = S._layout(st, [tpl], sites, geo, removed=removed, primary=tpl.xyz[:2])
+    L.params["cloth"] = _cloth_cfg(S, tp, tpl)
+    L.params["card_objs"] = {"obj": tpl.prim}
     return L
 
 
@@ -1943,7 +2070,47 @@ def card(spec, assets, n_roles: dict) -> dict:
         c = _hdr(spec, "basic", params, ["$obj"], instr)
         c.update(steps=steps, goal={"step_ok": {"id": "placed"}}, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj"])})
         return c
+    if kind in ("cloth_in", "cloth_fold", "cloth_cover"):
+        return _cloth_card(spec, assets, kind, instr)
     raise ValueError(f"no capability card builder for {spec.template} ({kind})")
+
+
+def _cov_le(key, v):
+    return {"coverage_le": {"region": key, "max_ratio": v}}
+
+
+def _cloth_card(spec, assets, kind, instr):
+    """FEM cloth cards: the judge reads bmkgen/cloth.py signals from WorldState.coverage (a missing key reads 1.0)"""
+    from . import cloth as CL
+    b = spec.bindings
+    cat = lambda aid: assets[aid].category if aid in assets else "object"  # noqa: E731
+    params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}
+    related = ["$obj"]
+    if b.get("container"):
+        params["container"] = _ref(cat(b["container"]))
+        related.append("$container")
+    pinned = {"not": _cov_le("cloth.pinned", 0.5)}
+    released = _cov_le("cloth.pinned", 0.5)
+    steps = [{"id": "grasp", "expr": pinned},
+             {"id": "lifted", "expr": {"all": [pinned, {"not": _cov_le("cloth.lift", 0.04)}]}}]
+    if kind == "cloth_in":
+        done = _cov_le("cloth.out", CL.OUT_MAX)
+        tag, desc = "not_in", f"回合结束时毛巾不到 {100 * (1 - CL.OUT_MAX):.0f}% 在篮子里"
+    elif kind == "cloth_cover":
+        done = _cov_le("cloth.uncover", CL.UNCOVER_MAX)
+        tag, desc = "not_covered", f"回合结束时毛巾盖住的碗口不到 {100 * (1 - CL.UNCOVER_MAX):.0f}%"
+    else:
+        done = {"all": [_cov_le("cloth.corner_d", CL.CORNER_MAX_M), _cov_le("cloth.area", CL.AREA_MAX)]}
+        tag, desc = "not_folded", f"回合结束时没有对折好（对应角距离 ≥ {CL.CORNER_MAX_M * 100:.0f} cm 或面积 > {CL.AREA_MAX:.0%}）"
+        steps = [{"id": "grasp", "expr": pinned}]
+    steps.append({"id": "done", "expr": {"all": [done, released]}, "hold_s": 1.0, "keep_until": "end"})
+    fails = {"never_grasped": {"desc": "没有抓起毛巾（夹爪没有夹住布料）", "when": {"not": {"step_done": {"id": "grasp"}}}},
+             tag: {"desc": desc, "when": {"not": done}},
+             "still_holding": {"desc": "结束时还抓着毛巾没松手", "when": {"not": released}}}
+    c = _hdr(spec, "basic", params, related, instr)
+    c.update(steps=steps, goal={"step_ok": {"id": "done"}}, violations=["fallen"],
+             failure_tags={**fails, **_common_fail(related)})
+    return c
 
 
 def roles_count(template: str, b: dict) -> dict:
@@ -1958,6 +2125,8 @@ def roles_count(template: str, b: dict) -> dict:
         return {"x": len(b.get("others") or [])}
     if tp["card"] == "carry_nav":
         return {"c": len(b.get("contents") or [])}
+    if tp["card"].startswith("cloth_"):
+        return {}
     pre = len(b.get("pre") or [])
     return {"d": len(b.get("objs") or []), "x": len(b.get("distractors") or []), "p": pre}
 

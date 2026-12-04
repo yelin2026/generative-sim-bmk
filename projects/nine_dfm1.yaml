@@ -1,0 +1,46 @@
+# nine_dfm (2026-12-04): DFM-1 towel into the laundry basket. FEM towel = genie_sim surface deformable (bmkgen/cloth.py); s0..s5 see a rigid proxy
+# with the towel's footprint, s6 puts the cloth asset in the genie scene; grasp = genie's cloth pin (closed gripper).
+name: nine_dfm1_g2m
+out: "{assets_root}/bmkgen_out/20261204/nine_dfm1_g2m"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/kosmo_appliances/scene.usda"
+  collision_usd: "{assets_root}/background/kosmo_appliances/collision.usdc"
+  genie_scene_dir: background/kosmo_appliances/genie_g2
+  provided: {scene_meta: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: towel, path: "{assets_root}/objects/bmkgen_cloth/towel_blue/proxy.usda",
+     cloth: {usd: "{assets_root}/objects/bmkgen_cloth/towel_blue/cloth.usda"},
+     provided: {annotation: {category: towel, name_zh: 毛巾, aliases: [towel]},
+                physics: {params: {mass_kg: 0.05, static_friction: 0.8, dynamic_friction: 0.6}}}}
+  - {id: hamper, path: "{assets_root}/objects/behavior1k_dec/hamper/hlgjme/usd/hlgjme.usd",
+     provided: {annotation: {category: laundry_basket, name_zh: 洗衣篮, aliases: [laundry basket]},
+                physics: {params: {mass_kg: 1.2, static_friction: 0.6, dynamic_friction: 0.5}}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  init_state: {body_state: [-0.6981123166979405, 1.3523379066598955, -0.45, 0.0, 0.0]}   # waist leant forward: top-down reach 0.35-0.75 m at table height (tools/cloth_reachmap.py)
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {template: dfm_cloth_in, src: center_north_island_table, bind: {obj: towel, container: hamper},
+       zh: ["把桌上的毛巾放进洗衣篮里"], en: ["Put the towel on the table into the laundry basket."]}
+layout: {host: gpu4, per_task: 7, min_layouts: 5, n_try: 400}
+physics: {host: gpu4, allow_unverified_grasp: true}
+oracle: {abort_on_miss: false, abort_on_drop: false, physics_extremes: false, reuse_trajectories: false, port_base: 21700}
+accept: {oracle: {port_base: 21700}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

@@ -1647,6 +1647,8 @@ def judge_t0(w: World, task: TaskSpec, L: Layout) -> dict:
             return False
         if op == "released":
             return True
+        if op == "coverage_le":          # sim-only signals (stain, FEM cloth: bmkgen/cloth.py): never counted as met at t=0,
+            return not pos               # in either polarity (a negated leaf is treated as unmet too)
         if op == "joint_ge":
             return 0.0 >= float(arg.get("deg", 0)) / margin
         if op in DIST_LEAVES and arg.get("obj") in keep_objs and pos:

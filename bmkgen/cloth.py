@@ -1,0 +1,355 @@
+"""FEM cloth (towels) in bmkgen tasks: assets, judge signals, the runtime patch (2026-12-04, nine_dfm).
+
+genie_sim already simulates PhysX surface deformables (Isaac 6 OmniPhysicsDeformableBodyAPI + PhysxSurfaceDeformableBodyAPI)
+when the task yaml sets app.enable_deformable, and its ClothPinController (geniesim_benchmark/app/controllers/cloth_pin.py)
+is the grasp model for any policy: a gripper whose outer finger joint closes past -0.75 with >= 5 cloth nodes inside its
+jaw pocket (gripper_*_base_link + 0.2025 m, half extents 1.4 x 1.6 x 4 cm) pins those nodes (+ nearest, >= 60) to the
+gripper by a velocity servo; opening releases them. The gripper colliders are switched off in cloth tasks. bmkgen adds:
+
+  assets     write_cloth_usd: a flat rectangular towel, regular triangle grid (rules: 1 cm, ~1100 nodes), Isaac 6 surface
+             deformable on the mesh itself (rest shape = authored points), physics material + a textured look.
+             write_proxy_usd: a thin rigid box with the towel's footprint: what s0 / s1 / s5 see (size, placement);
+             s6 swaps it for the cloth asset in the genie scene (genie_task, project asset key `cloth`).
+  signals    judge inputs in WorldState.coverage (the bmk spec's coverage_le / residue predicates read them; a missing
+             key reads 1.0, so a signal that is not there never passes):
+               cloth.out        share of nodes outside the container's inner box (mode in;  goal <= 0.2)
+               cloth.corner_d   larger of the two corner distances across the fold line, m (mode fold; goal <= 0.05)
+               cloth.area       occupied 2 cm cells now / at the start (mode fold; goal <= 0.6)
+               cloth.uncover    share of the target disc (container opening) with no cloth above it (mode cover; <= 0.3)
+               cloth.pinned     grippers holding cloth nodes now (0 = released)
+               cloth.lift       highest node above its start height, m (diagnostic: grasped and lifted)
+  runtime    install() (sim_launch, BMK_CLOTH set by the layout's hook_env): StateReader.read appends the signals;
+             ClothPinController uses the device the PhysX tensors live on (genie hard-codes cuda:0; on a multi-GPU host
+             with physics on GPU k the pin crashed mixing cuda:0 and cuda:k tensors).
+
+BMK_CLOTH = {"mode": "in"|"fold"|"cover", "container": <contract object id>, "box_lo"/"box_hi": container-local
+inner box, "center": [x, y], "yaw_deg": cloth yaw, "half": [hx, hy] cloth half size, "fold_axis": "x"|"y" (cloth-local axis
+the fold halves), "disc": {"r": m, "local": [x, y]} (cover: container-local opening centre)}
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import shutil
+from pathlib import Path
+from typing import Dict, List, Optional
+
+# towel defaults (12-04 sub-test T1: 60 Hz, 1 cm grid, settles flat in < 1 s, 60 pinned nodes lift it with 1-2 cm lag)
+DEFAULTS = {"size": [0.32, 0.24], "res": 0.01, "density": 200.0, "thickness": 0.002, "stretch": 1000.0, "shear": 10.0,
+            "bend": 0.01, "static_friction": 0.8, "dynamic_friction": 0.6, "youngs": 5.0e5, "poisson": 0.45, "iters": 16,
+            "rest_offset": 0.002, "contact_offset": 0.006, "color": [0.75, 0.82, 0.9], "proxy_thick": 0.004}
+OUT_MAX = 0.2          # cloth in a container: at most this share of the nodes outside (>= 80 % inside)
+CORNER_MAX_M = 0.05    # fold: corresponding corners closer than this
+AREA_MAX = 0.6         # fold: projected area at most this share of the flat area ("about half")
+UNCOVER_MAX = 0.3      # cover: at least 70 % of the opening under cloth
+CELL_M = 0.02          # area cells
+COVER_STEP_M = 0.01    # cover: disc sample spacing
+COVER_NEAR_M = 0.015   # ... a sample is covered when a node lies within this horizontal distance
+
+
+def spec(d: Optional[dict]) -> dict:
+    out = dict(DEFAULTS)
+    out.update(d or {})
+    return out
+
+
+# ----------------------------------------------------------------------------- geometry (pure python / numpy)
+def grid(sx: float, sy: float, res: float):
+    """flat rectangle centred at the origin: points (z = 0), triangles (alternating diagonals), uv"""
+    nx, ny = int(round(sx / res)) + 1, int(round(sy / res)) + 1
+    xs = [-sx / 2 + sx * i / (nx - 1) for i in range(nx)]
+    ys = [-sy / 2 + sy * j / (ny - 1) for j in range(ny)]
+    pts = [(x, y, 0.0) for y in ys for x in xs]
+    tris = []
+    for j in range(ny - 1):
+        for i in range(nx - 1):
+            a, b, c, d = j * nx + i, j * nx + i + 1, (j + 1) * nx + i + 1, (j + 1) * nx + i
+            tris += [(a, b, c), (a, c, d)] if (i + j) % 2 else [(a, b, d), (b, c, d)]
+    uv = [((x + sx / 2) / sx, (y + sy / 2) / sy) for (x, y, _) in pts]
+    return pts, tris, uv, nx, ny
+
+
+def _rot(yaw_deg):
+    c, s = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
+    return c, s
+
+
+def to_local(P, center, yaw_deg):
+    """world (N, 3) -> frame at center [x, y(, z)] turned by yaw_deg (xy only, z kept)"""
+    import numpy as np
+    P = np.asarray(P, float)
+    c, s = _rot(yaw_deg)
+    dx, dy = P[:, 0] - center[0], P[:, 1] - center[1]
+    return np.column_stack([c * dx + s * dy, -s * dx + c * dy, P[:, 2]])
+
+
+def quat_yaw_deg(q) -> float:
+    w, x, y, z = (float(v) for v in q)
+    return math.degrees(math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)))
+
+
+def quat_mat(q):
+    import numpy as np
+    w, x, y, z = (float(v) for v in q)
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+def frac_in_box(P, pos, quat, lo, hi) -> float:
+    """share of the points inside the box lo..hi of a frame at pos / quat (w, x, y, z)"""
+    import numpy as np
+    P = np.asarray(P, float)
+    L = (P - np.asarray(pos, float)) @ quat_mat(quat)
+    ins = np.all((L >= np.asarray(lo, float)) & (L <= np.asarray(hi, float)), axis=1)
+    return float(ins.mean()) if len(P) else 0.0
+
+
+def corner_pairs(P0, center, yaw_deg, axis: str = "x"):
+    """node indices of the four corners (cloth-local frame) paired across the fold line: folding along cloth-local
+    `axis` brings the +axis corners onto the -axis ones -> [[i(+,+), i(-,+)], [i(+,-), i(-,-)]] (for axis y: x <-> y)"""
+    import numpy as np
+    L = to_local(P0, center, yaw_deg)
+    k = 0 if axis == "x" else 1
+    o = 1 - k
+
+    def corner(sk, so):
+        score = sk * L[:, k] + so * L[:, o]
+        return int(np.argmax(score))
+    return [[corner(1, 1), corner(-1, 1)], [corner(1, -1), corner(-1, -1)]]
+
+
+def cells(P, cell=CELL_M) -> int:
+    import numpy as np
+    P = np.asarray(P, float)
+    if not len(P):
+        return 0
+    return len({(int(a), int(b)) for a, b in np.floor(P[:, :2] / cell)})
+
+
+def disc_points(center, r, step=COVER_STEP_M):
+    import numpy as np
+    n = int(math.ceil(r / step))
+    g = [(center[0] + i * step, center[1] + j * step) for i in range(-n, n + 1) for j in range(-n, n + 1)
+         if (i * step) ** 2 + (j * step) ** 2 <= r * r]
+    return np.asarray(g, float)
+
+
+def cover_frac(P, center, r, near=COVER_NEAR_M) -> float:
+    """share of the disc (centre, radius r) samples with a node within `near` horizontally"""
+    import numpy as np
+    D = disc_points(center, r)
+    P = np.asarray(P, float)
+    if not len(P) or not len(D):
+        return 0.0
+    from scipy.spatial import cKDTree
+    d, _ = cKDTree(P[:, :2]).query(D, k=1)
+    return float((d <= near).mean())
+
+
+class Signals:
+    """judge signals from cloth node positions (world, (N, 3)) and the container pose; the first call fixes the
+    reference (start) values"""
+
+    def __init__(self, cfg: dict):
+        self.cfg = dict(cfg)
+        self.P0 = None
+        self.pairs = None
+        self.area0 = None
+
+    def compute(self, P, objects: Dict[str, object], pinned: int = 0) -> Dict[str, float]:
+        import numpy as np
+        P = np.asarray(P, float)
+        c = self.cfg
+        if self.P0 is None:
+            self.P0 = P.copy()
+            self.area0 = max(1, cells(P))
+            if c.get("mode") == "fold":
+                self.pairs = corner_pairs(P, c["center"], float(c.get("yaw_deg", 0.0)), c.get("fold_axis", "x"))
+        out = {"cloth.n": float(len(P)), "cloth.pinned": float(pinned),
+               "cloth.lift": float(max(0.0, (P[:, 2] - self.P0[:, 2]).max()))}
+        cont = objects.get(c.get("container")) if c.get("container") else None
+        mode = c.get("mode")
+        if mode == "in" and cont is not None:
+            out["cloth.out"] = 1.0 - frac_in_box(P, cont.pos, cont.quat, c["box_lo"], c["box_hi"])
+        elif mode == "fold":
+            out["cloth.corner_d"] = float(max(np.linalg.norm(P[a] - P[b]) for a, b in self.pairs))
+            out["cloth.area"] = cells(P) / self.area0
+        elif mode == "cover" and cont is not None:
+            R = quat_mat(cont.quat)
+            loc = c["disc"]["local"]
+            ctr = np.asarray(cont.pos, float) + R @ np.array([loc[0], loc[1], 0.0])
+            out["cloth.uncover"] = 1.0 - cover_frac(P, ctr[:2], float(c["disc"]["r"]))
+        return out
+
+
+# ----------------------------------------------------------------------------- assets (pxr)
+def write_cloth_usd(path: str, d: Optional[dict] = None, texture: Optional[str] = None) -> Path:
+    """flat towel as an Isaac 6 surface deformable (attribute names / types as deformableUtils authors them)"""
+    from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade, Vt
+    s = spec(d)
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    sx, sy = (float(v) for v in s["size"])
+    pts, tris, uv, nx, ny = grid(sx, sy, float(s["res"]))
+    if out.exists():
+        out.unlink()
+    st = Usd.Stage.CreateNew(str(out))
+    UsdGeom.SetStageUpAxis(st, UsdGeom.Tokens.z)
+    UsdGeom.SetStageMetersPerUnit(st, 1.0)
+    root = UsdGeom.Xform.Define(st, "/cloth")
+    st.SetDefaultPrim(root.GetPrim())
+    m = UsdGeom.Mesh.Define(st, "/cloth/mesh")
+    P = Vt.Vec3fArray([Gf.Vec3f(*p) for p in pts])
+    m.CreatePointsAttr(P)
+    m.CreateFaceVertexCountsAttr(Vt.IntArray([3] * len(tris)))
+    m.CreateFaceVertexIndicesAttr(Vt.IntArray([i for t in tris for i in t]))
+    m.CreateDoubleSidedAttr(True)
+    m.CreateExtentAttr(Vt.Vec3fArray([Gf.Vec3f(-sx / 2, -sy / 2, 0), Gf.Vec3f(sx / 2, sy / 2, 0)]))
+    m.CreateDisplayColorAttr(Vt.Vec3fArray([Gf.Vec3f(*s["color"])]))
+    pv = UsdGeom.PrimvarsAPI(m).CreatePrimvar("st", Sdf.ValueTypeNames.TexCoord2fArray, UsdGeom.Tokens.vertex)
+    pv.Set(Vt.Vec2fArray([Gf.Vec2f(*u) for u in uv]))
+    p = m.GetPrim()
+    for api in ("OmniPhysicsDeformableBodyAPI", "OmniPhysicsSurfaceDeformableSimAPI", "PhysicsCollisionAPI",
+                "PhysxSurfaceDeformableBodyAPI", "PhysxCollisionAPI", "MaterialBindingAPI"):
+        p.AddAppliedSchema(api)
+    p.CreateAttribute("omniphysics:restShapePoints", Sdf.ValueTypeNames.Point3fArray).Set(P)
+    p.CreateAttribute("omniphysics:restTriVtxIndices", Sdf.ValueTypeNames.Int3Array).Set(Vt.Vec3iArray([Gf.Vec3i(*t) for t in tris]))
+    p.CreateAttribute("physxCollision:contactOffset", Sdf.ValueTypeNames.Float).Set(float(s["contact_offset"]))
+    p.CreateAttribute("physxCollision:restOffset", Sdf.ValueTypeNames.Float).Set(float(s["rest_offset"]))
+    p.CreateAttribute("physxDeformableBody:enableSpeculativeCCD", Sdf.ValueTypeNames.Bool).Set(True)
+    p.CreateAttribute("physxDeformableBody:selfCollision", Sdf.ValueTypeNames.Bool).Set(True)
+    p.CreateAttribute("physxDeformableBody:solverPositionIterationCount", Sdf.ValueTypeNames.UInt).Set(int(s["iters"]))
+    # physics material
+    mp = UsdShade.Material.Define(st, "/cloth/physics_material").GetPrim()
+    for api in ("OmniPhysicsDeformableMaterialAPI", "OmniPhysicsSurfaceDeformableMaterialAPI"):
+        mp.AddAppliedSchema(api)
+    for k, v in (("density", s["density"]), ("dynamicFriction", s["dynamic_friction"]), ("staticFriction", s["static_friction"]),
+                 ("poissonsRatio", s["poisson"]), ("youngsModulus", s["youngs"]), ("surfaceThickness", s["thickness"]),
+                 ("surfaceStretchStiffness", s["stretch"]), ("surfaceShearStiffness", s["shear"]),
+                 ("surfaceBendStiffness", s["bend"])):
+        mp.CreateAttribute(f"omniphysics:{k}", Sdf.ValueTypeNames.Float).Set(float(v))
+    rel = p.CreateRelationship("material:binding:physics")
+    rel.SetTargets([mp.GetPath()])
+    rel.SetMetadata("bindMaterialAs", "weakerThanDescendants")
+    # look: UsdPreviewSurface, the towel texture when given (copied next to the asset)
+    look = UsdShade.Material.Define(st, "/cloth/look")
+    sh = UsdShade.Shader.Define(st, "/cloth/look/shader")
+    sh.CreateIdAttr("UsdPreviewSurface")
+    sh.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.9)
+    if texture and Path(texture).exists():
+        tex_name = "towel_diffuse" + Path(texture).suffix
+        shutil.copyfile(texture, out.parent / tex_name)
+        rd = UsdShade.Shader.Define(st, "/cloth/look/uv")
+        rd.CreateIdAttr("UsdPrimvarReader_float2")
+        rd.CreateInput("varname", Sdf.ValueTypeNames.Token).Set("st")
+        tx = UsdShade.Shader.Define(st, "/cloth/look/tex")
+        tx.CreateIdAttr("UsdUVTexture")
+        tx.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(f"./{tex_name}")
+        tx.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(rd.ConnectableAPI(), "result")
+        sh.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).ConnectToSource(tx.ConnectableAPI(), "rgb")
+    else:
+        sh.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*s["color"]))
+    look.CreateSurfaceOutput().ConnectToSource(sh.ConnectableAPI(), "surface")
+    UsdShade.MaterialBindingAPI(p).Bind(look)
+    root.GetPrim().SetCustomDataByKey("bmkgen_cloth", json.dumps({k: s[k] for k in s}))
+    st.GetRootLayer().Save()
+    return out
+
+
+def write_proxy_usd(path: str, d: Optional[dict] = None) -> Path:
+    """rigid stand-in with the towel's footprint (s0 normalizes it like any asset; s6 puts the cloth in its place)"""
+    from pxr import Gf, Usd, UsdGeom, Vt
+    s = spec(d)
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if out.exists():
+        out.unlink()
+    sx, sy = (float(v) for v in s["size"])
+    h = float(s["proxy_thick"])
+    st = Usd.Stage.CreateNew(str(out))
+    UsdGeom.SetStageUpAxis(st, UsdGeom.Tokens.z)
+    UsdGeom.SetStageMetersPerUnit(st, 1.0)
+    root = UsdGeom.Xform.Define(st, "/towel")
+    st.SetDefaultPrim(root.GetPrim())
+    m = UsdGeom.Mesh.Define(st, "/towel/body")
+    v = [(-sx / 2, -sy / 2, -h / 2), (sx / 2, -sy / 2, -h / 2), (sx / 2, sy / 2, -h / 2), (-sx / 2, sy / 2, -h / 2),
+         (-sx / 2, -sy / 2, h / 2), (sx / 2, -sy / 2, h / 2), (sx / 2, sy / 2, h / 2), (-sx / 2, sy / 2, h / 2)]
+    f = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
+    m.CreatePointsAttr(Vt.Vec3fArray([Gf.Vec3f(*p) for p in v]))
+    m.CreateFaceVertexCountsAttr(Vt.IntArray([4] * 6))
+    m.CreateFaceVertexIndicesAttr(Vt.IntArray([i for q in f for i in q]))
+    m.CreateDisplayColorAttr(Vt.Vec3fArray([Gf.Vec3f(*s["color"])]))
+    st.GetRootLayer().Save()
+    return out
+
+
+# ----------------------------------------------------------------------------- runtime (inside genie, physics thread)
+def _pin_device_fix():
+    """ClothPinController builds its own tensors on cuda:0; PhysX hands out tensors on the physics GPU"""
+    from geniesim_benchmark.app.controllers import cloth_pin as CP
+    C = CP.ClothPinController
+    if getattr(C, "_bmkgen_dev", False):
+        return
+    ev0 = C._ensure_view
+
+    def _ensure_view(self):
+        had = self._cloth_view is not None
+        ok = ev0(self)
+        if ok and not had:
+            try:
+                dev = str(self._cloth_view.get_simulation_nodal_positions().device)
+                if dev != self._device:
+                    self._device = dev
+                    self._body_idx = self._torch.tensor([0], dtype=self._torch.int32, device=dev)
+                    self._rest_positions = self._rest_positions.to(dev)
+                    print(f"[bmkgen] cloth pin tensors on {dev}", flush=True)
+            except Exception as e:  # noqa: BLE001
+                print(f"[bmkgen] cloth pin device fix failed: {type(e).__name__}: {e}", flush=True)
+        return ok
+
+    C._ensure_view = _ensure_view
+    C._bmkgen_dev = True
+
+
+def install(cfg_json: Optional[str] = None) -> None:
+    """StateReader.read appends the cloth signals (WorldState.coverage); pin device fix"""
+    cfg = json.loads(cfg_json or os.environ.get("BMK_CLOTH") or "{}")
+    try:
+        _pin_device_fix()
+    except Exception as e:  # noqa: BLE001
+        print(f"[bmkgen] cloth pin patch not installed: {type(e).__name__}: {e}", flush=True)
+    from bmk.adapters import geniesim_hook as gh
+    R = gh.StateReader
+    if getattr(R, "_bmkgen_cloth", False):
+        return
+    read0 = R.read
+
+    def read(self, t, physics_dt):
+        s = read0(self, t, physics_dt)
+        c = os.environ.get("BMK_CLOTH")
+        if not c:
+            return s
+        try:
+            sig = getattr(self, "_cloth_sig", None)
+            if sig is None or sig[0] != c:
+                sig = (c, Signals(json.loads(c)))
+                self._cloth_sig = sig
+            cp = getattr(self.api, "cloth_pin", None)
+            pos = cp._get_cloth_nodal_positions() if cp is not None else None
+            if pos is None:
+                return s
+            P = pos.detach().cpu().numpy()
+            pinned = sum(1 for a in ("left", "right") if cp._arm_state[a]["idx"] is not None)
+            s.coverage.update(sig[1].compute(P, s.objects, pinned))
+        except Exception as e:  # noqa: BLE001 - never break the judge; the signal is then missing (reads as failing)
+            n = getattr(self, "_cloth_err", 0)
+            if n < 5:
+                print(f"[bmkgen] cloth signals t={t:.2f}: {type(e).__name__}: {e}", flush=True)
+            self._cloth_err = n + 1
+        return s
+
+    R.read = read
+    R._bmkgen_cloth = True
+    print(f"[bmkgen] cloth signals installed ({cfg.get('mode')})", flush=True)
