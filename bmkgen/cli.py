@@ -101,7 +101,7 @@ def main(argv=None):
             infos = export_eval.build_per_task(a.project, select=a.select, variants=a.variants, dest=a.dest, tar=not a.no_tar,
                                                max_layouts=a.max_layouts)
             sys.exit(max([export_eval.install_local(a.project, i) for i in infos] or [0]) if a.install else (0 if infos else 1))
-        info = export_eval.build(a.project, select=a.select, variants=a.variants, dest=a.dest, tar=not a.no_tar)
+        info = export_eval.build(a.project, select=a.select, variants=a.variants, dest=a.dest, tar=not a.no_tar, max_layouts=a.max_layouts)
         sys.exit(export_eval.install_local(a.project, info) if a.install else 0)
     if a.cmd == "phys-compare":
         from .phys_compare import compare
