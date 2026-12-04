@@ -116,6 +116,12 @@ CAP_TEMPLATES: Dict[str, dict] = {
     "pick_lift": {"caps": ["DEX", "PER"], "sampler": "pick", "card": "pick", "t_max": 120, "null": ["never_grasped"],
                   "skills": ["navigate(src)", "grasp(obj)", "lift(obj)"],
                   "desc": "grasp the named item on the surface in front of the robot (distractors around it) and hold it up"},
+    "cooler_pick": {"caps": ["DEX", "MOB", "PLN"], "sampler": "cooler_pick", "card": "cooler_pick", "t_max": 420,
+                    "null": ["never_grasped"], "mobile": True,
+                    "skills": ["navigate(art)", "grasp(handle)", "follow_joint(joint, open)", "release(handle)",
+                               "navigate(src)", "grasp(obj)", "lift(obj)", "navigate(dst)", "place(obj, dst)", "release(obj)"],
+                    "desc": "GRASP.FROM_COOLER: open the fridge, take the item off its inner shelf and put it on the "
+                            "destination surface (outside the fridge, on the surface, released)"},
     "pull_front": {"caps": ["DEX", "SPA"], "sampler": "pull_front", "card": "pull_front", "t_max": 240,
                    "null": ["never_moved", "not_at_front"],
                    "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "place(obj, dst)", "release(obj)"],
@@ -952,6 +958,90 @@ def _s_place_on(S, tp):
     L = S._pick_place_irm() if S.w.irm_map() is not None else S._pick_place()
     L.params["card_objs"] = {"obj": L.placements[0].prim}
     return L
+
+
+COOLER_PICK_DIST_M = (0.42, 0.62)   # cooler_pick: base centre to the fridge front face for the shelf grasp
+COOLER_PICK_LAT_M = (0.0, 0.18)     # ... shifted this far to the side away from the hinge (the open door)
+
+
+def _s_cooler_pick(S, tp):
+    """the fridge on the floor with its door stance (open_articulated floor fridge), the item on its inner shelf
+    (bind.inner, fridge frame), a stance in front of the opening that reaches the item with the shelf front grasp
+    (IRM lookup), and the destination spot + stance (IRM, the grasp's base-frame hand class)"""
+    np = _np()
+    S5 = _S5()
+    w, b = S.w, S.b
+    M = w.irm_map()
+    if M is None:
+        raise S5.SampleError("cooler_pick needs the IRM")
+    from . import irm as I, primitives as PR
+    L = S._open_articulated()
+    fprim, f = next(iter(L.params["floor_objects"].items()))
+    a, oa = w.asset(b["art"]), w.asset(b["obj"])
+    inner = b["inner"]
+    yaw = math.radians(f["yaw_deg"])
+    R = np.array([[math.cos(yaw), -math.sin(yaw)], [math.sin(yaw), math.cos(yaw)]])
+    org = np.asarray(f["xy"], float)
+    f_loc = np.asarray(a.front[:2], float)
+    out_w = R @ f_loc / max(1e-9, np.linalg.norm(f_loc))          # door normal (out of the fridge)
+    hinge = float(L.params["door"]["hinge_side"])
+    lat_w = np.array([-out_w[1], out_w[0]])
+    front_face = float(np.dot(org, out_w)) + float(np.max(np.c_[a.lo[:2], a.hi[:2]] @ f_loc))   # front plane offset
+    for _ in range(60):
+        xl = float(S.rng.uniform(*inner["x"]))
+        yl = float(S.rng.uniform(*inner["y"]))
+        p = org + R @ [xl, yl]
+        z = float(f["z"]) + float(inner["z"]) - float(oa.lo[2]) + 0.002
+        oyaw = float(S.rng.uniform(-180, 180))
+        step = w.grasp_step(b["obj"], (p[0], p[1], z), oyaw)
+        sh = {"in": [round(float(-out_w[0]), 4), round(float(-out_w[1]), 4)], "front_d": round(float(inner["front"]) - xl, 4),
+              "headroom": float(inner.get("headroom", 0.38))}
+        step["shelf"] = sh
+        tg = I.Target.from_grasp_step(step)
+        st2 = None
+        for _k in range(20):
+            d = float(S.rng.uniform(*COOLER_PICK_DIST_M))
+            lat = float(S.rng.uniform(*COOLER_PICK_LAT_M)) * hinge
+            c = p + out_w * (front_face - float(np.dot(p, out_w)) + d) + lat_w * lat
+            yw = math.atan2(-out_w[1], -out_w[0])
+            if w.grid.rect_clearance(c, yw, w.fp) < rules.ROBOT_START_CLEARANCE_M:
+                continue
+            if M.target_classes(tg, [c[0], c[1], math.degrees(yw)]):
+                st2 = (float(c[0]), float(c[1]), yw)
+                break
+        if st2 is None:
+            continue
+        # destination: an IRM stance at dst that places with the grasp's base-frame hand class
+        dst = S.surf("dst")
+        reg = w.free_region(dst, []).buffer(-(oa.radius + rules.PLACE_EDGE_MARGIN_M))
+        cls = M.target_classes(tg, [st2[0], st2[1], math.degrees(st2[2])])
+        hand_dz = tg.obj["bottom_offset"] + PR.RELEASE_DZ_M + tg.obj["off"][2]
+        st3 = g = None
+        for _k in range(30):
+            g = S5._sample_point(S.rng, reg)
+            if g is None:
+                break
+            pt = I.Target(xyz=[g[0], g[1], dst.top_z + hand_dz], kind="place", classes_base=[cls[0]])
+            c3 = M.stances([pt], grid=w.grid, fp=w.fp, k=S5.IRM_TOP, scene=w.scene(), walkable=w.on_main,
+                           scene_top=S5.IRM_SCENE_TOP)
+            if c3:
+                _, st3 = S._irm_pick(c3)
+                break
+        if st3 is None:
+            continue
+        pl = S5.Placement(S.uprim(b["obj"]), b["obj"], (round(p[0], 4), round(p[1], 4), round(z, 4)), round(oyaw, 2), fprim)
+        L.placements = list(L.placements) + [pl]
+        L.params["sites"] += [{"stance": S5._st(st2), "targets": [{"kind": "grasp", "obj": pl.prim, "local": [0, 0, 0],
+                                                                   "approach": "side"}]},
+                              {"stance": S5._st(st3), "targets": [{"kind": "place", "obj": None,
+                                                                   "xyz": [g[0], g[1], w.plane_z(dst, g) - oa.lo[2] + 0.01],
+                                                                   "approach": "side"}]}]
+        L.params["shelf_grasp"] = {pl.prim: sh}
+        L.params["targets"] = {"dst": [round(g[0], 4), round(g[1], 4), round(float(dst.top_z), 4)]}
+        L.params["geo"].update(goal_polygon=dst.polygon, goal_top_z=dst.top_z, goal_xy=[round(g[0], 4), round(g[1], 4)])
+        L.params["card_objs"] = {"obj": pl.prim, "art": fprim}
+        return L
+    raise S5.SampleError(f"no reachable item spot on the inner shelf of {b['art']}")
 
 
 PULL_DEEP_M = 0.15        # pull_front: item centre at least this far behind the aisle-side edge at the start
@@ -1869,6 +1959,23 @@ def card(spec, assets, n_roles: dict) -> dict:
         c.update(steps=steps, goal={"all": [{"step_ok": {"id": "stopped"}},
                                             {"not": {"ever": {"others_moved": {"exclude": [], "min_cm": 2.0}}}}]},
                  violations=["knock_over", "fallen"], failure_tags={**fails, **_common_fail(["$mark"])})
+        return c
+    if kind == "cooler_pick":
+        params = {"obj": _ref(cat(b["obj"])), "art": _ref(cat(b["art"])), "geo": {"type": "text"}}
+        placed = {"all": [{"on_polygon": {"obj": "$obj", "polygon": "$geo.goal_polygon", "top_z": "$geo.goal_top_z", "gap_cm": 2.0}},
+                          {"outside": {"a": "$obj", "b": "$art"}},
+                          {"released": {"obj": "$obj"}}, {"not": {"tilted": {"obj": "$obj", "min_deg": 30}}}]}
+        steps = [{"id": "grasp", "expr": {"all": [{"holding": {"obj": "$obj"}}, {"lifted": {"obj": "$obj", "min_cm": 2}}]}},
+                 {"id": "out", "expr": {"all": [{"holding": {"obj": "$obj"}}, {"outside": {"a": "$obj", "b": "$art"}}]}},
+                 {"id": "placed", "expr": placed, "hold_s": 1.0, "keep_until": "end"}]
+        fails = {"never_grasped": {"desc": "没从冰箱里拿到商品", "when": {"not": {"step_done": {"id": "grasp"}}}},
+                 "not_out": {"desc": "拿起了但没拿出冰箱", "when": {"all": [{"step_done": {"id": "grasp"}}, {"not": {"step_done": {"id": "out"}}}]}},
+                 "not_placed": {"desc": "拿出来了但没放到目标台面上",
+                                "when": {"all": [{"step_done": {"id": "out"}}, {"not": {"step_done": {"id": "placed"}}}]}},
+                 "object_on_floor": {"desc": "商品掉到地上", "when": {"event": {"type": "drop_outside"}}}}
+        c = _hdr(spec, "basic", params, ["$obj", "$art"], instr)
+        c["order"] = "sequential"
+        c.update(steps=steps, goal={"step_ok": {"id": "placed"}}, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj", "$art"])})
         return c
     if kind == "pull_front":
         params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}
