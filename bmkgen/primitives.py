@@ -60,6 +60,8 @@ PLACE_DROP_M = 0.15           # lower from the carry height before moving over t
 PLACE_ABOVE_M = 0.06          # last approach from above the release point
 RELEASE_DZ_M = 0.005          # object bottom above the surface at release
 RETREAT_M = rules.PRE_GRASP_BACK_M   # 0.10 vertical retreat after release
+HANDLE_RELEASE_RETREAT_M = 0.06   # door handle release: the arm is near its limit after the 70 deg arc (12-04 sub-test T1a
+                                  # on mk_a2_frg: 0.10 m 0/10 blocks, 0.05 m 4/10, 0.02 m 6/10); 6 cm clears a vertical bar
 ELBOW_ABS_Y_MIN = 0.17        # elbow (arm_*_link4) |y| in base_link: the torso is hit at 0.15
 JOINT_MARGIN = 0.05
 TOP_YAWS = (0.0, 90.0, 45.0, -45.0)
@@ -244,7 +246,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             out["shelf"] = dict(sh)
         cpl = next((c for c in layout.placements if c.prim == pl.support), None)
         cam = assets.get(cpl.asset_id) if cpl is not None and (aid, k) not in moved else None
-        if cam is not None:                             # resting in a container: the approach must clear it too
+        if cam is not None and "shelf" not in out:      # resting in a container: the approach must clear it too
+            # (not for a shelf front grasp inside an appliance: the fridge is no tote, its "rim" is 1.7 m up, 12-04)
             out["container"] = {"xyz": list(cpl.xyz), "size": list(cam.size_m), "bottom_offset": cam.bottom_offset_m}
         return out
 
@@ -368,7 +371,15 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                           "release_dz": UPRIGHT_RELEASE_DZ_M, "above": PLACE_ABOVE_M})
         elif prim == "release":
             plc_sh = next((x.get("shelf") for x in reversed(steps) if x["op"] in ("place", "place_in")), None)
-            if any(x["op"] == "upright" for x in steps):   # set down upright with a level hand: back off along its axis
+            g_lvl = next((x for x in reversed(steps) if x["op"] == "grasp"), {})
+            if plc_sh is None and (g_lvl.get("shelf") or g_lvl.get("side_fwd")):
+                # grasped with a level hand (shelf / appliance front grasp) and set down on an open surface: back off
+                # along the hand axis (a vertical retreat with a level hand ran the wrist into its limit, 12-04 cooler)
+                plc_sh = {"front_d": 0.0}
+            last_g = next((x["op"] for x in reversed(steps) if x["op"] in ("grasp", "grasp_handle", "hold")), None)
+            if last_g == "grasp_handle":     # door handle after the arc: short back-off along the gripper axis
+                steps.append({"op": "release", "retreat": HANDLE_RELEASE_RETREAT_M})
+            elif any(x["op"] == "upright" for x in steps):   # set down upright with a level hand: back off along its axis
                 steps.append({"op": "release", "retreat": UPRIGHT_RETREAT_M, "axis": True})
             elif plc_sh:                     # released on a shelf layer: back out along the gripper axis
                 steps.append({"op": "release", "retreat": float(plc_sh["front_d"]) + FINGER_TIP_M + SHELF_RELEASE_OUT_M,
@@ -1258,6 +1269,11 @@ def expand(plan: dict, log=print) -> List[dict]:
             j = next((k for k in range(i + 1, len(steps)) if steps[k]["op"] == "release"), len(steps) - 1)
             block, stance, q = _plan_block(arm, steps[i:j + 1], stance, q, home, log)
             out += block
+            if s["op"] == "grasp_handle" and j + 1 < len(steps):
+                # door opened and more to do: arm home first (the joint approach from the door posture swept the
+                # open gripper through the item inside the fridge, 12-04 cooler_pick); reach_check.run mirrors it
+                out.append(_jt(arm.interp(q, home), "arm_home"))
+                q = home.copy()
             i = j + 1
             continue
         if s["op"] == "retreat":

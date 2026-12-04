@@ -74,8 +74,8 @@ MW_HANDLE_SHIFT_M = (0.0, 0.10)
 FLOOR_ART_DRAWS = 400            # floor spots tried for a fridge-like asset
 FLOOR_ART_CLEAR_M = 0.03         # its footprint vs the static scene
 FLOOR_ART_BACK_PROBE_M = 0.20    # clearance of the footprint moved this far back: small = backed against a wall
-FLOOR_ART_HANDLE_X = (0.62, 0.80)  # handle in the robot base frame (right arm, G2): forward
-FLOOR_ART_HANDLE_Y = (-0.36, -0.20)  # ... and to the right  # stance shifted towards the handle side (away from the door swing)
+FLOOR_ART_HANDLE_X = (0.82, 0.94)  # handle in the robot base frame (right arm, G2): forward (12-04 grid T1b on mk_a2_frg, door block with a 10 cm retreat: x 0.56-0.72 0/6, 0.80 4-7/8, 0.86-0.92 at y -0.28 8/8)
+FLOOR_ART_HANDLE_Y = (-0.32, -0.24)  # ... and to the right  # stance shifted towards the handle side (away from the door swing)
 CART_GAP_M = 0.05                # robot front to the handle of the cart it pushes
 PARK_GAP_M = 0.08                # robot to a parked cart beside it (> ROBOT_START_CLEARANCE_M)
 DIVERSE_M = 0.10                 # accepted layouts differ by at least this (primary object or stance)

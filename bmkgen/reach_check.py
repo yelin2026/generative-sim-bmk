@@ -386,9 +386,16 @@ class HostPlanner:
             pts, rad = np.concatenate([pts, pb]), np.concatenate([rad, np.zeros(len(pb))])
             poses = PR.drive_poses(stance0, legs, start=True)
             cl, k = PR.sweep_clearance(pts, rad, poses, scene=self.scene, cap=self.drive_clear + 0.05)
-            self.drives.append({"site": legs[-1].get("site"), "holding": True, "clearance": round(cl, 3)})
+            # the leg the worst pose lies on (s5 re-plans that leg's yaw profile; the last leg was blamed for a
+            # collision on the via leg, 12-04 bc4)
+            site = legs[-1].get("site")
+            for i in range(len(legs) - 1):
+                if k < len(PR.drive_poses(stance0, legs[:i + 1], start=True)):
+                    site = legs[i].get("site")
+                    break
+            self.drives.append({"site": site, "holding": True, "clearance": round(cl, 3)})
             if cl < self.drive_clear:
-                return {"ok": False, "kind": "drive", "site": legs[-1].get("site"), "holding": True, "drives": self.drives,
+                return {"ok": False, "kind": "drive", "site": site, "holding": True, "drives": self.drives,
                         "error": f"bimanual strafe: base / arms / box {cl:.3f} m from the scene < {self.drive_clear} "
                                  f"at base {[round(v, 2) for v in poses[k]]}"}
         return {"ok": True, "error": "", "stance": stance1, "q": self.home.copy()}
@@ -433,6 +440,8 @@ class HostPlanner:
                 if not r["ok"]:
                     return r
                 stance, q = r["stance"], r["q"]
+                if s["op"] == "grasp_handle" and j + 1 < len(steps):     # primitives.expand: arm home after a door
+                    q = self.home.copy()
                 i = j + 1
                 continue
             if s["op"] == "retreat":

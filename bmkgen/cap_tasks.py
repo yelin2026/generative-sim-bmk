@@ -1519,7 +1519,9 @@ def _s_bimanual(S, tp):
 
 BIM_CARRY_REACH_M = 0.15     # bim_carry: carton centre to the goal spot on surface B
 BIM_CARRY_FD_TOL_M = 0.06    # bim_carry: box ahead of the base at the release within this of the grasp
-BIM_CARRY_VIA_M = 0.45       # bim_carry: straight final approach (via pose at the goal heading this far before it)
+BIM_CARRY_VIA_STEPS_M = (0.45, 0.55, 0.65, 0.75, 0.85, 0.95, 1.05)  # bim_carry: straight final approach from a via pose at the
+                             # goal heading this far before it (the first whose held-box footprint clears the scene)
+BIM_CARRY_VIA_BOX_CLEAR_M = 0.06  # ... held box at the via vs the scene cloud (drive clearance 0.04 + arms margin)
 BIM_CARRY_MIN_GAP_M = 0.8    # bim_carry: stances at least this far apart (the nav check wants a >= 1.5 m route)
 
 
@@ -1572,6 +1574,13 @@ def _s_bim_carry(S, tp):
     fwd0 = np.array([math.cos(st[2]), math.sin(st[2])])
     fd0 = float(np.dot(np.asarray(p) - np.asarray(st[:2]), fwd0))      # box ahead of the base at the grasp
     inner2 = w.free_region(dst, removed).buffer(-rules.PLACE_EDGE_MARGIN_M)
+    from . import primitives as PR
+    scene = w.scene()
+    sz = float(a.hi[2] - a.lo[2])
+    bc0 = np.asarray(p, float) + np.array([[math.cos(yaw), -math.sin(yaw)], [math.sin(yaw), math.cos(yaw)]]) @ ((np.asarray(a.lo[:2]) + np.asarray(a.hi[:2])) / 2)
+    zb0 = w.plane_z(src, p) + 0.002
+    box_pts = PR.bim_box_points({"size": [float(v) for v in (a.hi - a.lo)], "xyz": [bc0[0], bc0[1], zb0 + sz / 2],
+                                 "yaw": math.degrees(yaw), "bottom_offset": sz / 2}, [st[0], st[1], math.degrees(st[2])], PR.BIM_LIFT_M)
     g = None
     for _ in range(60):                   # the box keeps its yaw relative to the base; the planner lowers it to any
         q = cands[int(S.rng.integers(len(cands)))]      # point ahead (bim_place_point), so search forward like src
@@ -1582,10 +1591,25 @@ def _s_bim_carry(S, tp):
         fwd2 = np.array([math.cos(st2[2]), math.sin(st2[2])])
         lat2 = np.array([-fwd2[1], fwd2[0]])
         off = float(S.rng.uniform(-0.04, 0.04))
-        # approach the goal stance straight: turn to the final heading BIM_CARRY_VIA_M before it (turning at the
+        # approach the goal stance straight: turn to the final heading before it (turning at the
         # table swung the held box into the rack behind the destination table, 12-04)
-        via = (st2[0] - fwd2[0] * BIM_CARRY_VIA_M, st2[1] - fwd2[1] * BIM_CARRY_VIA_M, st2[2])
-        if not w.on_main(via[:2]) or w.grid.rect_clearance(via[:2], via[2], w.fp) < rules.ROBOT_START_CLEARANCE_M:
+        # the via is far enough back that the held box (footprint at the via pose) clears the static scene: the
+        # strafe to the via passes the furniture next to the table (12-04 bc4: the tall shelf beside the west table)
+        via = None
+        for vd in BIM_CARRY_VIA_STEPS_M:
+            v = (st2[0] - fwd2[0] * vd, st2[1] - fwd2[1] * vd, st2[2])
+            if not w.on_main(v[:2]) or w.grid.rect_clearance(v[:2], v[2], w.fp) < rules.ROBOT_START_CLEARANCE_M:
+                break
+            # the held box (3-D side-face samples at the lifted height, the planner's bim_box_points) at the via for
+            # headings within 90 deg of the goal heading (30 deg steps): the drive arrives from behind and turns there
+            # (12-04 bc4: every yaw profile swept the tall shelf beside the table; the 2-D grid missed it)
+            poses = [[v[0], v[1], math.degrees(v[2]) + 30.0 * k] for k in range(-3, 4)]
+            ok = PR.sweep_clearance(box_pts, np.zeros(len(box_pts)), poses, scene=scene,
+                                    cap=BIM_CARRY_VIA_BOX_CLEAR_M + 0.05)[0] >= BIM_CARRY_VIA_BOX_CLEAR_M
+            if ok:
+                via = v
+                break
+        if via is None:
             continue
         for fd in np.arange(fd0 - BIM_CARRY_FD_TOL_M, fd0 + BIM_CARRY_FD_TOL_M + 1e-6, 0.02):   # hands keep ~their pose
             c = np.asarray(st2[:2]) + fwd2 * fd + lat2 * off
