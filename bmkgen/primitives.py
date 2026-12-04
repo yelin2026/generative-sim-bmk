@@ -246,7 +246,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
         cam = assets.get(cpl.asset_id) if cpl is not None and (aid, k) not in moved else None
         if cam is not None:                             # resting in a container: the approach must clear it too
             cxyz = list(cpl.xyz)
-            if cpl.support == "floor":                  # floor container (cart): it and its contents settle together
+            fo = (layout.params.get("floor_objects") or {}).get(cpl.prim) or {}
+            if cpl.support == "floor" and not fo.get("fixed"):   # free floor container (cart): it and its contents settle
                 cxyz[2] -= rules.FLOOR_SPAWN_CLEAR_M - 0.002
                 out["xyz"][2] -= rules.FLOOR_SPAWN_CLEAR_M - 0.002
                 out["center_z"] -= rules.FLOOR_SPAWN_CLEAR_M - 0.002
@@ -254,6 +255,13 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             ci = getattr(cam, "container_inner", None)
             if ci and ci.get("hi") is not None:        # basket rim (cart: the handle top is 9 cm higher)
                 out["container"]["rim"] = cxyz[2] + float(ci["hi"][2])
+                if cpl.support == "floor":             # floor container (cart): keep-out = the basket, not the whole
+                    lo_, hi_ = ci["lo"], ci["hi"]      # cart (its 0.47 m bounding circle covered the robot's own side)
+                    yw = math.radians(cpl.yaw_deg)
+                    cx, cy = (lo_[0] + hi_[0]) / 2, (lo_[1] + hi_[1]) / 2
+                    out["container"]["inner_xy"] = [cxyz[0] + math.cos(yw) * cx - math.sin(yw) * cy,
+                                                    cxyz[1] + math.sin(yw) * cx + math.cos(yw) * cy]
+                    out["container"]["inner_r"] = math.hypot(hi_[0] - lo_[0], hi_[1] - lo_[1]) / 2
         return out
 
     for prim, args in expand_skills(task.skills, b):
@@ -1379,6 +1387,9 @@ def container_keepout(gstep, stance):
     sz = c["size"]
     o = _yaw_to_base(stance, c["xyz"])
     zb = o[2] - c["bottom_offset"]
+    if c.get("inner_xy") is not None:      # floor container (cart): the basket cylinder up to its rim
+        oi = _yaw_to_base(stance, [c["inner_xy"][0], c["inner_xy"][1], c["rim"]])
+        return (oi[0], oi[1]), float(c["inner_r"]), zb, oi[2] + CONTAINER_KEEP_UP_M
     return (o[0], o[1]), math.hypot(sz[0], sz[1]) / 2, zb, zb + sz[2] + CONTAINER_KEEP_UP_M
 
 

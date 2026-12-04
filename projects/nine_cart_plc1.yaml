@@ -27,7 +27,7 @@ tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
-    - {id: plc1_cart_to_shelf, template: cart_to_surface, src: south_wall_shelf_top, dst: south_wall_shelf_top, bind: {obj: cola, container: shopping_cart},
+    - {id: plc1_cart_to_shelf, template: cart_to_surface, src: north_wall_shelf_4_lower, dst: north_wall_shelf_4_lower, bind: {obj: cola, container: shopping_cart},
        name_zh: "PLC-1 购物车→货架：把购物车里的商品放回货架层", zh: ["把购物车里的可乐拿出来，立着放回面前的货架上"],
        en: ["Take the cola out of the shopping cart and put it back upright on the shelf in front of you."]}
 layout: {host: gpu4b, per_task: 8, min_layouts: 5, n_try: 3000}
