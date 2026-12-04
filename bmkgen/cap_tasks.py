@@ -924,6 +924,9 @@ CART_PARK_GAP_M = 0.07        # cart parked beside the stance: robot footprint t
 CART_FWD_M = (0.05, 0.45)     # cart box centre along the stance heading (base x), drawn per layout (IRM 12-04: a top
                               # grasp at the basket bottom (0.49 m) reaches base x 0.1-0.5, |y| <= 0.7; nothing at x < 0.1)
 CART_FWD_ANY_M = (-0.45, 0.45) # ... when a second stance serves the cart (two-stance layouts): beside, ahead or behind
+CART_PLACE_HAND_UP_M = 0.30  # cart -> shelf (top hand): the layer above must clear item + this (hand, wrist, 6 cm approach);
+                              # 12-04: north_wall_shelf_4_lower (no layer above in the scan) dropped the cola through its
+                              # surface in 3/3 runs; shelf 3 lower (0.49 m headroom) holds items (mk_a2 sh2 / sh5)
 CART_ITEM_EDGE_M = 0.03       # items in the basket: this far inside the inner walls
 CART_DROP_ABOVE_RIM_M = 0.01  # into the cart: place_in target (support z) this far above the basket rim; place_in adds the
                               # 3 cm release_dz -> released ~4 cm above the rim (the level shelf hand cannot go into the basket)
@@ -1097,9 +1100,9 @@ def _s_cart_place(S, tp):
     dst = S.surf("dst")
     aid, cid = b["obj"], b["container"]
     a, ca = w.asset(aid), w.asset(cid)
-    if dst.kind == "shelf" and w.headroom(dst) < rules.SHELF_HEADROOM_M:
-        raise S5.SampleError(f"{dst.name}: headroom {w.headroom(dst):.2f} m < {rules.SHELF_HEADROOM_M} (top hand from the "
-                             f"cart cannot go under the layer above)")
+    need = float(a.size[2]) + CART_PLACE_HAND_UP_M
+    if dst.kind == "shelf" and w.headroom(dst) < need:
+        raise S5.SampleError(f"{dst.name}: headroom {w.headroom(dst):.2f} m < item + top hand {need:.2f} m")
     M = w.irm_map()
     if M is None:
         raise S5.SampleError("cart_to_surface needs the IRM")
