@@ -2200,6 +2200,8 @@ def _verify_rounds(ctx, w: World, states: Dict[str, dict]) -> List[dict]:
                                                                   "sec": r.get("sec")}}
             if not r["ok"]:
                 n_bad += 1
+                err = str(r.get("error") or "")[:400]
+                ctx.log(f"[s5] verify {tid} {L.name}: {err}")
                 st = states[tid]
                 st["acc"].remove(L)
                 st["rej"]["verify_expand"] = st["rej"].get("verify_expand", 0) + 1

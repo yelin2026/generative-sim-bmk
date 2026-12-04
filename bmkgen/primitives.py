@@ -44,7 +44,10 @@ WAIST_MOVE_CALLS = 10          # 'waist' executor step: policy calls spent comma
 UPRIGHT_RELEASE_DZ_M = 0.004  # upright: item bottom above the surface at release
 UPRIGHT_RETREAT_M = 0.10       # upright: back off along the (now level) gripper axis after release
 UPRIGHT_IN_RELEASE_DZ_M = 0.01  # place_in_upright: item bottom above the container floor at release
-UPRIGHT_IN_ABOVE_M = 0.06       # ... the standing item comes down from this far above that point (bottom clears the rim)
+UPRIGHT_IN_ABOVE_M = 0.06       # ... the standing item comes down from this far above that point, at least
+UPRIGHT_IN_RIM_CLEAR_M = 0.03   # ... this far above the container rim with its bottom
+UPRIGHT_IN_TURN_CLEAR_M = 0.05  # ... and is turned upright with its bottom this far above the table
+UPRIGHT_IN_IK_SEEDS = 120       # ... IK seeds for the level-hand posture
 SHELF_LIFT_M = 0.03            # shelf front grasp: lift just off the layer before pulling out
 SHELF_PULL_OUT_M = 0.15        # ... then pull back this far beyond the front edge (base -x) ...
 SHELF_CARRY_UP_M = 0.10        # ... rising this much above the grasp point (0.06: posture L0 lifted 5.4 cm vs the card 5 cm, 12-02)
@@ -376,8 +379,15 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                 tgt = (layout.params.get("targets") or {}).get(site) or (P.get("targets") or {}).get("container")
                 if tgt is None:
                     raise ValueError(f"layout {layout.name}: upright into {site}: no s5 target")
-                steps[-1].update(target=list(tgt), release_dz=float(b.get("release_dz", UPRIGHT_IN_RELEASE_DZ_M)),
-                                 above=UPRIGHT_IN_ABOVE_M)
+                rdz = float(b.get("release_dz", UPRIGHT_IN_RELEASE_DZ_M))
+                above = UPRIGHT_IN_ABOVE_M
+                hid = b.get(site)
+                cpl = placement_for(layout, hid) if isinstance(hid, str) and hid in assets else None
+                if cpl is not None:          # the item bottom clears the container rim on the way in
+                    cam = assets[hid]
+                    rim = cpl.xyz[2] - cam.bottom_offset_m + float(cam.size_m[2])
+                    above = max(above, rim - float(tgt[2]) - rdz + UPRIGHT_IN_RIM_CLEAR_M)
+                steps[-1].update(target=list(tgt), release_dz=rdz, above=round(above, 4))
         elif prim == "release":
             plc_sh = next((x.get("shelf") for x in reversed(steps) if x["op"] in ("place", "place_in")), None)
             if any(x["op"] == "upright" for x in steps):   # set down upright with a level hand: back off along its axis
@@ -1485,143 +1495,177 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
            "round": gstep.get("round")}
     for bi, s in enumerate(block[1:], 1):
         op = s["op"]
-        if op == "lift":
-            # carry pose: first feasible option whose swept envelope (object + arm) clears the static scene along the
-            # drive by CARRY_SCENE_CLEAR_M; without a scene the first feasible one (as reach_check's HostPlanner)
-            poses = drive_poses(stance, block[bi + 1:]) if SCENE is not None else []
-            seg, err, best = None, "", None
-            for opt in carry_options(s):
-                carry = carry_point(opt, hand, s)
-                try:
-                    sg = arm.chain(q, [hand, hand + [0, 0, s["dz"]], carry], Rc)
-                except PlanError as e:
-                    err = str(e)
-                    continue
-                if not poses:
-                    seg = (sg, carry, None)
-                    break
-                cl, k = sweep_clearance(*carry_envelope(arm, sg[-1], carry, obj), poses)
-                if best is None or cl > best[2]:
-                    best = (sg, carry, cl, opt, poses[k] if k >= 0 else None)
-                if cl >= rules.CARRY_SCENE_CLEAR_M:
-                    seg = (sg, carry, cl)
-                    break
-            if seg is None and best is not None and not strict:
-                seg = best[:3]
-            if seg is None:
-                raise PlanError("lift/carry: " + (f"best scene clearance {best[2]:.3f} m {best[3]} at base {best[4]}"
-                                                  if best else err))
-            if seg[2] is not None:
-                log(f"[primitives] carry {np.round(seg[1], 3).tolist()}: scene clearance {seg[2]:.3f} m over "
-                    f"{len(poses)} drive poses")
-            out += [_jt(seg[0], "lift_carry", slow=True), _grip("closed", 1)]
-            q, hand = seg[0][-1], seg[1]
-        elif op == "retreat":
-            seg = arm.chain(q, [hand, hand + [0, 0, s["dz"]]], Rc)
-            out.append(_jt(seg, "retreat", slow=True))
-            q, hand = seg[-1], hand + [0, 0, s["dz"]]
-        elif op == "navigate":            # holding an object: smaller base steps per inference (gentler accelerations)
-            for w in s["path"]:
-                d = _drive(w, 0.03)
-                d.update(step=rules.CARRY_HOLD_STEP_M, yaw=rules.CARRY_HOLD_YAW_DEG, chunk=rules.CARRY_DRIVE_CHUNK,
-                         max_n=200, name="carry")
-                out.append(d)
-            out[-1]["tol"] = 0.015
-            out.append(_grip("closed", 1))
-            stance = list(s["path"][-1])
-        elif op == "transit":
-            t = np.array(_yaw_to_base(stance, s["target"]))
-            dst = np.array([t[0], t[1], hand[2]])
-            seg = arm.chain(q, [hand, dst], Rc)
-            out.append(_jt(seg, "transit", slow=True))
-            q, hand = seg[-1], dst
-        elif op == "upright":
-            # turn the held item back by -roll about its own x axis (world: horizontal, the closing axis) while moving
-            # to the spot above where it lay, then lower it upright (object origin = box centre)
-            from scipy.spatial.transform import Rotation as _R
-            psi = math.radians(float(gstep.get("yaw", 0.0)) - float(stance[2]))
-            u = np.array([math.cos(psi), math.sin(psi), 0.0])
-            rot = _R.from_rotvec(u * math.radians(-float(s["roll"])))
-            Rf = rot * Rc
-            o0 = np.array(_yaw_to_base(stance, gstep["xyz"]))
-            size = list(gstep.get("size") or [0.05, 0.05, 0.1])
-            sup = o0[2] - size[1] / 2.0
-            if s.get("target") is not None:     # place_in_upright: over the container centre, onto its floor
+        try:
+            if op == "lift":
+                # carry pose: first feasible option whose swept envelope (object + arm) clears the static scene along the
+                # drive by CARRY_SCENE_CLEAR_M; without a scene the first feasible one (as reach_check's HostPlanner)
+                poses = drive_poses(stance, block[bi + 1:]) if SCENE is not None else []
+                seg, err, best = None, "", None
+                for opt in carry_options(s):
+                    carry = carry_point(opt, hand, s)
+                    try:
+                        sg = arm.chain(q, [hand, hand + [0, 0, s["dz"]], carry], Rc)
+                    except PlanError as e:
+                        err = str(e)
+                        continue
+                    if not poses:
+                        seg = (sg, carry, None)
+                        break
+                    cl, k = sweep_clearance(*carry_envelope(arm, sg[-1], carry, obj), poses)
+                    if best is None or cl > best[2]:
+                        best = (sg, carry, cl, opt, poses[k] if k >= 0 else None)
+                    if cl >= rules.CARRY_SCENE_CLEAR_M:
+                        seg = (sg, carry, cl)
+                        break
+                if seg is None and best is not None and not strict:
+                    seg = best[:3]
+                if seg is None:
+                    raise PlanError("lift/carry: " + (f"best scene clearance {best[2]:.3f} m {best[3]} at base {best[4]}"
+                                                      if best else err))
+                if seg[2] is not None:
+                    log(f"[primitives] carry {np.round(seg[1], 3).tolist()}: scene clearance {seg[2]:.3f} m over "
+                        f"{len(poses)} drive poses")
+                out += [_jt(seg[0], "lift_carry", slow=True), _grip("closed", 1)]
+                q, hand = seg[0][-1], seg[1]
+            elif op == "retreat":
+                seg = arm.chain(q, [hand, hand + [0, 0, s["dz"]]], Rc)
+                out.append(_jt(seg, "retreat", slow=True))
+                q, hand = seg[-1], hand + [0, 0, s["dz"]]
+            elif op == "navigate":            # holding an object: smaller base steps per inference (gentler accelerations)
+                for w in s["path"]:
+                    d = _drive(w, 0.03)
+                    d.update(step=rules.CARRY_HOLD_STEP_M, yaw=rules.CARRY_HOLD_YAW_DEG, chunk=rules.CARRY_DRIVE_CHUNK,
+                             max_n=200, name="carry")
+                    out.append(d)
+                out[-1]["tol"] = 0.015
+                out.append(_grip("closed", 1))
+                stance = list(s["path"][-1])
+            elif op == "transit":
                 t = np.array(_yaw_to_base(stance, s["target"]))
-                o0[:2], sup = t[:2], float(t[2])
-            c2 = rot.apply(-np.asarray(off, float))          # object origin relative to the hand after the turn
-            origin_f = np.array([o0[0], o0[1], sup + float(gstep.get("bottom_offset", size[2] / 2.0)) + s["release_dz"]])
-            hand_f = origin_f - c2
-            above = hand_f + [0, 0, s["above"]]
-            try:
-                seg = arm.chain(q, [hand, above], Rf, R0=Rc)
-                down = arm.chain(seg[-1], [above, hand_f], Rf)
-            except PlanError as e:
-                raise PlanError(f"upright turn: {e}")
-            out += [_jt(seg, "upright_turn", slow=True), _jt(down, "down", slow=True)]
-            q, hand, Rc = down[-1], hand_f, Rf
-        elif op in ("place", "place_in"):
-            t = np.array(_yaw_to_base(stance, s["target"]))
-            gd = np.array([t[0], t[1], t[2] + s["bottom_offset"] + s["release_dz"]]) + [0, 0, off[2]]
-            gd[:2] += off[:2]
-            pts, above = place_waypoints(hand, gd, s)
-            seg = arm.chain(q, pts, Rc)
-            down = arm.chain(seg[-1], [above, gd], Rc)
-            out += [_jt(seg, "above", slow=True), _jt(down, "down", slow=True)]
-            q, hand = down[-1], gd
-        elif op == "follow_joint":
-            seg, hand = _arc(arm, q, hand, Rc, s, gstep, stance)
-            out.append(_jt(seg, "follow_joint", slow=True))
-            q = seg[-1]
-        elif op == "push_to":
-            out += [_drive(w, 0.03) for w in s["path"]]
-            stance = list(s["path"][-1]) if s["path"] else stance
-        elif op == "push":                   # held tool (TOOL templates): its leading edge slides the object
-            from scipy.spatial.transform import Rotation as _R
-            yaw_b = float(gstep.get("yaw", 0.0)) - float(stance[2])
-            o2 = np.array(_yaw_to_base(stance, s["xyz"]))[:2]
-            d2 = np.array(_yaw_to_base(stance, s["goal"]))[:2] - o2
-            dl = tool_align(yaw_b, d2) if float(np.linalg.norm(d2)) > 1e-6 else 0.0
-            err = None
-            for a_ in ([dl, 0.0] if abs(dl) > 1e-3 else [0.0]):   # square the tool to the push; else as held
-                Rz = _R.from_euler("z", a_)
-                Rp = Rz * Rc
-                tool = {"off": Rz.apply(off), "size": obj["size"], "bottom_offset": obj["bottom_offset"],
-                        "yaw_b": yaw_b + math.degrees(a_)}
-                try:
-                    pre, a0, a1, post = push_points(s, stance, tool=tool, hand=hand)
-                    seg = arm.chain(q, [hand, pre, a0], Rp, R0=Rc)
-                    mv = arm.chain(seg[-1], [a0, a1], Rp)
-                    up = arm.chain(mv[-1], [a1, post], Rc, R0=Rp)
-                except PlanError as e:
-                    err = e
+                dst = np.array([t[0], t[1], hand[2]])
+                seg = arm.chain(q, [hand, dst], Rc)
+                out.append(_jt(seg, "transit", slow=True))
+                q, hand = seg[-1], dst
+            elif op == "upright":
+                # turn the held item back by -roll about its own x axis (world: horizontal, the closing axis) while moving
+                # to the spot above where it lay, then lower it upright (object origin = box centre)
+                from scipy.spatial.transform import Rotation as _R
+                psi = math.radians(float(gstep.get("yaw", 0.0)) - float(stance[2]))
+                u = np.array([math.cos(psi), math.sin(psi), 0.0])
+                rot = _R.from_rotvec(u * math.radians(-float(s["roll"])))
+                Rf = rot * Rc
+                o0 = np.array(_yaw_to_base(stance, gstep["xyz"]))
+                size = list(gstep.get("size") or [0.05, 0.05, 0.1])
+                sup = o0[2] - size[1] / 2.0
+                o_lie = o0.copy()
+                if s.get("target") is not None:     # place_in_upright: over the container centre, onto its floor
+                    t = np.array(_yaw_to_base(stance, s["target"]))
+                    o0[:2], sup = t[:2], float(t[2])
+                c2 = rot.apply(-np.asarray(off, float))          # object origin relative to the hand after the turn
+                origin_f = np.array([o0[0], o0[1], sup + float(gstep.get("bottom_offset", size[2] / 2.0)) + s["release_dz"]])
+                hand_f = origin_f - c2
+                above = hand_f + [0, 0, s["above"]]
+                if s.get("target") is not None:
+                    # place_in_upright: turn in place over the item's spot (its bottom UPRIGHT_IN_TURN_CLEAR_M above
+                    # the table), carry the level hand over the container, lower it in. One combined turn + travel
+                    # ran wrist joint 7 into its limit half way (s5 verify 12-05)
+                    sup0 = float(o_lie[2]) - size[1] / 2.0
+                    bot = float(gstep.get("bottom_offset", size[2] / 2.0))
+                    hand_t = np.array(hand, float)
+                    hand_t[2] = max(hand_t[2], sup0 + bot + UPRIGHT_IN_TURN_CLEAR_M - c2[2], above[2])
+                    # the turn as a joint-space move to an independently solved level-hand posture (a Cartesian
+                    # march on the grasp's IK branch hit the elbow joint limit, 12-05); joint interpolation stays
+                    # inside the joint limits, interp() checks the elbow
+                    paths = arm.branches(hand_f, Rf, [above, hand_t], q, n=UPRIGHT_IN_IK_SEEDS)
+                    err = "no IK branch reaches the level hand over the container"
+                    for path in paths:
+                        try:
+                            turn = arm.interp(q, path[0])
+                        except PlanError as e:
+                            err = str(e)
+                            continue
+                        k_ab = next((k for k, x in enumerate(path) if np.allclose(arm.fk(x)[0], above, atol=0.003)), None)
+                        k_ab = k_ab if k_ab is not None else len(path) // 2
+                        out += [_jt(turn, "upright_turn", slow=True), _jt(path[1:k_ab + 1], "over_container", slow=True),
+                                _jt(path[k_ab + 1:] or path[-1:], "down", slow=True)]
+                        q, hand, Rc = path[-1], hand_f, Rf
+                        break
+                    else:
+                        raise PlanError(f"upright turn: {err} ({len(paths)} branches)")
                     continue
-                if a_:
-                    log(f"[primitives] tool push {s.get('obj')}: hand turned {math.degrees(a_):+.1f} deg, tool square to the push")
-                break
-            else:
-                raise err
-            out += [_jt(seg, "tool_down", slow=True), _jt(mv, "push", slow=True), _jt(up, "tool_up", slow=True)]
-            q, hand = up[-1], np.asarray(post, float)   # tool_up turns back to Rc: off holds again
-        elif op == "release":
-            if g0op == "grasp_handle" or s.get("axis"):   # back off along the gripper axis, keeping the orientation
-                _, Rn = arm.fk(q)
-                ret = arm.chain(q, [hand, hand - Rn.apply([0, 0, s["retreat"]])], Rn)
+                try:
+                    seg = arm.chain(q, [hand, above], Rf, R0=Rc)
+                    down = arm.chain(seg[-1], [above, hand_f], Rf)
+                except PlanError as e:
+                    raise PlanError(f"upright turn: {e}")
+                out += [_jt(seg, "upright_turn", slow=True), _jt(down, "down", slow=True)]
+                q, hand, Rc = down[-1], hand_f, Rf
+            elif op in ("place", "place_in"):
+                t = np.array(_yaw_to_base(stance, s["target"]))
+                gd = np.array([t[0], t[1], t[2] + s["bottom_offset"] + s["release_dz"]]) + [0, 0, off[2]]
+                gd[:2] += off[:2]
+                pts, above = place_waypoints(hand, gd, s)
+                seg = arm.chain(q, pts, Rc)
+                down = arm.chain(seg[-1], [above, gd], Rc)
+                out += [_jt(seg, "above", slow=True), _jt(down, "down", slow=True)]
+                q, hand = down[-1], gd
+            elif op == "follow_joint":
+                seg, hand = _arc(arm, q, hand, Rc, s, gstep, stance)
+                out.append(_jt(seg, "follow_joint", slow=True))
+                q = seg[-1]
+            elif op == "push_to":
+                out += [_drive(w, 0.03) for w in s["path"]]
+                stance = list(s["path"][-1]) if s["path"] else stance
+            elif op == "push":                   # held tool (TOOL templates): its leading edge slides the object
+                from scipy.spatial.transform import Rotation as _R
+                yaw_b = float(gstep.get("yaw", 0.0)) - float(stance[2])
+                o2 = np.array(_yaw_to_base(stance, s["xyz"]))[:2]
+                d2 = np.array(_yaw_to_base(stance, s["goal"]))[:2] - o2
+                dl = tool_align(yaw_b, d2) if float(np.linalg.norm(d2)) > 1e-6 else 0.0
+                err = None
+                for a_ in ([dl, 0.0] if abs(dl) > 1e-3 else [0.0]):   # square the tool to the push; else as held
+                    Rz = _R.from_euler("z", a_)
+                    Rp = Rz * Rc
+                    tool = {"off": Rz.apply(off), "size": obj["size"], "bottom_offset": obj["bottom_offset"],
+                            "yaw_b": yaw_b + math.degrees(a_)}
+                    try:
+                        pre, a0, a1, post = push_points(s, stance, tool=tool, hand=hand)
+                        seg = arm.chain(q, [hand, pre, a0], Rp, R0=Rc)
+                        mv = arm.chain(seg[-1], [a0, a1], Rp)
+                        up = arm.chain(mv[-1], [a1, post], Rc, R0=Rp)
+                    except PlanError as e:
+                        err = e
+                        continue
+                    if a_:
+                        log(f"[primitives] tool push {s.get('obj')}: hand turned {math.degrees(a_):+.1f} deg, tool square to the push")
+                    break
+                else:
+                    raise err
+                out += [_jt(seg, "tool_down", slow=True), _jt(mv, "push", slow=True), _jt(up, "tool_up", slow=True)]
+                q, hand = up[-1], np.asarray(post, float)   # tool_up turns back to Rc: off holds again
+            elif op == "release":
+                if g0op == "grasp_handle" or s.get("axis"):   # back off along the gripper axis, keeping the orientation
+                    _, Rn = arm.fk(q)
+                    ret = arm.chain(q, [hand, hand - Rn.apply([0, 0, s["retreat"]])], Rn)
+                    out += [_grip("open", 3), _jt(ret, "release_retreat")]
+                    q = ret[-1]
+                    continue
+                # the open fingertips rise above the released object's top (bottles: 0.10 m left them around the neck)
+                top_above = obj["size"][2] - obj["bottom_offset"] - off[2]          # object top above the hand
+                dz = max(s["retreat"], top_above + FINGER_TIP_M + rules.RELEASE_TIP_CLEAR_M)
+                try:
+                    ret = arm.chain(q, [hand, hand + [0, 0, dz]], Rc)
+                except PlanError:
+                    dz = s["retreat"]
+                    ret = arm.chain(q, [hand, hand + [0, 0, dz]], Rc)
                 out += [_grip("open", 3), _jt(ret, "release_retreat")]
-                q = ret[-1]
-                continue
-            # the open fingertips rise above the released object's top (bottles: 0.10 m left them around the neck)
-            top_above = obj["size"][2] - obj["bottom_offset"] - off[2]          # object top above the hand
-            dz = max(s["retreat"], top_above + FINGER_TIP_M + rules.RELEASE_TIP_CLEAR_M)
-            try:
-                ret = arm.chain(q, [hand, hand + [0, 0, dz]], Rc)
-            except PlanError:
-                dz = s["retreat"]
-                ret = arm.chain(q, [hand, hand + [0, 0, dz]], Rc)
-            out += [_grip("open", 3), _jt(ret, "release_retreat")]
-            q, hand = ret[-1], hand + [0, 0, dz]
-        else:
-            raise PlanError(f"primitive {op} not supported inside a block")
+                q, hand = ret[-1], hand + [0, 0, dz]
+            else:
+                raise PlanError(f"primitive {op} not supported inside a block")
+        except PlanError as e:      # name the step (s5 verify / s8 logs: which motion of the block failed)
+            if str(e).startswith(op):
+                raise
+            raise PlanError(f"{op}: {e}") from None
     return out, stance, q
 
 

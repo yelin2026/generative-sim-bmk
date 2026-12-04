@@ -131,8 +131,9 @@ CAP_TEMPLATES: Dict[str, dict] = {
     # FINE (12-04): a long thin item (pen) lies on the table; grasp it near its top end, turn it upright in the hand
     # above the container and lower it in standing (the asset's +z = its long axis: nine_fine pen_upright wrapper)
     "place_in_upright": {"caps": ["DEX", "SPA"], "sampler": "put", "card": "put", "t_max": 240, "null": ["not_all_in"],
-                         "skills": ["navigate(src)", "for o in objs: grasp(o), lift(o), transit(container), "
-                                    "upright(o, container), release(o)"],
+                         # no transit: the turn itself carries the hand over the container (a level transit in the
+                         # top-grasp orientation ran wrist joint 7 into its limit, s5 verify 12-05)
+                         "skills": ["navigate(src)", "for o in objs: grasp(o), lift(o), upright(o, container), release(o)"],
                          "lie": True, "end_upright_deg": 30.0,
                          "desc": "the item lies on the table: pick it up, turn it upright and insert it into the container "
                                  "standing (item axis vs world up < end_upright_deg at the end)"},
@@ -390,7 +391,7 @@ def _footprint(S5, a, p, yaw):
     return S5._pt(p).buffer(a.radius)
 
 
-def _place_container(S, src, st, cid, removed, prim=None, avoid=()):
+def _place_container(S, src, st, cid, removed, prim=None, avoid=(), zone_r=CONT_ZONE_R, zone_deg=CONT_ZONE_DEG):
     """a container by its footprint (rectangle aligned with the table edge +-10 deg) in a wide zone in front of the
     stance, clear of `avoid` (footprints of what is already placed); returns (Placement, footprint polygon)"""
     np = _np()
@@ -398,7 +399,7 @@ def _place_container(S, src, st, cid, removed, prim=None, avoid=()):
     w = S.w
     a = w.asset(cid)
     free = w.free_region(src, removed)
-    zone = S5._sector(st[:2], st[2], r=CONT_ZONE_R, ang=CONT_ZONE_DEG)
+    zone = S5._sector(st[:2], st[2], r=zone_r, ang=zone_deg)
     reg = free.buffer(-(0.5 * min(a.size[0], a.size[1]) + 0.01)).intersection(zone)
     for q in avoid:
         reg = reg.difference(q.buffer(0.5 * min(a.size[0], a.size[1]) + rules.OBJECT_GAP_M))
@@ -440,41 +441,58 @@ def _place_items(S, src, st, aids, removed, polys=(), taken=()):
 
 LIE_GRIP_UP_FRAC = 0.33     # place_in_upright: grasp this share of the item length above its centre (toward the top end):
                             # the fingers stay above the container rim when the item stands on the container floor
-LIE_HAND_JITTER_DEG = 30.0  # ... the level hand after the turn within this of the stance heading (upright: 60 max)
+LIE_HAND_JITTER_DEG = 20.0  # ... the level hand after the turn within this of the stance -> container bearing
+LIE_CONT_ZONE_R = (0.40, 0.70)   # ... and the container close in front (a level hand far out / to the side ran
+LIE_CONT_ZONE_DEG = 45.0         # wrist joint 7 into its limit, s5 verify 12-05)
+LIE_TRIES = 30
 
 
 def _r_lie(a):
     return math.hypot(float(a.size[0]), float(a.size[2])) / 2
 
 
-def _lay_items(S, src, st, mv, removed, polys):
+def _lay_items(S, src, st, mv, removed, polys, aim=None):
     """place_in_upright: re-place the movers lying on their side (roll +-90 about their x axis) with their long axis
     across the stance heading, so the hand after the in-hand turn points away from the robot (as _s_upright); the
-    lying footprint (x by the long axis) clears the containers. Returns (placements, {prim: roll})"""
+    lying footprint (x by the long axis) clears the containers. aim: the point the turn happens over (the hand
+    then points from the stance toward it). Returns (placements, {prim: roll})"""
     S5 = _S5()
     w = S.w
-    region = w.free_region(src, removed).intersection(S5._sector(st[:2], st[2], r=ITEM_ZONE_R, ang=ITEM_ZONE_DEG))
+    free = w.free_region(src, removed)
+    region = free.intersection(S5._sector(st[:2], st[2], r=ITEM_ZONE_R, ang=ITEM_ZONE_DEG))
+    inner = free.buffer(-rules.PLACE_EDGE_MARGIN_M)
     out, lie, taken = [], {}, []
     for p in mv:
         a = w.asset(p.asset_id)
-        r = _r_lie(a)
-        reg = region.buffer(-(r + rules.PLACE_EDGE_MARGIN_M))
+        # lying footprint: x across, the long axis (asset z) along the item yaw's normal (Rx(+-90): z -> -+y)
+        lo2, hi2 = (float(a.lo[0]), float(a.lo[2])), (float(a.hi[0]), float(a.hi[2]))
+        hw = max(abs(lo2[0]), abs(hi2[0]))
+        reg = region.buffer(-(hw + rules.PLACE_EDGE_MARGIN_M))
         for poly in polys:
-            reg = reg.difference(poly.buffer(r + rules.OBJECT_GAP_M + 0.005))
-        for q, rq in taken:
-            reg = reg.difference(S5._pt(q).buffer(r + rq + rules.OBJECT_GAP_M))
-        q = S5._sample_point(S.rng, reg)
+            reg = reg.difference(poly.buffer(hw + rules.OBJECT_GAP_M))
+        for _ in range(LIE_TRIES):
+            q = S5._sample_point(S.rng, reg)
+            if q is None:
+                break
+            roll = 90.0 if S.rng.random() < 0.5 else -90.0
+            # hand after the turn = Rot(x_item, -roll) (0, 0, -1): heading yaw - 90 for roll +90, yaw + 90 for roll -90
+            jit = float(S.rng.uniform(-LIE_HAND_JITTER_DEG, LIE_HAND_JITTER_DEG))
+            head = math.degrees(st[2]) if aim is None else math.degrees(math.atan2(aim[1] - st[1], aim[0] - st[0]))
+            yaw = head + (90.0 if roll > 0 else -90.0) * (-1.0 if S.b.get("lie_hand_back") else 1.0) + jit
+            yaw = (yaw + 180.0) % 360.0 - 180.0
+            rect = S5.rect_poly(q, math.radians(yaw), lo2, hi2)
+            if not inner.contains(rect) or any(rect.distance(poly) < rules.OBJECT_GAP_M for poly in polys) \
+                    or any(rect.distance(t) < rules.OBJECT_GAP_M for t in taken):
+                continue
+            z = w.plane_z(src, q) + (-float(a.lo[1]) if roll > 0 else float(a.hi[1])) + 0.002
+            out.append(S5.Placement(p.prim, p.asset_id, (round(q[0], 4), round(q[1], 4), round(z, 4)), round(yaw, 2), src.name))
+            lie[p.prim] = roll
+            taken.append(rect)
+            break
+        else:
+            q = None
         if q is None:
             raise S5.SampleError(f"no free spot for the lying {p.asset_id} on {src.name}")
-        roll = 90.0 if S.rng.random() < 0.5 else -90.0
-        # hand after the turn = Rot(x_item, -roll) (0, 0, -1): heading yaw - 90 for roll +90, yaw + 90 for roll -90
-        jit = float(S.rng.uniform(-LIE_HAND_JITTER_DEG, LIE_HAND_JITTER_DEG))
-        yaw = math.degrees(st[2]) + (90.0 if roll > 0 else -90.0) + jit
-        yaw = (yaw + 180.0) % 360.0 - 180.0
-        z = w.plane_z(src, q) + (-float(a.lo[1]) if roll > 0 else float(a.hi[1])) + 0.002
-        out.append(S5.Placement(p.prim, p.asset_id, (round(q[0], 4), round(q[1], 4), round(z, 4)), round(yaw, 2), src.name))
-        lie[p.prim] = roll
-        taken.append((q, r))
     return out, lie
 
 
@@ -517,7 +535,11 @@ def _s_put(S, tp):
         cpl = Placement(cprim, cid, (floor[cprim]["xy"][0], floor[cprim]["xy"][1], floor[cprim]["z"]), floor[cprim]["yaw_deg"], "floor")
     polys = []
     if not ca.on_floor:
-        if S.rng.random() < 0.5:                         # container first, items around it
+        if tp.get("lie"):                                # the in-hand turn happens over the container: close in front
+            cpl, cpoly = _place_container(S, src, st, cid, removed, prim=cprim, zone_r=LIE_CONT_ZONE_R,
+                                          zone_deg=LIE_CONT_ZONE_DEG)
+            mv = _place_items(S, src, st, movers, removed, [cpoly])
+        elif S.rng.random() < 0.5:                       # container first, items around it
             cpl, cpoly = _place_container(S, src, st, cid, removed, prim=cprim)
             mv = _place_items(S, src, st, movers, removed, [cpoly])
         else:                                            # items first, the (big) container where room is left
@@ -530,9 +552,9 @@ def _s_put(S, tp):
         mv = _place_items(S, src, st, movers, removed, polys)
     lie = {}
     if tp.get("lie"):
-        mv, lie = _lay_items(S, src, st, mv, removed, polys)
+        mv, lie = _lay_items(S, src, st, mv, removed, polys, aim=cpl.xyz[:2])
     plc += mv
-    taken = [(p.xyz[:2], (_r_lie(w.asset(p.asset_id)) if p.prim in lie else w.asset(p.asset_id).radius)) for p in mv]
+    taken = [(p.xyz[:2], (_r_lie(w.asset(p.asset_id)) if p.prim in lie else w.asset(p.asset_id).radius)) for p in mv]   # distractors: circle
     if tp.get("others_cm"):                               # SAF clutter: distractors hug the (first) mover
         region = w.free_region(src, removed)        # neighbours may sit outside the item zone (not grasped)
         for poly in polys:
@@ -556,7 +578,7 @@ def _s_put(S, tp):
     L.params["targets"] = {"container": _container_target(S, ca, cpl)}
     if lie:
         L.params["lie"] = lie
-        L.params["grip_up"] = {p: LIE_GRIP_UP_FRAC * float(w.asset(a).size[2]) for p, a in
+        L.params["grip_up"] = {p: float(b.get("grip_up_frac", LIE_GRIP_UP_FRAC)) * float(w.asset(a).size[2]) for p, a in
                                ((q.prim, q.asset_id) for q in mv if q.prim in lie)}
     roles = {"container": cprim}
     roles.update({f"d{i}": p.prim for i, p in enumerate(mv, 1)})
