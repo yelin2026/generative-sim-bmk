@@ -253,7 +253,10 @@ def _irm_restance(S, L):
             tg.append(I.Target(xyz=[t["xyz"][0], t["xyz"][1], top + hand_dz], kind="place", frames=g0.frames))
     if not tg:
         return L
-    cands = M.stances(tg, grid=w.grid, fp=w.fp, k=S5.IRM_TOP, scene=w.scene(), walkable=w.on_main,
+    # k: more than IRM_TOP, so the bearing filter of _irm_pick (<= IRM_BEARING_MAX_DEG) has candidates left; it still
+    # picks among the best IRM_TOP of those (12-05 lng_indirect on bar_inner_low_counter: k=IRM_TOP -> 41 % of draws
+    # "no IRM stance with the target within 55 deg", s5 0/8 in 1500 tries)
+    cands = M.stances(tg, grid=w.grid, fp=w.fp, k=S5.IRM_SCENE_TOP, scene=w.scene(), walkable=w.on_main,
                       scene_top=S5.IRM_SCENE_TOP, robust=True)
     if not cands:
         raise S5.SampleError("no IRM stance for all grasps")

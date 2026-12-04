@@ -1,5 +1,5 @@
 # 9 类 x 3 BMK（12-05）HRI-3 理解间接请求，单独项目：nine_hri 里吧台内侧低柜（0.6 m）s5 0/8 in 1500 tries
-# （no free spot 1105 + IRM 朝向 <=55 deg 372），这里换成 0.76 m 的北岛台；拆出来是为了不让 nine_hri 的 s5 整体重采
+# （no free spot 1105 + IRM 朝向 <=55 deg 372）。原因：cap_tasks._irm_restance 只要 3 个 IRM 站位，朝向过滤后常为空 -> 已修（k=12）。北岛台面积不够（扇区 <=0.044 m², 需要 0.051）；拆成单独项目是为了不让 nine_hri 的 s5 整体重采
 name: nine_hri3_g2m
 out: "{assets_root}/bmkgen_out/20261204/nine_hri3_g2m"
 path_map:
@@ -36,7 +36,7 @@ tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
-    - {id: hri_indirect, template: lng_indirect, src: center_north_island_table, bind: {objs: [orange], container: bowl, distractors: [cola, sponge]},
+    - {id: hri_indirect, template: lng_indirect, src: bar_inner_low_counter, bind: {objs: [orange], container: bowl, distractors: [cola, sponge]},
        name_zh: "HRI-3 理解间接请求", zh: ["我有点饿了，给我拿个水果放碗里"], en: ["I'm a bit hungry - put a fruit in the bowl for me."]}
 layout: {host: gpu4b, per_task: 8, min_layouts: 5, n_try: 1500}
 physics: {host: gpu4}
