@@ -2165,7 +2165,9 @@ def _verify_rounds(ctx, w: World, states: Dict[str, dict]) -> List[dict]:
                 if "verify" in L.checks:
                     continue
                 pc = (L.checks.get("plan") or {}).get("detail") or {}
-                if pc.get("unsupported"):         # the planner cannot plan the template at all: nothing to verify
+                # the planner cannot plan the template at all: nothing to verify (FEM cloth: the host replica has no
+                # cloth op, genie's IK in primitives._plan_cloth decides)
+                if pc.get("unsupported") and not st["task"].template.startswith("dfm_cloth"):
                     L.checks["verify"] = {"ok": True, "detail": {"skipped": "plan unsupported"}}
                     continue
                 key = f"{tid}#{id(L)}"

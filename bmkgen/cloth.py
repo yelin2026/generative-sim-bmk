@@ -296,6 +296,25 @@ def _pin_device_fix():
 
     def _ensure_view(self):
         had = self._cloth_view is not None
+        if not had and self._sim_view is None:
+            # genie calls create_simulation_view("torch") without the stage id: in these runs PhysX then reports "Failed
+            # to get a valid attached USD stage id", the call raises and is retried on every physics step, ~1 s each
+            # (12-05 nine_dfm2 L0: physics at 0.9 Hz, the episode died on a 120 s render deadline). With the stage id it
+            # works at the first try (tools/cloth_scene_probe.py). Failures are retried every 60 steps only.
+            n = getattr(self, "_bmkgen_view_try", 0)
+            self._bmkgen_view_try = n + 1
+            if n % 60:
+                return False
+            try:
+                import omni.usd
+                from omni.physics.tensors import create_simulation_view
+                self._sim_view = create_simulation_view("torch", omni.usd.get_context().get_stage_id())
+                self._sim_view.set_subspace_roots("/")
+            except Exception as e:  # noqa: BLE001
+                self._sim_view = None
+                if n < 600:
+                    print(f"[bmkgen] cloth simulation view not ready (try {n}): {type(e).__name__}: {e}", flush=True)
+                return False
         ok = ev0(self)
         if ok and not had:
             try:

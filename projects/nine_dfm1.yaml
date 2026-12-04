@@ -15,7 +15,7 @@ assets:
      cloth: {usd: "{assets_root}/objects/bmkgen_cloth/towel_blue/cloth.usda"},
      provided: {annotation: {category: towel, name_zh: 毛巾, aliases: [towel]},
                 physics: {params: {mass_kg: 0.05, static_friction: 0.8, dynamic_friction: 0.6}}}}
-  - {id: hamper, path: "{assets_root}/objects/behavior1k_dec/hamper/hlgjme/usd/hlgjme.usd",
+  - {id: hamper, path: "{assets_root}/objects/behavior1k_dec/hamper/djrdum/usd/djrdum.usd",
      provided: {annotation: {category: laundry_basket, name_zh: 洗衣篮, aliases: [laundry basket]},
                 physics: {params: {mass_kg: 1.2, static_friction: 0.6, dynamic_friction: 0.5}}}}
 robot:
@@ -31,7 +31,7 @@ tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
-    - {template: dfm_cloth_in, src: center_north_island_table, bind: {obj: towel, container: hamper},
+    - {template: dfm_cloth_in, src: bar_inner_low_counter, bind: {obj: towel, container: hamper},
        zh: ["把桌上的毛巾放进洗衣篮里"], en: ["Put the towel on the table into the laundry basket."]}
 layout: {host: gpu4, per_task: 7, min_layouts: 5, n_try: 400}
 physics: {host: gpu4, allow_unverified_grasp: true}

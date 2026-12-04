@@ -31,7 +31,7 @@ tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
-    - {template: dfm_cloth_cover, src: center_south_island_table, bind: {obj: towel, container: bowl},
+    - {template: dfm_cloth_cover, src: bar_inner_low_counter, bind: {obj: towel, container: bowl},
        zh: ["用毛巾把碗盖住"], en: ["Cover the bowl with the towel."]}
 layout: {host: gpu4, per_task: 7, min_layouts: 5, n_try: 400}
 physics: {host: gpu4, allow_unverified_grasp: true}

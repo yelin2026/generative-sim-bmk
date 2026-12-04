@@ -522,11 +522,23 @@ def _s_put(S, tp):
     return L
 
 
-CLOTH_ZONE_R = (0.48, 0.66)    # cloth centre: distance from the stance (top-down reach of the G2 right arm at table height)
+CLOTH_ZONE_R = (0.48, 0.70)    # cloth centre: distance from the stance (top-down reach of the G2 right arm at table height)
 CLOTH_ZONE_DEG = 30.0
 CLOTH_YAW_JITTER_DEG = 8.0
 CLOTH_NEED_AREA = 0.03       # stance prefilter (s5 item sector 0.40-0.70 m): the towel itself is placed by _place_rect in its own
                              # zone; its 0.11 m2 never fits the item sector of a tea-room table (best 0.06, 12-05)
+
+
+CLOTH_FWD, CLOTH_LAT = (0.46, 0.62), (-0.06, 0.06)   # towel centre in the stance frame (m ahead, m to the left)
+CONT_FWD, CONT_LAT = (0.42, 0.70), (-0.50, -0.25)    # container centre (right of the towel; release reach is checked by genie IK)
+
+
+def _box_zone(st, fwd, lat):
+    """world polygon of the stance-frame box fwd x lat (x ahead, y to the left)"""
+    from shapely.geometry import Polygon
+    c, s_ = math.cos(st[2]), math.sin(st[2])
+    pts = [(fx, ly) for fx, ly in ((fwd[0], lat[0]), (fwd[1], lat[0]), (fwd[1], lat[1]), (fwd[0], lat[1]))]
+    return Polygon([(st[0] + c * fx - s_ * ly, st[1] + s_ * fx + c * ly) for fx, ly in pts])
 
 
 CLOTH_EDGE_MAX_M = 0.50       # stance at most this far from the table edge: the G2 top-down reach at table height ends at
@@ -594,14 +606,16 @@ def _s_cloth_put(S, tp):
     removed = sum((w.scene_prims_of(x) for x in (tid, cid)), [])
     st = _cloth_stance(S, src, removed)
     yaw = st[2] + math.pi / 2 + math.radians(float(S.rng.uniform(-CLOTH_YAW_JITTER_DEG, CLOTH_YAW_JITTER_DEG)))
-    tpl, tpoly = _place_rect(S, src, st, tid, removed, S5._sector(st[:2], st[2], r=CLOTH_ZONE_R, ang=CLOTH_ZONE_DEG), yaw)
-    cpl, cpoly = _place_container(S, src, st, cid, removed, avoid=[tpoly])
+    # both inside the right arm's top-down reach (tools/cloth_reachmap.py, waist leant -0.45: base y -0.40 .. 0.05):
+    # the towel ahead, the container on the right of it
+    tpl, tpoly = _place_rect(S, src, st, tid, removed, _box_zone(st, CLOTH_FWD, CLOTH_LAT), yaw)
+    cyaw = st[2] + math.radians(float(S.rng.uniform(-10, 10))) + (math.pi / 2 if ca.size[0] > ca.size[1] else 0.0)
+    cpl, cpoly = _place_rect(S, src, st, cid, removed, _box_zone(st, CONT_FWD, CONT_LAT), cyaw, avoid=[tpoly])
     top = tpl.xyz[2] + float(ta.lo[2])
     tgt = _container_target(S, ca, cpl)
+    # reach prefilter on the pinch only: the release above the container is decided by the genie IK check (s5 verify)
     sites = [{"stance": S5._st(st), "targets": [
-        {"kind": "cloth_grasp", "obj": None, "xyz": [tpl.xyz[0], tpl.xyz[1], round(top + 0.03, 4)], "approach": "top"},
-        {"kind": "cloth_release", "obj": None, "xyz": [tgt[0], tgt[1], round(cpl.xyz[2] + float(ca.hi[2]) + 0.15, 4)],
-         "approach": "top"}]}]
+        {"kind": "cloth_grasp", "obj": None, "xyz": [tpl.xyz[0], tpl.xyz[1], round(top + 0.03, 4)], "approach": "top"}]}]
     geo = _common_geo(S, src, st)
     L = S._layout(st, [tpl, cpl], sites, geo, removed=removed, primary=tpl.xyz[:2])
     L.params["targets"] = {"container": tgt}

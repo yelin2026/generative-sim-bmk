@@ -546,9 +546,21 @@ def _plan_cloth(plan: dict, s: dict, stance, q0, home, log):
                 seen.add(key)
                 try:
                     app = arm.interp(q0, q)
-                    segs, qq = [], q
+                    segs, qq, Rk = [], q, Rc
                     for a_, b_ in zip(P[:-1], P[1:]):
-                        seg = arm.march(a_, b_, Rc, qq, step=0.01)
+                        # the hand may turn about the vertical between phases (the cloth pin keeps world offsets, the
+                        # towel does not turn with the hand): first the current finger yaw, then the others
+                        seg, last = None, None
+                        for y2 in [None] + [v for v in CLOTH_YAWS]:
+                            R1 = Rk if y2 is None else frame([0, 0, -1], [math.cos(math.radians(y2)), math.sin(math.radians(y2)), 0])
+                            try:
+                                seg = arm.march(a_, b_, R1, qq, R0=Rk, step=0.01)
+                                Rk = R1
+                                break
+                            except PlanError as e2:
+                                last = e2
+                        if seg is None:
+                            raise last
                         segs.append(seg)
                         qq = seg[-1]
                     hm = arm.interp(qq, home)
