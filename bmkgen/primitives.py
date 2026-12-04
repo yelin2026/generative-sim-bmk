@@ -440,8 +440,9 @@ CLOTH_COVER_ABOVE_RIM_M = 0.04  # cover: hand above the bowl rim at release (the
 CLOTH_FOLD_LIFT_M = 0.08
 CLOTH_FOLD_ARC_M = 0.14       # fold: far edge carried over at this height above the table (mid way)
 CLOTH_FOLD_REL_M = 0.025      # fold: hand above the table at release
-CLOTH_FOLD_OVER_M = 0.04      # fold: carry the corner this far past the near corner (12-05 L0: released on it at 2.9 cm,
+CLOTH_FOLD_OVER_M = 0.01      # fold: carry the corner this far past the near corner (12-05 L0: released on it at 2.9 cm,
                               # the top layer then sprang back towards the fold to 6.3 cm)
+CLOTH_RETREAT_UP_M = 0.30     # fold: hands this high above the table before going home
 CLOTH_YAWS = (0.0, 90.0, 45.0, -45.0, 135.0)   # top-down hand: finger axis in the base frame
 
 
@@ -518,7 +519,9 @@ def cloth_fold_phases(s, stance) -> List[dict]:
             # hold still with the jaws shut first: the pin servo trails the moving hand by 1-2.4 cm (12-05 L1: released
             # 2.4 cm short, corner 6.7 cm off); standing still it catches up
             {"name": "settle", "pts": at(lambda g, t: [t[0], t[1], top + CLOTH_FOLD_REL_M]), "grip": "open", "n": 4},
-            {"name": "retreat", "pts": at(lambda g, t: [t[0], t[1], top + CLOTH_FOLD_REL_M + 0.12])}]
+            # straight up well clear before the joint-space way home: the forearms swept the released towel off the table
+            # (12-05 L2: the whole towel ended on the floor during cloth_home)
+            {"name": "retreat", "pts": at(lambda g, t: [t[0], t[1], top + CLOTH_RETREAT_UP_M])}]
 
 
 def _plan_cloth(plan: dict, s: dict, stance, q0, home, log):

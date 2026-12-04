@@ -411,7 +411,7 @@ def _place_container(S, src, st, cid, removed, prim=None, avoid=()):
             break
         yaw = st[2] + math.pi / 2 + math.radians(float(S.rng.uniform(-10, 10))) + (math.pi / 2 if a.size[1] > a.size[0] else 0.0)
         poly = _footprint(S5, a, p, yaw)
-        if free.buffer(1e-6).contains(poly.buffer(0.01)) and all(poly.distance(q) >= rules.OBJECT_GAP_M + 0.002 for q in avoid):
+        if free.buffer(1e-6).contains(poly.buffer(edge)) and all(poly.distance(q) >= rules.OBJECT_GAP_M + 0.002 for q in avoid):
             z = w.plane_z(src, p) - a.lo[2] + 0.002
             pl = S5.Placement(prim or S.uprim(cid), cid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(math.degrees(yaw), 2), src.name)
             return pl, poly
@@ -541,6 +541,7 @@ def _box_zone(st, fwd, lat):
     return Polygon([(st[0] + c * fx - s_ * ly, st[1] + s_ * fx + c * ly) for fx, ly in pts])
 
 
+CLOTH_FOLD_EDGE_M = 0.05
 CLOTH_EDGE_MAX_M = 0.50       # stance at most this far from the table edge: the G2 top-down reach at table height ends at
                               # ~0.65 m ahead of the base (tools/cloth_reachmap.py, 12-05), the towel lies >= its half size in
 
@@ -557,7 +558,7 @@ def _cloth_stance(S, src, removed):
     raise S5.SampleError(f"no stance within {CLOTH_EDGE_MAX_M} m of the edge of {src.name}")
 
 
-def _place_rect(S, src, st, aid, removed, zone, yaw, avoid=(), prim=None, tries=120):
+def _place_rect(S, src, st, aid, removed, zone, yaw, avoid=(), prim=None, tries=120, edge=0.01):
     """an asset by its rectangle footprint at a given yaw inside zone (polygon), clear of `avoid` footprints"""
     S5 = _S5()
     w = S.w
@@ -571,7 +572,7 @@ def _place_rect(S, src, st, aid, removed, zone, yaw, avoid=(), prim=None, tries=
         if p is None:
             break
         poly = S5.rect_poly(p, yaw, a.lo, a.hi)
-        if free.buffer(1e-6).contains(poly.buffer(0.01)) and all(poly.distance(q) >= rules.OBJECT_GAP_M + 0.002 for q in avoid):
+        if free.buffer(1e-6).contains(poly.buffer(edge)) and all(poly.distance(q) >= rules.OBJECT_GAP_M + 0.002 for q in avoid):
             z = w.plane_z(src, p) - a.lo[2] + 0.002
             return S5.Placement(prim or S.uprim(aid), aid, (round(p[0], 4), round(p[1], 4), round(z, 4)),
                                 round(math.degrees(yaw), 2), src.name), poly
@@ -608,7 +609,7 @@ def _s_cloth_put(S, tp):
     yaw = st[2] + math.pi / 2 + math.radians(float(S.rng.uniform(-CLOTH_YAW_JITTER_DEG, CLOTH_YAW_JITTER_DEG)))
     # both inside the right arm's top-down reach (tools/cloth_reachmap.py, waist leant -0.45: base y -0.40 .. 0.05):
     # the towel ahead, the container on the right of it
-    tpl, tpoly = _place_rect(S, src, st, tid, removed, _box_zone(st, CLOTH_FWD, CLOTH_LAT), yaw)
+    tpl, tpoly = _place_rect(S, src, st, tid, removed, _box_zone(st, CLOTH_FWD, CLOTH_LAT), yaw, edge=0.03)
     cyaw = st[2] + math.radians(float(S.rng.uniform(-10, 10))) + (math.pi / 2 if ca.size[0] > ca.size[1] else 0.0)
     cpl, cpoly = _place_rect(S, src, st, cid, removed, _box_zone(st, CONT_FWD, CONT_LAT), cyaw, avoid=[tpoly])
     top = tpl.xyz[2] + float(ta.lo[2])
@@ -634,7 +635,9 @@ def _s_cloth_flat(S, tp):
     removed = w.scene_prims_of(tid)
     st = _cloth_stance(S, src, removed)
     yaw = st[2] + math.pi / 2 + math.radians(float(S.rng.uniform(-CLOTH_YAW_JITTER_DEG, CLOTH_YAW_JITTER_DEG)))
-    tpl, _ = _place_rect(S, src, st, tid, removed, S5._sector(st[:2], st[2], r=(0.48, 0.64), ang=22.0), yaw)
+    # >= CLOTH_FOLD_EDGE_M from the table edges: the fold drags the bottom layer towards the robot (12-05 L0: the near
+    # edge lay 0-3 cm from the edge, went over it and the towel slid onto the floor)
+    tpl, _ = _place_rect(S, src, st, tid, removed, S5._sector(st[:2], st[2], r=(0.58, 0.70), ang=22.0), yaw, edge=CLOTH_FOLD_EDGE_M)
     top = tpl.xyz[2] + float(ta.lo[2])
     hx, hy = float(ta.size[0]) / 2, float(ta.size[1]) / 2
     c, s_ = math.cos(math.radians(tpl.yaw_deg)), math.sin(math.radians(tpl.yaw_deg))
