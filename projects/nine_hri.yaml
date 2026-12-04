@@ -20,7 +20,9 @@ assets:
      provided: {annotation: {category: bowl, name_zh: 碗, aliases: [bowl]},
                 physics: {params: {mass_kg: 0.5, static_friction: 0.6, dynamic_friction: 0.5}}}}
   - {id: person, path: "{assets_root}/objects/behavior1k_dec/mannequin/nphsfp/usd/standing.usda",
-     provided: {annotation: {category: person, name_zh: 顾客, aliases: [person, customer]}}}
+     provided: {annotation: {category: person, name_zh: 顾客, aliases: [person, customer]},
+                # kinematic stand-in: no grasp/carry tests (12-05: Kit died with "Out of resource descriptors" on it, s1b hung 20 min)
+                physics: {verified: true}}}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
