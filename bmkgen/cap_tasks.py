@@ -923,6 +923,7 @@ def _s_pick_in(S, tp):
 CART_PARK_GAP_M = 0.07        # cart parked beside the stance: robot footprint to the cart box (check_layout >= 0.05)
 CART_FWD_M = (0.05, 0.45)     # cart box centre along the stance heading (base x), drawn per layout (IRM 12-04: a top
                               # grasp at the basket bottom (0.49 m) reaches base x 0.1-0.5, |y| <= 0.7; nothing at x < 0.1)
+CART_FWD_ANY_M = (-0.45, 0.45) # ... when a second stance serves the cart (two-stance layouts): beside, ahead or behind
 CART_ITEM_EDGE_M = 0.03       # items in the basket: this far inside the inner walls
 CART_DROP_ABOVE_RIM_M = 0.01  # into the cart: place_in target (support z) this far above the basket rim; place_in adds the
                               # 3 cm release_dz -> released ~4 cm above the rim (the level shelf hand cannot go into the basket)
@@ -959,7 +960,7 @@ def _park_cart(S, st, cid, tries=60, side_any=False):
         else:                                        # across: local -x (basket end) towards the robot
             yaw = st[2] + side * math.pi / 2
             half_lat = 0.5 * (cfp.front + cfp.back)
-        fwd = float(S.rng.uniform(*CART_FWD_M))
+        fwd = float(S.rng.uniform(*(CART_FWD_ANY_M if side_any else CART_FWD_M)))
         lat = w.fp.half_width + CART_PARK_GAP_M + half_lat + float(S.rng.uniform(0.0, 0.04))
         c = np.asarray(st[:2], float) + S5._rot(st[2]) @ [fwd, side * lat]
         if w.grid.rect_clearance(c, yaw, cfp) < rules.ROBOT_START_CLEARANCE_M + 0.02:
