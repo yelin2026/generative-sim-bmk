@@ -1172,6 +1172,10 @@ def _s_cart_place(S, tp):
     L = S._layout(st1, [item], sites, geo, floor={cprim: fl}, removed=removed, primary=item.xyz[:2])
     L.params["stance_source"] = "irm"
     L.params["card_objs"] = {"obj": item.prim}
+    if dst.kind == "shelf":                # top hand onto a layer: line up in front of the goal, then straight in
+        info = w.shelf_info((float(g[0]), float(g[1])), float(dst.top_z))
+        if info:
+            L.params["place_front"] = info
     L.params["diverse_xy"] = list(fl["xy"])
     return L
 

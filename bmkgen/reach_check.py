@@ -664,7 +664,7 @@ class HostPlanner:
             elif op in ("place", "place_in"):
                 t = np.array(PR._yaw_to_base(stance, s["target"]))
                 gd = np.array([t[0], t[1], t[2] + s["bottom_offset"] + s["release_dz"]])[None] + off * [1, 1, 1]
-                pts, above = PR.place_waypoints(hand, gd, s)
+                pts, above = PR.place_waypoints(hand, gd, s, stance)
                 Q, alive = self.chain_pts(Q, alive, pts + [gd], R)
                 hand = gd
                 err = f"{op}: IK / limits"

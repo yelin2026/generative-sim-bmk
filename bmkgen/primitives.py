@@ -161,16 +161,25 @@ def carry_point(opt, hand, s=None):
     return hand + np.asarray(v) if kind == "rel" else np.broadcast_to(np.asarray(v, float), hand.shape).copy()
 
 
-def place_waypoints(hand, gd, s):
+def place_waypoints(hand, gd, s, stance=None):
     """carry -> release keyframes for hand / gd (3,) or rows (N, 3): change height at the carry xy to z_t, cross over at
     z_t, lower to `above`, then to gd. z_t = max(hand - drop, above): never lower than the above-release height before the
-    hand is over the release point (the old drop-then-move drove the cola into the edge of a higher target table)."""
+    hand is over the release point (the old drop-then-move drove the cola into the edge of a higher target table).
+    Top hand onto a shelf layer (s["front_in"], world inward normal of the shelf front, s["front_back"] m): first to a
+    point that far outside the front in line with the goal, then straight in (12-05 PLC-1: crossing the front
+    diagonally, the carried cola stopped against a product beside its free strip)."""
     import numpy as np
     hand, gd = np.asarray(hand, float), np.asarray(gd, float)
     above = gd + [0, 0, s["above"]]
     zt = np.maximum(hand[..., 2] - s["drop"], above[..., 2])
     p1 = hand.copy(); p1[..., 2] = zt
     p2 = above.copy(); p2[..., 2] = zt
+    if s.get("front_in") is not None and stance is not None:
+        th = math.radians(float(stance[2]))
+        fx, fy = float(s["front_in"][0]), float(s["front_in"][1])
+        ib = np.array([math.cos(th) * fx + math.sin(th) * fy, -math.sin(th) * fx + math.cos(th) * fy, 0.0])
+        pf = p2 - ib * float(s["front_back"])
+        return [hand, p1, pf, p2, above], above
     return [hand, p1, p2, above], above
 
 
@@ -376,6 +385,10 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                           "drop": PLACE_DROP_M, "above": PLACE_ABOVE_M})
             if prim == "place" and P.get("place_shelf"):     # onto a shelf layer: lower in front, cross in level
                 steps[-1]["shelf"] = dict(P["place_shelf"])
+            elif prim == "place" and P.get("place_front"):   # top hand onto a shelf layer: line up, then straight in
+                pf = P["place_front"]
+                r = math.hypot(*(am.size_m[:2])) / 2 if am else 0.04
+                steps[-1].update(front_in=[float(v) for v in pf["in"]], front_back=float(pf["front_d"]) + r + 0.06)
             if held[0] is not None:
                 pl0 = placement_for(layout, *held[0])
                 yaw0 = moved.get(held[0], {}).get("yaw", pl0.yaw_deg)
@@ -1569,7 +1582,7 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
             t = np.array(_yaw_to_base(stance, s["target"]))
             gd = np.array([t[0], t[1], t[2] + s["bottom_offset"] + s["release_dz"]]) + [0, 0, off[2]]
             gd[:2] += off[:2]
-            pts, above = place_waypoints(hand, gd, s)
+            pts, above = place_waypoints(hand, gd, s, stance)
             seg = arm.chain(q, pts, Rc)
             down = arm.chain(seg[-1], [above, gd], Rc)
             out += [_jt(seg, "above", slow=True), _jt(down, "down", slow=True)]
