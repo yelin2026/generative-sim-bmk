@@ -37,7 +37,7 @@ from typing import Dict, List, Optional
 
 # towel defaults (12-04 sub-test T1: 60 Hz, 1 cm grid, settles flat in < 1 s, 60 pinned nodes lift it with 1-2 cm lag)
 DEFAULTS = {"size": [0.32, 0.24], "res": 0.01, "density": 200.0, "thickness": 0.002, "stretch": 1000.0, "shear": 10.0,
-            "bend": 0.01, "static_friction": 0.8, "dynamic_friction": 0.6, "youngs": 5.0e5, "poisson": 0.45, "iters": 16,
+            "bend": 0.002, "static_friction": 0.8, "dynamic_friction": 0.6, "youngs": 5.0e5, "poisson": 0.45, "iters": 16,
             "rest_offset": 0.002, "contact_offset": 0.006, "color": [0.75, 0.82, 0.9], "proxy_thick": 0.004}
 OUT_MAX = 0.2          # cloth in a container: at most this share of the nodes outside (>= 80 % inside)
 CORNER_MAX_M = 0.05    # fold: corresponding corners closer than this
