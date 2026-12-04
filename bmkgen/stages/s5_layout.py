@@ -566,6 +566,15 @@ def _usd_info(path):
         f = np.zeros(2)
         f[ax] = np.sign(rel[ax])
         front = tuple(f)
+        # a pull bar on the door face: grasp centre so the closed fingertips stop DRAWER_TIP_CLEAR_M in front of the face
+        # behind the bar (12-04 Kosmo microwave: centre at the bar centre put the tips 3 cm into the door, the descend
+        # pushed the 12.9 kg microwave 3 cm back, the arc then tore at the handle and lifted the microwave)
+        Pm = P * mpu
+        ext = Pm.max(0) - Pm.min(0)
+        face = float((Pm[:, ax] * f[ax]).min())
+        from .. import primitives as PRM
+        w = float(min(ext[1 - ax], ext[2]))
+        handle[ax] = f[ax] * (face + DRAWER_TIP_CLEAR_M + max(PRM.finger_tip_depth(w), PRM.tip_depth_measured(w)))
     slide = None
     if handle is None:                         # no handle prim (BEHAVIOR-1K fridges): from the first revolute door
         try:
