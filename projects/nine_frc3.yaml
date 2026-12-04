@@ -14,7 +14,7 @@ scene:
   provided: {scene_meta: "{assets_root}/bmkgen_out/mk_a2_tbl_g2m/artifacts/s2_scene/scene_meta.json"}
 assets:
   - {id: jam_jar, path: "{assets_root}/objects/frc/jam_jar/asset.usda",
-     provided: {annotation: {category: jar, name_zh: 果酱罐, aliases: [jam jar, jar with a screw lid], grasps: [{pos: [0.0, 0.0, 0.163], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.072, kind: top, source: provided}]}, physics: {params: {static_friction: 0.9, dynamic_friction: 0.8}}}}
+     provided: {annotation: {category: jar, name_zh: 果酱罐, aliases: [jam jar, jar with a screw lid], grasps: [{pos: [0.0, 0.0, 0.168], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.060, kind: top, source: provided}]}, physics: {params: {static_friction: 0.9, dynamic_friction: 0.8}}}}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d

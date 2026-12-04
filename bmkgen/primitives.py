@@ -44,7 +44,7 @@ TWIST_PER_DEG = (150.0, 130.0, 110.0, 90.0, 70.0, 50.0)   # FRC twist: largest w
 TWIST_STEP_DEG = 10.0         # arc sub-steps (hand turned about the cap axis, not its own centre)
 TWIST_MAX_DQ = 0.6            # a jump larger than this (rad, any arm joint) between sub-steps = IK branch flip -> reject
 TWIST_REGRIP_DZ_M = 0.012     # open, rise this much, turn back, lower, close
-PRESS_DEPTH_M = 0.020         # screwdriver: hand commanded this far below tip-on-head contact (the arm position error presses; 6 mm: hand stalled 4 mm short, screw never turned, 12-05)
+PRESS_DEPTH_M = 0.010         # screwdriver: hand commanded this far below tip-on-head contact (arm position error presses; 6 mm stalled short, 20 mm pressed the head onto the plate, sub-tests T6-T9 12-05)
 PRESS_HOVER_M = 0.025         # ... approach from this far above the head
 PRESS_LIFT_M = 0.012          # ... tip lifted off the head this much for the turn back
 WAIST_MOVE_CALLS = 10          # 'waist' executor step: policy calls spent commanding the planning posture (~1.2 rad/s)

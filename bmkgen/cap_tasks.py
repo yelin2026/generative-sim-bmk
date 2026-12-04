@@ -1032,7 +1032,7 @@ FRC_TILT_DEG = 15.0          # bottle / jar / board must not tilt this much
 FRC_LIFT_CM = 3.0            # ... nor be lifted
 FRC_BOARD_MOVE_CM = 2.0      # frc_screw: the board must not be pushed away
 FRC_HOLDER_LOCAL = (0.07, 0.0)     # screw_board: holder hole centre in the board frame (tools/frc_assets.py)
-FRC_SCREW_LOCAL = (-0.05, 0.0, 0.035)   # screw head top in the board frame
+FRC_SCREW_LOCAL = (-0.05, 0.0, 0.037)   # screw head top in the board frame (2 mm gap over the plate)
 FRC_PLATE_TOP_M = 0.03       # board plate top above the board origin (the screwdriver tip rests on it)
 
 

@@ -131,10 +131,10 @@ for F in (0.0, 2.0, 5.0, 10.0, 20.0):
     st = omni.usd.get_context().get_stage()
     ps = add(st, "board", f"{A}/screw_board/asset.usda", (0.0, 0.0, 0.001))
     # screw head top at z = 0.001 + 0.03 + 0.005; screwdriver tip origin there (+0.5 mm)
-    pd = add(st, "sd", f"{A}/screwdriver/asset.usda", (-0.05, 0.0, 0.0365))
+    pd = add(st, "sd", f"{A}/screwdriver/asset.usda", (-0.05, 0.0, 0.0385))
     j = UsdPhysics.Joint.Define(st, "/World/rig")
     j.CreateBody1Rel().SetTargets([Sdf.Path(pd)])
-    j.CreateLocalPos0Attr(Gf.Vec3f(-0.05, 0.0, 0.0365))
+    j.CreateLocalPos0Attr(Gf.Vec3f(-0.05, 0.0, 0.0385))
     for dof in ("transX", "transY", "rotX", "rotY"):
         L = UsdPhysics.LimitAPI.Apply(j.GetPrim(), dof)
         L.CreateLowAttr(1.0); L.CreateHighAttr(-1.0)     # low > high = locked

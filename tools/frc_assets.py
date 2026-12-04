@@ -21,11 +21,14 @@ from pathlib import Path
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade
 
 # ---- calibration knobs (sub-tests T1-T3, see the report)
-CAP_FRICTION_NM = 0.10        # bottle cap static friction effort (N*m)
-LID_FRICTION_NM = 0.10        # jar lid
-SCREW_FRICTION_NM = 0.015     # screw: tip friction torque mu*F*r_patch must beat it -> needs axial force
+# 12-05 sub-tests T6/T8/T9: PhysX joint friction efforts grow with the joint load (screw locked at >= 10-20 N axial,
+# caps locked under the finger clamp -> bottle turned on the table). Resistance is an angular drive with damping only
+# (stiffness 0): torque = D * speed, independent of the load; joints hold still without a torque (T9c).
+CAP_DAMPING = 0.05            # N*m*s/rad: cap / lid turned at ~0.5 rad/s needs ~0.025 N*m
+LID_DAMPING = 0.05
+SCREW_DAMPING = 0.02          # screw: the tip's friction torque mu*F*r_patch must carry it -> needs axial force (T9a)
 TORSION_PATCH_M = 0.004
-JOINT_DAMPING = 0.002         # viscous (N*m*s/rad): no free spinning after a release
+GAP_M = 0.002                 # cap / lid / screw head clear of the part below (head on the plate locked the screw at 50 N)
 
 
 def _mat_vis(stage, path, rgb, rough=0.5, metal=0.0):
@@ -111,11 +114,13 @@ def joint(stage, path, kind, b0, b1, pos0, lo, hi, friction=0.0, damping=0.0, po
     J.CreateUpperLimitAttr(hi)
     p = J.GetPrim()
     ax = "angular" if kind == "rev" else "linear"
-    if friction or damping:
-        p.AddAppliedSchema(f"PhysxJointAxisAPI:{ax}")
-        p.CreateAttribute(f"physxJointAxis:{ax}:staticFrictionEffort", Sdf.ValueTypeNames.Float).Set(friction)
-        p.CreateAttribute(f"physxJointAxis:{ax}:dynamicFrictionEffort", Sdf.ValueTypeNames.Float).Set(friction * 0.8)
-        p.CreateAttribute(f"physxJointAxis:{ax}:viscousFrictionCoefficient", Sdf.ValueTypeNames.Float).Set(damping)
+    if damping:                 # damping-only drive (units per degree for angular drives)
+        d = UsdPhysics.DriveAPI.Apply(p, ax)
+        d.CreateTypeAttr("force")
+        d.CreateStiffnessAttr(0.0)
+        d.CreateDampingAttr(damping * (math.pi / 180.0 if kind == "rev" else 1.0))
+        d.CreateTargetVelocityAttr(0.0)
+        d.CreateMaxForceAttr(1.0e6)
     return p
 
 
@@ -154,7 +159,7 @@ def twist_bottle(out: Path):
     cyl(st, R + "/body/shoulder", 0.030, 0.025, 0.1625, green, ph_body)
     cyl(st, R + "/body/neck", 0.014, 0.030, 0.190, green, ph_body)
     # cap: R 0.020 x 0.025, sits on the neck top (z 0.205 .. 0.230); link origin = cap centre
-    zc = 0.2055 + 0.0125
+    zc = 0.205 + GAP_M + 0.0125
     cap = link(st, R + "/cap", 0.02, (0, 0, zc))
     cyl(st, R + "/cap/shell", 0.020, 0.025, 0.0, white, ph_cap)
     for k in range(12):      # grip ribs (visual)
@@ -162,7 +167,7 @@ def twist_bottle(out: Path):
         box(st, R + f"/cap/rib{k}", (0.002, 0.003, 0.022), (0.0201 * math.cos(a), 0.0201 * math.sin(a), 0.0), 30 * k,
             white, collide=False)
     joint(st, R + "/cap_joint", "rev", body.GetPath(), cap.GetPath(), (0, 0, zc), -370.0, 5.0,
-          CAP_FRICTION_NM, JOINT_DAMPING)
+          0.0, CAP_DAMPING)
     st.GetRootLayer().Save()
 
 
@@ -175,28 +180,32 @@ def jam_jar(out: Path):
     ph_jar = _mat_phys(st, R + "/Looks/ph_jar", 0.8)
     ph_lid = _mat_phys(st, R + "/Looks/ph_lid", 1.0)
     jar = link(st, R + "/jar", 1.4)
-    cyl(st, R + "/jar/main", 0.045, 0.10, 0.05, glass, ph_jar)
-    cyl(st, R + "/jar/shoulder", 0.038, 0.008, 0.104, glass, ph_jar)
-    cyl(st, R + "/jar/neck", 0.028, 0.022, 0.119, glass, ph_jar)          # neck top z 0.130
+    # 12-05: lid 6 cm (was 7.2 cm: near the 9 cm max opening the fingers slid off it while turning)
+    RN, RL, HL = 0.022, 0.030, 0.024          # neck, lid radius, lid height
+    cyl(st, R + "/jar/main", 0.040, 0.10, 0.05, glass, ph_jar)
+    cyl(st, R + "/jar/shoulder", 0.032, 0.008, 0.104, glass, ph_jar)
+    cyl(st, R + "/jar/neck", RN, 0.022, 0.119, glass, ph_jar)          # neck top z 0.130
     z_top = 0.130
-    z_lb = z_top + 0.001                       # lid bottom
-    # lug ring: 14 boxes over -140..140 deg, radial 0.0275..0.031, z [z_lb-0.006, z_lb-0.002]
+    z_lb = z_top + GAP_M                       # lid bottom
+    # lug ring: 14 boxes over -140..140 deg, radial RN-0.0005 .. RN+0.0035, z [z_top-0.004, z_top]
+    r_l = RN + 0.0015
     for k in range(14):
         a = -130.0 + 20.0 * k
-        r = 0.0295
-        box(st, R + f"/jar/lug{k}", (0.0045, 0.0104, 0.004),
-            (r * math.cos(math.radians(a)), r * math.sin(math.radians(a)), z_lb - 0.004), a, glass, ph_jar)
+        box(st, R + f"/jar/lug{k}", (0.004, 2 * r_l * math.tan(math.radians(10.0)) + 0.0004, 0.004),
+            (r_l * math.cos(math.radians(a)), r_l * math.sin(math.radians(a)), z_top - 0.002), a, glass, ph_jar)
     lid_turn = link(st, R + "/lid_turn", 0.005, (0, 0, z_lb))
-    zc = z_lb + 0.010
+    zc = z_lb + HL / 2
     lid = link(st, R + "/lid", 0.06, (0, 0, zc))
-    cyl(st, R + "/lid/top", 0.036, 0.020, 0.0, lidc, ph_lid)
-    cyl(st, R + "/lid/skirt", 0.0362, 0.012, -0.016, lidc, collide=False)   # visual skirt over the lug zone
-    # tab at lid-local angle 0: radial 0.0298..0.035, z [z_lb-0.0105, z_lb-0.0075]; post outside the lug ring
-    box(st, R + "/lid/tab", (0.0052, 0.008, 0.003), (0.0324, 0.0, (z_lb - 0.009) - zc), 0.0, lidc, ph_lid)
-    box(st, R + "/lid/post", (0.0035, 0.008, 0.0105), (0.0343, 0.0, (z_lb - 0.00525) - zc), 0.0, lidc, ph_lid)
+    cyl(st, R + "/lid/top", RL, HL, 0.0, lidc, ph_lid)
+    cyl(st, R + "/lid/skirt", RL + 0.0002, 0.012, -HL / 2 - 0.006, lidc, collide=False)   # visual skirt over the lugs
+    # tab at lid-local angle 0 under the lugs: radial RN+0.0015 .. RN+0.0065, z [z_top-0.0085, z_top-0.0055];
+    # post outside the lug ring (radial RN+0.0045 .. RN+0.008) from the tab up to the lid
+    box(st, R + "/lid/tab", (0.005, 0.008, 0.003), (RN + 0.004, 0.0, (z_top - 0.007) - zc), 0.0, lidc, ph_lid)
+    box(st, R + "/lid/post", (0.0035, 0.008, z_lb - (z_top - 0.0085)), (RN + 0.0058, 0.0, ((z_lb + z_top - 0.0085) / 2) - zc),
+        0.0, lidc, ph_lid)
     joint(st, R + "/lid_turn_joint", "rev", jar.GetPath(), lid_turn.GetPath(), (0, 0, z_lb), -5.0, 190.0,
-          LID_FRICTION_NM, JOINT_DAMPING)
-    joint(st, R + "/lid_lift_joint", "pri", lid_turn.GetPath(), lid.GetPath(), (0, 0, 0.010), 0.0, 0.25)
+          0.0, LID_DAMPING)
+    joint(st, R + "/lid_lift_joint", "pri", lid_turn.GetPath(), lid.GetPath(), (0, 0, HL / 2), 0.0, 0.25)
     st.GetRootLayer().Save()
 
 
@@ -222,13 +231,13 @@ def screw_board(out: Path):
     box(st, R + "/board/h_w", (wt, hole, hz), (hx - (hole + wt) / 2, 0.0, zc), 0, dark, ph_wood)
     # screw at x = -0.05: head R 0.009 x 0.005 above the plate (z T .. T+0.005), shank (visual)
     sx = -0.05
-    zs = T + 0.0025
+    zs = T + GAP_M + 0.0025
     screw = link(st, R + "/screw", 0.01, (sx, 0, zs))
     cyl(st, R + "/screw/head", 0.009, 0.005, 0.0, steel, ph_head, torsion=TORSION_PATCH_M)
     box(st, R + "/screw/slot_a", (0.014, 0.0015, 0.001), (0, 0, 0.0026), 0, dark, collide=False)
     box(st, R + "/screw/slot_b", (0.014, 0.0015, 0.001), (0, 0, 0.0026), 90, dark, collide=False)
     joint(st, R + "/screw_joint", "rev", board.GetPath(), screw.GetPath(), (sx, 0, zs), -800.0, 5.0,
-          SCREW_FRICTION_NM, JOINT_DAMPING)
+          0.0, SCREW_DAMPING)
     st.GetRootLayer().Save()
 
 
