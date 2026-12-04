@@ -39,15 +39,12 @@ tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
-    - {id: t2_pen_m4, template: place_in_upright, src: bar_inner_low_counter,
-       bind: {objs: [pen], container: pen_cup, end_upright_deg: 30, grasp_dz: -0.004},
-       name_zh: "T2 笔 grasp_dz -0.004", zh: ["把桌上的笔插进笔筒里"], en: ["Put the pen into the pen holder."]}
-    - {id: t2_pen_p5, template: place_in_upright, src: bar_inner_low_counter,
-       bind: {objs: [pen], container: pen_cup, end_upright_deg: 30, grasp_dz: 0.005},
-       name_zh: "T2 笔 grasp_dz 0.005", zh: ["把桌上的笔插进笔筒里"], en: ["Put the pen into the pen holder."]}
-    - {id: t2_pen_p10, template: place_in_upright, src: bar_inner_low_counter,
-       bind: {objs: [pen], container: pen_cup, end_upright_deg: 30, grasp_dz: 0.01},
-       name_zh: "T2 笔 grasp_dz 0.01", zh: ["把桌上的笔插进笔筒里"], en: ["Put the pen into the pen holder."]}
+    - {id: t3_pen_rot, template: place_in_upright, src: bar_inner_low_counter,
+       bind: {objs: [pen], container: pen_cup, end_upright_deg: 30, lie_closing_y: true},
+       name_zh: "T3a 笔 闭合轴转90度", zh: ["把桌上的笔插进笔筒里"], en: ["Put the pen into the pen holder."]}
+    - {id: t3_pen_mid, template: place_in_upright, src: bar_inner_low_counter,
+       bind: {objs: [pen], container: pen_cup, end_upright_deg: 30, grip_up_frac: 0.0},
+       name_zh: "T3b 笔 中间抓", zh: ["把桌上的笔插进笔筒里"], en: ["Put the pen into the pen holder."]}
 layout: {host: gpu4b, per_task: 3, min_layouts: 2, n_try: 5000}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 21470}}
