@@ -265,6 +265,8 @@ def run(ctx) -> dict:
         rep["compile"] = bmk_cli(ctx, "compile", card, "--contract", contract, "--out", str(ctx.path("s9_judge", "compile", tid, "x").parent), "--seeds", "0")
         orc = {}
         for e in es:
+            if e not in sel:     # oracle.layouts / pick: layouts outside the selection are not part of the BMK (12-05
+                continue         # microwave: stale L2/L6 summaries of an earlier batch failed s9 for the 6 kept layouts)
             f = ctx.art / "s8_oracle" / tid / f"{e['layout']}_summary.json"
             if f.exists():
                 orc[e["layout"]] = json.loads(f.read_text())
