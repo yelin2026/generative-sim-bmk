@@ -23,6 +23,10 @@ robot:
   usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
   mobile: true
   provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+  # drawer knob 0.65 m above the floor: out of the upright G2 right arm (s5 12-04: no IK branch below ~0.75 m). Planning
+  # posture = crouched as mk_a2_pos (body_joint1..3, torso upright, arm_base 1.178 -> 0.865 m); spawns upright, lowers itself
+  init_state: {body_state: [-1.08, 2.4, -1.27, 0.0, 0.0]}
+  spawn_body_state: [-0.6981123166979405, 1.3523379066598955, -0.6, 0.0, 0.0]
 tasks:
   templates: [open_articulated]
   require_mobile_share: 0.0

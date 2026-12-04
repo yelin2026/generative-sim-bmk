@@ -619,7 +619,7 @@ def _drawer_handle(st, mpu):
     ext = tip.max(0) - tip.min(0)
     lat = 1 - ax
     closing = [0.0, 0.0, 1.0]
-    if ext[2] > 1.5 * ext[lat]:              # vertical bar: fingers close sideways
+    if ext[lat] < 1.5 * ext[2]:              # vertical bar or knob: fingers close sideways (as the fridge bar)
         closing = [0.0, 1.0, 0.0] if ax == 0 else [1.0, 0.0, 0.0]
     hi_lim = j.GetUpperLimitAttr().Get()
     travel = float(hi_lim) * mpu if hi_lim is not None else 0.25
