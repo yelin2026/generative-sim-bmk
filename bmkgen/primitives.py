@@ -1825,13 +1825,22 @@ def bim_grip_candidates(step, stance) -> Dict[str, list]:
     return out
 
 
-def bim_place_point(gw, gstep, place, stance1):
+def bim_place_point(gw, gstep, place, stance1, stance0=None):
     """world grasp point of a hand -> that hand's release point in the base frame of stance1: the box origin goes from
-    gstep.xyz to place.target (xy; z: target support + bottom_offset + release_dz), the hand keeps its offset"""
+    gstep.xyz to place.target (xy; z: target support + bottom_offset + release_dz), the hand keeps its offset to the box.
+    The held box turns with the base: with stance0 (the grasp stance) the offset is rotated by the base yaw change
+    (bim_carry drives to another table; the strafe-only bim_box_lift has no yaw change, 12-04 every carry branch
+    failed IK because the hands were sent to the unrotated offsets)"""
     import numpy as np
-    d = np.asarray(place["target"][:2], float) - np.asarray(gstep["xyz"][:2], float)
+    o0 = np.asarray(gstep["xyz"][:2], float)
+    off = np.asarray(gw, float)[:2] - o0
+    if stance0 is not None:
+        d_yaw = math.radians(float(stance1[2]) - float(stance0[2]))
+        c, s_ = math.cos(d_yaw), math.sin(d_yaw)
+        off = np.array([c * off[0] - s_ * off[1], s_ * off[0] + c * off[1]])
     dz = float(place["target"][2]) - (float(gstep["xyz"][2]) - float(gstep["bottom_offset"])) + float(place.get("release_dz", RELEASE_DZ_M))
-    return np.array(_yaw_to_base(stance1, np.asarray(gw, float) + [d[0], d[1], dz]))
+    xy = np.asarray(place["target"][:2], float) + off
+    return np.array(_yaw_to_base(stance1, [xy[0], xy[1], float(gw[2]) + dz]))
 
 
 def bim_box_intrusion(L, step, stance, margin=BIM_BOX_CLEAR_M):
@@ -1888,7 +1897,7 @@ def _plan_bimanual(plan: dict, block: List[dict], stance0, q0, home, log):
     sel, errs = {}, []
     for sd, arm in arms.items():
         for g, Rc, pre, gw in cands[sd]:
-            gp = bim_place_point(gw, g0, place, stance1)
+            gp = bim_place_point(gw, g0, place, stance1, stance0)
             up, upp = g + [0, 0, lift], gp + [0, 0, lift]
             for path in arm.branches(g, Rc, [pre], q0, n=BIM_BRANCH_SEEDS):
                 try:

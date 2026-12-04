@@ -63,7 +63,8 @@ CAP_TEMPLATES: Dict[str, dict] = {
                      "skills": ["navigate(src)", "grasp2(obj)", "lift2(obj)", "navigate(dst)", "place2(obj, goal)", "release2(obj)"],
                      "desc": "open box wider than one gripper: both hands pinch opposite walls, lift, carry it sideways"},
     "bim_carry": {"caps": ["BIM", "MOB"], "sampler": "bim_carry", "card": "bimanual", "t_max": 300, "null": ["never_lifted"],
-                  "skills": ["navigate(src)", "grasp2(obj)", "lift2(obj)", "navigate(dst)", "place2(obj, goal)", "release2(obj)"],
+                  "skills": ["navigate(src)", "grasp2(obj)", "lift2(obj)", "navigate(via)", "navigate(dst)", "place2(obj, goal)",
+                             "release2(obj)"],
                   "mobile": True,
                   "desc": "NAV.CARRY_CARTON: both hands lift the carton on surface A, carry it >= 1.5 m to surface B and set "
                           "it down there (< BIM_CARRY_REACH_M of the marked spot, not tilted)"},
@@ -1420,6 +1421,8 @@ def _s_bimanual(S, tp):
 
 
 BIM_CARRY_REACH_M = 0.15     # bim_carry: carton centre to the goal spot on surface B
+BIM_CARRY_FD_TOL_M = 0.06    # bim_carry: box ahead of the base at the release within this of the grasp
+BIM_CARRY_VIA_M = 0.45       # bim_carry: straight final approach (via pose at the goal heading this far before it)
 BIM_CARRY_MIN_GAP_M = 0.8    # bim_carry: stances at least this far apart (the nav check wants a >= 1.5 m route)
 
 
@@ -1466,6 +1469,11 @@ def _s_bim_carry(S, tp):
     cands = w.stances(dst)
     if not cands:
         raise S5.SampleError(f"no stance at {dst.name}")
+    # the nearest stance ring only (a 0.94 m stance put the release point 1.1 m ahead, out of reach, 12-04)
+    dmin = min(float(q.get("dist", 9.0)) for q in cands)
+    cands = [q for q in cands if float(q.get("dist", 9.0)) <= dmin + 0.06]
+    fwd0 = np.array([math.cos(st[2]), math.sin(st[2])])
+    fd0 = float(np.dot(np.asarray(p) - np.asarray(st[:2]), fwd0))      # box ahead of the base at the grasp
     inner2 = w.free_region(dst, removed).buffer(-rules.PLACE_EDGE_MARGIN_M)
     g = None
     for _ in range(60):                   # the box keeps its yaw relative to the base; the planner lowers it to any
@@ -1477,7 +1485,12 @@ def _s_bim_carry(S, tp):
         fwd2 = np.array([math.cos(st2[2]), math.sin(st2[2])])
         lat2 = np.array([-fwd2[1], fwd2[0]])
         off = float(S.rng.uniform(-0.04, 0.04))
-        for fd in np.arange(BIM_FWD_M[0], BIM_FWD_M[1], 0.02):
+        # approach the goal stance straight: turn to the final heading BIM_CARRY_VIA_M before it (turning at the
+        # table swung the held box into the rack behind the destination table, 12-04)
+        via = (st2[0] - fwd2[0] * BIM_CARRY_VIA_M, st2[1] - fwd2[1] * BIM_CARRY_VIA_M, st2[2])
+        if not w.on_main(via[:2]) or w.grid.rect_clearance(via[:2], via[2], w.fp) < rules.ROBOT_START_CLEARANCE_M:
+            continue
+        for fd in np.arange(fd0 - BIM_CARRY_FD_TOL_M, fd0 + BIM_CARRY_FD_TOL_M + 1e-6, 0.02):   # hands keep ~their pose
             c = np.asarray(st2[:2]) + fwd2 * fd + lat2 * off
             if inner2.contains(S5.rect_poly(c, yaw + d, a.lo, a.hi)):
                 g = c
@@ -1490,7 +1503,8 @@ def _s_bim_carry(S, tp):
     plc = [S5.Placement(S.uprim(aid), aid, (round(float(p[0]), 4), round(float(p[1]), 4), round(float(z), 4)),
                         round(math.degrees(yaw), 2), src.name)]
     gz = w.plane_z(dst, g)
-    sites = [{"stance": S5._st(st), "targets": []}, {"stance": S5._st(st2), "targets": []}]
+    sites = [{"stance": S5._st(st), "targets": []}, {"stance": S5._st(via), "targets": []},
+             {"stance": S5._st(st2), "targets": []}]
     geo = _common_geo(S, src, st)
     geo.update(goal_xy=[round(float(g[0]), 4), round(float(g[1]), 4)])
     geo["furniture"] = [src.polygon, dst.polygon]

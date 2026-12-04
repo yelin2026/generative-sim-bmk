@@ -356,7 +356,7 @@ class HostPlanner:
             T, home = self.tracker(sd)
             qs = q0 if sd == self.side else home
             c = [(g, Rc, pre) for g, Rc, pre, _ in cands[sd]]
-            GP = np.concatenate([np.repeat(PR.bim_place_point(gw, g0, place, stance1)[None], n, 0) for *_, gw in cands[sd]])
+            GP = np.concatenate([np.repeat(PR.bim_place_point(gw, g0, place, stance1, stance0)[None], n, 0) for *_, gw in cands[sd]])
             Qg, Qpre, alive, cid, G, R = self.branches(T, c, qs, n)
             PRE = np.concatenate([np.repeat(np.asarray(x[2], float)[None], n, 0) for x in c])
             Qh, alive = self.march(Qpre, alive, PRE, PRE + np.array([0.0, 0.0, PR.BIM_HOVER_M]), R, T=T)
