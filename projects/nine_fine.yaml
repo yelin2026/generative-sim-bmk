@@ -47,13 +47,13 @@ tasks:
   require_mobile_share: 0.0
   capability:
     - {id: fine_pen_cup, template: place_in, src: bar_inner_low_counter,
-       bind: {objs: [pen], container: pen_cup, stand: pen_stand, end_upright_deg: 30, release_dz: 0.01},
+       bind: {objs: [pen], container: pen_cup, stand: pen_stand, end_upright_deg: 30, release_dz: 0.01, cont_zone_deg: [-80, -25]},
        name_zh: "FINE-1 把笔插进笔筒", zh: ["把笔座上的笔竖着插进笔筒里"], en: ["Take the pen from its stand and put it upright into the pen holder."]}
     - {id: fine_cup_holder, template: place_in, src: bar_inner_low_counter,
        bind: {objs: [med_bottle], container: cup_holder, end_upright_deg: 10, release_dz: 0.012},
        name_zh: "FINE-2 把药瓶放进杯托", zh: ["把药瓶立着放进杯托里"], en: ["Put the medicine bottle upright into the cup holder."]}
     - {id: fine_stack, template: phy_stack, src: bar_inner_low_counter,
-       bind: {objs: [block_s], container: block_b, center_cm: 1.0, hold_s: 2.0, release_dz: 0.005},
+       bind: {objs: [block_s], container: block_b, center_cm: 1.0, hold_s: 2.0, release_dz: 0.005, cont_zone_deg: [-80, -25]},
        name_zh: "FINE-3 积木对齐叠放", zh: ["把红色小积木对齐叠到蓝色大积木正上方"], en: ["Stack the small red block squarely on top of the big blue block."]}
 layout: {host: gpu4b, per_task: 8, min_layouts: 5, n_try: 5000}
 physics: {host: gpu4}

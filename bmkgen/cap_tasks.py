@@ -391,7 +391,7 @@ def _footprint(S5, a, p, yaw):
     return S5._pt(p).buffer(a.radius)
 
 
-def _place_container(S, src, st, cid, removed, prim=None, avoid=(), zone_r=CONT_ZONE_R, zone_deg=CONT_ZONE_DEG):
+def _place_container(S, src, st, cid, removed, prim=None, avoid=(), zone_r=CONT_ZONE_R, zone_deg=CONT_ZONE_DEG, zone_mid_deg=0.0):
     """a container by its footprint (rectangle aligned with the table edge +-10 deg) in a wide zone in front of the
     stance, clear of `avoid` (footprints of what is already placed); returns (Placement, footprint polygon)"""
     np = _np()
@@ -399,7 +399,7 @@ def _place_container(S, src, st, cid, removed, prim=None, avoid=(), zone_r=CONT_
     w = S.w
     a = w.asset(cid)
     free = w.free_region(src, removed)
-    zone = S5._sector(st[:2], st[2], r=zone_r, ang=zone_deg)
+    zone = S5._sector(st[:2], st[2] + math.radians(zone_mid_deg), r=zone_r, ang=zone_deg)
     reg = free.buffer(-(0.5 * min(a.size[0], a.size[1]) + 0.01)).intersection(zone)
     for q in avoid:
         reg = reg.difference(q.buffer(0.5 * min(a.size[0], a.size[1]) + rules.OBJECT_GAP_M))
@@ -554,6 +554,11 @@ def _s_put(S, tp):
         if tp.get("lie"):                                # the in-hand turn happens over the container: close in front
             cpl, cpoly = _place_container(S, src, st, cid, removed, prim=cprim, zone_r=LIE_CONT_ZONE_R,
                                           zone_deg=LIE_CONT_ZONE_DEG)
+            mv = _place_items(S, src, st, movers, removed, [cpoly])
+        elif b.get("cont_zone_deg"):                     # FINE (12-05): container bearing window [lo, hi] deg from the
+            lo_d, hi_d = (float(x) for x in b["cont_zone_deg"])   # stance heading (central targets failed the right arm)
+            cpl, cpoly = _place_container(S, src, st, cid, removed, prim=cprim, zone_deg=(hi_d - lo_d) / 2,
+                                          zone_mid_deg=(hi_d + lo_d) / 2)
             mv = _place_items(S, src, st, movers, removed, [cpoly])
         elif S.rng.random() < 0.5:                       # container first, items around it
             cpl, cpoly = _place_container(S, src, st, cid, removed, prim=cprim)
