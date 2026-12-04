@@ -268,6 +268,8 @@ def run(ctx) -> dict:
         rep["compile"] = bmk_cli(ctx, "compile", card, "--contract", contract, "--out", str(ctx.path("s9_judge", "compile", tid, "x").parent), "--seeds", "0")
         orc = {}
         for e in es:
+            if e not in sel:     # oracle.layouts / oracle.pick: only the selected layouts make up the BMK (as `missing` below)
+                continue
             f = ctx.art / "s8_oracle" / tid / f"{e['layout']}_summary.json"
             if f.exists():
                 orc[e["layout"]] = json.loads(f.read_text())
