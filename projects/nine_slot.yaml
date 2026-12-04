@@ -1,0 +1,42 @@
+# 9 类 x 3 BMK（12-04，主会话部分），每个 BMK 5 个 layout：PLC-2 把饮料放进货架两瓶之间的空位（超市）
+name: nine_slot_g2m
+out: "{assets_root}/bmkgen_out/nine_slot_g2m"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/store/return_juice/background.usda"
+  genie_scene_dir: background/sandbox/store/return_juice
+  genie_scene_usd: background/sandbox/store/return_juice/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_store_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: cola, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda"}
+  - {id: can_b, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_002/Aligned.usda"}
+  - {id: can_c, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_003/Aligned.usda"}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: plc_shelf_slot, template: place_slot, src: checkout_counter_main, dst: central_gondola_west_south_middle, bind: {obj: cola, neighbors: [can_b, can_c]},
+       name_zh: "PLC-2 把商品放到货架指定货位", zh: ["把可乐放到中间货架中层两瓶饮料中间的空位上"], en: ["Put the cola into the empty slot between the two bottles on the middle layer of the central gondola."]}
+layout: {host: gpu4, per_task: 8, min_layouts: 5, n_try: 3000, place_reach_max_m: 0.95}
+physics: {host: gpu4}
+accept: {oracle: {port_base: 21120}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

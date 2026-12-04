@@ -783,6 +783,69 @@ def _s_goto(S, tp):
     L.params["card_objs"] = {"mark": m.prim, **{f"x{i}": p.prim for i, p in enumerate(plc[1:], 1)}}
     if tp.get("point"):                   # what the instruction / the A-track agent gets: the goal pose
         L.params["goal"] = {"xy": [round(float(st[0]), 3), round(float(st[1]), 3)], "yaw_deg": round(math.degrees(st[2]), 1)}
+    if b.get("route"):
+        _route_check(S, L, b["route"])
+    return L
+
+
+ROUTE_STRAIGHT_RATIO = 1.06   # route straight: geodesic length / straight-line distance at most this
+ROUTE_STRAIGHT_MIN_M = 2.5    # route straight: straight-line start -> goal distance at least this
+ROUTE_STRAIGHT_YAW_DEG = 10.0 # route straight: start heading within this of the goal direction
+ROUTE_TURN_DEG = 70.0         # route turn: first leg vs last leg of the geodesic path differ by at least this
+
+
+def _geo_cells(w, goal_xy, start_xy):
+    """steepest descent of the distance field from start_xy to goal_xy = the geodesic path (grid cells)"""
+    D = w.dfield((goal_xy[0], goal_xy[1]))
+    ij = w.grid.to_cell(start_xy)
+    path = [ij]
+    for _ in range(4000):
+        i, j = path[-1]
+        best, bd = None, D[i, j]
+        for di in (-1, 0, 1):
+            for dj in (-1, 0, 1):
+                a, c = i + di, j + dj
+                if 0 <= a < D.shape[0] and 0 <= c < D.shape[1] and D[a, c] < bd:
+                    best, bd = (a, c), D[a, c]
+        if best is None or bd <= 0.05:
+            break
+        path.append(best)
+    return path
+
+
+def _route_check(S, L, route):
+    """bind.route = straight | turn: keep only layouts whose geodesic start -> goal path is (nearly) a straight line
+    (the robot also starts facing the goal) or bends by >= ROUTE_TURN_DEG; writes params route_metrics"""
+    S5 = _S5()
+    w = S.w
+    st = L.params["sites"][0]["stance"]
+    sx, sy = float(L.robot_xy[0]), float(L.robot_xy[1])
+    cells = _geo_cells(w, (st[0], st[1]), (sx, sy))
+    pts = [tuple(w.grid.to_world(c)) for c in cells] + [(st[0], st[1])]
+    geo_len = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:]))
+    eu = math.hypot(st[0] - sx, st[1] - sy)
+    ratio = geo_len / max(eu, 1e-6)
+    n = len(pts)
+    k = max(3, n // 5)
+
+    def _dir(a, b):
+        return math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))
+    first, last = _dir(pts[0], pts[min(k, n - 1)]), _dir(pts[max(n - 1 - k, 0)], pts[-1])
+    bend = abs((last - first + 180.0) % 360.0 - 180.0)
+    L.params["route_metrics"] = {"route": route, "geodesic_m": round(geo_len, 2), "straight_m": round(eu, 2),
+                                 "ratio": round(ratio, 3), "bend_deg": round(bend, 1)}
+    if route == "straight":
+        if eu < ROUTE_STRAIGHT_MIN_M or ratio > ROUTE_STRAIGHT_RATIO:
+            raise S5.SampleError(f"route not straight (ratio {ratio:.2f}, {eu:.1f} m)")
+        yaw = math.atan2(st[1] - sy, st[0] - sx) + math.radians(float(S.rng.uniform(-ROUTE_STRAIGHT_YAW_DEG, ROUTE_STRAIGHT_YAW_DEG)))
+        if w.grid.rect_clearance((sx, sy), yaw, w.fp) < rules.ROBOT_START_CLEARANCE_M:
+            raise S5.SampleError("straight start heading collides")
+        object.__setattr__(L, "robot_yaw_deg", round(math.degrees(yaw), 2))
+    elif route == "turn":
+        if bend < ROUTE_TURN_DEG:
+            raise S5.SampleError(f"route bends only {bend:.0f} deg")
+    else:
+        raise ValueError(f"bind.route {route!r}: straight | turn")
     return L
 
 
@@ -807,20 +870,7 @@ def _s_avoid(S, tp):
     w, b = S.w, S.b
     L = _s_goto(S, tp)
     st = L.params["sites"][0]["stance"]
-    D = w.dfield((st[0], st[1]))
-    ij = w.grid.to_cell(L.robot_xy)
-    path = [ij]
-    for _ in range(4000):                       # steepest descent of the distance field = the geodesic path
-        i, j = path[-1]
-        best, bd = None, D[i, j]
-        for di in (-1, 0, 1):
-            for dj in (-1, 0, 1):
-                a, c = i + di, j + dj
-                if 0 <= a < D.shape[0] and 0 <= c < D.shape[1] and D[a, c] < bd:
-                    best, bd = (a, c), D[a, c]
-        if best is None or bd <= 0.05:
-            break
-        path.append(best)
+    path = _geo_cells(w, (st[0], st[1]), L.robot_xy)
     if len(path) < 10:
         raise S5.SampleError("start -> stance path too short for obstacles")
     floor = dict(L.params.get("floor_objects") or {})
