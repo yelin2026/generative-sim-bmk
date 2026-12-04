@@ -1,4 +1,4 @@
-# Store GRASP.FROM_COOLER (2026-12-04): open the fridge, take the cola off its inner shelf, put it on the work table.
+# Store GRASP.FROM_COOLER (2026-12-04): open the fridge, take the cola off its inner shelf, put it on the checkout counter.
 name: mk_a2_ck_g2m
 out: "{assets_root}/bmkgen_out/mk_a2_ck_g2m"
 path_map:
@@ -53,9 +53,9 @@ tasks:
   capability:
     # inner shelf of fridge_b (dszchb), fridge frame (origin = box centre, door side +x): shelf top z -0.11, usable
     # x -0.07..0.26 (front edge 0.26), y -0.26..0.26 (12-04 up-face analysis of the asset mesh)
-    - {id: a2_grasp_cooler, template: cooler_pick, src: S12, dst: S12,
+    - {id: a2_grasp_cooler, template: cooler_pick, src: checkout_counter_main, dst: checkout_counter_main,
        bind: {art: fridge_b, joint: j_link_0, obj: cola, inner: {z: -0.105, x: [-0.02, 0.18], y: [-0.17, 0.17], front: 0.26, headroom: 0.38}},
-       name_zh: "GRASP.FROM_COOLER 从冷柜里取一件商品", zh: ["打开冰箱，把里面的可乐拿出来放到工作台上"], en: ["Open the fridge, take the cola out and put it on the work table."]}
+       name_zh: "GRASP.FROM_COOLER 从冷柜里取一件商品", zh: ["打开冰箱，把里面的可乐拿出来放到收银台上"], en: ["Open the fridge, take the cola out and put it on the checkout counter."]}
 layout: {host: gpu4, per_task: 4, min_layouts: 2, n_try: 1500}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 24040}}
