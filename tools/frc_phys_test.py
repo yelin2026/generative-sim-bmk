@@ -92,6 +92,12 @@ for name, art, i, ts in (("bottle", B, 0, 0.10), ("jar", J, 0, 0.10), ("screw", 
     for f in (0.5, 0.8, 1.5, 3.0):
         res(test="T2_torque", obj=name, effort=round(f * ts, 4), turned_deg=round(effort_test(art, i, f * ts, sign=-1.0 if name != "jar" else 1.0), 2))
 
+# T3e: turn the lid by joint effort to its 190 deg limit (damping drive), then lift
+_e = np.zeros(J.num_dof); _e[0] = 0.5
+run(w, 3 * HZ, lambda k: J.set_joint_efforts(_e))
+_t = deg(J, 0); _z0 = float(J.get_joint_positions()[1]); _e[:] = 0; _e[1] = 3.0
+run(w, HZ, lambda k: J.set_joint_efforts(_e))
+res(test="T3e_bayonet_turned_by_effort", turn=round(_t, 1), lifted_m=round(float(J.get_joint_positions()[1]) - _z0, 4))
 # T3 bayonet: lift effort at the current turn (small) then at 180 deg
 i_lift = 1
 
