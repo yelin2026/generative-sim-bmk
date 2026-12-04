@@ -119,6 +119,20 @@ CAP_TEMPLATES: Dict[str, dict] = {
                 "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "upright(obj)", "release(obj)"],
                 "desc": "GRASP.UPRIGHT_TOPPLED: the item lies on its side; pick it up, turn it upright and set it down "
                         "(tilt vs world up < UPRIGHT_MAX_DEG, released, 2 s)"},
+    # ---- FRC 力反馈 / 拧转（nine-cat 12-04）：articulated cap / lid / screw with a static friction effort (tools/frc_assets.py)
+    "frc_tighten": {"caps": ["PHY", "DEX"], "sampler": "twist", "card": "frc_tighten", "t_max": 240, "null": ["never_turned"],
+                    "skills": ["navigate(src)", "grasp(obj)", "twist(obj, -385)", "release(obj)"],
+                    "desc": "FRC-1: turn the loose bottle cap clockwise >= 360 deg (to its tight limit) with regrasp cycles; "
+                            "the bottle must not tip over or be lifted"},
+    "frc_unscrew": {"caps": ["PHY", "DEX"], "sampler": "twist", "card": "frc_unscrew", "t_max": 240, "null": ["never_turned"],
+                    "skills": ["navigate(src)", "grasp(obj)", "twist(obj, 192)", "pull(obj, 0.10)"],
+                    "desc": "FRC-3: turn the jar lid counter-clockwise until the bayonet frees it (>= ~155 deg) and lift it "
+                            "> 5 cm off the rim"},
+    "frc_screw": {"caps": ["PHY", "TOOL", "DEX"], "sampler": "screw", "card": "frc_screw", "t_max": 360,
+                  "null": ["never_grasped"],
+                  "skills": ["navigate(src)", "grasp(tool)", "pull(tool, 0.10)", "press_twist(obj, -760)"],
+                  "desc": "FRC-2: take the screwdriver from its holder, set the tip on the screw head and drive it >= 2 "
+                          "turns clockwise; torque reaches the screw only while the tip presses down (>= ~5 N)"},
     "place_on": {"caps": ["DEX", "MOB", "SPA"], "sampler": "place_on", "card": "place_on", "t_max": 300, "null": ["never_grasped"],
                  "mobile": True,
                  "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "navigate(dst)", "place(obj, dst)", "release(obj)"],
@@ -1009,6 +1023,77 @@ def _s_upright(S, tp):
     raise S5.SampleError(f"no IRM stance for the lying {aid} on {src.name}")
 
 
+# ---- FRC twisting (12-04)
+FRC_TIGHT_DEG = 360.0        # frc_tighten: cap turned clockwise this far (joint stops at -370 = tight)
+FRC_UNLOCK_DEG = 150.0       # frc_unscrew: lid turned counter-clockwise this far (bayonet frees it from ~155 deg)
+FRC_LID_OFF_M = 0.05         # frc_unscrew: lid lifted this far off the rim (prismatic joint)
+FRC_SCREW_DEG = 720.0        # frc_screw: two turns clockwise
+FRC_TILT_DEG = 15.0          # bottle / jar / board must not tilt this much
+FRC_LIFT_CM = 3.0            # ... nor be lifted
+FRC_BOARD_MOVE_CM = 2.0      # frc_screw: the board must not be pushed away
+FRC_HOLDER_LOCAL = (0.07, 0.0)     # screw_board: holder hole centre in the board frame (tools/frc_assets.py)
+FRC_SCREW_LOCAL = (-0.05, 0.0, 0.035)   # screw head top in the board frame
+FRC_PLATE_TOP_M = 0.03       # board plate top above the board origin (the screwdriver tip rests on it)
+
+
+def _s_twist(S, tp):
+    """FRC cap / lid: the articulated bottle / jar alone on src, an IRM stance for its top grasp (provided grasps on the
+    cap / lid); the twist itself is checked by primitives.expand in s5 verify_expand"""
+    S5 = _S5()
+    src = S.surf("src")
+    aid = S.b["obj"]
+    removed = S.w.scene_prims_of(aid)
+    pl, st = _irm_place_and_stance(S, src, aid, removed, tries=60)
+    geo = _common_geo(S, src, st)
+    L = S._layout(st, [pl], [{"stance": S5._st(st), "targets": [dict(_grasp_tg(S, pl), approach="top")]}], geo,
+                  removed=removed, primary=pl.xyz[:2])
+    L.params["card_objs"] = {"obj": pl.prim}
+    return L
+
+
+def _s_screw(S, tp):
+    """FRC screw: the board on src, the screwdriver standing tip-down in the board's holder; one IRM stance reaches
+    the screwdriver's top grasp in the holder and above the screw head"""
+    S5 = _S5()
+    w, b = S.w, S.b
+    M = w.irm_map()
+    if M is None:
+        raise S5.SampleError("frc_screw needs the IRM")
+    from . import irm as I
+    src = S.surf("src")
+    bid, tid = b["obj"], b["tool"]
+    ba = w.asset(bid)
+    removed = w.scene_prims_of(bid) + w.scene_prims_of(tid)
+    reg = w.free_region(src, removed).buffer(-(ba.radius + rules.PLACE_EDGE_MARGIN_M))
+    for _ in range(60):
+        p = S5._sample_point(S.rng, reg)
+        if p is None:
+            break
+        yaw = float(S.rng.uniform(-180, 180))
+        z = w.plane_z(src, p) - ba.lo[2] + 0.002
+        c, s_ = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+        loc = lambda v: (p[0] + c * v[0] - s_ * v[1], p[1] + s_ * v[0] + c * v[1])  # noqa: E731
+        hx, hy = loc(FRC_HOLDER_LOCAL)
+        sx, sy = loc(FRC_SCREW_LOCAL[:2])
+        t_xyz = (hx, hy, z + FRC_PLATE_TOP_M + 0.0005)
+        tg1 = I.Target.from_grasp_step(w.grasp_step(tid, t_xyz, 0.0))
+        tg2 = I.Target.from_grasp_step(w.grasp_step(tid, (sx, sy, z + FRC_SCREW_LOCAL[2]), 0.0))
+        cands = M.stances([tg1, tg2], grid=w.grid, fp=w.fp, k=S5.IRM_TOP, scene=w.scene(), walkable=w.on_main,
+                          scene_top=S5.IRM_SCENE_TOP, robust=True)
+        if not cands:
+            continue
+        _, st = S._irm_pick(cands, p)
+        bp = S5.Placement(S.uprim(bid), bid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(yaw, 2), src.name)
+        tp_ = S5.Placement(S.uprim(tid), tid, (round(hx, 4), round(hy, 4), round(t_xyz[2], 4)), 0.0, bp.prim)
+        geo = _common_geo(S, src, st)
+        L = S._layout(st, [bp, tp_], [{"stance": S5._st(st), "targets": [dict(_grasp_tg(S, tp_), approach="top")]}], geo,
+                      removed=removed, primary=bp.xyz[:2])
+        L.params["card_objs"] = {"obj": bp.prim, "tool": tp_.prim}
+        L.params["targets"] = {"screw": [round(sx, 4), round(sy, 4), round(z + FRC_SCREW_LOCAL[2], 4)]}
+        return L
+    raise S5.SampleError(f"no IRM stance reaching the screwdriver holder and the screw of {bid} on {src.name}")
+
+
 CART_GRIP_NEAR_CM = 3.0  # cart_grip: gripper centre to the cart's box (the bar is its rim)
 SLOT_GAP_M = 0.05      # place_slot: free space left on each side of the item in the slot (doc easy level: 5 cm)
 SLOT_REACH_M = 0.04    # place_slot: item centre to the slot centre
@@ -1798,6 +1883,63 @@ def card(spec, assets, n_roles: dict) -> dict:
         c = _hdr(spec, "basic", params, ["$obj"], instr)
         c["order"] = "sequential"
         c.update(steps=steps, goal={"step_ok": {"id": "upright"}}, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj"])})
+        return c
+    if kind in ("frc_tighten", "frc_unscrew"):
+        params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}
+        tipped = {"ever": {"tilted": {"obj": "$obj", "min_deg": FRC_TILT_DEG, "absolute": True}}}
+        lifted = {"ever": {"lifted": {"obj": "$obj", "min_cm": FRC_LIFT_CM}}}
+        keep = {"all": [{"not": {"tilted": {"obj": "$obj", "min_deg": FRC_TILT_DEG, "absolute": True}}},
+                        {"not": {"lifted": {"obj": "$obj", "min_cm": FRC_LIFT_CM}}}]}
+        if kind == "frc_tighten":     # clockwise = negative joint angle (cap joint about +z)
+            steps = [{"id": "turned", "expr": {"joint_le": {"joint": "$obj.door", "deg": -30.0}}},
+                     {"id": "tight", "expr": {"all": [{"joint_le": {"joint": "$obj.door", "deg": -FRC_TIGHT_DEG}}, keep]},
+                      "hold_s": 1.0}]
+            fails = {"never_turned": {"desc": "瓶盖没有被拧动（顺时针转动 < 30°）",
+                                      "when": {"not": {"step_done": {"id": "turned"}}}},
+                     "not_tight": {"desc": f"拧动了，但没拧紧（累计顺时针 < {FRC_TIGHT_DEG:g}°）",
+                                   "when": {"all": [{"step_done": {"id": "turned"}}, {"not": {"step_done": {"id": "tight"}}}]}},
+                     "bottle_tipped": {"desc": f"瓶子倾斜 ≥ {FRC_TILT_DEG:g}°", "when": tipped},
+                     "bottle_lifted": {"desc": f"瓶子被提起 ≥ {FRC_LIFT_CM:g} cm", "when": lifted}}
+            goal = {"step_ok": {"id": "tight"}}
+        else:                         # counter-clockwise = positive turn; j1 = lid lift (prismatic, metres)
+            steps = [{"id": "turned", "expr": {"joint_ge": {"joint": "$obj.door", "deg": 20.0}}},
+                     {"id": "unlocked", "expr": {"joint_ge": {"joint": "$obj.door", "deg": FRC_UNLOCK_DEG}}},
+                     {"id": "lid_off", "expr": {"all": [{"joint_ge": {"joint": "$obj.j1", "deg": FRC_LID_OFF_M}},
+                                                        {"not": {"tilted": {"obj": "$obj", "min_deg": FRC_TILT_DEG,
+                                                                            "absolute": True}}}]},
+                      "hold_s": 1.0}]
+            fails = {"never_turned": {"desc": "盖子没有被拧动（逆时针转动 < 20°）",
+                                      "when": {"not": {"step_done": {"id": "turned"}}}},
+                     "not_unlocked": {"desc": f"拧动了，但没拧开（逆时针 < {FRC_UNLOCK_DEG:g}°）",
+                                      "when": {"all": [{"step_done": {"id": "turned"}}, {"not": {"step_done": {"id": "unlocked"}}}]}},
+                     "lid_not_removed": {"desc": f"拧开了，但盖子没离开罐口 ≥ {FRC_LID_OFF_M * 100:g} cm",
+                                         "when": {"all": [{"step_done": {"id": "unlocked"}}, {"not": {"step_done": {"id": "lid_off"}}}]}},
+                     "jar_tipped": {"desc": f"罐子倾斜 ≥ {FRC_TILT_DEG:g}°", "when": tipped}}
+            goal = {"step_ok": {"id": "lid_off"}}
+        c = _hdr(spec, "basic", params, ["$obj"], instr)
+        c["order"] = "sequential"
+        c.update(steps=steps, goal=goal, violations=["fallen"], failure_tags={**fails, **_common_fail(["$obj"])})
+        return c
+    if kind == "frc_screw":
+        params = {"obj": _ref(cat(b["obj"])), "tool": _ref(cat(b["tool"])), "geo": {"type": "text"}}
+        steps = [{"id": "grasp", "expr": {"all": [{"holding": {"obj": "$tool"}}, {"lifted": {"obj": "$tool", "min_cm": 3}}]}},
+                 {"id": "turned", "expr": {"joint_le": {"joint": "$obj.door", "deg": -90.0}}},
+                 {"id": "driven", "expr": {"all": [{"joint_le": {"joint": "$obj.door", "deg": -FRC_SCREW_DEG}},
+                                                   {"not": {"displaced": {"obj": "$obj", "min_cm": FRC_BOARD_MOVE_CM}}}]},
+                  "hold_s": 1.0}]
+        fails = {"never_grasped": {"desc": "没有拿起螺丝刀", "when": {"not": {"step_done": {"id": "grasp"}}}},
+                 "never_turned": {"desc": "拿起了螺丝刀，但螺丝没转动（< 90°）",
+                                  "when": {"all": [{"step_done": {"id": "grasp"}}, {"not": {"step_done": {"id": "turned"}}}]}},
+                 "not_driven": {"desc": f"螺丝转了，但不到 {FRC_SCREW_DEG / 360:g} 圈",
+                                "when": {"all": [{"step_done": {"id": "turned"}}, {"not": {"step_done": {"id": "driven"}}}]}},
+                 "board_pushed": {"desc": f"木板被推动 ≥ {FRC_BOARD_MOVE_CM:g} cm（压力过大 / 撞板）",
+                                  "when": {"ever": {"displaced": {"obj": "$obj", "min_cm": FRC_BOARD_MOVE_CM}}}},
+                 "board_tipped": {"desc": f"木板倾斜 ≥ {FRC_TILT_DEG:g}°",
+                                  "when": {"ever": {"tilted": {"obj": "$obj", "min_deg": FRC_TILT_DEG, "absolute": True}}}}}
+        c = _hdr(spec, "basic", params, ["$obj", "$tool"], instr)
+        c["order"] = "sequential"
+        c.update(steps=steps, goal={"step_ok": {"id": "driven"}}, violations=["fallen"],
+                 failure_tags={**fails, **_common_fail(["$obj", "$tool"])})
         return c
     if kind == "cart_grip":
         params = {"cart": _ref(cat(b["cart"])), "geo": {"type": "text"}}
