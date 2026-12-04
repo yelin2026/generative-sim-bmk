@@ -535,6 +535,14 @@ def _weld(layer, obj_path: str, ob: dict):
     if sp.specifier != Sdf.SpecifierDef:
         sp.specifier = Sdf.SpecifierOver
     Sdf.AttributeSpec(sp, "physics:mass", Sdf.ValueTypeNames.Float).default = FIXED_ART_ROOT_KG
+    # no self-collision between the links of the fixed articulated object: BEHAVIOR-1K drawers (nightstand kanola, 12-04)
+    # have convex collision parts overlapping the carcass, PhysX pushed the drawer out 13 cm before the first frame
+    # (joint 0.13 m at t = 0, half the card's checkpoints true for every policy); OmniGibson filters these pairs too
+    items = list(sp.GetInfo("apiSchemas").prependedItems) if sp.HasInfo("apiSchemas") else []
+    if "PhysxArticulationAPI" not in items:
+        items.append("PhysxArticulationAPI")
+    sp.SetInfo("apiSchemas", Sdf.TokenListOp.Create(prependedItems=items))
+    Sdf.AttributeSpec(sp, "physxArticulation:enabledSelfCollisions", Sdf.ValueTypeNames.Bool).default = False
     return
     h = math.radians(ob["yaw"]) / 2
     qo = Gf.Quatd(math.cos(h), 0, 0, math.sin(h))

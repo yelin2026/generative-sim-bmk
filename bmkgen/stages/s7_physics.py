@@ -116,6 +116,39 @@ def rate_check(want: tuple, got: dict) -> list:
     return bad
 
 
+START_OPEN = {"m": 0.01, "deg": 2.0}   # an articulated part reading more than this at the first frame = not closed
+
+
+def start_open(states_path: Path, units: dict) -> dict:
+    """articulated parts (<obj>.<part> joints) open at the first recorded frame: {key: value}. A part judged by
+    joint_ge must start closed, else checkpoints hold at t = 0 for any policy (12-01 fridge 120 deg via a fixed joint;
+    12-04 BEHAVIOR drawer pushed out 0.13 m by its own overlapping colliders)"""
+    with open(states_path) as fh:
+        first = next((json.loads(ln) for ln in fh if ln.strip()), None)
+    out = {}
+    for k, v in ((first or {}).get("joints") or {}).items():
+        if k.startswith("robot.") or ".joint" in k or not isinstance(v, (int, float)):
+            continue
+        if abs(v) >= START_OPEN["m" if units.get(k) == "m" else "deg"]:
+            out[k] = round(float(v), 4)
+    return out
+
+
+def _part_units(ctx, e: dict) -> dict:
+    """{'<obj>.<part>': unit} from the layout's asset contract (parts with joint_index)"""
+    try:
+        import yaml
+        c = yaml.safe_load(open(ctx.local(e["contract"]))) if e.get("contract") else {}
+    except Exception:  # noqa: BLE001 - degrees
+        return {}
+    out = {}
+    for cat in (c or {}).get("categories", {}).values():
+        for inst in cat.get("instances") or []:
+            for part, attr in (inst.get("parts") or {}).items():
+                out[f"{inst['id']}.{part}"] = (attr or {}).get("unit", "deg")
+    return out
+
+
 _POSE_DZ = {}
 
 
@@ -153,6 +186,11 @@ def report(ctx, e: dict, r: dict, states, rate_want: tuple) -> dict:
               for o in e.get("objects") or [] if o.get("name") and o.get("xyz") and not o.get("fixed")}
     rep = analyze(Path(states), names or None, placed) if states and Path(states).exists() else \
         {"ok": False, "error": "no states.jsonl", "end": r.get("end_reason")}
+    if states and Path(states).exists() and rep.get("t_span"):
+        so = start_open(Path(states), _part_units(ctx, e))
+        if so:
+            rep["start_open"] = so
+            rep["ok"] = False
     rate = genie_rate(ctx, e)
     ticks, sim_s = r.get("physics_ticks"), r.get("sim_s")
     rate["physics_hz_measured"] = round(ticks / sim_s, 1) if ticks and sim_s else None

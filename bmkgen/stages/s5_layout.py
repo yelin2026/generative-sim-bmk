@@ -581,7 +581,8 @@ def _usd_info(path):
 
 
 DRAWER_TIP_M = 0.006       # drawer handle: visual points within this of the frontmost point = the handle tip
-DRAWER_GRIP_IN_M = 0.010   # grasp point this far behind the tip (knob 2 cm proud of the face: kanola)
+DRAWER_GRIP_IN_M = 0.010   # no face found: assume the face this far behind the handle tip
+DRAWER_TIP_CLEAR_M = 0.006  # closed fingertips this far in front of the drawer face
 
 
 def _drawer_handle(st, mpu):
@@ -615,16 +616,27 @@ def _drawer_handle(st, mpu):
     v = P[:, ax] * f[ax]
     tip = P[v > v.max() - DRAWER_TIP_M]
     h = (tip.min(0) + tip.max(0)) / 2
-    h[ax] -= f[ax] * DRAWER_GRIP_IN_M
     ext = tip.max(0) - tip.min(0)
     lat = 1 - ax
     closing = [0.0, 0.0, 1.0]
     if ext[lat] < 1.5 * ext[2]:              # vertical bar or knob: fingers close sideways (as the fridge bar)
         closing = [0.0, 1.0, 0.0] if ax == 0 else [1.0, 0.0, 0.0]
+    # drawer face = the frontmost points outside the handle's (lateral, z) box; the handle target is the gripper centre
+    # link, whose closed fingertips reach finger_tip_depth(w) further: centre = face + DRAWER_TIP_CLEAR_M + that depth, so
+    # the tips stop just in front of the face and the pads close on the protruding knob (12-04 kanola L2: centre 1 cm
+    # behind the knob tip put the tips into the face, the open fingers jammed on it and never closed)
+    pad = 0.01
+    out = (np.abs(P[:, lat] - h[lat]) > ext[lat] / 2 + pad) | (np.abs(P[:, 2] - h[2]) > ext[2] / 2 + pad)
+    face = float(v[out].max()) if out.any() else float(v.max()) - DRAWER_GRIP_IN_M
+    from .. import primitives as PRM
+    w = float(ext[2] if closing[2] else ext[lat])
+    depth = max(PRM.finger_tip_depth(w), PRM.tip_depth_measured(w))
+    h[ax] = f[ax] * (face + DRAWER_TIP_CLEAR_M + depth)
+    protrude = float(v.max()) - face
     hi_lim = j.GetUpperLimitAttr().Get()
     travel = float(hi_lim) * mpu if hi_lim is not None else 0.25
     return h, tuple(f), {"joint": jt.GetName(), "travel": travel, "closing": closing,
-                         "handle_ext": [round(float(x), 4) for x in ext]}
+                         "handle_ext": [round(float(x), 4) for x in ext], "protrude_m": round(protrude, 4)}
 
 
 def Usd_range(prim):
