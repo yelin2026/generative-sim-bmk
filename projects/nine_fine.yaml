@@ -11,8 +11,15 @@ scene:
   provided: {scene_meta: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s2_scene/scene_meta.json"}
 assets:
   # FINE-1: the benchmark pen through a Y-up wrapper (its long axis = the asset +z, so the judge tilt is the pen axis)
+  # grasp: one top grasp 5 cm above the centre (2.25 cm below the top end): the fingers stay above the cup rim
   - {id: pen, path: "{assets_root}/objects/nine_fine/pen_upright/Aligned.usda",
-     provided: {annotation: {category: pen, name_zh: 笔, aliases: [pen]}}}
+     provided: {annotation: {category: pen, name_zh: 笔, aliases: [pen],
+                             grasps: [{pos: [0.0, 0.0, 0.05], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0],
+                                       width_m: 0.018, kind: top, score: 1.0, source: provided}]}}}
+  # FINE-1 start: the pen stands in this stand (a 1.8 cm pen lying flat is below the G2 finger pads: T1-T3 12-05)
+  - {id: pen_stand, path: "{assets_root}/objects/nine_fine/pen_stand/Aligned.usda",
+     provided: {annotation: {category: pen_stand, name_zh: 笔座, aliases: [pen stand], mass_kg: 0.3,
+                             container_inner: {lo: [-0.0135, -0.0135, -0.0175], hi: [0.0135, 0.0135, 0.0275]}}}}
   - {id: pen_cup, path: "{assets_root}/objects/iros/pen_cup/iros_pen_cup_000/Aligned.usda",
      provided: {annotation: {category: pen_holder, name_zh: 笔筒, aliases: [pen holder, pen cup],
                              container_inner: {lo: [-0.030, -0.030, -0.042], hi: [0.030, 0.030, 0.0456]}}}}
@@ -39,9 +46,9 @@ tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
-    - {id: fine_pen_cup, template: place_in_upright, src: bar_inner_low_counter,
-       bind: {objs: [pen], container: pen_cup, end_upright_deg: 30},
-       name_zh: "FINE-1 把笔插进笔筒", zh: ["把桌上的笔插进笔筒里"], en: ["Put the pen into the pen holder."]}
+    - {id: fine_pen_cup, template: place_in, src: bar_inner_low_counter,
+       bind: {objs: [pen], container: pen_cup, stand: pen_stand, end_upright_deg: 30, release_dz: 0.01},
+       name_zh: "FINE-1 把笔插进笔筒", zh: ["把笔座上的笔竖着插进笔筒里"], en: ["Take the pen from its stand and put it upright into the pen holder."]}
     - {id: fine_cup_holder, template: place_in, src: bar_inner_low_counter,
        bind: {objs: [med_bottle], container: cup_holder, end_upright_deg: 10, release_dz: 0.012},
        name_zh: "FINE-2 把药瓶放进杯托", zh: ["把药瓶立着放进杯托里"], en: ["Put the medicine bottle upright into the cup holder."]}

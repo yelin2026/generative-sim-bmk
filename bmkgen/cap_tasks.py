@@ -496,6 +496,22 @@ def _lay_items(S, src, st, mv, removed, polys, aim=None):
     return out, lie
 
 
+def _in_stand(S, src, st, mv, stand, removed, polys):
+    """the stand on the table (item zone, clear of the containers), each mover standing on its inner floor (the
+    stand's container_inner lo z, else its bottom): returns (movers, stand placement)"""
+    S5 = _S5()
+    w = S.w
+    spl = _place_items(S, src, st, [stand], removed, polys)[0]
+    sa = w.asset(stand)
+    floor = float((sa.container_inner or {}).get("lo", [0.0, 0.0, float(sa.lo[2])])[2])
+    out = []
+    for p in mv:
+        a = w.asset(p.asset_id)
+        z = spl.xyz[2] + floor - float(a.lo[2]) + 0.002
+        out.append(S5.Placement(p.prim, p.asset_id, (spl.xyz[0], spl.xyz[1], round(z, 4)), p.yaw_deg, spl.prim))
+    return out, spl
+
+
 def _need(S, aids):
     return 0.6 * sum((2 * S.w.asset(x).radius + rules.OBJECT_GAP_M) ** 2 for x in aids)
 
@@ -550,11 +566,17 @@ def _s_put(S, tp):
         polys.append(cpoly)
     else:
         mv = _place_items(S, src, st, movers, removed, polys)
+    stand_pl = None
+    if b.get("stand"):     # FINE-1 (12-05): the mover stands in a pen stand (a 1.8 cm pen lying flat is below the G2 pads)
+        mv, stand_pl = _in_stand(S, src, st, mv, b["stand"], removed, polys)
+        plc.append(stand_pl)
     lie = {}
     if tp.get("lie"):
         mv, lie = _lay_items(S, src, st, mv, removed, polys, aim=cpl.xyz[:2])
     plc += mv
     taken = [(p.xyz[:2], (_r_lie(w.asset(p.asset_id)) if p.prim in lie else w.asset(p.asset_id).radius)) for p in mv]   # distractors: circle
+    if stand_pl is not None:
+        taken.append((stand_pl.xyz[:2], w.asset(stand_pl.asset_id).radius))
     if tp.get("others_cm"):                               # SAF clutter: distractors hug the (first) mover
         region = w.free_region(src, removed)        # neighbours may sit outside the item zone (not grasped)
         for poly in polys:
@@ -582,7 +604,8 @@ def _s_put(S, tp):
                                ((q.prim, q.asset_id) for q in mv if q.prim in lie)}
     roles = {"container": cprim}
     roles.update({f"d{i}": p.prim for i, p in enumerate(mv, 1)})
-    roles.update({f"x{i}": p.prim for i, p in enumerate([p for p in plc if p not in mv and p.prim != cprim and p.support != cprim], 1)})
+    roles.update({f"x{i}": p.prim for i, p in enumerate([p for p in plc if p not in mv and p.prim != cprim and p.support != cprim
+                                                         and p is not stand_pl], 1)})
     roles.update({f"p{i}": p.prim for i, p in enumerate([p for p in plc if p.support == cprim], 1)})
     L.params["card_objs"] = roles
     L.params["answers"] = {"count": len(pre) + len(movers)}

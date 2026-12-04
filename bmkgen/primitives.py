@@ -247,8 +247,6 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                 out["grip_up"] = float(gu)
             if b.get("grasp_dz") is not None:           # project bind: hand height offset of the lying grasp
                 out["grasp_dz"] = float(b["grasp_dz"])
-            if b.get("lie_closing_y"):
-                out["lie_closing_y"] = True
         if pl.prim in (layout.params.get("side_fwd") or []) and (aid, k) not in moved:
             out["side_fwd"] = True         # placed onto a shelf layer later: level grasp along the base +x
         sh = (layout.params.get("shelf_grasp") or {}).get(pl.prim)
@@ -1085,9 +1083,8 @@ def _grasp_candidates(step, stance):
         # grip_up (place_in_upright): shift the grasp along the item's +z (its long axis, lying: -y for roll +90,
         # +y for roll -90 in this upright-box frame) toward its top end
         gu = float(step.get("grip_up") or 0.0) * (-1.0 if float(step["lie"]) > 0 else 1.0)
-        clo_l = [0.0, 1.0, 0.0] if step.get("lie_closing_y") else [1.0, 0.0, 0.0]    # debug T3 (12-05)
         st2 = dict(step, size=[sx, sz, sy], bottom_offset=sy / 2.0, round=False, lie=None,
-                   grasps=[{"pos": [0.0, gu, 0.0], "approach": [0.0, 0.0, -1.0], "closing": clo_l,
+                   grasps=[{"pos": [0.0, gu, 0.0], "approach": [0.0, 0.0, -1.0], "closing": [1.0, 0.0, 0.0],
                             "kind": "top", "width_m": float(sx)}])
         dz = np.array([0.0, 0.0, float(step.get("grasp_dz") or 0.0)])
         return [(g_ + dz, R_, p_ + dz) for g_, R_, p_ in _grasp_candidates(st2, stance)]
