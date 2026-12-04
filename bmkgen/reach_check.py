@@ -679,7 +679,15 @@ class HostPlanner:
                 if g0["op"] == "grasp_handle" or s.get("axis"):
                     F = T.fk(Q)
                     Rn = F[:, :3, :3]
-                    Q, alive = self.march(Q, alive, hand, hand - Rn[:, :, 2] * s["retreat"], Rn)
+                    if g0["op"] == "grasp_handle":     # primitives: shorter back-offs off a door handle when needed
+                        Q0, a0, ok = Q.copy(), alive.copy(), np.zeros(len(Q), bool)
+                        for rr in self.PR.handle_retreats(s["retreat"]):
+                            Qr, ar = self.march(Q0, a0 & ~ok, hand, hand - Rn[:, :, 2] * rr, Rn)
+                            Q = np.where((ar & ~ok)[:, None], Qr, Q)
+                            ok |= ar
+                        alive = alive & ok
+                    else:
+                        Q, alive = self.march(Q, alive, hand, hand - Rn[:, :, 2] * s["retreat"], Rn)
                     err = "release retreat: IK / limits"
                     continue
                 Q, alive = self.chain_pts(Q, alive, [hand, hand + [0, 0, s["retreat"]]], R)
@@ -723,7 +731,7 @@ class HostPlanner:
             a = math.radians(sign * od * k / n)
             p = hb[idx] + (Rz(a) @ (contact[idx] - hb[idx]).T).T
             solved = np.zeros(idx.size, bool)
-            opts = [sorted({frac[r], 0.75, 0.5, 0.25, 0.0}, key=lambda v: abs(v - frac[r])) for r in idx]
+            opts = [[1.0] if self.PR.ARC_RIGID else sorted({frac[r], 0.75, 0.5, 0.25, 0.0}, key=lambda v: abs(v - frac[r])) for r in idx]
             for m in range(max(len(o) for o in opts)):
                 sub = np.array([j for j in range(idx.size) if not solved[j] and m < len(opts[j])], int)
                 if sub.size == 0:

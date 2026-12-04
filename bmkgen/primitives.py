@@ -1598,7 +1598,15 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
         elif op == "release":
             if g0op == "grasp_handle" or s.get("axis"):   # back off along the gripper axis, keeping the orientation
                 _, Rn = arm.fk(q)
-                ret = arm.chain(q, [hand, hand - Rn.apply([0, 0, s["retreat"]])], Rn)
+                ret, err_r = None, None
+                for rr in (handle_retreats(s["retreat"]) if g0op == "grasp_handle" else [s["retreat"]]):
+                    try:
+                        ret = arm.chain(q, [hand, hand - Rn.apply([0, 0, rr])], Rn)
+                        break
+                    except PlanError as e:
+                        err_r = e
+                if ret is None:
+                    raise err_r
                 out += [_grip("open", 3), _jt(ret, "release_retreat")]
                 q = ret[-1]
                 continue
@@ -1617,6 +1625,15 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
     return out, stance, q
 
 
+def handle_retreats(r: float) -> list:
+    """back-off distances tried after releasing a door handle: the full retreat, then shorter ones (after a 70 deg arc
+    the left arm's wrist is near its limits; 4 cm already clears the open fingers off a 1.6 cm bar)"""
+    return [r] + [x for x in (0.06, 0.04) if x < r]
+
+
+ARC_RIGID = True              # door arc: the hand turns with the door (rigid grasp). The fallbacks (hand turning 75..0 % of
+                              # the door) fought the held bar in the sim: 12-04 microwave L0 x4 the arm lagged 0.4 rad at
+                              # ~35 deg, the hand climbed the bar and tilted the 12.9 kg microwave; fridges kept frac 1
 DRAWER_MIN_M = 0.17           # follow_joint on a drawer may stop early once past this (cards judge 0.15 m)
 DRAWER_STEP_M = 0.02
 
@@ -1674,7 +1691,8 @@ def _arc(arm, q, hand, Rc, s, gstep, stance):
         a = math.radians(sign * s["open_deg"] * k / n)
         c_a = hb + R.from_euler("z", a).apply(contact - hb)
         # a vertical bar handle leaves the rotation about the bar free: let the hand turn less than the door when needed
-        for f in sorted({frac, 0.75, 0.5, 0.25, 0.0}, key=lambda v: abs(v - frac)):
+        fopts = [1.0] if ARC_RIGID else sorted({frac, 0.75, 0.5, 0.25, 0.0}, key=lambda v: abs(v - frac))
+        for f in fopts:
             Rt = R.from_euler("z", a * f) * Rc
             p = c_a - Rt.apply([0.0, 0.0, gd])
             try:

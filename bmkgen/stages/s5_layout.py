@@ -1209,8 +1209,10 @@ class Sampler:
             # handle right of the hinge (as seen by the robot): the right arm's door window of the floor fridges (sub-test
             # T1b 12-01). The centre-distance rule put the handle at base y -0.11: the 70 deg arc then crossed the body
             # (hand at base x 0.38, y +0.11), the arm lagged 0.56 rad, slid up the bar and dragged the microwave (12-04 L0/L2)
+            wx = self.w.cfg.get("door_handle_x") or FLOOR_ART_HANDLE_X
+            wy = self.w.cfg.get("door_handle_y") or FLOOR_ART_HANDLE_Y
             for _ in range(12):
-                xb, yb = float(self.rng.uniform(*FLOOR_ART_HANDLE_X)), float(self.rng.uniform(*FLOOR_ART_HANDLE_Y))
+                xb, yb = float(self.rng.uniform(*wx)), float(self.rng.uniform(*wy))
                 sxy = h_w - fwd * xb - left * yb
                 if self.w.grid.rect_clearance(sxy, yaw_r, self.w.fp) >= rules.ROBOT_START_CLEARANCE_M:
                     st = (float(sxy[0]), float(sxy[1]), yaw_r)

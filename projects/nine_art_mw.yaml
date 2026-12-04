@@ -21,11 +21,14 @@ robot:
   usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
   mobile: true
   provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+  # left arm: the hinge is left of the handle, the door swings towards the robot's left; the right arm cannot turn the
+  # hand with the door (s5 sweep 12-05: 0 of 45 stances), the left arm can with the handle ahead of the base centre
+  arm: left
 tasks:
   templates: [open_articulated]
   require_mobile_share: 0.0
   max_tasks: 1
-layout: {host: gpu4b, per_task: 8, min_layouts: 5, n_try: 1500}
+layout: {host: gpu4b, per_task: 8, min_layouts: 5, n_try: 1500, door_handle_y: [-0.08, 0.12]}
 physics: {host: gpu4b}
 accept: {oracle: {port_base: 22100}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
