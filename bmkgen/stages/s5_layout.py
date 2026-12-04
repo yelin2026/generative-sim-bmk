@@ -643,7 +643,9 @@ def _drawer_handle(st, mpu):
     face = float(v[out].max()) if out.any() else float(v.max()) - DRAWER_GRIP_IN_M
     from .. import primitives as PRM
     w = float(ext[2] if closing[2] else ext[lat])
-    depth = max(PRM.finger_tip_depth(w), PRM.tip_depth_measured(w))
+    # measured closed tip depth (genie hook, rules.G2_TIP_DEPTH_BY_GAP): the linkage model is ~1 cm deeper, which left
+    # only ~1.2 cm of the 2.8 cm kanola knob between the pads and the round knob squeezed out (L5 12-04)
+    depth = PRM.tip_depth_measured(w)
     h[ax] = f[ax] * (face + DRAWER_TIP_CLEAR_M + depth)
     protrude = float(v.max()) - face
     hi_lim = j.GetUpperLimitAttr().Get()

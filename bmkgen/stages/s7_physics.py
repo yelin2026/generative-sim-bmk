@@ -116,7 +116,8 @@ def rate_check(want: tuple, got: dict) -> list:
     return bad
 
 
-START_OPEN = {"m": 0.01, "deg": 2.0}   # an articulated part reading more than this at the first frame = not closed
+START_OPEN = {"m": 0.02, "deg": 2.0}   # an articulated part reading more than this at the first frame = not closed
+# (BEHAVIOR drawers settle 1.2-1.3 cm ajar on a tilted floor and then hold on their 2 N joint friction; cards judge >= 5 cm)
 
 
 def start_open(states_path: Path, units: dict) -> dict:
