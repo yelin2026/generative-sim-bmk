@@ -646,6 +646,20 @@ def settle_fixed_floor(ctx, layout) -> None:
             if abs(z - float(f["z"])) > 1e-4:
                 f.setdefault("z_s5", f["z"])
                 f["z"] = z
+    # one stance (open a fixed fridge / drawer in place): the floor height under the wheels there shifts the robot's
+    # base frame (primitives.obj_step subtracts it from the targets)
+    sites = layout.params.get("sites") or []
+    st = {tuple(round(float(v), 3) for v in x["stance"][:2]) for x in sites}
+    if len(st) == 1 and not layout.params.get("requires_mobile"):
+        x, y, yaw = sites[0]["stance"][:3]
+        c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+        try:
+            h = [z for z in floor_heights(ctx.local(su), [(x + c * dx - s * dy, y + s * dx + c * dy) for dx, dy in G2_WHEEL_XY])
+                 if z is not None]
+        except Exception:  # noqa: BLE001
+            h = []
+        if h:
+            layout.params["base_floor_dz"] = round(max(h), 4)
 
 
 def robot_spawn_z(usd: Optional[str], start) -> float:

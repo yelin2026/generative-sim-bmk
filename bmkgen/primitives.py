@@ -227,8 +227,13 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
         bot = am.bottom_offset_m if am else size[2] / 2
         grasps = [g.to_dict() for g in (am.grasps if am else [])]
         xyz, yaw = list(pl.xyz), pl.yaw_deg
-        if pl.support == "floor":                       # spawned rules.FLOOR_SPAWN_CLEAR_M up, settles on the floor
+        fixed = bool(((layout.params.get("floor_objects") or {}).get(pl.prim) or {}).get("fixed"))
+        if pl.support == "floor" and not fixed:         # spawned rules.FLOOR_SPAWN_CLEAR_M up, settles on the floor
             xyz[2] -= rules.FLOOR_SPAWN_CLEAR_M - 0.002   # (12-01: the cart rim was planned 3 cm high, grips missed)
+        # the robot stands on the scanned floor (s6 base_floor_dz, single-stance layouts with a fixed floor object): the
+        # plan's base frame assumes floor z 0, so targets move down by the floor height under the wheels (12-04 drawer
+        # L2: knob 2.8 cm above the closing fingers on a floor 0 cm under the robot / L0 hit it on a +3.4 cm floor)
+        xyz[2] -= float(layout.params.get("base_floor_dz") or 0.0)
         if (aid, k) in moved:                           # placed earlier in this plan: grasp it where it was put
             xyz, yaw = moved[(aid, k)]["xyz"], moved[(aid, k)]["yaw"]
         out = {"obj": obj_name(pl.prim), "asset_id": aid, "xyz": xyz, "yaw": yaw, "size": size,
