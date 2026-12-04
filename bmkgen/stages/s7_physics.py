@@ -126,6 +126,8 @@ def report(ctx, e: dict, r: dict, states, rate_want: tuple) -> dict:
     rep = analyze(Path(states), names or None, placed) if states and Path(states).exists() else \
         {"ok": False, "error": "no states.jsonl", "end": r.get("end_reason")}
     rate = genie_rate(ctx, e)
+    if any(o.get("cloth_usd") for o in e.get("objects") or []):   # FEM cloth tasks weld the base (genie_task.py)
+        rate_want = (rate_want[0], "fixed_base")
     ticks, sim_s = r.get("physics_ticks"), r.get("sim_s")
     rate["physics_hz_measured"] = round(ticks / sim_s, 1) if ticks and sim_s else None
     rate["project"] = {"physics_hz": rate_want[0], "base_mode": rate_want[1]}

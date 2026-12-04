@@ -385,6 +385,12 @@ def install(cfg_json: Optional[str] = None) -> None:
             P = pos.detach().cpu().numpy()
             pinned = sum(1 for a in ("left", "right") if cp._arm_state[a]["idx"] is not None)
             s.coverage.update(sig[1].compute(P, s.objects, pinned))
+            dump = os.environ.get("BMKGEN_CLOTH_DUMP")      # diagnostics: node positions every 2 sim s
+            if dump and t + 1e-6 >= getattr(self, "_cloth_dump_t", 0.0):
+                import numpy as np
+                os.makedirs(dump, exist_ok=True)
+                np.save(os.path.join(dump, f"nodes_{t:07.2f}.npy"), P)
+                self._cloth_dump_t = t + 2.0
         except Exception as e:  # noqa: BLE001 - never break the judge; the signal is then missing (reads as failing)
             n = getattr(self, "_cloth_err", 0)
             if n < 5:
