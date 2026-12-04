@@ -577,7 +577,9 @@ def _usd_info(path):
         from .. import primitives as PRM
         w = float(min(ext[1 - ax], ext[2]))
         bar_c = float(handle[ax] * f[ax])
-        handle[ax] = f[ax] * (face + DRAWER_TIP_CLEAR_M + max(PRM.finger_tip_depth(w), PRM.tip_depth_measured(w)))
+        # measured closed tip depth (as the drawer knob): with the linkage model (1 cm deeper) the pads held only the
+        # outer 1.7 cm of the 2.3 cm bar and it slipped out on the second grip step (12-05 microwave L7, 1 of 3 runs)
+        handle[ax] = f[ax] * (face + DRAWER_TIP_CLEAR_M + PRM.tip_depth_measured(w))
         grip_d = float(handle[ax] * f[ax] - bar_c)        # bar centre this far ahead of the gripper centre
     slide = None
     if handle is None:                         # no handle prim (BEHAVIOR-1K fridges): from the first revolute door
