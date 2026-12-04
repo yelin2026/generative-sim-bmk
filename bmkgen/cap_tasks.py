@@ -1067,6 +1067,11 @@ def _s_pick_cart(S, tp):
             cls = M.target_classes(gt, [st[0], st[1], math.degrees(st[2])])
             if not cls:
                 raise S5.SampleError("grasp stance reaches no hand class")
+            xmax = (w.ctx.p.raw.get("layout") or {}).get("shelf_grasp_reach_max_m")
+            if xmax is not None:              # item ahead of the base (base frame x), measured limit of the level hand
+                bx = math.cos(st[2]) * (pl.xyz[0] - st[0]) + math.sin(st[2]) * (pl.xyz[1] - st[1])
+                if bx > float(xmax):
+                    raise S5.SampleError(f"item {bx:.3f} m ahead of the grasp stance > {xmax}")
             fl, cz = _park_cart(S, st, cid, side_any=True)
             grid = _cart_grid(S, fl)
             q, wq, lo, hi = _cart_spot(S, ca, fl, None, w.asset(aid).radius)
