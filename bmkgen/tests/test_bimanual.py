@@ -285,7 +285,8 @@ def test_push_leg_faces_along_the_path():
 def test_floor_objects_planned_at_settled_height():
     # 12-01: s5 spawns floor objects FLOOR_SPAWN_CLEAR_M up; the cart rim planned at the spawn height made the grips miss
     src = (Path(__file__).resolve().parents[1] / "primitives.py").read_text()
-    assert 'if pl.support == "floor":' in src and "FLOOR_SPAWN_CLEAR_M - 0.002" in src
+    # 12-05: fixed floor objects (fridge, nightstand) spawn on the scanned floor (genie_task.settle_fixed_floor): no drop
+    assert 'if pl.support == "floor" and not fixed:' in src and "FLOOR_SPAWN_CLEAR_M - 0.002" in src
 
 
 def test_cart_card_uses_the_asset_category():
