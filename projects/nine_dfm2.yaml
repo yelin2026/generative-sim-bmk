@@ -22,7 +22,7 @@ robot:
   urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
   usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
   mobile: true
-  init_state: {body_state: [-0.6981123166979405, 1.3523379066598955, -0.45, 0.0, 0.0]}   # waist leant forward: top-down reach 0.35-0.75 m at table height (tools/cloth_reachmap.py)
+  init_state: {body_state: [-0.6981123166979405, 1.3523379066598955, -0.3, 0.0, 0.0]}   # waist leant forward: top-down reach 0.45-0.80 m at table height (tools/cloth_reachmap.py)
   provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
 tasks:
   templates: []
