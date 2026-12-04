@@ -641,7 +641,11 @@ def write_task_files(gs: Path, name: str, rc: dict, start, scene_usd: str, scene
         "objects": {"constraints": None, "extra_objects": [], "fix_objects": [], "task_related_objects": []},
         "problem_instance": 0,
         "recording_setting": {"camera_list": rc["camera_list"], "fps": 30, "num_of_episode": 1},
-        "robot": {"arm": rc["arm"], "free_base": True, "robot_cfg": rc["robot_cfg"], "robot_id": rc["robot_id"],
+        # FEM cloth: the base stays welded (free_base false). In genie's deformable mode (GPU dynamics) the first
+        # physics step after releasing the robot's world anchor never returns (12-05 tools/cloth_scene_probe.py --toggle:
+        # > 100 s; CPU mode 0.01 s), so the episode died on its 120 s render deadline. Cloth layouts start at the stance.
+        "robot": {"arm": rc["arm"], "free_base": not any(o.get("cloth_usd") for o in objs), "robot_cfg": rc["robot_cfg"],
+                  "robot_id": rc["robot_id"],
                   "robot_init_pose": {"workspace_00": pose}},
         "scene": {"function_space_objects": {"workspace_00": {"material_obj_prim": {}, "position": list(first["xyz"]),
                                                               "quaternion": [1.0, 0.0, 0.0, 0.0], "size": [0, 0, 0]}},

@@ -174,7 +174,9 @@ class Signals:
         if mode == "in" and cont is not None:
             out["cloth.out"] = 1.0 - frac_in_box(P, cont.pos, cont.quat, c["box_lo"], c["box_hi"])
         elif mode == "fold":
-            out["cloth.corner_d"] = float(max(np.linalg.norm(P[a] - P[b]) for a, b in self.pairs))
+            ds = [float(np.linalg.norm(P[a] - P[b])) for a, b in self.pairs]
+            out["cloth.corner_d"] = max(ds)
+            out["cloth.corner_d0"], out["cloth.corner_d1"] = ds[0], ds[1]
             out["cloth.area"] = cells(P) / self.area0
         elif mode == "cover" and cont is not None:
             R = quat_mat(cont.quat)
@@ -332,13 +334,34 @@ def _pin_device_fix():
     C._bmkgen_dev = True
 
 
+def _welded_chassis_noop():
+    """cloth tasks weld the base (genie_task: free_base false). genie still runs its chassis servo for wheel commands; on
+    the cuda World (deformable mode) its numpy writes into the torch articulation API fail ('numpy.ndarray has no
+    attribute to', 'Physics-thread chassis servo failed', 12-05). With a welded base the wheels cannot move the robot
+    anyway: chassis targets are dropped."""
+    from geniesim_benchmark.benchmark.envs import pi_env
+    P = pi_env.PiEnv
+    if getattr(P, "_bmkgen_welded", False):
+        return
+    s0 = P._submit_chassis_target
+
+    def _submit_chassis_target(self, delta, chunk_start):
+        if not getattr(self, "_free_base", True):
+            return None
+        return s0(self, delta, chunk_start)
+
+    P._submit_chassis_target = _submit_chassis_target
+    P._bmkgen_welded = True
+
+
 def install(cfg_json: Optional[str] = None) -> None:
-    """StateReader.read appends the cloth signals (WorldState.coverage); pin device fix"""
+    """StateReader.read appends the cloth signals (WorldState.coverage); pin device fix; welded-base chassis no-op"""
     cfg = json.loads(cfg_json or os.environ.get("BMK_CLOTH") or "{}")
-    try:
-        _pin_device_fix()
-    except Exception as e:  # noqa: BLE001
-        print(f"[bmkgen] cloth pin patch not installed: {type(e).__name__}: {e}", flush=True)
+    for fix in (_pin_device_fix, _welded_chassis_noop):
+        try:
+            fix()
+        except Exception as e:  # noqa: BLE001
+            print(f"[bmkgen] cloth runtime patch {fix.__name__} not installed: {type(e).__name__}: {e}", flush=True)
     from bmk.adapters import geniesim_hook as gh
     R = gh.StateReader
     if getattr(R, "_bmkgen_cloth", False):

@@ -439,7 +439,9 @@ CLOTH_IN_ABOVE_RIM_M = 0.14   # in: hand above the rim at release (the towel tip
 CLOTH_COVER_ABOVE_RIM_M = 0.04  # cover: hand above the bowl rim at release (the pinned patch lies on the opening)
 CLOTH_FOLD_LIFT_M = 0.08
 CLOTH_FOLD_ARC_M = 0.14       # fold: far edge carried over at this height above the table (mid way)
-CLOTH_FOLD_REL_M = 0.035      # fold: hand above the table at release
+CLOTH_FOLD_REL_M = 0.025      # fold: hand above the table at release
+CLOTH_FOLD_OVER_M = 0.03      # fold: carry the corner this far past the near corner (12-05 L0: released on it at 2.9 cm,
+                              # the top layer then sprang back towards the fold to 6.3 cm)
 CLOTH_YAWS = (0.0, 90.0, 45.0, -45.0, 135.0)   # top-down hand: finger axis in the base frame
 
 
@@ -465,7 +467,8 @@ def cloth_step(prim, cpl, am, kpl=None, kam=None, ktarget=None, mode=None) -> di
               {"name": "descend", "pts": R(g), "grip": "closed", "n": 3, "slow": True},
               {"name": "lift", "pts": R(g[:2] + [zc]), "slow": True},
               {"name": "carry", "pts": R(k[:2] + [zc]), "slow": True},
-              {"name": "lower", "pts": R(k[:2] + [rel]), "grip": "open", "n": 4, "slow": True},
+              {"name": "lower", "pts": R(k[:2] + [rel]), "grip": "closed", "n": 3, "slow": True},
+              {"name": "settle", "pts": R(k[:2] + [rel]), "grip": "open", "n": 4},
               {"name": "retreat", "pts": R(k[:2] + [rel + 0.12])}]
         return {"op": "cloth", "mode": mode, "obj": cpl.asset_id, "hands": ["right"], "phases": ph, "table_z": top}
     # fold (both arms): pinch the two corners of the far edge, carry them over onto the near corners
@@ -496,7 +499,7 @@ def cloth_fold_phases(s, stance) -> List[dict]:
     pts = {}
     for sx in (1, -1):
         g = _cloth_world(_P, _A, sx * (hx - ins), sy * (hy - ins), CLOTH_GRASP_H)
-        t = _cloth_world(_P, _A, sx * (hx - ins), -sy * (hy + ins), CLOTH_GRASP_H)   # corner lands on the near corner
+        t = _cloth_world(_P, _A, sx * (hx - ins), -sy * (hy + ins + CLOTH_FOLD_OVER_M), CLOTH_GRASP_H)   # corner past the near one
         side = "left" if _yaw_to_base(stance, g)[1] > _yaw_to_base(stance, _cloth_world(_P, _A, 0, 0))[1] else "right"
         pts[side] = (g, t)
     if set(pts) != {"left", "right"}:
@@ -511,7 +514,10 @@ def cloth_fold_phases(s, stance) -> List[dict]:
             {"name": "lift", "pts": at(lambda g, t: [g[0], g[1], top + CLOTH_FOLD_LIFT_M]), "slow": True},
             {"name": "over", "pts": at(mid), "slow": True},
             {"name": "above", "pts": at(lambda g, t: [t[0], t[1], top + 0.07]), "slow": True},
-            {"name": "lower", "pts": at(lambda g, t: [t[0], t[1], top + CLOTH_FOLD_REL_M]), "grip": "open", "n": 4, "slow": True},
+            {"name": "lower", "pts": at(lambda g, t: [t[0], t[1], top + CLOTH_FOLD_REL_M]), "grip": "closed", "n": 3, "slow": True},
+            # hold still with the jaws shut first: the pin servo trails the moving hand by 1-2.4 cm (12-05 L1: released
+            # 2.4 cm short, corner 6.7 cm off); standing still it catches up
+            {"name": "settle", "pts": at(lambda g, t: [t[0], t[1], top + CLOTH_FOLD_REL_M]), "grip": "open", "n": 4},
             {"name": "retreat", "pts": at(lambda g, t: [t[0], t[1], top + CLOTH_FOLD_REL_M + 0.12])}]
 
 

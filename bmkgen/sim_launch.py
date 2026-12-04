@@ -333,12 +333,72 @@ def patch_gpu(gpu: int) -> None:
         cfg.update(active_gpu=gpu, physics_gpu=gpu, multi_gpu=False)
         log(f"SimulationApp pinned to GPU {gpu}")
         init0(self, cfg, *a, **k)
+        _world_device(gpu)             # Kit is up: isaacsim.core.api imports now
 
     cls.__init__ = __init__
 
 
+def _world_device(gpu: int) -> None:
+    """genie's app.py builds World(device="cuda:0") in deformable mode (FEM cloth): with physics pinned to GPU k the
+    articulation tensors live on cuda:k and the first joint write died with 'Expected all tensors to be on the same
+    device, cuda:3 and cuda:0' (12-05 nine_dfm2). The World gets cuda:k instead."""
+    try:
+        from isaacsim.core.api import World
+    except Exception as e:  # noqa: BLE001 - imported later by app.py; patch on the class it uses
+        log(f"World device patch skipped ({type(e).__name__}: {e})")
+        return
+    init0 = World.__init__
+
+    def __init__(self, *a, **k):
+        if str(k.get("device") or "").startswith("cuda"):
+            k["device"] = f"cuda:{gpu}"
+            log(f"World device -> cuda:{gpu}")
+            _tensor_array_on_cpu()
+        init0(self, *a, **k)
+
+    World.__init__ = __init__
+
+
+def _tensor_array_on_cpu() -> None:
+    """a cuda World makes the Isaac core articulation API return torch tensors on the GPU; genie (written for the numpy
+    backend) does np.asarray(articulation.get_joint_velocities()) etc. on the G2 WBC paths -> 'can't convert cuda:3
+    device type tensor to numpy' at the first observation (12-05). np.asarray(<cuda tensor>) now copies to the host.
+    A World(device=None) with GPU dynamics instead stalled at > 5 s per physics step (tools/cloth_scene_probe.py
+    --world-cpu)."""
+    import torch
+    T = torch.Tensor
+    if getattr(T, "_bmkgen_cpu_array", False):
+        return
+    arr0 = T.__array__
+
+    def __array__(self, *a, **k):
+        if self.device.type != "cpu":
+            return arr0(self.detach().cpu(), *a, **k)
+        return arr0(self, *a, **k)
+
+    T.__array__ = __array__
+    T._bmkgen_cpu_array = True
+    log("torch.Tensor.__array__ copies GPU tensors to the host (numpy-backend genie code on a cuda World)")
+
+
 # ----------------------------------------------------------------------------- launcher
+def patch_episode_traceback(mod) -> None:
+    """genie logs only str(error) of an episode that raised ("fatal episode error: ..."): print the traceback too"""
+    import traceback
+    ev0 = mod.TaskBenchmark.evaluate_episode
+
+    def evaluate_episode(self, *a, **k):
+        try:
+            return ev0(self, *a, **k)
+        except Exception:
+            log("episode raised:\n" + traceback.format_exc())
+            raise
+
+    mod.TaskBenchmark.evaluate_episode = evaluate_episode
+
+
 def bmkgen_patches(mod) -> None:
+    patch_episode_traceback(mod)
     if os.environ.get("BMKGEN_EPISODE_ENV"):
         patch_episode_env(os.environ["BMKGEN_EPISODE_ENV"], mod)
     if os.environ.get("BMKGEN_PHYS_EPISODES"):

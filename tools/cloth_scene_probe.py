@@ -18,6 +18,8 @@ ap.add_argument("--no-cloth", action="store_true")
 ap.add_argument("--steps", type=int, default=240)
 ap.add_argument("--hz", type=float, default=60)
 ap.add_argument("--out", default="")
+ap.add_argument("--world-cpu", action="store_true", help="deformable mode but World(device=None) (numpy backend)")
+ap.add_argument("--toggle", action="store_true", help="release the robot world anchor at step 60 (genie WBC reset)")
 a = ap.parse_args()
 
 from isaacsim import SimulationApp
@@ -34,7 +36,7 @@ from isaacsim.core.api import World
 from isaacsim.core.utils.stage import add_reference_to_stage
 
 world = World(stage_units_in_meters=1, physics_dt=1.0 / a.hz, rendering_dt=1.0 / a.hz,
-              device="cuda:0" if a.deformable else None)
+              device="cuda:0" if a.deformable and not a.world_cpu else None)
 if a.deformable:
     world._physics_context.set_broadphase_type("GPU")
     world._physics_context.enable_gpu_dynamics(True)
@@ -76,6 +78,26 @@ for k in range(a.steps):
             P = v.get_simulation_nodal_positions()[0].cpu().numpy()
             res["view_step"] = k
             res["z0"] = [float(P[:, 2].min()), float(P[:, 2].max())]
+    if a.toggle and k == 60:
+        from pxr import UsdPhysics
+        n = 0
+        for p in Usd.PrimRange(stage.GetPrimAtPath("/genie")):
+            if p.IsA(UsdPhysics.FixedJoint) and not UsdPhysics.Joint(p).GetBody0Rel().GetTargets():
+                UsdPhysics.Joint(p).CreateJointEnabledAttr().Set(False)
+                n += 1
+        print(f"[probe] released {n} world anchor(s) at step {k}", flush=True)
+        t1 = time.time()
+        world.step(render=False)
+        print(f"[probe] first step after release {time.time() - t1:.2f} s", flush=True)
+    if k == 5 and a.robot:
+        from isaacsim.core.prims import SingleArticulation
+        try:
+            art = SingleArticulation("/genie")
+            art.initialize()
+            q = art.get_joint_positions()
+            print(f"[probe] robot joints type {type(q).__name__} n={len(q)}", flush=True)
+        except Exception as e:
+            print(f"[probe] articulation read failed {type(e).__name__}: {e}", flush=True)
     if (k + 1) % 30 == 0:
         now = time.time()
         res["rates"].append(round(30 / (now - tb), 1))
