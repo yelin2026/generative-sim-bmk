@@ -1665,13 +1665,20 @@ def _arc(arm, q, hand, Rc, s, gstep, stance):
     n = max(2, int(abs(s["open_deg"]) / 5))
     out, qq = [], q
     frac = 1.0
+    # the bar is held grip_d ahead of the gripper centre (along its approach axis): that contact turns with the door and
+    # the centre sits grip_d behind it along the hand's own axis (12-04 microwave: rotating the centre about the hinge
+    # while the hand turned less than the door pulled the bar sideways, lifted and dragged the microwave)
+    gd = float((gstep.get("handle") or {}).get("grip_d") or 0.0)
+    contact = hand + Rc.apply([0.0, 0.0, gd])
     for k in range(1, n + 1):
         a = math.radians(sign * s["open_deg"] * k / n)
-        p = hb + R.from_euler("z", a).apply(hand - hb)
+        c_a = hb + R.from_euler("z", a).apply(contact - hb)
         # a vertical bar handle leaves the rotation about the bar free: let the hand turn less than the door when needed
         for f in sorted({frac, 0.75, 0.5, 0.25, 0.0}, key=lambda v: abs(v - frac)):
+            Rt = R.from_euler("z", a * f) * Rc
+            p = c_a - Rt.apply([0.0, 0.0, gd])
             try:
-                q1 = arm.solve(p, R.from_euler("z", a * f) * Rc, qq)
+                q1 = arm.solve(p, Rt, qq)
             except arm.IKErr:
                 continue
             if arm.ok(q1) and np.abs(q1 - qq).max() < 0.5:
@@ -1684,7 +1691,7 @@ def _arc(arm, q, hand, Rc, s, gstep, stance):
                 break
             raise PlanError(f"door arc @{k}/{n} ({math.degrees(a):.0f} deg): no orientation solves")
         out.append(qq.copy())
-    return out, hb + R.from_euler("z", a).apply(hand - hb)
+    return out, hb + R.from_euler("z", a).apply(contact - hb) - (R.from_euler("z", a * frac) * Rc).apply([0.0, 0.0, gd])
 
 
 # ============================================================================ shopping cart: hold / push_to / release (container)

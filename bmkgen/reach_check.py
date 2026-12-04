@@ -714,12 +714,14 @@ class HostPlanner:
         running = alive.copy()
         Q = Q.copy()
         Rz = lambda ang: Rot.from_euler("z", ang).as_matrix()
+        gd = float(h.get("grip_d") or 0.0)                 # bar contact ahead of the gripper centre (primitives._arc)
+        contact = hand + Rc[:, :, 2] * gd
         for k in range(1, n + 1):
             idx = np.nonzero(running)[0]
             if idx.size == 0:
                 break
             a = math.radians(sign * od * k / n)
-            p = hb[idx] + (Rz(a) @ (hand[idx] - hb[idx]).T).T
+            p = hb[idx] + (Rz(a) @ (contact[idx] - hb[idx]).T).T
             solved = np.zeros(idx.size, bool)
             opts = [sorted({frac[r], 0.75, 0.5, 0.25, 0.0}, key=lambda v: abs(v - frac[r])) for r in idx]
             for m in range(max(len(o) for o in opts)):
@@ -728,7 +730,7 @@ class HostPlanner:
                     break
                 f = np.array([opts[j][m] for j in sub])
                 Rt = np.array([Rz(a * fj) @ Rc[idx[j]] for j, fj in zip(sub, f)])
-                Qn, conv = T.solve(p[sub], Rt, Q[idx[sub]])
+                Qn, conv = T.solve(p[sub] - Rt[:, :, 2] * gd, Rt, Q[idx[sub]])
                 good = conv & T.ok(Qn) & (np.abs(Qn - Q[idx[sub]]).max(axis=1) < 0.5)
                 Q[idx[sub[good]]] = Qn[good]
                 frac[idx[sub[good]]] = f[good]
@@ -742,8 +744,11 @@ class HostPlanner:
                 else:
                     alive[r] = False
         c, sn = np.cos(a_end), np.sin(a_end)
-        d = hand - hb
+        d = contact - hb
         hand = hb + np.column_stack([c * d[:, 0] - sn * d[:, 1], sn * d[:, 0] + c * d[:, 1], d[:, 2]])
+        if gd:
+            Re = np.array([Rz(a_end[r] * frac[r]) @ Rc[r] for r in range(len(Q))])
+            hand = hand - Re[:, :, 2] * gd
         return Q, alive, hand
 
 

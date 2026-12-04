@@ -189,6 +189,7 @@ class AssetInfo:
     def __init__(self, aid, lo, hi, category="unknown", container_inner=None, handle=None, front=(0.0, -1.0), slide=None):
         self.id, self.lo, self.hi = aid, np.asarray(lo, float), np.asarray(hi, float)
         self.slide = slide          # drawer (prismatic joint): {joint, travel, closing (asset frame)}; None = hinged door
+        self.grip_d = 0.0           # pull bar: bar centre ahead of the gripper centre along the approach (door arc)
         self.category = category
         self.container_inner = container_inner
         self.handle = None if handle is None else np.asarray(handle, float)
@@ -479,10 +480,10 @@ class World:
                     pass
         path = next((a.get("path") for a in (self.ctx.p.assets or []) if a.get("id") == aid), None)
         lo = hi = None
-        handle, front, slide = None, (0.0, -1.0), None
+        handle, front, slide, grip_d = None, (0.0, -1.0), None, 0.0
         if path:
             try:
-                lo, hi, handle, front, slide = _usd_info(self.ctx.local(path))
+                lo, hi, handle, front, slide, grip_d = _usd_info(self.ctx.local(path))
             except Exception as e:  # noqa: BLE001
                 self.ctx.log(f"[s5] bbox of {aid} from {path} failed: {e}")
         if meta is not None and any(meta.size_m):
@@ -500,6 +501,7 @@ class World:
             inner = {"lo": [lo[0] * 0.89, lo[1] * 0.89, lo[2] + 0.59 * (hi[2] - lo[2])], "hi": [hi[0] * 0.89, hi[1] * 0.89, hi[2]],
                      "source": "default"}
         info = AssetInfo(aid, lo, hi, cat, inner, handle, front, slide)
+        info.grip_d = float(grip_d or 0.0)
         self.assets[aid] = info
         return info
 
@@ -547,7 +549,7 @@ def _usd_info(path):
     lo, hi = np.array(r.GetMin()) * mpu, np.array(r.GetMax()) * mpu
     if UsdGeom.GetStageUpAxis(st) == "Y":
         lo, hi = np.array([lo[0], -hi[2], lo[1]]), np.array([hi[0], -lo[2], hi[1]])
-    handle, front = None, (0.0, -1.0)
+    handle, front, grip_d = None, (0.0, -1.0), 0.0
     hp = [q for q in st.Traverse() if any(k in q.GetName().lower() for k in ("pull", "handle"))]
     if hp:
         xc = UsdGeom.XformCache()
@@ -574,7 +576,9 @@ def _usd_info(path):
         face = float((Pm[:, ax] * f[ax]).min())
         from .. import primitives as PRM
         w = float(min(ext[1 - ax], ext[2]))
+        bar_c = float(handle[ax] * f[ax])
         handle[ax] = f[ax] * (face + DRAWER_TIP_CLEAR_M + max(PRM.finger_tip_depth(w), PRM.tip_depth_measured(w)))
+        grip_d = float(handle[ax] * f[ax] - bar_c)        # bar centre this far ahead of the gripper centre
     slide = None
     if handle is None:                         # no handle prim (BEHAVIOR-1K fridges): from the first revolute door
         try:
@@ -586,7 +590,7 @@ def _usd_info(path):
             handle, front, slide = _drawer_handle(st, mpu)
         except Exception:  # noqa: BLE001 - keep the defaults
             pass
-    return lo, hi, handle, front, slide
+    return lo, hi, handle, front, slide, grip_d
 
 
 DRAWER_TIP_M = 0.006       # drawer handle: visual points within this of the frontmost point = the handle tip
@@ -1224,7 +1228,8 @@ class Sampler:
             raise SampleError(f"{aid} does not fit on {s.name}")
         prim = prims[0] if prims else f"/World/Objects/{_name(aid)}"
         plc = [Placement(prim, aid, (round(center[0], 4), round(center[1], 4), round(z, 4)), round(math.degrees(yaw), 2), s.name)]
-        tg = [{"kind": "handle", "obj": prim, "local": [float(v) for v in h], "approach": [float(-f_loc[0]), float(-f_loc[1]), 0.0]}]
+        tg = [{"kind": "handle", "obj": prim, "local": [float(v) for v in h], "approach": [float(-f_loc[0]), float(-f_loc[1]), 0.0],
+               **({"grip_d": round(a.grip_d, 4)} if a.grip_d else {})}]
         geo = {"front": [round(n[0], 4), round(n[1], 4)], "furniture": [s.polygon]}
         L = self._layout(st, plc, [{"stance": _st(st), "targets": tg}], geo, removed=prims, primary=center)
         L.params["door"] = {"joint": self.b.get("joint"), "hinge_side": -hs, "front_local": list(map(float, f_loc))}
