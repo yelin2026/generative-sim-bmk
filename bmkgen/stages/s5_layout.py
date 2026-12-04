@@ -850,9 +850,10 @@ class Sampler:
             def bearing(c):
                 x, y, yaw = c["stance"][0], c["stance"][1], c["stance"][2]
                 return abs((math.degrees(math.atan2(target_xy[1] - y, target_xy[0] - x)) - yaw + 180.0) % 360.0 - 180.0)
-            cands = [c for c in cands if bearing(c) <= IRM_BEARING_MAX_DEG]
+            bmax = float((self.w.ctx.p.raw.get("layout") or {}).get("irm_bearing_max_deg", IRM_BEARING_MAX_DEG))
+            cands = [c for c in cands if bearing(c) <= bmax]
             if not cands:
-                raise SampleError(f"no IRM stance with the target within {IRM_BEARING_MAX_DEG:g} deg of the heading")
+                raise SampleError(f"no IRM stance with the target within {bmax:g} deg of the heading")
         c = cands[int(self.rng.integers(min(IRM_TOP, len(cands))))]
         return c, (c["stance"][0], c["stance"][1], math.radians(c["stance"][2]))
 
