@@ -299,6 +299,10 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                         h["hinge_xy"] = [s["xyz"][0] + lp[0], s["xyz"][1] + lp[1]]
                 if "sign" not in h:
                     h["sign"] = float((P.get("door") or {}).get("hinge_side", 1.0))
+                if jt is not None and jt.kind == "prismatic" and "slide_dir" not in h:   # drawer: pull along the joint axis
+                    d = rot([float(jt.axis[0]), float(jt.axis[1]), 0.0])
+                    n_ = math.hypot(d[0], d[1]) or 1.0
+                    h["slide_dir"] = [d[0] / n_, d[1] / n_, 0.0]
                 s.update(op="grasp_handle", handle=h, joint=(jt.to_dict() if jt else None))
                 steps.append(s)
             else:
@@ -379,7 +383,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                 steps.append({"op": "navigate", "site": "load", "path": [list(map(float, w)) for w in paths.get("load", [stances["load"]])]})
         elif prim == "follow_joint":
             steps.append({"op": "follow_joint", "joint": b.get("joint"), "to": args[1] if len(args) > 1 else "open",
-                          "open_deg": float(P.get("open_deg", 70.0))})
+                          "open_deg": float(P.get("open_deg", 70.0)),
+                          **({"open_m": float(P["open_m"])} if P.get("open_m") is not None else {})})
         elif prim == "hold":
             aid = b.get(args[0], args[0])
             s = obj_step(aid, 0)
@@ -1607,10 +1612,46 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
     return out, stance, q
 
 
+DRAWER_MIN_M = 0.17           # follow_joint on a drawer may stop early once past this (cards judge 0.15 m)
+DRAWER_STEP_M = 0.02
+
+
+def slide_dir_base(gstep, stance):
+    """drawer opening direction (world, layout handle.slide_dir) in the base frame of stance; None for hinged doors"""
+    d = (gstep.get("handle") or {}).get("slide_dir")
+    if d is None:
+        return None
+    c, sn = math.cos(math.radians(stance[2])), math.sin(math.radians(stance[2]))
+    return [c * d[0] + sn * d[1], -sn * d[0] + c * d[1], 0.0]
+
+
+def _slide(arm, q, hand, Rc, s, gstep, stance):
+    """drawer pull: the hand moves straight along the joint axis by open_m, orientation kept; may stop past
+    DRAWER_MIN_M when the arm runs out of reach"""
+    import numpy as np
+    d = np.asarray(slide_dir_base(gstep, stance), float)
+    dist = float(s.get("open_m", 0.21))
+    n = max(2, int(math.ceil(dist / DRAWER_STEP_M)))
+    out, qq, p = [], q, np.asarray(hand, float)
+    for k in range(1, n + 1):
+        p1 = np.asarray(hand, float) + d * dist * k / n
+        try:
+            seg = arm.chain(qq, [p, p1], Rc)
+        except PlanError:
+            if dist * (k - 1) / n >= s.get("min_m", DRAWER_MIN_M):
+                break
+            raise PlanError(f"drawer pull @{k}/{n} ({dist * k / n:.2f} m): IK / limits")
+        out += seg
+        qq, p = seg[-1], p1
+    return out, p
+
+
 def _arc(arm, q, hand, Rc, s, gstep, stance):
     """door arc: rotate the hand about the joint axis (vertical hinge at gstep.joint_pos world) by open_deg"""
     import numpy as np
     from scipy.spatial.transform import Rotation as R
+    if (gstep.get("handle") or {}).get("slide_dir") is not None:
+        return _slide(arm, q, hand, Rc, s, gstep, stance)
     hinge = (gstep.get("handle") or {}).get("hinge_xy")
     if hinge is None:
         raise PlanError("follow_joint: layout.params.handle.hinge_xy (world) missing")

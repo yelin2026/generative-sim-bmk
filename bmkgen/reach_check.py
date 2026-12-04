@@ -693,6 +693,12 @@ class HostPlanner:
         np, T = self.np, self.T
         from scipy.spatial.transform import Rotation as Rot
         h = gstep.get("handle") or {}
+        d = self.PR.slide_dir_base(gstep, stance)
+        if d is not None:      # drawer: straight pull; the oracle may stop past DRAWER_MIN_M, so that much must be reachable
+            dist = min(float(s.get("open_m", 0.21)), float(s.get("min_m", self.PR.DRAWER_MIN_M)))
+            p1 = hand + np.asarray(d, float)[None] * dist
+            Q, alive = self.march(Q, alive, hand, p1, Rc)
+            return Q, alive, p1
         hinge = h.get("hinge_xy")
         if hinge is None:
             alive = alive & False
