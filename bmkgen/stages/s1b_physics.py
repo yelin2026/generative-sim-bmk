@@ -703,6 +703,25 @@ def _short(tr: dict) -> dict:
     return {k: v for k, v in tr.items() if k not in ("trace",)}
 
 
+def _slide_friction(st, root_path: str, m: AssetMeta):
+    """prismatic joints (drawers) get at least rules.MIN_SLIDE_STATIC_FRICTION_N of joint friction: BEHAVIOR-1K drawers
+    ship none (and no drive damping), so a floor tilt of 0.3-0.7 deg under the nightstand slid the 1 kg drawer fully
+    open before the first frame (12-04 kanola L1/L3/L4/L7: 0.13-0.295 m at t = 0, half the checkpoints true for nulls)"""
+    for j in m.joints:
+        if j.kind != "prismatic" or (j.friction or 0.0) >= rules.MIN_SLIDE_STATIC_FRICTION_N:
+            continue
+        jp = PT.find_joint(st, root_path, j.name)
+        if jp is None:
+            continue
+        jp = st.OverridePrim(jp.GetPath())
+        PT._api(jp, "PhysxJointAxisAPI:linear")
+        from pxr import Sdf
+        jp.CreateAttribute("physxJointAxis:linear:staticFrictionEffort", Sdf.ValueTypeNames.Float).Set(
+            float(rules.MIN_SLIDE_STATIC_FRICTION_N))
+        jp.CreateAttribute("physxJointAxis:linear:dynamicFrictionEffort", Sdf.ValueTypeNames.Float).Set(
+            float(rules.MIN_SLIDE_STATIC_FRICTION_N) / 2)
+
+
 def write_layer(ctx, m: AssetMeta, values: dict, e: dict) -> Path:
     """thin USD layer over the s1 asset with the final values (AssetMeta.usd of the s1b meta copy)"""
     from pxr import Usd, UsdGeom
@@ -717,6 +736,7 @@ def write_layer(ctx, m: AssetMeta, values: dict, e: dict) -> Path:
     root.GetReferences().AddReference(rel if rel.startswith(".") else "./" + rel)
     st.SetDefaultPrim(root)
     PT.author_params(st, str(root.GetPath()), values, e["author"])
+    _slide_friction(st, str(root.GetPath()), m)
     if e.get("solver"):
         PR.author_solver(st, str(root.GetPath()), e["solver"])
     st.GetRootLayer().Save()

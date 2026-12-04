@@ -618,6 +618,36 @@ def floor_heights(usd: str, xy, z0: float = 0.3, margin: float = 0.5) -> List[Op
     return out
 
 
+FIXED_FLOOR_CLEAR_M = 0.002
+
+
+def settle_fixed_floor(ctx, layout) -> None:
+    """fixed floor objects (fridge, nightstand): spawn z from the scanned floor under the footprint (highest of the
+    corners and the centre + FIXED_FLOOR_CLEAR_M) instead of the flat floor_z of s5, in layout.params in place so the
+    oracle plan (handle points) and the genie scene agree. 12-04 Kosmo tea room: the floor scan is -1.4..+3 cm; the
+    nightstand settled 2.5 cm above its planned height and the closing fingers passed under the 3.6 cm drawer knob"""
+    su = (ctx.p.raw.get("scene") or {}).get("usd")
+    fl = layout.params.get("floor_objects") or {}
+    if not su or not any(f.get("fixed") for f in fl.values()):
+        return
+    for prim, f in fl.items():
+        if not f.get("fixed") or f.get("lo") is None:
+            continue
+        lo, hi = f["lo"], f["hi"]
+        c, s = math.cos(math.radians(f["yaw_deg"])), math.sin(math.radians(f["yaw_deg"]))
+        loc = [(x, y) for x in (lo[0], hi[0]) for y in (lo[1], hi[1])] + [((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2)]
+        pts = [(f["xy"][0] + c * x - s * y, f["xy"][1] + s * x + c * y) for x, y in loc]
+        try:
+            h = [z for z in floor_heights(ctx.local(su), pts) if z is not None]
+        except Exception:  # noqa: BLE001 - keep s5's height
+            continue
+        if h:
+            z = round(max(h) - float(lo[2]) + FIXED_FLOOR_CLEAR_M, 4)
+            if abs(z - float(f["z"])) > 1e-4:
+                f.setdefault("z_s5", f["z"])
+                f["z"] = z
+
+
 def robot_spawn_z(usd: Optional[str], start) -> float:
     """robot init z: ROBOT_SPAWN_CLEAR_M above the highest floor point under the wheels, never below 0 (genie's
     default). 12-01 Kosmo scan (floor -1.4 .. +3 cm): starts on floor above z 0 spawned the wheels inside it - the robot
