@@ -891,7 +891,42 @@ def _s_avoid(S, tp):
                        "z": round(w.meta.floor_z - a.lo[2] + rules.FLOOR_SPAWN_CLEAR_M, 4), "lo": a.lo.tolist(), "hi": a.hi.tolist()}
         L.params["card_objs"][f"o{k + 1}"] = prim
     L.params["floor_objects"] = floor
+    _avoid_check(S, L)
     return L
+
+
+AVOID_GAP_M = 0.08          # nav_avoid: obstacles at least this far from each other and from the scene (12-05: two
+                            # cartons sampled 5-15 cm apart interpenetrated -> pushed apart / stacked at t=0, s7 fail)
+AVOID_DETOUR_M = 1.5        # nav_avoid: A* start -> stance with the obstacles at most this much longer than without
+                            # (12-05 L0: the cartons closed the aisle, the oracle went round the gondolas, ~10 m)
+
+
+def _avoid_check(S, L):
+    """nav_avoid obstacles: apart from each other and the static scene by AVOID_GAP_M, and passable with a local
+    swerve (no detour round the next gondola)"""
+    from shapely.geometry import Polygon
+    from . import nav
+    S5 = _S5()
+    w = S.w
+    polys = []
+    for prim, f in L.params["floor_objects"].items():
+        cfp, off = S5.rect_fp(f["lo"], f["hi"])
+        yaw = math.radians(f["yaw_deg"])
+        cxy = _np().asarray(f["xy"]) + S5._rot(yaw) @ off
+        if w.grid.rect_clearance(cxy, yaw, cfp) < AVOID_GAP_M:
+            raise S5.SampleError(f"obstacle {prim} too close to the scene")
+        polys.append(Polygon(cfp.corners(cxy, yaw)))
+    for i in range(len(polys)):
+        for j in range(i):
+            if polys[i].distance(polys[j]) < AVOID_GAP_M:
+                raise S5.SampleError("obstacles overlap")
+    st = L.params["sites"][0]["stance"]
+    a, b = (float(L.robot_xy[0]), float(L.robot_xy[1])), (float(st[0]), float(st[1]))
+    _, l0 = nav.astar(w.grid, a, b, w.nav_radius)
+    _, l1 = nav.astar(S5._obstacle_grid(w, L), a, b, w.nav_radius)
+    if not math.isfinite(l1) or l1 - l0 > AVOID_DETOUR_M:
+        raise S5.SampleError(f"obstacles block the aisle (detour {l1 - l0:.1f} m)")
+    L.params["avoid_metrics"] = {"astar_m": round(l0, 2), "astar_obstacles_m": round(l1, 2)}
 
 
 def _s_align(S, tp):

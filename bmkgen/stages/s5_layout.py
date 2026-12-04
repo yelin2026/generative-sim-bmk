@@ -1339,6 +1339,8 @@ def plan_check(w: World, task: TaskSpec, L: Layout) -> dict:
     for attempt in range(rules.DRIVE_REPLAN_MAX + 1):
         plan = reach_check.build_plans(task, {"L": L}, w.meta, w.metas(), w.rc)["L"]
         r = reach_check.host_check(w.card, plan, w.planner())
+        if r["ok"]:
+            r = _floor_drive_check(w, L, plan) or r
         if r["ok"] or r.get("kind") not in ("drive", "carry") or attempt == rules.DRIVE_REPLAN_MAX:
             break
         # re-plan the leg(s) the sweep failed on: next yaw profile, then the same profiles on a wider A* path
@@ -1371,6 +1373,36 @@ def plan_check(w: World, task: TaskSpec, L: Layout) -> dict:
     return {"ok": bool(ok), "detail": {"model": "host_expand", "plannable": bool(r["ok"]), "kind": kind,
                                        "unsupported": unsupported, "error": r.get("error", "")[:300],
                                        "drives": r.get("drives") or [], "replans": replans}}
+
+
+def _floor_drive_check(w: World, L: Layout, plan: dict):
+    """base box swept along every navigate step (primitives.drive_poses) vs the layout's floor objects (not the held
+    cart): >= rules.FLOOR_OBJ_DRIVE_CLEAR_M. The arm-aware sweep (reach_check.HostPlanner.drive_check) only sees the
+    static scene cloud, so a path past a floor obstacle could scrape it (12-05 nine_nav nav_avoid L0: the base stopped
+    against a carton 10 cm short of a waypoint) -> failure dict (kind drive, replanned like a scene hit) or None"""
+    from shapely.geometry import Polygon
+    from .. import primitives as PR
+    polys = []
+    for prim, f in (L.params.get("floor_objects") or {}).items():
+        if f.get("held"):
+            continue
+        cfp, off = rect_fp(f["lo"], f["hi"])
+        yaw = math.radians(f["yaw_deg"])
+        polys.append((prim, Polygon(cfp.corners(np.asarray(f["xy"]) + _rot(yaw) @ off, yaw))))
+    if not polys:
+        return None
+    for s in plan.get("steps") or []:
+        if s.get("op") != "navigate" or not s.get("path"):
+            continue
+        for p in PR.drive_poses(list(s["path"][0]), [s], start=True):
+            rb = Polygon(w.fp.corners(p[:2], math.radians(p[2])))
+            for prim, q in polys:
+                d = rb.distance(q)
+                if d < rules.FLOOR_OBJ_DRIVE_CLEAR_M:
+                    return {"ok": False, "kind": "drive", "site": s.get("site"),
+                            "error": f"drive to {s.get('site')}: base {d:.3f} m from floor object {prim} < "
+                                     f"{rules.FLOOR_OBJ_DRIVE_CLEAR_M} at base {[round(v, 2) for v in p]}"}
+    return None
 
 
 def _wide_path(w: World, L: Layout, lg) -> bool:
