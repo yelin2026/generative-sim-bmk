@@ -115,6 +115,11 @@ CAP_TEMPLATES: Dict[str, dict] = {
     "pick_lift": {"caps": ["DEX", "PER"], "sampler": "pick", "card": "pick", "t_max": 120, "null": ["never_grasped"],
                   "skills": ["navigate(src)", "grasp(obj)", "lift(obj)"],
                   "desc": "grasp the named item on the surface in front of the robot (distractors around it) and hold it up"},
+    "pull_front": {"caps": ["DEX", "SPA"], "sampler": "pull_front", "card": "pull_front", "t_max": 240,
+                   "null": ["never_moved", "not_at_front"],
+                   "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "place(obj, dst)", "release(obj)"],
+                   "desc": "GRASP.PULL_TO_FRONT: the item stands deep on a shelf layer; bring it to the front zone of the "
+                           "same layer (<= PULL_FRONT_ZONE_M from the aisle-side edge), upright, released"},
     "upright": {"caps": ["DEX", "PHY"], "sampler": "upright", "card": "upright", "t_max": 180, "null": ["never_grasped"],
                 "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "upright(obj)", "release(obj)"],
                 "desc": "GRASP.UPRIGHT_TOPPLED: the item lies on its side; pick it up, turn it upright and set it down "
@@ -946,6 +951,65 @@ def _s_place_on(S, tp):
     L = S._pick_place_irm() if S.w.irm_map() is not None else S._pick_place()
     L.params["card_objs"] = {"obj": L.placements[0].prim}
     return L
+
+
+PULL_DEEP_M = 0.15        # pull_front: item centre at least this far behind the aisle-side edge at the start
+PULL_FRONT_M = 0.07       # pull_front: reference puts the item centre this far behind the edge
+PULL_FRONT_ZONE_M = 0.10  # pull_front: judge's front strip (from the edge into the layer)
+
+
+def _s_pull_front(S, tp):
+    """the item deep on a shelf layer under another layer; goal straight towards the aisle edge; one IRM stance that
+    reaches both the shelf front grasp and the front place (start = that stance)"""
+    S5 = _S5()
+    w, b = S.w, S.b
+    M = w.irm_map()
+    if M is None:
+        raise S5.SampleError("pull_front needs the IRM")
+    from . import irm as I, primitives as PR
+    src = S.surf("src")
+    aid = b["obj"]
+    a = w.asset(aid)
+    removed = w.scene_prims_of(aid)
+    region = w.free_region(src, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M))
+    front = S._front_strip(src, PULL_FRONT_ZONE_M)
+    for _ in range(60):
+        p = S5._sample_point(S.rng, region)
+        if p is None:
+            break
+        yaw = float(S.rng.uniform(-180, 180))
+        z = w.plane_z(src, p) - a.lo[2] + 0.002
+        step = w.grasp_step(aid, (p[0], p[1], z), yaw)
+        sh = step.get("shelf")
+        if not sh:
+            raise S5.SampleError(f"{src.name} is not a shelf layer under another layer")
+        if sh["front_d"] < PULL_DEEP_M:
+            continue
+        g = (p[0] + sh["in"][0] * -(sh["front_d"] - PULL_FRONT_M), p[1] + sh["in"][1] * -(sh["front_d"] - PULL_FRONT_M))
+        if not region.contains(S5._pt(g)) or not front.contains(S5._pt(g)):
+            continue
+        tg = I.Target.from_grasp_step(step)
+        hand_dz = tg.obj["bottom_offset"] + PR.RELEASE_DZ_M + tg.obj["off"][2]
+        pt = I.Target(xyz=[g[0], g[1], src.top_z + hand_dz], kind="place", frames=tg.frames)
+        cands = M.stances([tg, pt], grid=w.grid, fp=w.fp, k=S5.IRM_TOP, scene=w.scene(), walkable=w.on_main,
+                          scene_top=S5.IRM_SCENE_TOP, robust=True)
+        if not cands:
+            continue
+        _, st = S._irm_pick(cands, p)
+        pl = S5.Placement(S.uprim(aid), aid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(yaw, 2), src.name)
+        poly = front if front.geom_type == "Polygon" else max(front.geoms, key=lambda q: q.distance(S5._pt(g)) == 0)
+        geo = _common_geo(S, src, st)
+        geo.update(goal_xy=[round(g[0], 4), round(g[1], 4)], goal_top_z=src.top_z,
+                   front_polygon=[[round(x, 4), round(y, 4)] for x, y in list(poly.exterior.coords)[:-1]])
+        L = S._layout(st, [pl], [{"stance": S5._st(st), "targets": [_grasp_tg(S, pl)]}], geo, removed=removed,
+                      primary=pl.xyz[:2])
+        L.params["targets"] = {"dst": [round(g[0], 4), round(g[1], 4), round(float(src.top_z), 4)]}
+        info = w.shelf_info((g[0], g[1]), float(src.top_z))
+        if info:
+            L.params["place_shelf"] = info
+        L.params["card_objs"] = {"obj": pl.prim}
+        return L
+    raise S5.SampleError(f"no deep spot with a reachable front goal on {src.name}")
 
 
 UPRIGHT_MAX_DEG = 10.0   # upright: item up axis to world up at the end
@@ -1784,6 +1848,22 @@ def card(spec, assets, n_roles: dict) -> dict:
         c.update(steps=steps, goal={"all": [{"step_ok": {"id": "stopped"}},
                                             {"not": {"ever": {"others_moved": {"exclude": [], "min_cm": 2.0}}}}]},
                  violations=["knock_over", "fallen"], failure_tags={**fails, **_common_fail(["$mark"])})
+        return c
+    if kind == "pull_front":
+        params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}
+        at_front = {"all": [{"on_polygon": {"obj": "$obj", "polygon": "$geo.front_polygon", "top_z": "$geo.goal_top_z",
+                                            "gap_cm": 2.0}},
+                            {"released": {"obj": "$obj"}}, {"not": {"tilted": {"obj": "$obj", "min_deg": 20}}}]}
+        steps = [{"id": "moved", "expr": {"displaced": {"obj": "$obj", "min_cm": 5}}},
+                 {"id": "front", "expr": at_front, "hold_s": 1.0, "keep_until": "end"}]
+        fails = {"never_moved": {"desc": "货架深处的商品没被动过", "when": {"not": {"step_done": {"id": "moved"}}}},
+                 "not_at_front": {"desc": f"动过了，但最后不在货架前沿 {PULL_FRONT_ZONE_M * 100:g} cm 以内（或倒了、没松手）",
+                                  "when": {"all": [{"step_done": {"id": "moved"}}, {"not": {"step_done": {"id": "front"}}}]}},
+                 "tipped_over": {"desc": "商品倒了（倾斜 ≥ 30°）", "when": {"ever": {"tilted": {"obj": "$obj", "min_deg": 30}}}},
+                 "object_on_floor": {"desc": "商品掉到地上", "when": {"event": {"type": "drop_outside"}}}}
+        c = _hdr(spec, "basic", params, ["$obj"], instr)
+        c["order"] = "sequential"
+        c.update(steps=steps, goal={"step_ok": {"id": "front"}}, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj"])})
         return c
     if kind == "upright":
         params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}
