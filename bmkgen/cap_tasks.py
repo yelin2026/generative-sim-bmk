@@ -960,8 +960,8 @@ def _s_place_on(S, tp):
     return L
 
 
-COOLER_PICK_DIST_M = (0.42, 0.62)   # cooler_pick: base centre to the fridge front face for the shelf grasp
-COOLER_PICK_LAT_M = (0.0, 0.18)     # ... shifted this far to the side away from the hinge (the open door)
+COOLER_PICK_DIST_M = (0.46, 0.64)   # cooler_pick: base centre to the fridge front face for the shelf grasp
+COOLER_PICK_LAT_M = (-0.35, -0.15)  # ... shifted this far along the fridge left axis: the right arm in line with the item (12-04 grid: -0.15..-0.35 reach)
 
 
 def _s_cooler_pick(S, tp):
@@ -986,7 +986,11 @@ def _s_cooler_pick(S, tp):
     out_w = R @ f_loc / max(1e-9, np.linalg.norm(f_loc))          # door normal (out of the fridge)
     hinge = float(L.params["door"]["hinge_side"])
     lat_w = np.array([-out_w[1], out_w[0]])
-    front_face = float(np.dot(org, out_w)) + float(np.max(np.c_[a.lo[:2], a.hi[:2]] @ f_loc))   # front plane offset
+    fl = f_loc / max(1e-9, float(np.linalg.norm(f_loc)))
+    corners = [(x, y) for x in (a.lo[0], a.hi[0]) for y in (a.lo[1], a.hi[1])]
+    # front plane offset along out_w (12-04: lo/hi stacked the wrong way put the front at the back -> stances inside)
+    front_face = float(np.dot(org, out_w)) + max(float(np.dot(c_, fl)) for c_ in corners)
+    cfp, coff = S5.rect_fp(np.asarray(f["lo"], float), np.asarray(f["hi"], float))
     for _ in range(60):
         xl = float(S.rng.uniform(*inner["x"]))
         yl = float(S.rng.uniform(*inner["y"]))
@@ -1001,10 +1005,13 @@ def _s_cooler_pick(S, tp):
         st2 = None
         for _k in range(20):
             d = float(S.rng.uniform(*COOLER_PICK_DIST_M))
-            lat = float(S.rng.uniform(*COOLER_PICK_LAT_M)) * hinge
+            lat = float(S.rng.uniform(*COOLER_PICK_LAT_M))
             c = p + out_w * (front_face - float(np.dot(p, out_w)) + d) + lat_w * lat
             yw = math.atan2(-out_w[1], -out_w[0])
             if w.grid.rect_clearance(c, yw, w.fp) < rules.ROBOT_START_CLEARANCE_M:
+                continue
+            # the fridge is a floor object (not in the static grid): s5 clearance wants the base 5 cm off its box
+            if S5._rect_rect_dist(w.fp, c, yw, cfp, org + R @ coff, yaw) < rules.ROBOT_START_CLEARANCE_M + 0.01:
                 continue
             if M.target_classes(tg, [c[0], c[1], math.degrees(yw)]):
                 st2 = (float(c[0]), float(c[1]), yw)
