@@ -731,7 +731,7 @@ class HostPlanner:
             a = math.radians(sign * od * k / n)
             p = hb[idx] + (Rz(a) @ (contact[idx] - hb[idx]).T).T
             solved = np.zeros(idx.size, bool)
-            opts = [[1.0] if self.PR.ARC_RIGID else sorted({frac[r], 0.75, 0.5, 0.25, 0.0}, key=lambda v: abs(v - frac[r])) for r in idx]
+            opts = [[1.0] if (self.PR.ARC_RIGID and gd) else sorted({frac[r], 0.75, 0.5, 0.25, 0.0}, key=lambda v: abs(v - frac[r])) for r in idx]
             for m in range(max(len(o) for o in opts)):
                 sub = np.array([j for j in range(idx.size) if not solved[j] and m < len(opts[j])], int)
                 if sub.size == 0:

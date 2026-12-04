@@ -1631,9 +1631,10 @@ def handle_retreats(r: float) -> list:
     return [r] + [x for x in (0.06, 0.04) if x < r]
 
 
-ARC_RIGID = True              # door arc: the hand turns with the door (rigid grasp). The fallbacks (hand turning 75..0 % of
-                              # the door) fought the held bar in the sim: 12-04 microwave L0 x4 the arm lagged 0.4 rad at
-                              # ~35 deg, the hand climbed the bar and tilted the 12.9 kg microwave; fridges kept frac 1
+ARC_RIGID = True              # door arc on a pull bar (handle grip_d set, s5): the hand turns with the door (rigid grasp).
+                              # The fallbacks (hand turning 75..0 % of the door) fought the held bar in the sim: 12-04
+                              # microwave L0 x4 the arm lagged 0.4 rad at ~35 deg, the hand climbed the bar and tilted the
+                              # 12.9 kg microwave. Handles without grip_d (BEHAVIOR fridges) keep the fallbacks.
 DRAWER_MIN_M = 0.17           # follow_joint on a drawer may stop early once past this (cards judge 0.15 m)
 DRAWER_STEP_M = 0.02
 
@@ -1691,7 +1692,7 @@ def _arc(arm, q, hand, Rc, s, gstep, stance):
         a = math.radians(sign * s["open_deg"] * k / n)
         c_a = hb + R.from_euler("z", a).apply(contact - hb)
         # a vertical bar handle leaves the rotation about the bar free: let the hand turn less than the door when needed
-        fopts = [1.0] if ARC_RIGID else sorted({frac, 0.75, 0.5, 0.25, 0.0}, key=lambda v: abs(v - frac))
+        fopts = [1.0] if (ARC_RIGID and gd) else sorted({frac, 0.75, 0.5, 0.25, 0.0}, key=lambda v: abs(v - frac))
         for f in fopts:
             Rt = R.from_euler("z", a * f) * Rc
             p = c_a - Rt.apply([0.0, 0.0, gd])
