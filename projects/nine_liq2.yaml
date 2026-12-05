@@ -40,9 +40,10 @@ tasks:
     max_spill: 0.15
     grasp: body
     put_back: false
-    tilt_deg: 112               # 12-05: 90 deg (wrist limit) nothing leaves the neck; 104 deg ~5 %/s, spill ~10 % of the outflow;
-                                #   125 deg empties it in ~25 s but a third splashes past the cup (spilled 0.26-0.34)
-    lip_back_m: 0.02            # 12-05: at 112-125 deg the opening is 1.2-1.8 cm ahead of the lip, the jet hit the far rim
+    tilt_deg: 112               # 12-05: at 90 deg (wrist limit) nothing leaves the narrow neck, at 104 deg ~5 %/s.
+                                #   The 20-30 % "spilled" of the 112 / 125 deg runs was a judge bug (receiver radius 2.39 cm
+                                #   instead of 3.49, fixed 191604b): that water was in the cup
+    lip_back_m: 0.02            # 12-05: past 90 deg the opening sits 1.2-1.8 cm ahead of the lip
     min_tilt_deg: 105           # L1/L2 at 104 deg poured ~5 %/s: s5 keeps only stances that turn the carafe this far
     hold_pts: 200               # 12-05 L1/L2: 50 pts = ~10 s at 104 deg, carafe still 60 % full (flow ~5 %/s)
     name_zh: "LIQ-2 壶倒咖啡"
