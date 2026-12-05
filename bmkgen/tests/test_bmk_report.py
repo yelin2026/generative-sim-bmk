@@ -85,3 +85,11 @@ def test_violation_entries_with_params():
     assert _violation("knock_over") == "knock_over"
     assert _violation({"push": {"push_cm": 2.0}}) == "push(push_cm=2.0)"
     assert _violation({"fallen": None}) == "fallen"
+
+
+def test_report_name_from_project():
+    from bmkgen.bmk_report import report_name, code_of
+    assert report_name({"report": {"name_zh": "ART-1 开冰箱"}}, "x") == "ART-1 开冰箱"
+    assert report_name({"report": {"name_zh": {"a": "DFM-2 毛巾折叠"}}}, "a") == "DFM-2 毛巾折叠"
+    assert report_name({}, "a") is None
+    assert code_of("ART-1 开冰箱") == "ART-1"

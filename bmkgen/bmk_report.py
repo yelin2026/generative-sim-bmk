@@ -98,6 +98,15 @@ def _violation(v) -> str:
     return str(v)
 
 
+def report_name(raw: dict, task_id: str) -> Optional[str]:
+    """project yaml `report: {name_zh: "ART-1 开冰箱"}` (or {task_id: name}): the BMK's code + Chinese name for
+    template tasks whose card has none (capability tasks carry it in their own name_zh)"""
+    n = ((raw or {}).get("report") or {}).get("name_zh")
+    if isinstance(n, dict):
+        n = n.get(task_id)
+    return str(n) if n else None
+
+
 def code_of(name: str) -> str:
     m = re.match(r"\s*([A-Z]+)-(\d+)", name or "")
     return f"{m.group(1)}-{m.group(2)}" if m else ""
@@ -118,7 +127,9 @@ def collect(project_paths: List[str]) -> List[dict]:
                     by.setdefault(e["task_id"], []).append(e)
             for tid, es in by.items():
                 card = pk["cards"].get(tid) or next(iter(pk["cards"].values()), {})
-                name = card.get("name_zh") or tid
+                name = card.get("name_zh") or report_name(ctx.p.raw, tid) or tid
+                if not code_of(name) and report_name(ctx.p.raw, tid):
+                    name = report_name(ctx.p.raw, tid)
                 code = code_of(name)
                 lays = []
                 for e in sorted(es, key=lambda e: int(re.sub(r"\D", "", e["layout"]) or 0)):

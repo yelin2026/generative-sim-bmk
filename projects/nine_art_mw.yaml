@@ -38,3 +38,4 @@ external:
   bmk_repo: "{bmk_repo}"
   bmk_mirror: "{bmk_mirror}"
   genie_sim: "{genie_sim}"
+report: {name_zh: "ART-2 开微波炉"}    # BMK code + name in the bmk-report (the task card has none)
