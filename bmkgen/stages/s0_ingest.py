@@ -167,6 +167,9 @@ def _ingest_usd(ctx, aid, src: Path, d: Path) -> AssetMeta:
     child = st.DefinePrim(root.GetPath().AppendChild("src"))
     child.GetReferences().AddReference(_relref(src, d), rsrc.GetPath())
     _set_xform(child, M)
+    nmat = carry_materials(st, child, sst, rsrc, _relref(src, d))
+    if nmat:
+        notes.append(f"{nmat} visual material binding(s) outside {rsrc.GetName()} re-pointed to the referenced materials")
     meta = AssetMeta(asset_id=aid, src=str(src), usd=str(out), articulated=articulated, notes=notes)
     meta.source.update(up_axis="provided", units="provided", format="provided")
     if up != "Z" or abs(mpu - 1) > 1e-9:
@@ -205,6 +208,48 @@ def _ingest_usd(ctx, aid, src: Path, d: Path) -> AssetMeta:
     _material(st, root, meta)
     st.GetRootLayer().Save()
     return meta
+
+
+VISUAL_BINDING_PURPOSES = ("", "preview", "full")     # material:binding[:<purpose>]; physics bindings are left alone
+
+
+def carry_materials(st, child, sst, rsrc, src_ref: str) -> int:
+    """The wrapper references only the source's body prim (BEHAVIOR-1K: <model>/base_link), so visual material bindings
+    that target materials outside it (<model>/Looks/...) are dropped by composition and the meshes render untextured
+    grey (12-05 nine_liq: glass carafe / glass rendered as opaque grey solids, the liquid inside invisible). Each such
+    material is referenced under <root>/SrcLooks and the bindings are re-authored on the wrapper's overs. Its shader
+    asset paths (MDL modules, textures) stay authored in the source layer and resolve against it. Returns the number
+    of bindings re-pointed."""
+    from pxr import Usd, UsdShade
+    base, looks = rsrc.GetPath(), child.GetParent().GetPath().AppendChild("SrcLooks")
+    mapped, n = {}, 0
+    for p in Usd.PrimRange(rsrc):
+        api = UsdShade.MaterialBindingAPI(p)
+        for purpose in VISUAL_BINDING_PURPOSES:
+            rel = api.GetDirectBindingRel(purpose)
+            tg = rel.GetTargets() if rel else []
+            if not tg or tg[0].HasPrefix(base):
+                continue
+            m = tg[0]
+            if m not in mapped:
+                mp = sst.GetPrimAtPath(m)
+                if not mp or not mp.IsA(UsdShade.Material):
+                    continue
+                name, k = m.name, 1
+                while looks.AppendChild(name) in mapped.values():
+                    name, k = f"{m.name}_{k}", k + 1
+                dst = looks.AppendChild(name)
+                st.DefinePrim(dst).GetReferences().AddReference(src_ref, m)
+                mapped[m] = dst
+            over = st.OverridePrim(child.GetPath().AppendPath(p.GetPath().MakeRelativePath(base)))
+            UsdShade.MaterialBindingAPI.Apply(over)
+            r = over.CreateRelationship(rel.GetName(), custom=False)
+            r.SetTargets([mapped[m]])
+            strength = rel.GetMetadata("bindMaterialAs")
+            if strength:
+                r.SetMetadata("bindMaterialAs", strength)
+            n += 1
+    return n
 
 
 def _is_omnigibson(sst) -> bool:
