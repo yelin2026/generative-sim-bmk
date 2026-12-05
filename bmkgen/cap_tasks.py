@@ -454,7 +454,7 @@ def _place_container(S, src, st, cid, removed, prim=None, avoid=(), zone_r=CONT_
             break
         yaw = st[2] + math.pi / 2 + math.radians(float(S.rng.uniform(-10, 10))) + (math.pi / 2 if a.size[1] > a.size[0] else 0.0)
         poly = _footprint(S5, a, p, yaw)
-        if free.buffer(1e-6).contains(poly.buffer(edge)) and all(poly.distance(q) >= rules.OBJECT_GAP_M + 0.002 for q in avoid):
+        if free.buffer(1e-6).contains(poly.buffer(0.01)) and all(poly.distance(q) >= rules.OBJECT_GAP_M + 0.002 for q in avoid):
             z = w.plane_z(src, p) - a.lo[2] + 0.002
             pl = S5.Placement(prim or S.uprim(cid), cid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(math.degrees(yaw), 2), src.name)
             return pl, poly
