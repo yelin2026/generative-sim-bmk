@@ -1,4 +1,5 @@
 # nine-cat FRC-3 (2026-12-04): force-feedback twisting BMK on the store work table (articulated frc assets, tools/frc_assets.py)
+# grasp height: closed fingertips (~5 cm below the gripper centre) stay above the cap / lid bottom; lower, they pinched the narrower neck and twisting turned / tipped the whole bottle (12-05 L1 FK analysis)
 name: nine_frc3_g2m
 out: "{assets_root}/bmkgen_out/20261204/nine_frc3_g2m"
 path_map:
@@ -14,7 +15,7 @@ scene:
   provided: {scene_meta: "{assets_root}/bmkgen_out/mk_a2_tbl_g2m/artifacts/s2_scene/scene_meta.json"}
 assets:
   - {id: jam_jar, path: "{assets_root}/objects/frc/jam_jar/asset.usda",
-     provided: {annotation: {category: jar, name_zh: 果酱罐, aliases: [jam jar, jar with a screw lid], grasps: [{pos: [0.0, 0.0, 0.168], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.060, kind: top, source: provided}]}, physics: {params: {static_friction: 0.9, dynamic_friction: 0.8}}}}
+     provided: {annotation: {category: jar, name_zh: 果酱罐, aliases: [jam jar, jar with a screw lid], grasps: [{pos: [0.0, 0.0, 0.188], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.060, kind: top, source: provided}]}, physics: {params: {static_friction: 0.9, dynamic_friction: 0.8}}}}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
