@@ -397,6 +397,9 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             src_pl, dst_pl = placement_for(layout, aid, k), placement_for(layout, hid)
             mode = (b.get("fluid") or {}).get("grasp", "side")
             steps.append(pour_step(aid, hid, src_pl, dst_pl, assets, mode))
+            hp = (b.get("fluid") or {}).get("hold_pts")   # tasks.pour.hold_pts: slow pourers (carafe: ~5 %/s at full tilt)
+            if hp:
+                steps[-1]["hold_pts"] = int(hp)
             for x in steps:                               # the grasp of the jug: side pinch on the handle
                 if x.get("op") == "grasp" and x.get("asset_id") == aid and mode == "body":
                     x["grasp_pref"] = "pour"              # round container held around its body (no pre-shape)

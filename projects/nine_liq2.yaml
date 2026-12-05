@@ -40,6 +40,7 @@ tasks:
     max_spill: 0.15
     grasp: body
     put_back: false
+    hold_pts: 150               # 12-05 L1/L2: 50 pts = ~10 s at 104 deg, carafe still 60 % full (flow ~5 %/s)
     name_zh: "LIQ-2 壶倒咖啡"
     zh: ["用咖啡壶往咖啡杯里倒咖啡"]
     en: ["Pour coffee from the carafe into the coffee cup."]
