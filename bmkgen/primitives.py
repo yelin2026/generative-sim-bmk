@@ -510,7 +510,10 @@ def cloth_fold_phases(s, stance) -> List[dict]:
     def at(f):
         return {sd: [round(float(v), 4) for v in f(*pts[sd])] for sd in pts}
     mid = lambda g, t: [(g[0] + t[0]) / 2, (g[1] + t[1]) / 2, top + CLOTH_FOLD_ARC_M]  # noqa: E731
-    return [{"name": "hover", "pts": at(lambda g, t: [g[0], g[1], g[2] + CLOTH_HOVER_M])},
+    # approach high, then straight down: the joint-space approach to a low hover brushed the towel before the pinch
+    # (12-05 accept L3/L4: corner moved 4 cm and the cloth lifted 1.6 cm before the grippers closed)
+    return [{"name": "hover_high", "pts": at(lambda g, t: [g[0], g[1], top + CLOTH_RETREAT_UP_M])},
+            {"name": "hover", "pts": at(lambda g, t: [g[0], g[1], g[2] + CLOTH_HOVER_M]), "slow": True},
             {"name": "descend", "pts": at(lambda g, t: g), "grip": "closed", "n": 3, "slow": True},
             {"name": "lift", "pts": at(lambda g, t: [g[0], g[1], top + CLOTH_FOLD_LIFT_M]), "slow": True},
             {"name": "over", "pts": at(mid), "slow": True},
