@@ -400,6 +400,9 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             hp = (b.get("fluid") or {}).get("hold_pts")   # tasks.pour.hold_pts: slow pourers (carafe: ~5 %/s at full tilt)
             if hp:
                 steps[-1]["hold_pts"] = int(hp)
+            for k in ("tilt_deg", "min_tilt_deg"):         # tasks.pour.tilt_deg / min_tilt_deg: narrow-neck pourers
+                if (b.get("fluid") or {}).get(k) is not None:  # (carafe: nothing leaves at 90 deg, slow at 105)
+                    steps[-1][k] = float(b["fluid"][k])
             for x in steps:                               # the grasp of the jug: side pinch on the handle
                 if x.get("op") == "grasp" and x.get("asset_id") == aid and mode == "body":
                     x["grasp_pref"] = "pour"              # round container held around its body (no pre-shape)
