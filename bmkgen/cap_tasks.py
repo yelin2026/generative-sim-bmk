@@ -1097,12 +1097,123 @@ def _s_pick_cart(S, tp):
     return L
 
 
+CART_LIE_HAND_UP_M = 0.15     # cart -> shelf with the item lying (bind.lie): level hand under the layer above, the
+                              # layer must clear item + this
+CART_LIE_FWD_DEG = 60.0       # bind.lie: the level hand after the turn (before its yaw to the base +x) within this of
+                              # the grasp stance heading (as UPRIGHT_HAND_FWD_DEG)
+
+
+def _s_cart_place_lie(S, tp):
+    """PLC cart -> shelf layer, item lying in the basket (bind.lie): no top hand fits under the store's layers
+    (0.42-0.45 m headroom, 12-05 PLC-1 0/8: the forearm jammed under the layer above). Stance 2 = an IRM stance with a
+    level hand along the base +x at the goal (the shelf place of side_fwd); the cart parked beside it, the item lying
+    on its side (roll +-90 about its x axis) in the basket; stance 1 = an IRM stance with the top grasp across its
+    width, the item yaw such that the hand turned about the closing axis (lift step 'turn': item upright, hand level)
+    points within CART_LIE_FWD_DEG of the heading. Layout params: lie, turn_upright (planner), place_shelf."""
+    S5 = _S5()
+    w, b = S.w, S.b
+    from . import irm as I, primitives as PR
+    dst = S.surf("dst")
+    aid, cid = b["obj"], b["container"]
+    a, ca = w.asset(aid), w.asset(cid)
+    need = float(a.size[2]) + CART_LIE_HAND_UP_M
+    if dst.kind == "shelf" and w.headroom(dst) < need:
+        raise S5.SampleError(f"{dst.name}: headroom {w.headroom(dst):.2f} m < item + level hand {need:.2f} m")
+    M = w.irm_map()
+    if M is None:
+        raise S5.SampleError("cart_to_surface needs the IRM")
+    removed = sum((w.scene_prims_of(x) for x in set([aid, cid])), [])
+    reg = w.free_region(dst, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M))
+    if dst.kind == "shelf":
+        reg = reg.intersection(S._front_strip(dst, S5.SHELF_FRONT_M))
+    reach = float((w.ctx.p.raw.get("layout") or {}).get("place_reach_max_m", S5.PLACE_REACH_MAX_M))
+    close = bool((w.ctx.p.raw.get("layout") or {}).get("shelf_close_stance"))
+    r_lie = math.hypot(float(a.size[0]), float(a.size[2])) / 2
+    cprim = S.uprim(cid)
+    got, why = None, "no goal spot"
+    for _ in range(S5.IRM_SPOT_TRIES * 4):
+        g = S5._sample_point(S.rng, reg)
+        if g is None:
+            raise S5.SampleError(f"no goal spot on {dst.name}")
+        z = w.plane_z(dst, g) - a.lo[2] + 0.002
+        gp = w.grasp_step(aid, (g[0], g[1], z), 0.0)
+        gp.pop("shelf", None)            # on the goal layer grasp_step gives the shelf front grasp: the level hand of
+        gp["side_fwd"] = True            # the side_fwd place (base-fixed classes) instead
+        tgp = I.Target.from_grasp_step(gp)
+        hand_dz = tgp.obj["bottom_offset"] + PR.RELEASE_DZ_M + tgp.obj["off"][2]
+        pt = I.Target(xyz=[g[0], g[1], dst.top_z + hand_dz], kind="place", classes_base=tgp.classes_base)
+        cands = M.stances([pt], **_irm_q(S, robust=False))
+        if not cands:
+            why = "no IRM level-hand place stance"
+            continue
+        try:
+            _, st2 = S._irm_pick(cands, g, reach if dst.kind == "shelf" else None)
+            if close and dst.kind == "shelf":
+                st2 = S._close_stance(g, st2)
+            fl, cz = _park_cart(S, st2, cid, tries=20, side_any=True)
+        except S5.SampleError as e:
+            why = str(e)
+            continue
+        q, wq, lo, hi = _cart_spot(S, ca, fl, None, r_lie)
+        roll = 90.0 if S.rng.random() < 0.5 else -90.0
+        # Rx(+90): z' = y -> bottom at lo_y; Rx(-90): z' = -y -> bottom at -hi_y (as _s_upright)
+        zi = float(fl["z"]) + float(lo[2]) + (-float(a.lo[1]) if roll > 0 else float(a.hi[1])) + 0.005
+        iyaw = float(S.rng.uniform(-180, 180))
+        gst = w.grasp_step(aid, (float(wq[0]), float(wq[1]), zi), iyaw)
+        gst["lie"] = roll
+        gg = I.Target.from_grasp_step(gst)
+        grid = _cart_grid(S, fl)
+        c1 = M.stances([gg], dfield=w.dfield(st2[:2], grid), **_irm_q(S, grid, robust=True))
+        st1 = None
+        for c in c1:
+            if math.hypot(c["stance"][0] - st2[0], c["stance"][1] - st2[1]) > CART_TURN_MAX_M:
+                continue
+            th = math.radians(c["stance"][2])
+            u = (math.cos(math.radians(iyaw)), math.sin(math.radians(iyaw)), 0.0)
+            a_f = _rotvec_apply([v * math.radians(-roll) for v in u], (0.0, 0.0, -1.0))
+            d = a_f[0] * math.cos(th) + a_f[1] * math.sin(th)
+            if d < 0:                  # top grasp frames are symmetric under a 180 deg item yaw: flip, same stance
+                iyaw, d = (iyaw + 360.0) % 360.0 - 180.0, -d
+            if d < math.cos(math.radians(CART_LIE_FWD_DEG)):
+                continue
+            st1 = (c["stance"][0], c["stance"][1], th)
+            break
+        if st1 is None:
+            why = "no grasp stance at the cart whose turned hand points forward"
+            continue
+        got = (g, st1, st2, fl, wq, zi, iyaw, roll)
+        break
+    if got is None:
+        raise S5.SampleError(f"cart_to_surface (lying) at {dst.name}: {why}")
+    g, st1, st2, fl, wq, zi, iyaw, roll = got
+    item = S5.Placement(S.uprim(aid), aid, (round(float(wq[0]), 4), round(float(wq[1]), 4), round(zi, 4)), round(iyaw, 2), cprim)
+    gz = w.plane_z(dst, g)
+    tg_g = {"kind": "grasp", "obj": item.prim, "local": [0, 0, 0], "approach": "top"}
+    tg_p = {"kind": "place", "obj": None, "xyz": [float(g[0]), float(g[1]), float(gz - a.lo[2] + 0.01)], "approach": "side"}
+    geo = {"goal_polygon": dst.polygon, "goal_top_z": dst.top_z, "goal_xy": [round(float(g[0]), 4), round(float(g[1]), 4)],
+           "furniture": [dst.polygon]}
+    sites = [{"stance": S5._st(st1), "targets": [tg_g]}, {"stance": S5._st(st2), "targets": [tg_p]}]
+    L = S._layout(st1, [item], sites, geo, floor={cprim: fl}, removed=removed, primary=item.xyz[:2])
+    L.params["stance_source"] = "irm"
+    L.params["card_objs"] = {"obj": item.prim}
+    L.params["lie"] = {item.prim: roll}
+    L.params["turn_upright"] = [item.prim]
+    if dst.kind == "shelf":
+        info = w.shelf_info((float(g[0]), float(g[1])), float(dst.top_z))
+        if info:
+            L.params["place_shelf"] = info
+    L.params["diverse_xy"] = list(fl["xy"])
+    return L
+
+
 def _s_cart_place(S, tp):
     """PLC cart -> surface: a goal spot on dst (front strip of a shelf layer) and an IRM stance that puts the item down
     there with a top hand (stance 2); the cart parked beside stance 2 with the item in its basket; stance 1 = an IRM
     stance on the grid with the cart that grasps the item with a hand class stance 2 can place with"""
     S5 = _S5()
     w, b = S.w, S.b
+    if b.get("lie"):
+        return _s_cart_place_lie(S, tp)
     from . import irm as I, primitives as PR
     dst = S.surf("dst")
     aid, cid = b["obj"], b["container"]
@@ -2191,6 +2302,11 @@ def card(spec, assets, n_roles: dict) -> dict:
             steps[2]["expr"] = {"all": [{"holding": {"obj": "$obj"}}, {"displaced": {"obj": "$obj", "min_cm": 10}}]}
         if spec.template == "cart_to_surface":    # the cart stands next to the goal surface: near_polygon holds at t=0
             steps[2]["expr"] = {"all": [{"holding": {"obj": "$obj"}}, {"displaced": {"obj": "$obj", "min_cm": 15}}]}
+            if b.get("lie"):                      # lay lying in the cart: stood up (as the upright template)
+                placed["all"][-1] = {"not": {"tilted": {"obj": "$obj", "min_deg": UPRIGHT_MAX_DEG}}}
+                fails["tipped_over"] = {"desc": f"放下后没有立正（倾斜 ≥ {UPRIGHT_MAX_DEG:g}°）",
+                                        "when": {"all": [{"released": {"obj": "$obj"}},
+                                                         {"tilted": {"obj": "$obj", "min_deg": UPRIGHT_MAX_DEG}}]}}
         goal = {"step_ok": {"id": "placed"}}
         nb = [f"$n{k}" for k in range(1, len(b.get("neighbors") or []) + 1)]
         for k, nid in enumerate(b.get("neighbors") or [], 1):

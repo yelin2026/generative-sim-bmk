@@ -161,6 +161,21 @@ def carry_point(opt, hand, s=None):
     return hand + np.asarray(v) if kind == "rel" else np.broadcast_to(np.asarray(v, float), hand.shape).copy()
 
 
+def turn_frame(Rc, gstep, stance, roll):
+    """lift step 'turn' (lying item, top grasp across its width): the held item turned back by -roll about its own x
+    axis (the closing axis, horizontal) = upright, then the hand yawed about the vertical so its approach is the base
+    +x (a level hand along the base heading, as the side_fwd shelf place). Returns the rotation to apply (Rf = rot * Rc;
+    the grasp offset turns with it: off' = rot.apply(off))."""
+    import numpy as np
+    from scipy.spatial.transform import Rotation as _R
+    psi = math.radians(float(gstep.get("yaw", 0.0)) - float(stance[2]))
+    u = np.array([math.cos(psi), math.sin(psi), 0.0])
+    rot = _R.from_rotvec(u * math.radians(-float(roll)))
+    a = rot.apply(Rc.as_matrix()[:, 2])
+    dz = -math.atan2(a[1], a[0])
+    return _R.from_rotvec([0.0, 0.0, dz]) * rot
+
+
 def place_waypoints(hand, gd, s, stance=None):
     """carry -> release keyframes for hand / gd (3,) or rows (N, 3): change height at the carry xy to z_t, cross over at
     z_t, lower to `above`, then to gd. z_t = max(hand - drop, above): never lower than the above-release height before the
@@ -347,6 +362,10 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             st = {"op": "lift", "dz": round(float(dz), 4), "carry": [-CARRY_BACK_M, 0.0, max(CARRY_UP_M, round(float(dz), 4))]}
             if g.get("container"):
                 st["keep_up"] = True
+            if g.get("lie") is not None and P.get("turn_upright"):
+                # lying item to be put down upright with a level hand (cart_to_surface bind.lie): turn it about the
+                # closing axis while carrying, the hand ends level along the base +x (turn_frame)
+                st["turn"] = {"roll": float(g["lie"])}
             if g.get("shelf"):              # shelf front grasp: clear the layer, then pull straight out to the aisle
                 st = {"op": "lift", "dz": SHELF_LIFT_M,
                       "carry": [-(float(g["shelf"]["front_d"]) + SHELF_PULL_OUT_M), 0.0, SHELF_CARRY_UP_M]}
@@ -1511,10 +1530,20 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
             # drive by CARRY_SCENE_CLEAR_M; without a scene the first feasible one (as reach_check's HostPlanner)
             poses = drive_poses(stance, block[bi + 1:]) if SCENE is not None else []
             seg, err, best = None, "", None
+            R0 = None
+            if s.get("turn"):                # lying item: turned upright on the way to the carry pose (turn_frame)
+                rot = turn_frame(Rc, gstep, stance, s["turn"]["roll"])
+                R0, Rc = Rc, rot * Rc
+                off = rot.apply(off)
+                obj = dict(obj, off=off)
             for opt in carry_options(s):
                 carry = carry_point(opt, hand, s)
                 try:
-                    sg = arm.chain(q, [hand, hand + [0, 0, s["dz"]], carry], Rc)
+                    if R0 is not None:
+                        up = arm.chain(q, [hand, hand + [0, 0, s["dz"]]], R0)
+                        sg = up + arm.chain(up[-1], [hand + [0, 0, s["dz"]], carry], Rc, R0=R0)
+                    else:
+                        sg = arm.chain(q, [hand, hand + [0, 0, s["dz"]], carry], Rc)
                 except PlanError as e:
                     err = str(e)
                     continue

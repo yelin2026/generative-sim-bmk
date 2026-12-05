@@ -1294,7 +1294,16 @@ def _irm_reach(w: World, tg, plc, floor, st, p, perturb, gcls) -> Optional[dict]
             gst["lie"] = lie
         t = I.Target.from_grasp_step(gst)
         cls = M.target_classes(t, stance)
-        if gcls is not None and perturb is None:
+        if gcls is not None and perturb is None and cls and prim in (gcls.get("turn") or []):
+            # turned upright in the hand on the lift (cart_to_surface bind.lie): the place has the level hand along
+            # the base +x of the side_fwd shelf place
+            gl = w.grasp_step(pl.asset_id, p, yaw)
+            gl.pop("shelf", None)
+            gl["side_fwd"] = True
+            tl = I.Target.from_grasp_step(gl)
+            gcls.update(classes=sorted(set(gcls.get("classes", [])) | set(tl.classes_base or [])),
+                        hand_dz=tl.obj["bottom_offset"] + PR.RELEASE_DZ_M + tl.obj["off"][2], lo_z=float(w.asset(pl.asset_id).lo[2]))
+        elif gcls is not None and perturb is None:
             gcls.update(classes=sorted(set(gcls.get("classes", [])) | set(cls)),
                         hand_dz=t.obj["bottom_offset"] + PR.RELEASE_DZ_M + t.obj["off"][2], lo_z=float(w.asset(pl.asset_id).lo[2]))
         return {"ok": bool(cls), "arm": arm, "model": "irm", "classes": cls}
@@ -1420,7 +1429,8 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
 
     # ---------------- reach
     det, ok = [], True
-    gcls: dict = {"side_fwd": list(L.params.get("side_fwd") or []), "lie": dict(L.params.get("lie") or {})}   # IRM: hand classes the grasp reached (the place keeps them)
+    gcls: dict = {"side_fwd": list(L.params.get("side_fwd") or []), "lie": dict(L.params.get("lie") or {}),
+                  "turn": list(L.params.get("turn_upright") or [])}   # IRM: hand classes the grasp reached (the place keeps them)
     for si, s in enumerate(sites):
         st = (s["stance"][0], s["stance"][1], math.radians(s["stance"][2]))
         for tg in s["targets"]:
