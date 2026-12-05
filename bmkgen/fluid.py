@@ -225,6 +225,7 @@ def measure(P, geo: dict, objects: Dict[str, tuple]) -> Dict[str, float]:
             out["fluid.dbg_spill_far"] = round(float((~near).sum()) / n0, 4)
             out["fluid.dbg_spill_r_med"] = round(float(np.median(np.hypot(Q[:, 0], Q[:, 1]))), 4)
             out["fluid.dbg_spill_air"] = round(float((P[sp, 2] > c0[2] + d["z1"]).sum()) / n0, 4)
+            out["fluid.dbg_spill_dz_med"] = round(float(np.median(P[sp, 2] - c0[2])) - d["z0"], 4)   # vs the cavity bottom
     return out
 
 

@@ -80,7 +80,7 @@ def profile(usd: str):
     return st, root, c, slabs, float(lo[2]), top
 
 
-def write_walls(usd: str, scale: float) -> Path:
+def write_walls(usd: str, scale: float, bottom_t: float = 0.005, bottom_up: float = 0.0) -> Path:
     from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
     st, root, c, slabs, floor, top = profile(usd)
     src = Path(usd)
@@ -127,8 +127,10 @@ def write_walls(usd: str, scale: float) -> Path:
     cube = UsdGeom.Cube.Define(ost, g.GetPath().AppendChild("Bottom"))
     cube.CreateSizeAttr(1.0)
     cube.CreatePurposeAttr(UsdGeom.Tokens.guide)
-    cube.AddTranslateOp().Set(Gf.Vec3d(c[0], c[1], floor - 0.0025))
-    cube.AddScaleOp().Set(Gf.Vec3f(2 * rb, 2 * rb, 0.005))
+    # bottom box: bottom_t thick, its top bottom_up above the fillable floor (12-05 coffee cup: the 5 mm plate under a
+    # fast pour let ~1/4 of the water through: --bottom-t 0.012 --bottom-up 0.005)
+    cube.AddTranslateOp().Set(Gf.Vec3d(c[0], c[1], floor + bottom_up - bottom_t / 2))
+    cube.AddScaleOp().Set(Gf.Vec3f(2 * rb, 2 * rb, bottom_t))
     UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
     r_rim = max(x[2] for x in slabs[-3:]) * scale
     r.SetCustomDataByKey("bmkgen_cavity", {"r_in": round(r_rim, 4)})
@@ -186,8 +188,10 @@ def main():
     ap.add_argument("--fill-h", type=float, default=0.04)
     ap.add_argument("--color", default="water", choices=sorted(COLORS))
     ap.add_argument("--walls-only", action="store_true")
+    ap.add_argument("--bottom-t", type=float, default=0.005, help="bottom box thickness (unscaled m)")
+    ap.add_argument("--bottom-up", type=float, default=0.0, help="bottom box top this far above the fillable floor")
     a = ap.parse_args()
-    w = write_walls(a.usd, a.scale)
+    w = write_walls(a.usd, a.scale, a.bottom_t, a.bottom_up)
     if not a.walls_only:
         write_template(a.usd, a.scale, a.fill_h, a.color, w)
 
