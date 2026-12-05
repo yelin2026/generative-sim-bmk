@@ -624,6 +624,7 @@ class HostPlanner:
         return {"ok": True, "error": "", "stance": stance, "q": Q[b, T.arm_idx].copy()}
 
     LAZY_CHUNK = 8                 # branches per batch of the lazy strict pass
+    TURN_STEPS = 6                 # lift 'turn' (lying item stood up in the hand): orientation steps at the carry pose
 
     def _block_lazy(self, block, g0, gstep, Qg, alive, cost, G, R, stance0, idx) -> dict:
         """the strict pass of a carrying block, evaluated LAZY_CHUNK branches at a time in cost order: the lift / carry
@@ -710,6 +711,26 @@ class HostPlanner:
                 clear_fail |= todo & feas
                 alive &= ~todo
                 Q, hand = newQ, newH
+                if s.get("turn") and alive.any():       # primitives.turn_frame at the carry pose, in TURN_STEPS
+                    from scipy.spatial.transform import Rotation as Rot, Slerp
+                    R, off = R.copy(), off.copy()
+                    for r_ in np.nonzero(alive)[0]:
+                        rot = PR.turn_frame(Rot.from_matrix(R[r_]), gstep, stance, s["turn"]["roll"])
+                        sl = Slerp([0.0, 1.0], Rot.concatenate([Rot.from_matrix(R[r_]), rot * Rot.from_matrix(R[r_])]))
+                        q_, ok_ = Q[r_:r_ + 1], True
+                        for k in range(1, self.TURN_STEPS + 1):
+                            Qn, conv = T.solve(hand[r_:r_ + 1], sl([k / self.TURN_STEPS]).as_matrix(), q_)
+                            if not (conv[0] and T.ok(Qn)[0]):
+                                ok_ = False
+                                break
+                            q_ = Qn
+                        if not ok_:
+                            alive[r_] = False
+                            continue
+                        Q[r_] = q_[0]
+                        R[r_] = (rot * Rot.from_matrix(R[r_])).as_matrix()
+                        off[r_] = rot.apply(off[r_])
+                    err = "lift/carry: upright turn IK / limits"
                 err = "lift/carry: IK / limits" if not poses else \
                     f"lift/carry: IK / limits or scene clearance (best {best_cl:.3f} m < {self.carry_clear})"
             elif op == "retreat":
@@ -734,7 +755,7 @@ class HostPlanner:
             elif op in ("place", "place_in"):
                 t = np.array(PR._yaw_to_base(stance, s["target"]))
                 gd = np.array([t[0], t[1], t[2] + s["bottom_offset"] + s["release_dz"]])[None] + off * [1, 1, 1]
-                pts, above = PR.place_waypoints(hand, gd, s)
+                pts, above = PR.place_waypoints(hand, gd, s, stance)
                 Q, alive = self.chain_pts(Q, alive, pts + [gd], R)
                 hand = gd
                 err = f"{op}: IK / limits"

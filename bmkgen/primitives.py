@@ -161,16 +161,40 @@ def carry_point(opt, hand, s=None):
     return hand + np.asarray(v) if kind == "rel" else np.broadcast_to(np.asarray(v, float), hand.shape).copy()
 
 
-def place_waypoints(hand, gd, s):
+def turn_frame(Rc, gstep, stance, roll):
+    """lift step 'turn' (lying item, top grasp across its width): the held item turned back by -roll about its own x
+    axis (the closing axis, horizontal) = upright, then the hand yawed about the vertical so its approach is the base
+    +x (a level hand along the base heading, as the side_fwd shelf place). Returns the rotation to apply (Rf = rot * Rc;
+    the grasp offset turns with it: off' = rot.apply(off))."""
+    import numpy as np
+    from scipy.spatial.transform import Rotation as _R
+    psi = math.radians(float(gstep.get("yaw", 0.0)) - float(stance[2]))
+    u = np.array([math.cos(psi), math.sin(psi), 0.0])
+    rot = _R.from_rotvec(u * math.radians(-float(roll)))
+    a = rot.apply(Rc.as_matrix()[:, 2])
+    dz = -math.atan2(a[1], a[0])
+    return _R.from_rotvec([0.0, 0.0, dz]) * rot
+
+
+def place_waypoints(hand, gd, s, stance=None):
     """carry -> release keyframes for hand / gd (3,) or rows (N, 3): change height at the carry xy to z_t, cross over at
     z_t, lower to `above`, then to gd. z_t = max(hand - drop, above): never lower than the above-release height before the
-    hand is over the release point (the old drop-then-move drove the cola into the edge of a higher target table)."""
+    hand is over the release point (the old drop-then-move drove the cola into the edge of a higher target table).
+    Top hand onto a shelf layer (s["front_in"], world inward normal of the shelf front, s["front_back"] m): first to a
+    point that far outside the front in line with the goal, then straight in (12-05 PLC-1: crossing the front
+    diagonally, the carried cola stopped against a product beside its free strip)."""
     import numpy as np
     hand, gd = np.asarray(hand, float), np.asarray(gd, float)
     above = gd + [0, 0, s["above"]]
     zt = np.maximum(hand[..., 2] - s["drop"], above[..., 2])
     p1 = hand.copy(); p1[..., 2] = zt
     p2 = above.copy(); p2[..., 2] = zt
+    if s.get("front_in") is not None and stance is not None:
+        th = math.radians(float(stance[2]))
+        fx, fy = float(s["front_in"][0]), float(s["front_in"][1])
+        ib = np.array([math.cos(th) * fx + math.sin(th) * fy, -math.sin(th) * fx + math.cos(th) * fy, 0.0])
+        pf = p2 - ib * float(s["front_back"])
+        return [hand, p1, pf, p2, above], above
     return [hand, p1, p2, above], above
 
 
@@ -245,7 +269,23 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
         cpl = next((c for c in layout.placements if c.prim == pl.support), None)
         cam = assets.get(cpl.asset_id) if cpl is not None and (aid, k) not in moved else None
         if cam is not None:                             # resting in a container: the approach must clear it too
-            out["container"] = {"xyz": list(cpl.xyz), "size": list(cam.size_m), "bottom_offset": cam.bottom_offset_m}
+            cxyz = list(cpl.xyz)
+            fo = (layout.params.get("floor_objects") or {}).get(cpl.prim) or {}
+            if cpl.support == "floor" and not fo.get("fixed"):   # free floor container (cart): it and its contents settle
+                cxyz[2] -= rules.FLOOR_SPAWN_CLEAR_M - 0.002
+                out["xyz"][2] -= rules.FLOOR_SPAWN_CLEAR_M - 0.002
+                out["center_z"] -= rules.FLOOR_SPAWN_CLEAR_M - 0.002
+            out["container"] = {"xyz": cxyz, "size": list(cam.size_m), "bottom_offset": cam.bottom_offset_m}
+            ci = getattr(cam, "container_inner", None)
+            if ci and ci.get("hi") is not None:        # basket rim (cart: the handle top is 9 cm higher)
+                out["container"]["rim"] = cxyz[2] + float(ci["hi"][2])
+                if cpl.support == "floor":             # floor container (cart): keep-out = the basket, not the whole
+                    lo_, hi_ = ci["lo"], ci["hi"]      # cart (its 0.47 m bounding circle covered the robot's own side)
+                    yw = math.radians(cpl.yaw_deg)
+                    cx, cy = (lo_[0] + hi_[0]) / 2, (lo_[1] + hi_[1]) / 2
+                    out["container"]["inner_xy"] = [cxyz[0] + math.cos(yw) * cx - math.sin(yw) * cy,
+                                                    cxyz[1] + math.sin(yw) * cx + math.cos(yw) * cy]
+                    out["container"]["inner_r"] = math.hypot(hi_[0] - lo_[0], hi_[1] - lo_[1]) / 2
         return out
 
     for prim, args in expand_skills(task.skills, b):
@@ -313,11 +353,19 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             if g.get("container"):          # out of a tote: the item bottom clears the rim (pick_out judges outside)
                 c = g["container"]
                 rim = c["xyz"][2] - c["bottom_offset"] + c["size"][2]
+                if c.get("rim") is not None and c.get("inner_xy") is None:
+                    rim = c["rim"]          # table container: its rim; floor container (cart): its full height - the
+                                            # carry leg is not swept against floor objects and a cola carried just over
+                                            # the basket rim hit the cart handle while turning away (12-04 plc1 L0)
                 dz = max(LIFT_M, rim - (g["xyz"][2] - g["bottom_offset"]) + CONTAINER_LIFT_CLEAR_M)
             # the carry pose (relative to the grasp hand) must not lower the item back under the rim (12-02 tote L0)
             st = {"op": "lift", "dz": round(float(dz), 4), "carry": [-CARRY_BACK_M, 0.0, max(CARRY_UP_M, round(float(dz), 4))]}
             if g.get("container"):
                 st["keep_up"] = True
+            if g.get("lie") is not None and P.get("turn_upright"):
+                # lying item to be put down upright with a level hand (cart_to_surface bind.lie): turn it about the
+                # closing axis while carrying, the hand ends level along the base +x (turn_frame)
+                st["turn"] = {"roll": float(g["lie"])}
             if g.get("shelf"):              # shelf front grasp: clear the layer, then pull straight out to the aisle
                 st = {"op": "lift", "dz": SHELF_LIFT_M,
                       "carry": [-(float(g["shelf"]["front_d"]) + SHELF_PULL_OUT_M), 0.0, SHELF_CARRY_UP_M]}
@@ -356,6 +404,10 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                           "drop": PLACE_DROP_M, "above": PLACE_ABOVE_M})
             if prim == "place" and P.get("place_shelf"):     # onto a shelf layer: lower in front, cross in level
                 steps[-1]["shelf"] = dict(P["place_shelf"])
+            elif prim == "place" and P.get("place_front"):   # top hand onto a shelf layer: line up, then straight in
+                pf = P["place_front"]
+                r = math.hypot(*(am.size_m[:2])) / 2 if am else 0.04
+                steps[-1].update(front_in=[float(v) for v in pf["in"]], front_back=float(pf["front_d"]) + r + 0.06)
             if held[0] is not None:
                 pl0 = placement_for(layout, *held[0])
                 yaw0 = moved.get(held[0], {}).get("yaw", pl0.yaw_deg)
@@ -1409,6 +1461,9 @@ def container_keepout(gstep, stance):
     sz = c["size"]
     o = _yaw_to_base(stance, c["xyz"])
     zb = o[2] - c["bottom_offset"]
+    if c.get("inner_xy") is not None:      # floor container (cart): the basket cylinder up to its rim
+        oi = _yaw_to_base(stance, [c["inner_xy"][0], c["inner_xy"][1], c["rim"]])
+        return (oi[0], oi[1]), float(c["inner_r"]), zb, oi[2] + CONTAINER_KEEP_UP_M
     return (o[0], o[1]), math.hypot(sz[0], sz[1]) / 2, zb, zb + sz[2] + CONTAINER_KEEP_UP_M
 
 
@@ -1513,10 +1568,20 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
             # drive by CARRY_SCENE_CLEAR_M; without a scene the first feasible one (as reach_check's HostPlanner)
             poses = drive_poses(stance, block[bi + 1:]) if SCENE is not None else []
             seg, err, best = None, "", None
+            R0 = None
+            if s.get("turn"):                # lying item: turned upright on the way to the carry pose (turn_frame)
+                rot = turn_frame(Rc, gstep, stance, s["turn"]["roll"])
+                R0, Rc = Rc, rot * Rc
+                off = rot.apply(off)
+                obj = dict(obj, off=off)
             for opt in carry_options(s):
                 carry = carry_point(opt, hand, s)
                 try:
-                    sg = arm.chain(q, [hand, hand + [0, 0, s["dz"]], carry], Rc)
+                    if R0 is not None:
+                        up = arm.chain(q, [hand, hand + [0, 0, s["dz"]]], R0)
+                        sg = up + arm.chain(up[-1], [hand + [0, 0, s["dz"]], carry], Rc, R0=R0)
+                    else:
+                        sg = arm.chain(q, [hand, hand + [0, 0, s["dz"]], carry], Rc)
                 except PlanError as e:
                     err = str(e)
                     continue
@@ -1584,7 +1649,7 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
             t = np.array(_yaw_to_base(stance, s["target"]))
             gd = np.array([t[0], t[1], t[2] + s["bottom_offset"] + s["release_dz"]]) + [0, 0, off[2]]
             gd[:2] += off[:2]
-            pts, above = place_waypoints(hand, gd, s)
+            pts, above = place_waypoints(hand, gd, s, stance)
             seg = arm.chain(q, pts, Rc)
             down = arm.chain(seg[-1], [above, gd], Rc)
             out += [_jt(seg, "above", slow=True), _jt(down, "down", slow=True)]

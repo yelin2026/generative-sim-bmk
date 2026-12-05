@@ -152,8 +152,8 @@ def work_items(p: dict, tasks=None) -> list:
     man = json.loads((out / "manifest_g2m.json").read_text())
     kp = out / "artifacts" / "s5_layout" / "kept_tasks.json"
     kept = set(json.loads(kp.read_text()).get("kept", [])) if kp.exists() else None
-    rp = out / "artifacts" / "repair" / "rejected_layouts.json"
-    rej = json.loads(rp.read_text()) if rp.exists() else {}
+    from bmkgen.repair import pending_rejections
+    rej = pending_rejections(out / "artifacts")      # replaced ones: a new draw under the same name, run it
     o = dict(p.get("oracle") or {})
     o.update(json.loads(os.environ.get("BMKGEN_ORACLE") or "{}"))
     pick = [list(x) for x in o.get("pick") or []]

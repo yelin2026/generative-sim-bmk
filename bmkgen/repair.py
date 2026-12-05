@@ -166,6 +166,23 @@ def plan_repairs(ctx, failures: List[FailureRecord], round_no: int) -> Dict[str,
     return acts
 
 
+def pending_rejections(art) -> Dict[str, Dict[str, dict]]:
+    """rejected_layouts.json minus the rejections s5 already replaced (artifacts/s5_layout/summary.json
+    applied_rejections): s5 gives the new draw the rejected layout's name, so filtering every rejected name (as
+    sim_batch did) never ran the replacement (12-05 GRS-3: L2/L4/L6/L7 redrawn, skipped by two batches)"""
+    from pathlib import Path as _P
+    art = _P(art)
+    rej = _jl(art / "repair" / "rejected_layouts.json") or {}
+    applied = set((_jl(art / "s5_layout" / "summary.json") or {}).get("applied_rejections") or [])
+    out: Dict[str, Dict[str, dict]] = {}
+    for tid, lays in rej.items():
+        for lname, info in (lays or {}).items():
+            i = info if isinstance(info, dict) else {"kind": str(info)}
+            if f"{tid}/{lname}/{i.get('round')}/{i.get('stage')}/{i.get('kind')}" not in applied:
+                out.setdefault(tid, {})[lname] = info
+    return out
+
+
 def rejected_layouts(ctx) -> Dict[str, Dict[str, dict]]:
     """for s5 (skip + resample) and every later stage (filter)"""
     return _jl(ctx.art / "repair" / "rejected_layouts.json") or {}

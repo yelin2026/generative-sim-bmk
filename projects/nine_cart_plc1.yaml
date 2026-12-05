@@ -1,0 +1,45 @@
+# 9 类 PLC-1 购物车 -> 货架 (12-04/05): a toy box lying in the cart basket; top grasp, turned upright in the hand on the lift,
+# level-hand place onto a shelf layer (no top hand fits under the store layers, 0.42-0.45 m headroom; 12-05 0/8 with the cola)
+name: nine_cart_plc1_g2m
+out: "{assets_root}/bmkgen_out/20261204/nine_cart_plc1_g2m"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/store/return_juice/background.usda"
+  genie_scene_dir: background/sandbox/store/return_juice
+  genie_scene_usd: background/sandbox/store/return_juice/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_store_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: toy_box, path: "{assets_root}/objects/benchmark/box/benchmark_box_002/Aligned.usda",
+     provided: {annotation: {category: box, name_zh: 积木玩具盒, aliases: [toy box, building block box]}}}
+  - {id: shopping_cart, path: "{assets_root}/objects/benchmark/shopping_cart/benchmark_shopping_cart_000/Aligned.usda"}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: plc1_cart_to_shelf, template: cart_to_surface, src: north_wall_shelf_3_lower, dst: north_wall_shelf_3_lower,
+       bind: {obj: toy_box, container: shopping_cart, lie: true},
+       name_zh: "PLC-1 购物车→货架：把购物车里的商品放回货架层", zh: ["购物车里倒放着一个积木玩具盒，把它拿出来，立着放回面前的货架上"],
+       en: ["A toy box lies on its side in the shopping cart. Take it out and put it back upright on the shelf in front of you."]}
+layout: {host: gpu4b, per_task: 8, min_layouts: 5, n_try: 3000, place_reach_max_m: 0.95, verify_rounds: 6}
+physics: {host: gpu4b}
+accept: {oracle: {port_base: 22400}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

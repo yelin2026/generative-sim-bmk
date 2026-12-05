@@ -78,6 +78,7 @@ FLOOR_ART_HANDLE_X = (0.62, 0.80)  # handle in the robot base frame (right arm, 
 FLOOR_ART_HANDLE_Y = (-0.36, -0.20)  # ... and to the right  # stance shifted towards the handle side (away from the door swing)
 CART_GAP_M = 0.05                # robot front to the handle of the cart it pushes
 PARK_GAP_M = 0.08                # robot to a parked cart beside it (> ROBOT_START_CLEARANCE_M)
+DIVERSE_EXTRA_M = 0.25           # ... or their params.diverse_xy (a second layout variable: the parked cart) by this
 DIVERSE_M = 0.10                 # accepted layouts differ by at least this (primary object or stance)
 # planner-consistent reachability (project `layout:` section overrides; env BMKGEN_S5_VERIFY=1 turns verify on):
 #   plan_check        host replica of primitives.expand (reach_check.HostPlanner) on every layout that passed the
@@ -849,9 +850,10 @@ class Sampler:
             def bearing(c):
                 x, y, yaw = c["stance"][0], c["stance"][1], c["stance"][2]
                 return abs((math.degrees(math.atan2(target_xy[1] - y, target_xy[0] - x)) - yaw + 180.0) % 360.0 - 180.0)
-            cands = [c for c in cands if bearing(c) <= IRM_BEARING_MAX_DEG]
+            bmax = float((self.w.ctx.p.raw.get("layout") or {}).get("irm_bearing_max_deg", IRM_BEARING_MAX_DEG))
+            cands = [c for c in cands if bearing(c) <= bmax]
             if not cands:
-                raise SampleError(f"no IRM stance with the target within {IRM_BEARING_MAX_DEG:g} deg of the heading")
+                raise SampleError(f"no IRM stance with the target within {bmax:g} deg of the heading")
         c = cands[int(self.rng.integers(min(IRM_TOP, len(cands))))]
         return c, (c["stance"][0], c["stance"][1], math.radians(c["stance"][2]))
 
@@ -1292,7 +1294,16 @@ def _irm_reach(w: World, tg, plc, floor, st, p, perturb, gcls) -> Optional[dict]
             gst["lie"] = lie
         t = I.Target.from_grasp_step(gst)
         cls = M.target_classes(t, stance)
-        if gcls is not None and perturb is None:
+        if gcls is not None and perturb is None and cls and prim in (gcls.get("turn") or []):
+            # turned upright in the hand on the lift (cart_to_surface bind.lie): the place has the level hand along
+            # the base +x of the side_fwd shelf place
+            gl = w.grasp_step(pl.asset_id, p, yaw)
+            gl.pop("shelf", None)
+            gl["side_fwd"] = True
+            tl = I.Target.from_grasp_step(gl)
+            gcls.update(classes=sorted(set(gcls.get("classes", [])) | set(tl.classes_base or [])),
+                        hand_dz=tl.obj["bottom_offset"] + PR.RELEASE_DZ_M + tl.obj["off"][2], lo_z=float(w.asset(pl.asset_id).lo[2]))
+        elif gcls is not None and perturb is None:
             gcls.update(classes=sorted(set(gcls.get("classes", [])) | set(cls)),
                         hand_dz=t.obj["bottom_offset"] + PR.RELEASE_DZ_M + t.obj["off"][2], lo_z=float(w.asset(pl.asset_id).lo[2]))
         return {"ok": bool(cls), "arm": arm, "model": "irm", "classes": cls}
@@ -1450,7 +1461,8 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
 
     # ---------------- reach
     det, ok = [], True
-    gcls: dict = {"side_fwd": list(L.params.get("side_fwd") or []), "lie": dict(L.params.get("lie") or {})}   # IRM: hand classes the grasp reached (the place keeps them)
+    gcls: dict = {"side_fwd": list(L.params.get("side_fwd") or []), "lie": dict(L.params.get("lie") or {}),
+                  "turn": list(L.params.get("turn_upright") or [])}   # IRM: hand classes the grasp reached (the place keeps them)
     for si, s in enumerate(sites):
         st = (s["stance"][0], s["stance"][1], math.radians(s["stance"][2]))
         for tg in s["targets"]:
@@ -2251,6 +2263,9 @@ def _similar(a: Layout, b: Layout) -> bool:
     d1 = math.dist(pa, pb) if pa and pb else 9
     d2 = math.dist(a.stance_xy, b.stance_xy)
     d3 = math.dist(a.robot_xy, b.robot_xy)
+    ea, eb = a.params.get("diverse_xy"), b.params.get("diverse_xy")    # e.g. the parked cart (cap cart templates)
+    if ea and eb and math.dist(ea, eb) >= DIVERSE_EXTRA_M:
+        return False
     return d1 < DIVERSE_M and d2 < DIVERSE_M and d3 < 0.3
 
 
