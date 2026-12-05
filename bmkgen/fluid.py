@@ -236,11 +236,80 @@ def measure(P, geo: dict, objects: Dict[str, tuple]) -> Dict[str, float]:
     return out
 
 
+# ---------------------------------------------------------------------------- particle recording (replay videos)
+REC_HZ = float(os.environ.get("BMK_FLUID_REC_HZ", "5"))      # 0 = off
+REC_N = int(os.environ.get("BMK_FLUID_REC_N", "2000"))       # at most this many particles (evenly strided)
+REC_FORMAT = "bmk-fluid-rec/1"                                # same format as evaluate_sim_bmk bmk/fluid.py FluidRecorder
+
+
+class FluidRecorder:
+    """particle positions every 1 / REC_HZ s, at most REC_N particles, appended to the episode's hook dir while it runs
+    (a killed episode keeps what it had): fluid_particles.json (header: particle prim, count, stride, origin = mean of
+    the first sampled frame, rate) + fluid_particles.bin (records: float32 t + n * 3 float16 position - origin, m).
+    bmkgen/render_replay.py puts the particles back per frame, so the replay videos show the liquid (12-05)."""
+
+    def __init__(self, out_dir, geo: dict):
+        from pathlib import Path
+        self.dir, self.geo = Path(out_dir), geo
+        self.f = self.idx = self.origin = self.last = None
+
+    def add(self, t: float, P) -> None:
+        import numpy as np
+        if REC_HZ <= 0 or (self.last is not None and t - self.last < 1.0 / REC_HZ - 1e-6):
+            return
+        if self.f is None:
+            n = len(P)
+            step = max(1, int(math.ceil(n / max(1, REC_N))))
+            self.idx = np.arange(0, n, step)
+            self.origin = P[self.idx].mean(0)
+            (self.dir / "fluid_particles.json").write_text(json.dumps({
+                "format": REC_FORMAT, "particles": self.geo["particles"], "count": int(n), "n": int(len(self.idx)),
+                "stride": step, "origin": [float(x) for x in self.origin], "rate_hz": REC_HZ,
+                "record": "float32 t + n*3 float16 (position - origin, m)"}))
+            self.f = open(self.dir / "fluid_particles.bin", "ab")
+        if len(P) <= self.idx[-1]:
+            return
+        self.f.write(np.float32(t).tobytes() + (P[self.idx] - self.origin).astype(np.float16).tobytes())
+        self.f.flush()
+        self.last = t
+
+    def close(self) -> None:
+        if self.f:
+            self.f.close()
+            self.f = None
+
+
+def read_recording(hook_dir):
+    """(header, times (k,), positions (k, n, 3) world m) of a hook dir's fluid recording, or None"""
+    import numpy as np
+    from pathlib import Path
+    d = Path(hook_dir)
+    if not (d / "fluid_particles.json").exists() or not (d / "fluid_particles.bin").exists():
+        return None
+    head = json.loads((d / "fluid_particles.json").read_text())
+    n = int(head["n"])
+    raw = (d / "fluid_particles.bin").read_bytes()
+    size = 4 + n * 6
+    k = len(raw) // size
+    if k == 0:
+        return None
+    buf = np.frombuffer(raw[:k * size], np.uint8).reshape(k, size)
+    times = buf[:, :4].copy().view(np.float32).reshape(k).astype(float)
+    pos = buf[:, 4:].copy().view(np.float16).reshape(k, n, 3).astype(np.float32) + np.asarray(head["origin"], np.float32)
+    return head, times, pos
+
+
 class FluidSignals:
     def __init__(self, geo: dict):
         self.geo = geo
         self.attr = None
         self.err = None
+        self.rec = None
+
+    def record_to(self, out_dir) -> None:
+        if self.rec:
+            self.rec.close()
+        self.rec = FluidRecorder(out_dir, self.geo) if REC_HZ > 0 else None
 
     def augment(self, s) -> None:
         import numpy as np
@@ -257,6 +326,8 @@ class FluidSignals:
             P = np.array(self.attr.Get(), float)
             objs = {k: (o.pos, o.quat) for k, o in s.objects.items() if k in (self.geo["src"], self.geo.get("dst"))}
             s.coverage.update(measure(P, self.geo, objs))
+            if self.rec is not None:
+                self.rec.add(float(s.t), P)
         except Exception as e:  # noqa: BLE001 - no signal -> the fluid predicates stay False (never a silent pass)
             self.err = f"{type(e).__name__}: {e}"
             print(f"[bmkgen] fluid signals off: {self.err}", flush=True)
@@ -288,5 +359,20 @@ def install() -> bool:
         return r
     augment._bmkgen_fluid = True
     gs.SignalReader.augment = augment
+    try:                    # the judge hook's episode dir: record the particles there (FluidRecorder, replay videos)
+        from bmk.adapters import geniesim_hook as gh
+        st0 = gh.BmkJudgeHook.start_callback
+
+        def start_callback(self, *a, **k):
+            r = st0(self, *a, **k)
+            try:
+                if getattr(self, "out_dir", None) is not None:
+                    sig.record_to(self.out_dir)
+            except Exception as e:  # noqa: BLE001 - recording is optional
+                print(f"[bmkgen] fluid recording off: {type(e).__name__}: {e}", flush=True)
+            return r
+        gh.BmkJudgeHook.start_callback = start_callback
+    except Exception as e:  # noqa: BLE001
+        print(f"[bmkgen] fluid recording off: {type(e).__name__}: {e}", flush=True)
     print(f"[bmkgen] fluid signals on: {geo['particles']} src {geo['src']} dst {geo['dst']}", flush=True)
     return True

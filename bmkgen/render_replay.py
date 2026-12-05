@@ -13,6 +13,9 @@ What is replayed (bmk hook files, evaluate_sim_bmk bmk/adapters):
   states.jsonl     20 Hz: objects pos + quat (wxyz, rigid body pose), robot.base [x, y, yaw_deg], joints "robot.<dof>"
                    (the 14 arm joints + the 2 gripper drive joints), grippers.{left,right}.pos (gripper centre, used to
                    measure the restore error)
+  fluid_particles.json / .bin  (liquid tasks, bmkgen/fluid.py FluidRecorder): sampled particle positions at ~5 Hz;
+                   the replay turns the isosurface off, draws the recorded particles as spheres (radius scaled by the
+                   sampling) and puts them at the record nearest to each frame, so the video shows the liquid
   snapshots.jsonl  1 Hz: robot base pose (z, quat), every dof (waist, head, wheels, passive gripper joints),
                    articulated scene objects (microwave door ...): linearly interpolated between snapshots, the 20 Hz
                    values override them
@@ -254,7 +257,7 @@ def _replay_root_setup(stage, robot_path: str, root_path: str):
 
 
 class Replay:
-    def __init__(self, inputs: dict, meta: dict, first: dict, size):
+    def __init__(self, inputs: dict, meta: dict, first: dict, size, hook=None):
         import numpy as np
         import omni.physx
         import omni.replicator.core as rep
@@ -299,6 +302,7 @@ class Replay:
                     self.arts[path] = self.world.scene.add(SingleArticulation(path, name=f"a_{i}", reset_xform_properties=False))
                 except Exception as ex:                          # an articulation genie set up differently: shown as authored
                     print(f"[render_replay] articulation {path}: {ex}", flush=True)
+        self.fluid = FluidReplay.setup(stage, hook) if hook else None
         if not any(p.HasAPI(UsdLux.LightAPI) or p.IsA(UsdLux.DomeLight) for p in stage.Traverse()):
             UsdLux.DomeLight.Define(stage, "/bmkgen_light").CreateIntensityAttr(1000.0)
         UsdGeom.Camera.Define(stage, "/bmkgen_follow_cam").CreateFocalLengthAttr(14.0)
@@ -331,6 +335,8 @@ class Replay:
                 o.set_world_pose(np.asarray(p), np.asarray(qu))
                 o.set_linear_velocity(np.zeros(3))
                 o.set_angular_velocity(np.zeros(3))
+        if self.fluid is not None:
+            self.fluid.apply(fr["t"])
         for path, a in self.arts.items():
             if path in fr["arts"] and a.num_dof == len(fr["arts"][path]):
                 a.set_joint_positions(np.asarray(fr["arts"][path]))
@@ -368,6 +374,56 @@ class Replay:
         return out
 
 
+class FluidReplay:
+    """recorded liquid (bmkgen/fluid.py FluidRecorder) drawn by the particle instancer: isosurface off (it is only
+    rebuilt by physics steps, which a state-only replay does not take), prototype radius scaled up by the sampling,
+    positions = the record nearest to each frame's time"""
+
+    def __init__(self, stage, head, times, pos):
+        from pxr import Sdf, UsdGeom, Vt
+        self.times, self.pos, self.k = times, pos, -1
+        self.pi = UsdGeom.PointInstancer(stage.GetPrimAtPath(head["particles"]))
+        n = int(head["n"])
+        self.pi.GetProtoIndicesAttr().Set(Vt.IntArray([0] * n))
+        self.pi.GetVelocitiesAttr().Set(Vt.Vec3fArray([(0.0, 0.0, 0.0)] * n))
+        r = 0.001 * (max(1, int(head["count"])) / max(1, n)) ** (1.0 / 3.0) * 1.15
+        for t in self.pi.GetPrototypesRel().GetTargets():
+            sp = stage.GetPrimAtPath(t)
+            if sp and sp.IsA(UsdGeom.Sphere):
+                UsdGeom.Sphere(sp).GetRadiusAttr().Set(r)
+        rel = self.pi.GetPrim().GetRelationship("physxParticle:particleSystem")
+        for t in (rel.GetTargets() if rel else []):
+            ps = stage.GetPrimAtPath(t)
+            if ps:
+                ps.CreateAttribute("physxParticleIsosurface:isosurfaceEnabled", Sdf.ValueTypeNames.Bool).Set(False)
+        self.info = {"records": int(len(times)), "particles": n, "of": int(head["count"]), "radius_m": round(r, 4),
+                     "t": [round(float(times[0]), 2), round(float(times[-1]), 2)]}
+
+    @classmethod
+    def setup(cls, stage, hook):
+        from . import fluid
+        try:
+            r = fluid.read_recording(hook)
+            if r is None:
+                return None
+            head, times, pos = r
+            if not stage.GetPrimAtPath(head["particles"]).IsValid():
+                print(f"[render_replay] fluid recording: no prim {head['particles']}", flush=True)
+                return None
+            return cls(stage, head, times, pos)
+        except Exception as ex:  # noqa: BLE001 - the video still renders, without the liquid
+            print(f"[render_replay] fluid recording unusable: {type(ex).__name__}: {ex}", flush=True)
+            return None
+
+    def apply(self, t: float) -> None:
+        import numpy as np
+        from pxr import Vt
+        k = int(np.clip(np.searchsorted(self.times, t + 1e-6) - 1, 0, len(self.times) - 1))
+        if k != self.k:
+            self.pi.GetPositionsAttr().Set(Vt.Vec3fArray.FromNumpy(np.ascontiguousarray(self.pos[k], np.float32)))
+            self.k = k
+
+
 def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
     """one episode in this process (starts Kit)"""
     import numpy as np
@@ -390,8 +446,9 @@ def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
         from isaacsim.core.utils.extensions import enable_extension
         enable_extension("omni.replicator.core")
         app.update()
-        rp = Replay(inputs, meta, frames[0], size)
-        rec.update(views=list(rp.views), missing_objects=rp.missing, articulations=list(rp.arts), root_setup=rp.root_setup)
+        rp = Replay(inputs, meta, frames[0], size, hook=hook)
+        rec.update(views=list(rp.views), missing_objects=rp.missing, articulations=list(rp.arts), root_setup=rp.root_setup,
+                   fluid=rp.fluid.info if rp.fluid is not None else None)
         rp.apply(frames[0], period)
         rp.render(WARMUP_RENDERS)
         nv = len(rp.views)
