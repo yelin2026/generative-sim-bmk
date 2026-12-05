@@ -397,6 +397,17 @@ def patch_episode_traceback(mod) -> None:
     mod.TaskBenchmark.evaluate_episode = evaluate_episode
 
 
+def install_ext() -> None:
+    """bmkgen judge predicates (bmkgen/bmk_ext.py) + fluid signals when BMK_BINDINGS carries geo.fluid
+    (bmkgen/fluid.py); before geniesim_launch's patch builds the judge hook, which validates the card"""
+    sys.path.insert(0, PKG_ROOT)
+    try:
+        from bmkgen import fluid
+        fluid.install()
+    except Exception as e:  # noqa: BLE001 - a card using them then fails to load: reported by the hook
+        log(f"bmkgen predicates / fluid signals not installed: {type(e).__name__}: {e}")
+
+
 def bmkgen_patches(mod) -> None:
     patch_episode_traceback(mod)
     if os.environ.get("BMKGEN_EPISODE_ENV"):
@@ -430,6 +441,7 @@ def main():
     patch0 = gl._patch
 
     def _patch(mod):
+        install_ext()
         patch0(mod)
         bmkgen_patches(mod)
 

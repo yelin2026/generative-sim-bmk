@@ -174,6 +174,123 @@ bmkgen 明确记录并固定它用哪个 genie_sim / G2 控制版本仿真（`bm
 2. **参数给范围（s1b、s8、s10）**：物理卡里每个参数有 `range: [下限, 上限]`。s1b 先按标称值测试并调参，再把 `rules.PHYS_RANGE_TESTS`（静置、夹持、搬运、放置、推车）在下限组合和上限组合各跑一次；不通过就把那一侧向标称值收一半，最多 2 次，仍不通过就把那一侧定在标称值并进审核。s8 只在每个任务的第一个 layout 上多跑两回合参考解（质量、摩擦取下限 / 上限；同一个 Isaac 进程里接着跑；genie 换回合不重新加载场景，所以由 `bmkgen/sim_launch.py` 的 `BMKGEN_PHYS_EPISODES` 在每回合开始时在线改属性值（不加新的 API，下一回合恢复），日志 `phys episode k` 里有 PhysX 读回的质量）；失败进审核，s10 抽样时把那一侧截到标称值。s10 每个变体在范围内抽样（质量按对数均匀，摩擦均匀，动 / 静摩擦比不变），写进 `Layout.params.physics` 和评测变体的 genie 场景。
 3. **求解器设置（s1b、s7）**：按物体类别（小刚体、大刚体、带轮容器、铰接体、机器人）取 `rules.SOLVER_BY_CLASS`（位置 / 速度迭代次数、连续碰撞检测、最大穿透恢复速度、接触偏移和静止偏移；数值和 maxinsights 的 `kosmo/physics/physics_overrides.usda` 一致），写进物理卡和 `physics.usda`，genie 任务场景通过引用拿到。机器人一项只记录（G2 的 USD 是 32 / 1，generative-sim-bmk 不改机器人 USD）。s1b 的测试改用项目实际的物理频率（genie 任务的 `physics_step`，G2 移动版是 60 Hz，原来固定 120 Hz）并记录底座模式；铰接体加“预热静置”测试（自由放在桌上，0.5 s 预热 + 1.5 s 静置，把手关节转动不超过 1°）。s7 报告记录 genie 任务的频率、底座模式和实测频率，和项目不一致时判失败。回归测试：`BMKGEN_ISAAC_CMD=tools/devbox_isaac.sh pytest bmkgen/tests/test_phys_ranges.py -k warmup`（K01 L0 场景里台面上的微波炉，200 Hz，机器人移除）：铰接体设置下门不动；PhysX 默认 1 次速度迭代时门会动（0.43°），但单独场景复现不出 genie 回合里的 32.7°，所以测试只断言前者小于后者。单独运行：`tools/devbox_isaac.sh -m bmkgen.physics_tests --warmup <场景> --obj /World/Objects/Microwave --hz 200 --vel-iters 1`。
 
+### 4.1 液体：倒水模板 pour（2026-11-30）
+
+把量杯里的水倒进量筒，再把量杯立着放回桌上。流体不是 create_bmk 自己模拟的，复用 genie_sim 已有的粒子流体（`bmkgen/fluid.py`）。
+
+**流体从哪来**：genie_sim 的 `pour_50ml_into_graduated_cylinder_*` 场景里烘焙了 PBD 流体，位于 `/World/Objects/liquid`，包括：
+- PhysxParticleSystem（带等值面渲染）；
+- PointInstancer：22500 个 1 mm 粒子，总质量 0.18 kg，初始静止在 `benchmark_measuring_jug_001` 里；
+- PBD 材质。
+
+genie 不需要任何代码来创建它。只要子场景被引用、app 打开 `enable_gpu_dynamics`（PBD 粒子只在 GPU 上模拟），genie 的 `fluid_reset.py` 就会在回合之间自动快照 / 复位粒子。
+
+**s6 做的事**：
+- 把这棵流体 prim 子树 CopySpec 进任务场景，放在 `/World/Fluid/liquid`（genie 里是 `/Workspace/Fluid`）。不放在 `Objects` 下，因为判定钩子会把 `Objects` 下每个子节点都当成物体。
+- 粒子位置随量杯一起刚体变换到 layout 位姿，速度清零。
+- 关系路径改到新位置；去掉指向模板 `/physicsScene` 的 `simulationOwner`。
+- pour 任务的 app yaml 加 `enable_gpu_dynamics: true`。别的模板写出的 yaml 和原来逐字节相同。
+
+**判定**：
+- `sim_launch.install_ext` 在 genie 建判定钩子之前注册 bmkgen 谓词（`bmkgen/bmk_ext.py`：`fluid_ge / fluid_le / fluid_frac`，另预留 `cloth_*`）。卡片绑定带 `geo.fluid` 时，它还会包一层钩子的 `SignalReader.augment`，每个判定帧（20 Hz）读一次粒子位置。
+- 读数写进 `WorldState.coverage`。该字段会序列化进 `states.jsonl`，所以 `judge_replay` 离线重判也是同一份值；`judge_replay` 和 s9 的 bmk cli 也注册了这些谓词。
+- 判定信号：
+  - `fluid.in_dst`：在量筒内腔里的比例。内腔是量筒局部系里的圆柱，半径、底、口都由资产的 `Wall_*` 碰撞体算出，和 genie 的 `PourVolume` 一样。
+  - `fluid.in_src`：在量杯里的比例。范围是量杯壁环外扩 1.5 cm，从杯底下 3 mm 到杯口上 4.5 cm。
+  - `fluid.spilled`：两者都不在的比例。
+  - `fluid.total`：粒子总数比例。
+  - 诊断量（不进判定）：`spill_at_src`、`spill_at_dst`、`spill_low`。
+- 比例都相对开局时的粒子数。信号缺失时谓词一律判假，不会悄悄判成功。maxinsights_sim_self 不改。
+
+**判定卡**：
+- 步骤：`grasp`（抓住量杯，保持到 pouring）→ `lifted` → `pouring`（量筒里 ≥ `min_start`）→ `poured`（≥ `min_in` 且量筒立着，保持 1 s）→ `put_back`（倒完后量杯松手、立着、回到开局高度，保持到结束）。
+- 成功条件 = 倒入 ≥ `min_in`、洒出 ≤ `max_spill`、量筒立着、量杯放回。
+- 失败标签：`never_grasped`、`nothing_poured`、`too_little`、`spilled`、`container_tipped`、`dropped_source`、`not_put_back`，再加通用标签。s9 对空策略期望 `never_grasped` 或 `nothing_poured`。
+- 任务级卡片的 schema 不允许 `metrics` 字段，所以卡里不写指标。
+
+**项目配置**（`projects/feas_pour.yaml`）：
+
+```yaml
+assets:   # keep_colliders：保留资产自带的 Wall_* 碰撞体（s0 默认会把有内腔的物体换成拟合的盒子，粒子会从缝里漏）
+  - {id: measuring_jug, path: ".../benchmark_measuring_jug_001/Aligned.usda", keep_colliders: true}
+  - {id: graduated_cylinder, path: ".../benchmark_graduated_cylinder_001/Aligned.usda", keep_colliders: true}
+robot:
+  physics_step: 120                                  # 流体任务的物理频率（genie 自己的倒水任务是 240 Hz；s1b / s7 用同一频率）
+  init_state: {body_state: [-0.35, 0.70, -0.296, 0, 0]}   # 躯干比 G2m 默认蹲姿高约 12 cm，见下
+tasks:
+  templates: [pour]
+  require_mobile_share: 0.0                          # pour 是单站位模板
+  pour:
+    template: "{genie_sim}/.../pour_50ml_into_graduated_cylinder_g2_omnipicker/0/scene.usda"
+    sources: [measuring_jug]                         # 必须是模板粒子所在的那个资产
+    receivers: [graduated_cylinder]                  # 要有 Wall_* 内腔碰撞体
+    min_in: 0.4                                      # 其余可选：max_spill 0.10、min_start 0.02、grasp side（top 在 G2 上倒不下去）
+```
+
+**s5 布局**（`Sampler._pour`）：
+- 单站位。量杯壶嘴（资产 +x，把手在 -x）朝机器人左侧，偏差 ±15°。
+- 量筒放在壶嘴方向 17–24 cm 处，横向偏差 ±3 cm。
+- 每次采样最多换 8 个站位、每个站位试 25 次摆放。原因：一个站位的可达扇区实测只有 0.01–0.09 m²。
+- 可达性目标：抓把手、量筒口上方 6 cm（side 接近）、放回原位。
+- 卡片的放回检查不用 `on_polygon`：量杯开局就在桌上，距离类叶子在 t=0 就成立，会被 judge_t0 拒掉。
+
+**参考解**（`primitives.pour_step` / `_pour`、`oracle_server.pour_fix`）。抓法是从正面侧捏量杯把手竖杆。竖杆宽 1.5 cm，离杯身 3.1 cm。以下每条做法都对应 11-30 调试时的一次失败：
+- 夹爪预合拢到 2.4 cm 再接近（`POUR_PRESHAPE_W_M`），松手也只张到 2.4 cm，然后沿接近方向后退。全开 9 cm 时，内侧手指会插进杯身、把量杯推走。
+- 执行器 xy 修正的参照点改成量杯包围盒中心（`aabb_c`）。用原点时会偏 1.16 cm，夹空。
+- 关掉物体禁入检查。预抓取时手指本来就挨着杯身。
+- 倾倒以壶嘴为支点，绕水平轴转，这个轴和夹爪接近方向平行，也就是 G2 腕部 j7 滚转轴：
+  - 预备时壶嘴在量筒口上方 2 cm、往量杯一侧退 7 cm；
+  - 前 45° 边转边平移到量筒口中心正上方；
+  - 再转到最多 115°（≥ 85° 即可）；出水区间 50–105° 每点 4°（0.1 s）；
+  - 停 5 s，原路转回，放回原位。
+- 倾倒太慢反而洒得多：1.5°/点时洒 44%，3°/点时洒 31%，4°/点时 0%。原因是慢水流会沿壶嘴外壁流下来。
+- 量筒高 20 cm，口在离地 1.03 m 处。以壶嘴为支点倾倒时手要比壶嘴高约 15 cm，G2m 默认蹲姿只能倾到 24–30° 就撞到肘 / 腕限位。项目把躯干抬高约 12 cm（腿伸直、躯干俯仰不变）后能倾到 102–115°。
+- 从上方抓把手横杆也试过：90° 夹爪的 j7 轴竖直，倾到 30° 手肘就进躯干，不可行。
+- 合爪时量杯仍会被推动 2–3 cm。执行器在第一段倾倒轨迹开始前，用真值量一次量杯相对手的水平偏差，把三段倒水轨迹整体平移后重新求逆解。这一步只放宽到肘部离躯干 ≥ 15.5 cm、关节离限位 0.01 rad；解不出就退到 75% / 50% 的修正量。不做这一步时，壶嘴偏离量筒口 2–6.5 cm，量筒内半径只有 2.1 cm，水全洒在外面。
+- 执行器支持数值型夹爪指令，即直接给夹爪关节值（`primitives.jaw_q` 把开口宽度换算成关节值）。
+
+**调试工具**：s8 单跑一个 layout 时，项目加 `oracle: {pick: [[<task>, L0]], runs: 1, physics_extremes: false}` 和 `repair: {enabled: false}`；不关修复循环的话，失败后它会去重采样 layout。命令：
+
+```bash
+tools/run_in_isaac.sh -m bmkgen.cli run <项目> --only s8_oracle --yes
+```
+
+回合目录 `hook/*/states.jsonl` 的 `coverage` 里有逐帧的流体比例。
+
+**验收结果（11-30，feas_pour_g2m，提交 3b47374）**：
+- 工作站 s0–s6 共约 5.5 min：s1b 137 s（mm-dev4）、s5 157 s（mm-dev4 采样 + genie 复核）、其余 < 1 min。
+  - s4：3 个候选任务，只有 west_north_counter 留下，5 个 layout。
+  - west_middle_bar_counter 没有站位；west_south_bar_counter 只采到 1 个 layout，任务被丢弃。
+- 两台机器批量（P110 GPU 2 3 6 7 + mm-dev4，槽位 4）30 min：
+  - 先探后跑探测了 L1–L3，参考解 0/3 成功，按规则跳过 L4 和 s9。
+  - 单元墙钟中位 654 s，其中参考解回合中位 546 s。
+- 三个失败 layout 的原因：
+  - L1：横向偏 0.8 cm，内侧指垫在接近时把量杯推转，夹空（`never_grasped`）。
+  - L2：抓住并倒进 68%，但洒出 32%、没放回（`spilled`、`not_put_back`）。
+  - L3：合爪时量杯被推偏 5 cm，超出在线修正的 ±5 cm 限幅，没倒出水（`nothing_poured`）。
+- 工作站单回合调试的 L0：倒入 100%、洒出 0%、放回，判成功（1042 控制步，回合墙钟 477 s）。summary 里的“1/4 成功”指的就是这次调试结果。
+- s9 空策略（L0，工作站补跑，全部判对）：
+  - 站着不动：判失败，标签 `never_grasped`、`nothing_poured`，回合 21 s（提前结束）；
+  - 乱挥：同样两个标签，但回合墙钟 3299 s（不会提前结束，流体任务很慢）；
+  - 开局宣布完成：`false_claim`。
+- bmk 卡片 validate / compile 通过。参考解的失败回合也都给出了对应标签（`spilled`、`too_little`、`dropped_source`、`not_put_back`）。所以判定能区分成功和各类失败。s9 整体没过，只是因为 L1–L3 的参考解失败。
+- 待查：120 Hz 下控制步和时间的换算不一致。
+  - 回合按 14401 步超时，大约是卡片 t_max（240 s × 30 Hz = 7200 步）的两倍；
+  - L0 参考解记为 1042 步（34.7 s），但录像里这一回合约 69 s 仿真时间；
+  - 在用 s9 标定的 t_max（建议值 70 s）之前要先核实 genie 在 `physics_step: 120` 时的步数语义。
+- 主要问题是把手侧捏不稳：竖杆和杯身之间只有 3.1 cm，夹爪预合拢开口每侧只有 0.45 cm 余量，而“规划 + 执行”的横向误差约 0.6–0.8 cm。要提高成功率，下一步可以：
+  - 换带更宽把手的盛水容器，或者给量杯加一个更粗的把手碰撞体（需要资产）；
+  - 合爪前用真值做一次横向对齐（执行器在线修正，类似 descend 的 xy fix，但沿闭合方向、精度要到 2 mm）；
+  - 出水时在线检测洒出量，再调整倾角。
+
+**限制**：
+- 只验证了 genie 自带的这一对资产：`benchmark_measuring_jug_001` 和 `benchmark_graduated_cylinder_001`。全部 genie 资产里只有它们带 `Wall_*` 内腔碰撞体。
+- 换盛水容器要有对应的烘焙流体模板（粒子静止在该容器里）；换接水容器要有空心碰撞体。
+- 只支持右手、单站位，量杯把手要朝右。
+- 流体任务比普通任务慢：120 Hz 加 GPU dynamics 加 22500 个粒子，单回合在工作站约 5–8 分钟墙钟。
+- s1b 的物理测试按通用抓法测，对这两个容器的 `grasp_hold` 不过，会进阻塞审核项；参考解实际用的是把手侧捏。
+- 布料模板没做：genie_sim 的 FEM 布料只有夹取控制器（`cloth_pin.py`）和判定（`folded*.py`），没有任务实例，也没有 T 恤 FEM 资产；libuipc 布料任务只支持 wuji 灵巧手加固定底座。等有布料资产再接；判定谓词 `cloth_*` 已经预留。
+
 ## 5. 扩展
 
 - **新模板**：在 `bmkgen/templates.py` 加一条（绑定、技能序列、指令模式、判定卡类型）；`stages/s4_tasks.py` 的 `build_card` 加对应判定卡；需要新动作时在 `primitives.py` 加原语。
@@ -187,3 +304,4 @@ bmkgen 明确记录并固定它用哪个 genie_sim / G2 控制版本仿真（`bm
 - 购物车没有轮子关节，滚动用低摩擦近似。
 - 可达图只算运动学，没有完整自碰撞和平衡检查。
 - 货架取货任务在茶水间场景里找不到站位，需要在商超场景验证。
+- 液体只有倒水模板，只验证了 genie 的量杯 / 量筒；布料模板没做（无可用资产）。见 4.1 节。

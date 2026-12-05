@@ -100,6 +100,31 @@ BIM_SETTLE = {"step": 0.02, "yaw": 1.0, "chunk": 15, "max_n": 80, "tol": 0.008, 
                               # before descending (12-01 box L1: the two arms swinging together knocked the free base
                               # 10 cm / 14 deg off, base_hold had pulled it back only to 5 deg when the grippers closed:
                               # 7 cm beside both walls, nothing grasped)
+# pour (bmkgen/fluid.py; jug held by a side pinch on its handle): the spout lip is the pivot. Lip target T =
+# POUR_LIP_CLEAR_M over the receiver's mouth centre. Pre-pour: untilted, lip POUR_PRE_BACK_M back from T (towards the
+# jug side, along -spout) and POUR_PRE_UP_M above it; tilt about the horizontal axis normal to the spout direction while
+# the lip slides to T (first POUR_DESCEND_DEG), on to POUR_TILT_DEG at a fixed lip (stops early past POUR_MIN_TILT_DEG
+# when IK runs out), hold POUR_HOLD_PTS trajectory points (0.1 s each at the executor's slow rate), then the same way
+# back. The untilted jug hangs 9 cm below its lip: straight above the mouth it would need the hand ~11 cm higher (no
+# IK on G2, 11-30); 7 cm back its front wall clears the receiver's tube (outer r ~3 cm), and with the lip as pivot the
+# rest of the jug swings up / back while it tilts (>= 4 cm from the tube in the first 45 deg).
+POUR_LIP_CLEAR_M = 0.02
+POUR_PRE_BACK_M = 0.07
+POUR_PRE_UP_M = 0.0
+POUR_DESCEND_DEG = 45.0
+POUR_TILT_DEG = 105.0         # the jug is empty at ~92 deg (11-30); less time at the largest torque on the pinch
+POUR_MIN_TILT_DEG = 85.0
+POUR_STEP_DEG = 3.0
+POUR_FLOW_DEG = (50.0, 105.0)  # tilt range where the water leaves the jug: POUR_FLOW_STEP_DEG per trajectory point
+POUR_FLOW_STEP_DEG = 4.0       # (0.1 s each). 1.5 deg: 44 % spilled although the lip was 0.8 cm off the mouth centre;
+                               # 3 deg: 31 % (11-30: a slow stream runs down the outside of the jug)
+POUR_HOLD_PTS = 50
+POUR_BODY_GRASPS = 4         # body grasp: side grasps tried
+POUR_PAD_DEPTH_M = 0.0        # the handle bar this far along the fingers from the gripper centre (11-30 hook link boxes:
+                              # the fingertips reach ~4.5 cm ahead of it on a horizontal pinch; 0 and 3.5 cm both
+                              # closed on nothing)
+POUR_PRESHAPE_W_M = 0.024     # jaw opening while approaching / releasing the jug handle: the 1.5 cm grip bar is 3.1 cm
+                              # from the body, the fully open jaw (9 cm) put the inner finger into the body (11-30)
 
 
 # ============================================================================ plan (pure python)
@@ -451,6 +476,34 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                     rim = cpl.xyz[2] - cam.bottom_offset_m + float(cam.size_m[2])
                     above = max(above, rim - float(tgt[2]) - rdz + UPRIGHT_IN_RIM_CLEAR_M)
                 steps[-1].update(target=list(tgt), release_dz=rdz, above=round(above, 4))
+        elif prim == "pour":
+            aid, k = obj_ref(args[0])
+            hid = b.get(args[1])
+            src_pl, dst_pl = placement_for(layout, aid, k), placement_for(layout, hid)
+            mode = (b.get("fluid") or {}).get("grasp", "side")
+            steps.append(pour_step(aid, hid, src_pl, dst_pl, assets, mode))
+            hp = (b.get("fluid") or {}).get("hold_pts")   # tasks.pour.hold_pts: slow pourers (carafe: ~5 %/s at full tilt)
+            if hp:
+                steps[-1]["hold_pts"] = int(hp)
+            if (b.get("fluid") or {}).get("late_drop_m") is not None:
+                steps[-1]["late_drop"] = float(b["fluid"]["late_drop_m"])
+            if (b.get("fluid") or {}).get("lip_back_m") is not None:
+                steps[-1]["lip_back"] = float(b["fluid"]["lip_back_m"])
+            for k in ("tilt_deg", "min_tilt_deg"):         # tasks.pour.tilt_deg / min_tilt_deg: narrow-neck pourers
+                if (b.get("fluid") or {}).get(k) is not None:  # (carafe: nothing leaves at 90 deg, slow at 105)
+                    steps[-1][k] = float(b["fluid"][k])
+            for x in steps:                               # the grasp of the jug: side pinch on the handle
+                if x.get("op") == "grasp" and x.get("asset_id") == aid and mode == "body":
+                    x["grasp_pref"] = "pour"              # round container held around its body (no pre-shape)
+                    x["pour_grasp"] = "body"
+                elif x.get("op") == "grasp" and x.get("asset_id") == aid:
+                    x["grasp_pref"] = "pour"
+                    x["keepout_local"] = {"off": True}
+                    x["aabb_c"] = steps[-1]["aabb_c"]
+                    x["preshape_w"] = POUR_PRESHAPE_W_M
+                    x["pour_grasp"] = (b.get("fluid") or {}).get("grasp", "side")
+                    if x["pour_grasp"] != "top":       # side pinch on the handle bar (a top grasp needs neither)
+                        x["pad_depth"] = POUR_PAD_DEPTH_M
         elif prim == "release":
             plc_sh = next((x.get("shelf") for x in reversed(steps) if x["op"] in ("place", "place_in")), None)
             if any(x["op"] == "upright" for x in steps):   # set down upright with a level hand: back off along its axis
@@ -510,6 +563,12 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
         else:
             raise ValueError(f"unknown primitive {prim}")
         idx[prim] = idx.get(prim, 0) + 1
+    if (b.get("fluid") or {}).get("template") and task.template != "pour":
+        # liq_carry (12-04): a filled open container is held around its body from the side (a top grasp puts the
+        # fingers into the water / pinches the rim), as the pour body grasp
+        for x in steps:
+            if x.get("op") == "grasp" and x.get("asset_id") == b.get("obj"):
+                x["grasp_pref"], x["pour_grasp"] = "pour", "body"
     return {"task_id": task.task_id, "layout": layout.name, "template": task.template, "arm": rc["arm"],
             "ik_cfg": rc["ik_cfg"], "init_state": rc["init_state"], "start": start, "steps": steps,
             **({"spawn_body_state": rc["spawn_body_state"]} if rc.get("spawn_body_state") else {}),
@@ -685,6 +744,88 @@ def _plan_cloth(plan: dict, s: dict, stance, q0, home, log):
     tr = _merge_arms(q, [(v[0], v[3]) for v in sel.values()])
     out.append(_jt(tr, "cloth_home"))
     return out, list(stance), np.asarray(tr[-1], float)
+
+
+POUR_BODY_DESCEND_DEG = 60.0  # body grasp: the lip reaches the mouth centre at this tilt (its bottom swings back / up)
+POUR_TABLE_CLEAR_M = 0.02     # body grasp: the source's lowest point stays this far above the table it stands on
+POUR_RIM_CLEAR_M = 0.015      # body grasp: pre-pour lip this far outside the receiver's outer radius
+
+
+def _r_out(ra, hid, assets) -> float:
+    try:
+        from .genie_task import fluid_cavity
+        return float(fluid_cavity(ra.usd)["r_out"])
+    except Exception:  # noqa: BLE001
+        return max(ra.size_m[0], ra.size_m[1]) / 2 if ra else 0.06
+
+
+def pour_clearance(H: float, mouth_h: float, r_out: float):
+    """(clear, pre_up, pre_back, descend) for a source H tall (rim = lip) pouring into a receiver whose mouth is mouth_h
+    above the table: tilting about the lip by th the source's lowest point is H cos(th) below it, so the lip keeps
+    T = mouth + clear >= H cos(descend) + table clearance at the end of the descend and pre_up more before it
+    (12-04: a 19 cm carafe over a 7 cm cup would have pushed its bottom through the table)"""
+    desc = POUR_BODY_DESCEND_DEG
+    clear = max(POUR_LIP_CLEAR_M, H * math.cos(math.radians(desc)) + POUR_TABLE_CLEAR_M - mouth_h)
+    pre_up = 0.0
+    for k in range(0, int(desc) + 1, 5):
+        f = 1.0 - k / desc
+        if f > 1e-6:
+            pre_up = max(pre_up, (H * math.cos(math.radians(k)) + POUR_TABLE_CLEAR_M - mouth_h - clear) / f)
+    return round(clear, 4), round(max(0.0, pre_up), 4), round(max(POUR_PRE_BACK_M, r_out + POUR_RIM_CLEAR_M), 4), desc
+
+
+def pour_step(aid, hid, src_pl, dst_pl, assets, mode: str = "side") -> dict:
+    """plan step of pour(obj, container): receiver mouth centre (world), spout lip in the source's frame (the rim point
+    farthest from its grasp, at its top), source yaw. Cavities from the assets' Wall_* colliders (bmkgen/fluid.py),
+    the bounding box when there are none."""
+    sa, ra = assets.get(aid), assets.get(hid)
+    try:
+        from .genie_task import fluid_cavity
+        rc_ = fluid_cavity(ra.usd)
+        mouth, cxy = rc_["mouth"], rc_["c"]
+    except Exception:  # noqa: BLE001 - no colliders readable: bbox top / centre
+        mouth, cxy = (ra.size_m[2] if ra else 0.15), [0.0, 0.0]
+    sc = None
+    try:
+        from .genie_task import fluid_cavity
+        sc = fluid_cavity(sa.usd)
+        lo, hi = sc["lo"], sc["hi"]
+    except Exception:  # noqa: BLE001
+        sz = list(sa.size_m) if sa else [0.1, 0.1, 0.1]
+        lo, hi = [-sz[0] / 2, -sz[1] / 2, 0.0], [sz[0] / 2, sz[1] / 2, sz[2]]
+    if mode == "body":
+        # body grasp (round container, no spout: 12-04 nine_liq): pour over the rim point facing the receiver
+        ys = math.radians(src_pl.yaw_deg)
+        dw = [dst_pl.xyz[0] - src_pl.xyz[0], dst_pl.xyz[1] - src_pl.xyz[1]]
+        d = [math.cos(ys) * dw[0] + math.sin(ys) * dw[1], -math.sin(ys) * dw[0] + math.cos(ys) * dw[1]]
+    else:
+        g = (sa.grasps[0].pos if sa and sa.grasps else [lo[0], 0.0, 0.0])
+        d = [-g[0], -g[1]]                              # spout: away from the handle / grasp
+    n = math.hypot(*d) or 1.0
+    d = [d[0] / n, d[1] / n]
+    if mode == "body":
+        cc = sc["c"] if sc else [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2]
+        r_rim = min(hi[0] - lo[0], hi[1] - lo[1]) / 2
+        lip = [cc[0] + d[0] * r_rim, cc[1] + d[1] * r_rim, hi[2]]
+    else:
+        ext = max((x * d[0] + y * d[1]) for x in (lo[0], hi[0]) for y in (lo[1], hi[1]))
+        lip = [d[0] * ext, d[1] * ext, hi[2]]
+    try:
+        body = {"c": sc["c"], "r": sc["r_ring"] + 0.005}           # the jug's wall ring (spout / handle stick out)
+    except Exception:  # noqa: BLE001
+        body = {"c": [0.0, 0.0], "r": min(hi[0] - lo[0], hi[1] - lo[1]) / 2}
+    yw = math.radians(dst_pl.yaw_deg)
+    c = [dst_pl.xyz[0] + math.cos(yw) * cxy[0] - math.sin(yw) * cxy[1], dst_pl.xyz[1] + math.sin(yw) * cxy[0] + math.cos(yw) * cxy[1]]
+    clear, pre_up, pre_back, desc = POUR_LIP_CLEAR_M, POUR_PRE_UP_M, POUR_PRE_BACK_M, POUR_DESCEND_DEG
+    if mode == "body":
+        clear, pre_up, pre_back, desc = pour_clearance(hi[2] - lo[2], dst_pl.xyz[2] + mouth - (src_pl.xyz[2] + lo[2]),
+                                                       _r_out(ra, hid, assets))
+    return {"op": "pour", "obj": aid, "container": hid, "mouth": [c[0], c[1], dst_pl.xyz[2] + mouth],
+            "lip_local": [round(v, 4) for v in lip], "spout_local": [round(d[0], 4), round(d[1], 4)],
+            "obj_yaw": src_pl.yaw_deg, "obj_xyz": list(src_pl.xyz), "tilt_deg": POUR_TILT_DEG,
+            "min_tilt_deg": POUR_MIN_TILT_DEG, "descend_deg": desc, "clear": clear,
+            "pre_up": pre_up, "pre_back": pre_back, "hold_pts": POUR_HOLD_PTS, "body": body, "mode": mode,
+            "aabb_c": [round((lo[0] + hi[0]) / 2, 4), round((lo[1] + hi[1]) / 2, 4)]}
 
 
 # ============================================================================ arm planning (container)
@@ -1353,6 +1494,27 @@ def _grasp_candidates(step, stance):
     gr = step["grasps"][0] if step.get("grasps") else {"pos": [0, 0, 0], "approach": [0, 0, -1], "closing": [0, 1, 0], "kind": "top"}
     yw = math.radians(step.get("yaw", 0.0) - stance[2])
     rot = lambda v: np.array([math.cos(yw) * v[0] - math.sin(yw) * v[1], math.sin(yw) * v[0] + math.cos(yw) * v[1], v[2]])
+    if step.get("grasp_pref") == "pour" and step.get("grasps"):
+        # pour (G2 90d gripper: the approach is normal to the wrist roll j7, so the tilt needs a grasp whose j7 axis is
+        # near the tilt axis; the block planner tries every candidate): the handle pinched from the front (horizontal
+        # approach most along base +x) and the handle grasped from above (best scored top grasp)
+        side = [x for x in step["grasps"] if abs(x["approach"][2]) < 0.3]
+        top = [x for x in step["grasps"] if x["approach"][2] < -0.9]
+        # project tasks.pour.grasp: side (default) | top | any. top = the handle's top bar from above: with the G2 90d
+        # gripper the wrist roll j7 is then vertical and the tilt stops at ~30 deg with the elbow in the torso (11-30)
+        mode = step.get("pour_grasp") or "side"
+        if mode == "body":
+            # around the body: the horizontal grasps most along base +x (j7 = approach ~ the tilt axis when the
+            # receiver stands to the side), highest first (more room under the hand while the source swings up)
+            fw = sorted(side, key=lambda x: -rot(x["approach"])[0])[:POUR_BODY_GRASPS * 3]
+            fw = [x for x in fw if rot(x["approach"])[0] > 0.7] or fw[:1]
+            picks = sorted(fw, key=lambda x: -x["pos"][2])[:POUR_BODY_GRASPS]
+            if picks:
+                return [c for x in picks for c in _grasp_candidates(dict(step, grasps=[x], grasp_pref=None), stance)]
+        picks = ([max(side, key=lambda x: (rot(x["approach"])[0], x.get("score", 0.0)))] if side and mode != "top" else []) + \
+                ([max(top, key=lambda x: x.get("score", 0.0))] if top and mode != "side" else [])
+        if picks:
+            return [c for x in picks for c in _grasp_candidates(dict(step, grasps=[x], grasp_pref=None), stance)]
     pos, app, clo = rot(gr["pos"]), rot(gr["approach"]), rot(gr["closing"])
     # support surface below the object (base_link z); None for handles (no resting object)
     sup = o[2] - step["bottom_offset"] if step.get("bottom_offset") is not None and step.get("op") != "grasp_handle" else None
@@ -1447,11 +1609,20 @@ def _grasp_candidates(step, stance):
             out.append((gy, frame([0, 0, -1.0], [c, s, 0.0]), gy + [0, 0, pre_dz]))
     else:
         g = o + pos
+        if step.get("pad_depth"):      # a thin bar (jug handle) sits on the pads, this far along the fingers (CART_PAD_M)
+            g = g - app * float(step["pad_depth"])
         if sup is not None:
             g[2] = max(g[2], sup + rules.SIDE_GRASP_MIN_ABOVE_SUPPORT_M)
         x = np.cross(app, clo)                     # centre-frame x is normal to the closing axis (as for top grasps)
+        pre_d = PRE_GRASP_M
+        if step.get("pour_grasp") == "body":
+            # around the body: the open fingertips at the pre-grasp stay outside object_keepout (12-04 nine_liq1: at
+            # PRE_GRASP_M every route ended inside it, s5 plan:approach 2121/3000)
+            size = step.get("size") or [0.05, 0.05, 0.1]
+            r = max(size[0], size[1]) / 2 if step.get("round") else math.hypot(size[0], size[1]) / 2
+            pre_d = max(PRE_GRASP_M, r + rules.GRIPPER_OPEN_HALF_M + rules.APPROACH_OBJECT_CLEAR_M + FINGER_TIP_M + 0.01)
         for flip in (1.0, -1.0):
-            out.append((g, frame(app, flip * x), g - app * PRE_GRASP_M))
+            out.append((g, frame(app, flip * x), g - app * pre_d))
     return out
 
 
@@ -1619,6 +1790,15 @@ def _grip(g, n):
     return {"kind": "grip", "grip": g, "n": n}
 
 
+def jaw_q(width: float) -> float:
+    """G2 90d gripper joint value (0 open .. -0.902 closed, oracle_server --closed -0.909) for a jaw opening `width`
+    (finger_tip_depth's linkage: pad faces at +-width / 2)"""
+    lx, lz = rules.G2_FINGER_LINK_M
+    L, a0 = math.hypot(lx, lz), math.atan2(lz, lx)
+    c = (max(0.0, float(width)) / 2.0 - rules.G2_FINGER_PIVOT_X_M + rules.G2_FINGER_PAD_INSET_M) / L
+    return round(-(math.acos(max(-1.0, min(math.cos(a0), c))) - a0), 4)
+
+
 def _plan_block(arm, block, stance0, q0, home, log):
     """grasp .. release solved with one IK branch; tries grasp yaws x branches nearest to the current posture first"""
     import numpy as np
@@ -1671,6 +1851,18 @@ def object_keepout(gstep, stance):
         o = _yaw_to_base(stance, gstep["xyz"])
         zb = o[2] - sz[1] / 2.0
         return (o[0], o[1]), math.hypot(sz[0], sz[2]) / 2, zb, zb + sz[1]
+    ko = gstep.get("keepout_local")
+    if ko is not None and ko.get("off"):
+        # handle grasps (pour): the pre-grasp's open fingertips are already beside the body (the handle sticks out
+        # only ~4 cm), the body keep-out rejects every branch; the straight descend along the approach stays
+        return None
+    if ko:          # only the body {c (object frame xy), r} is kept out
+        yw = math.radians(gstep.get("yaw", 0.0))
+        cw = [gstep["xyz"][0] + math.cos(yw) * ko["c"][0] - math.sin(yw) * ko["c"][1],
+              gstep["xyz"][1] + math.sin(yw) * ko["c"][0] + math.cos(yw) * ko["c"][1]]
+        o = _yaw_to_base(stance, [cw[0], cw[1], gstep.get("center_z", gstep["xyz"][2])])
+        zb = _yaw_to_base(stance, gstep["xyz"])[2] - gstep["bottom_offset"]
+        return (o[0], o[1]), float(ko["r"]), zb, zb + sz[2]
     o = _yaw_to_base(stance, [gstep["xyz"][0], gstep["xyz"][1], gstep.get("center_z", gstep["xyz"][2])])
     zb = _yaw_to_base(stance, gstep["xyz"])[2] - gstep["bottom_offset"]
     r = max(sz[0], sz[1]) / 2 if gstep.get("round") else math.hypot(sz[0], sz[1]) / 2
@@ -1762,6 +1954,41 @@ def _hover_alt(arm, q, path, pre, Rc, keep, used, stance):
     return None
 
 
+def nominal_center(gstep, stance):
+    """the executor's reference point of the grasped object (base frame): what the hook reports as its position = its
+    AABB centre. For an asymmetric object (jug with a handle: 1 cm off its origin, gstep aabb_c) that centre, else the
+    origin at the box centre height (11-30 pour L0: with the origin the xy fix moved the grasp 1.16 cm off a 1.5 cm
+    handle bar, closed on nothing)"""
+    import numpy as np
+    x, y = gstep["xyz"][0], gstep["xyz"][1]
+    if gstep.get("aabb_c") is not None:
+        yw = math.radians(gstep.get("yaw", 0.0))
+        ac = gstep["aabb_c"]
+        x, y = x + math.cos(yw) * ac[0] - math.sin(yw) * ac[1], y + math.sin(yw) * ac[0] + math.cos(yw) * ac[1]
+    return np.array(_yaw_to_base(stance, [x, y, gstep.get("center_z", gstep["xyz"][2])]))
+
+
+POUR_SHIFT_ELBOW_SLACK_M = 0.015   # executor correction: elbow may come this much inside ELBOW_ABS_Y_MIN (torso at 0.15)
+POUR_SHIFT_JOINT_MARGIN = 0.01     # ... and joints this close to their limits (the plan keeps JOINT_MARGIN)
+
+
+def pour_shift(arm, traj, d_hand):
+    """the executor's in-hand correction of a pour trajectory: the jug sits d_hand (gripper frame) off where the plan put
+    it, every hand pose moves by -R d_hand so the spout lands where planned (IK seeded along the trajectory). Margins
+    relaxed for this few-cm correction (11-30: 2.9 cm back failed the plan's elbow margin by 1 mm)"""
+    import numpy as np
+    out, q = [], np.asarray(traj[0], float)
+    for qi in traj:
+        p, Rr = arm.fk(qi)
+        q = arm.solve(np.asarray(p) - Rr.apply(d_hand), Rr, q)
+        r = np.asarray(q[arm.sl])
+        if arm.elbow_out(q) < -POUR_SHIFT_ELBOW_SLACK_M or np.any(r <= arm.lo + POUR_SHIFT_JOINT_MARGIN) or \
+                np.any(r >= arm.hi - POUR_SHIFT_JOINT_MARGIN) or np.abs(np.asarray(q) - (out[-1] if out else q)).max() > 0.5:
+            raise PlanError(f"pour shift: elbow {arm.elbow_out(q):.3f} / joint limits")
+        out.append(np.asarray(q, float))
+    return out
+
+
 def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log=print):
     import numpy as np
     out = []
@@ -1771,7 +1998,9 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
         cl = approach_clearance([arm.link_points(x) for x in approach], stance, cap=rules.APPROACH_AXIS_SCENE_CLEAR_M + 0.05)
         if cl < rules.APPROACH_AXIS_SCENE_CLEAR_M:
             raise PlanError(f"approach: wrist / gripper {cl:.3f} m from the scene < {rules.APPROACH_AXIS_SCENE_CLEAR_M}")
-    o_nom = np.array(_yaw_to_base(stance, [gstep["xyz"][0], gstep["xyz"][1], gstep.get("center_z", gstep["xyz"][2])]))
+    o_nom = nominal_center(gstep, stance)
+    if gstep.get("preshape_w"):        # jaws pre-closed to this opening (handle beside a body: the open jaw hits it)
+        out.append(_grip(jaw_q(gstep["preshape_w"]), 3))
     out.append(_jt(approach, "approach"))
     alt = _hover_alt(arm, q, path, pre, Rc, object_keepout(gstep, stance), approach, stance)
     if alt is not None:                # executor: taken when the approach stalls (back along the executed part first)
@@ -1911,6 +2140,13 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
                 down = arm.chain(seg[-1], [above, gd], Rc)
                 out += [_jt(seg, "above", slow=True), _jt(down, "down", slow=True)]
                 q, hand = down[-1], gd
+            elif op == "pour":
+                segs, q, hand = _pour(arm, q, hand, Rc, s, gstep, stance, np.asarray(g, float))
+                pf = {"obj": gstep.get("obj"), "o_nom": list(map(float, o_nom)), "g": list(map(float, g)), "R": Rc.as_quat().tolist()}
+                for x in segs:                     # oracle_server: measured in-hand offset -> primitives.pour_shift
+                    if x.get("kind") == "jt":
+                        x["pour_fix"] = pf
+                out += segs
             elif op == "follow_joint":
                 seg, hand = _arc(arm, q, hand, Rc, s, gstep, stance)
                 out.append(_jt(seg, "follow_joint", slow=True))
@@ -1946,7 +2182,9 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
                 out += [_jt(seg, "tool_down", slow=True), _jt(mv, "push", slow=True), _jt(up, "tool_up", slow=True)]
                 q, hand = up[-1], np.asarray(post, float)   # tool_up turns back to Rc: off holds again
             elif op == "release":
-                if g0op == "grasp_handle" or s.get("axis"):   # back off along the gripper axis, keeping the orientation
+                if g0op == "grasp_handle" or s.get("axis") or gstep.get("preshape_w"):
+                    # back off along the gripper axis, keeping the orientation (a pre-shaped handle grasp: opened only to
+                    # that width; straight up the inner finger would catch the handle's top bar)
                     _, Rn = arm.fk(q)
                     ret, err_r = None, None
                     for rr in (handle_retreats(s["retreat"]) if g0op == "grasp_handle" else [s["retreat"]]):
@@ -1957,8 +2195,8 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
                             err_r = e
                     if ret is None:
                         raise err_r
-                    out += [_grip("open", 3), _jt(ret, "release_retreat")]
-                    q = ret[-1]
+                    out += [_grip(jaw_q(gstep["preshape_w"]) if gstep.get("preshape_w") else "open", 3), _jt(ret, "release_retreat")]
+                    q, hand = ret[-1], hand - Rn.apply([0, 0, rr])
                     continue
                 # the open fingertips rise above the released object's top (bottles: 0.10 m left them around the neck)
                 top_above = obj["size"][2] - obj["bottom_offset"] - off[2]          # object top above the hand
@@ -2021,6 +2259,79 @@ def _slide(arm, q, hand, Rc, s, gstep, stance):
         out += seg
         qq, p = seg[-1], p1
     return out, p
+
+
+def _pour_geom(s, gstep, stance, g):
+    """base-frame (lip offset from the hand, spout direction d, tilt axis a, lip target T) of a pour step; g = the
+    grasp point (base frame, grasp stance = this stance: pour never drives)"""
+    import numpy as np
+    yw = math.radians(s["obj_yaw"] - stance[2])
+    rot = lambda v: np.array([math.cos(yw) * v[0] - math.sin(yw) * v[1], math.sin(yw) * v[0] + math.cos(yw) * v[1], v[2]])
+    o = np.array(_yaw_to_base(stance, s.get("obj_xyz") or gstep["xyz"]))
+    lip_off = o + rot(s["lip_local"]) - g                       # lip - hand, constant while the hand keeps Rc
+    d = rot([s["spout_local"][0], s["spout_local"][1], 0.0])
+    d = d / np.linalg.norm(d)
+    a = np.cross([0.0, 0.0, 1.0], d)
+    T = np.array(_yaw_to_base(stance, s["mouth"])) + [0, 0, s["clear"]]
+    # lip_back (tasks.pour.lip_back_m, 12-05 nine_liq2): past 90 deg the opening centre sits -r cos(th) ahead of the lip
+    # and the jet carries further: keep the lip that far back towards the source so the stream lands mid-mouth
+    T = T - d * float(s.get("lip_back", 0.0))
+    return lip_off, d, a, T
+
+
+def pour_lip(s, T, d, th: float):
+    """lip position at tilt th (deg): back / up from T by the pre-pour offsets, reaching T at descend_deg"""
+    import numpy as np
+    f = max(0.0, 1.0 - th / float(s["descend_deg"]))
+    # late_drop (tasks.pour.late_drop_m, 12-05 nine_liq2): from 90 to 100 deg (the bottom of the source is above the lip
+    # by then) the lip goes down by this much: the clear kept for the table at the descend angle is a 3 cm fall
+    g = min(1.0, max(0.0, (th - 90.0) / 10.0)) * float(s.get("late_drop", 0.0))
+    return np.asarray(T, float) + np.array([0.0, 0.0, s.get("pre_up", 0.0) * f - g]) - np.asarray(d, float) * (s.get("pre_back", 0.0) * f)
+
+
+def _pour(arm, q, hand, Rc, s, gstep, stance, g):
+    """carry -> pre-pour (lip above the mouth, untilted) -> tilt about the lip -> hold -> back; returns (executor
+    steps, q, hand at the pre-pour pose with Rc)"""
+    import numpy as np
+    from scipy.spatial.transform import Rotation as R
+    lip_off, d, a, T = _pour_geom(s, gstep, stance, g)
+    pre = pour_lip(s, T, d, 0.0) - lip_off
+    try:
+        seg = arm.chain(q, [hand, np.array([hand[0], hand[1], max(hand[2], pre[2])]), pre], Rc)
+    except PlanError as e:
+        raise PlanError(f"pour: pre-pour pose: {e}"[:160])
+    qq = seg[-1]
+    tilt, n_ok = [], 0.0
+    th_max, th_d = float(s["tilt_deg"]), float(s["descend_deg"])
+    ths, th = [], 0.0
+    while th < th_max - 1e-6:
+        th = min(th_max, th + (POUR_FLOW_STEP_DEG if POUR_FLOW_DEG[0] <= th < POUR_FLOW_DEG[1] else POUR_STEP_DEG))
+        ths.append(th)
+    for th in ths:
+        Rt = R.from_rotvec(a * math.radians(th))
+        h = pour_lip(s, T, d, th) - Rt.apply(lip_off)
+        why = ""
+        try:
+            q1 = arm.solve(h, Rt * Rc, qq)
+        except arm.IKErr:
+            q1, why = None, "IK no convergence"
+        if q1 is not None:
+            r = np.asarray(q1[arm.sl])
+            lim = [j + 1 for j in range(7) if not (arm.lo[j] + JOINT_MARGIN < r[j] < arm.hi[j] - JOINT_MARGIN)]
+            if lim or arm.elbow_out(q1) < 0:
+                why = f"joints at limit {lim} elbow_out {arm.elbow_out(q1):.3f} j7 {r[6]:.2f} in [{arm.lo[6]:.2f}, {arm.hi[6]:.2f}]"
+            elif np.abs(q1 - qq).max() > 0.5:
+                why = f"joint jump {np.abs(q1 - qq).max():.2f} rad"
+        if why:
+            if n_ok >= s["min_tilt_deg"]:
+                break
+            raise PlanError(f"pour: tilt {th:.0f} deg: {why} (needs {s['min_tilt_deg']:.0f})")
+        tilt.append(q1)
+        qq, n_ok = q1, th
+    back = tilt[::-1][1:] + [seg[-1]]
+    out = [_jt(seg, "pour_pre", slow=True), _jt(tilt + [tilt[-1]] * int(s["hold_pts"]), "pour_tilt", slow=True),
+           _jt(back, "pour_back", slow=True), _grip("closed", 1)]
+    return out, seg[-1], pre
 
 
 def _arc(arm, q, hand, Rc, s, gstep, stance):

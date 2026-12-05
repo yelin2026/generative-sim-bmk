@@ -8,6 +8,8 @@ Mobility is first-class (the target is a supermarket): `mobile` = the template a
 manipulation steps (navigate primitive on the walkable grid); "auto" = mobile when the sites are not reachable
 from one stance. s4 keeps at least project.tasks.require_mobile_share of the tasks mobile.
 Articulated objects: cabinets and microwaves only in v1 (revolute doors with a handle).
+Fluids (pour): genie_sim's baked PBD fluid starts in a source container named in the project (tasks.pour, see
+bmkgen/fluid.py); the card judges the particles in the receiver / spilled (predicates in bmkgen/bmk_ext.py).
 """
 TEMPLATES = {
     "pick_place": {
@@ -64,5 +66,15 @@ TEMPLATES = {
         "instructions_zh": ["推购物车到{src_zh}前，把{objs_zh}逐个放进购物车"],
         "instructions_en": ["Push the cart to the {src_en}, then put the {objs_en} into it one by one."],
         "card": "push_then_load",
+    },
+    "pour": {
+        "bindings": {"obj": "fluid source container (tasks.pour.sources, starts filled)", "container": "receiver with a "
+                     "Wall_* cavity (tasks.pour.receivers)", "src": "surface both stand on"},
+        "needs": ["grasp"], "mobile": False,
+        "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "pour(obj, container)", "place(obj, src)", "release(obj)"],
+        "capabilities": ["DEX", "SPA", "PLN"],
+        "instructions_zh": ["把{obj_zh}里的水倒进{container_zh}，再把{obj_zh}放回桌上", "往{container_zh}里倒水，倒完把{obj_zh}放下"],
+        "instructions_en": ["Pour the water from the {obj_en} into the {container_en}, then put the {obj_en} back on the table."],
+        "card": "pour",                  # grasp -> lifted -> pouring -> poured (fraction in the receiver) -> put back; spill limit
     },
 }

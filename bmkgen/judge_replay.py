@@ -41,6 +41,8 @@ def load_states(path) -> List[dict]:
 def make_judge(spec_path: str, bindings: dict, contract_path: str, control_hz: Optional[float], bmk_root=None):
     """the judge exactly as BmkJudgeHook.start_callback builds it (difficulty defaults = first value)"""
     bmk_path(bmk_root)
+    from . import bmk_ext
+    bmk_ext.register()                 # bmkgen predicates (fluid_ge ...), as the hook has them
     from bmk.composite import load_any_spec, make_judge as mk
     from bmk.contract import AssetContract
     spec = load_any_spec(spec_path)

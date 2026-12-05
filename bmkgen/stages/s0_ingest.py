@@ -239,7 +239,12 @@ def _collider(ctx, st, root, meta: AssetMeta, vis):
     if cav is not None:
         meta.container_inner = {"lo": cav["lo"], "hi": cav["hi"]}
         meta.source["container_inner"] = "code"
-    if cav is not None and rules.COLLIDER_FOR_CAVITY == "boxes":
+    # project assets[].keep_colliders: the asset's own colliders stay as they are (fluid containers: genie's measuring
+    # jug / graduated cylinder ship Wall_* boxes that hold the PBD particles; fitted boxes can leave gaps)
+    keep = bool(cols) and any(x.get("keep_colliders") for x in (getattr(ctx.p, "assets", None) or []) if x.get("id") == meta.asset_id)
+    if keep:
+        meta.notes.append("keep_colliders: provided colliders kept (no cavity boxes)")
+    if cav is not None and rules.COLLIDER_FOR_CAVITY == "boxes" and not keep:
         boxes = geom.cavity_boxes(vis, cav)
         cov = geom.box_coverage(vis, boxes)
         for p in cols:                                    # switch the provided colliders off (override only)

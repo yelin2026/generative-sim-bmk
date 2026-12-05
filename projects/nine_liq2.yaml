@@ -1,0 +1,61 @@
+# 9 类 x 3 BMK（12-04，液体类）LIQ-2 壶倒咖啡：咖啡壶（BEHAVIOR carafe ocjcgp，缩放 0.8：直径 6 cm、高 19 cm，tools/fluid_prep.py
+# 加 Wall_* 碰撞体 + 102 ml 咖啡色 PBD 液体），侧握壶身往咖啡杯（coffee_cup siksnl）里倒。判定杯内 >= 50%、洒出 <= 15%。超市工作台 S12。
+name: nine_liq2_g2m
+out: "{assets_root}/bmkgen_out/20261204/nine_liq2_g2m"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/store/return_juice_tbl/background.usda"
+  genie_scene_dir: background/sandbox/store/return_juice_tbl
+  genie_scene_usd: background/sandbox/store/return_juice_tbl/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_a2_tbl_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: carafe, path: "{assets_root}/objects/behavior1k_dec/carafe/ocjcgp/usd/ocjcgp_fluid.usda", keep_colliders: true,
+     provided: {annotation: {category: carafe, name_zh: 咖啡壶, aliases: [coffee carafe, carafe, coffee pot]}}}
+  - {id: coffee_cup, path: "{assets_root}/objects/behavior1k_dec/coffee_cup/siksnl/usd/siksnl_fluid.usda", keep_colliders: true,
+     provided: {annotation: {category: cup, name_zh: 咖啡杯, aliases: [coffee cup, cup]}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  physics_step: 120           # PBD fluid (GPU dynamics) needs a finer step than the G2m default 60 Hz
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: [pour]
+  require_mobile_share: 0.0
+  max_tasks: 1
+  pour:
+    template: "{assets_root}/objects/behavior1k_dec/carafe/ocjcgp/usd/ocjcgp_fluid_tpl.usda"
+    sources: [carafe]
+    receivers: [coffee_cup]
+    surfaces: [S12]
+    min_in: 0.5
+    max_spill: 0.15
+    grasp: body
+    put_back: false
+    tilt_deg: 112               # 12-05: at 90 deg (wrist limit) nothing leaves the narrow neck, at 104 deg ~5 %/s.
+                                #   The 20-30 % "spilled" of the 112 / 125 deg runs was a judge bug (receiver radius 2.39 cm
+                                #   instead of 3.49, fixed 191604b): that water was in the cup
+    lip_back_m: 0.02            # 12-05: past 90 deg the opening sits 1.2-1.8 cm ahead of the lip
+    min_tilt_deg: 105           # L1/L2 at 104 deg poured ~5 %/s: s5 keeps only stances that turn the carafe this far
+    hold_pts: 200               # 12-05 L1/L2: 50 pts = ~10 s at 104 deg, carafe still 60 % full (flow ~5 %/s)
+    name_zh: "LIQ-2 壶倒咖啡"
+    zh: ["用咖啡壶往咖啡杯里倒咖啡"]
+    en: ["Pour coffee from the carafe into the coffee cup."]
+layout: {host: gpu4, per_task: 8, min_layouts: 5, n_try: 3000}
+physics: {host: gpu4}
+accept: {oracle: {port_base: 21570}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

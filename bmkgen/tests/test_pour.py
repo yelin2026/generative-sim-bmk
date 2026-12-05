@@ -1,0 +1,195 @@
+"""pour template (particle fluid): fluid geometry / measurement, the bmkgen predicates, s4 enumeration + card, the
+genie app flags, the oracle pour geometry. Tests on the real genie assets / bmk repo skip when those are missing."""
+import json
+import math
+import os
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from bmkgen import bmk_ext, fluid, genie_task, primitives, sitecfg
+from bmkgen.pipeline import Ctx, Project
+from bmkgen.schema import AssetMeta, Grasp, Layout, Placement, SceneMeta, Surface
+from bmkgen.stages import s4_tasks
+
+ASSETS = sitecfg.path("assets_root")
+GENIE = sitecfg.path("genie_sim")
+BMK = os.environ.get("BMKGEN_BMK_ROOT") or sitecfg.path("bmk_repo")
+JUG = f"{ASSETS}/objects/benchmark/measuring_jug/benchmark_measuring_jug_001/Aligned.usda"
+CYL = f"{ASSETS}/objects/benchmark/graduated_cylinder/benchmark_graduated_cylinder_001/Aligned.usda"
+TPL = (f"{GENIE}/source/geniesim_benchmark/src/geniesim_benchmark/benchmark/config/llm_task/"
+       "pour_50ml_into_graduated_cylinder_g2_omnipicker/0/scene.usda")
+real = pytest.mark.skipif(not all(Path(p).exists() for p in (JUG, CYL, TPL)), reason="genie pour assets not on this host")
+
+GEO = {"particles": "/Workspace/Fluid/liquid/entity/Particles", "count": 100, "src": "jug", "dst": "cyl",
+       "src_env": {"c": [0.0, 0.0], "r": 0.06, "z0": 0.0, "z1": 0.13},
+       "dst_cav": {"c": [0.0, 0.0], "r": 0.02, "z0": 0.01, "z1": 0.21}}
+
+
+# ---------------------------------------------------------------- measurement / predicates
+def test_measure_fractions_follow_object_frames():
+    q90 = (math.cos(math.pi / 4), 0.0, 0.0, math.sin(math.pi / 4))            # yaw 90 deg
+    jug, cyl = np.array([1.0, 0.0, 0.8]), np.array([0.0, 2.0, 0.8])
+    P = np.vstack([np.tile(jug + [0.01, 0.0, 0.02], (50, 1)),                  # in the jug
+                   np.tile(cyl + [0.0, 0.01, 0.1], (30, 1)),                   # in the cylinder
+                   np.tile(cyl + [0.05, 0.0, 0.0], (20, 1))])                  # on the table beside it
+    m = fluid.measure(P, GEO, {"jug": (jug, q90), "cyl": (cyl, (1, 0, 0, 0))})
+    assert {k: m[k] for k in ("fluid.in_dst", "fluid.in_src", "fluid.spilled", "fluid.total")} == \
+        {"fluid.in_dst": 0.3, "fluid.in_src": 0.5, "fluid.spilled": 0.2, "fluid.total": 1.0}
+    assert m["fluid.spill_at_dst"] == 0.2 and m["fluid.spill_low"] == 0.2 and m["fluid.spill_at_src"] == 0.0   # diagnostics
+    # a tipped cylinder (90 deg about x): its cavity axis is horizontal, the same points are no longer inside
+    qx = (math.cos(math.pi / 4), math.sin(math.pi / 4), 0.0, 0.0)
+    m2 = fluid.measure(P, GEO, {"jug": (jug, q90), "cyl": (cyl, qx)})
+    assert m2["fluid.in_dst"] == 0.0 and m2["fluid.spilled"] == 0.5
+
+
+class _Ctx:
+    def __init__(self, cov):
+        self.now = type("S", (), {"coverage": cov})()
+
+    def resolve(self, x):
+        return x
+
+
+def test_ext_predicates_missing_signal_is_false():
+    c = _Ctx({"fluid.in_dst": 0.5, "fluid.spilled": 0.02})
+    assert bmk_ext.fluid_ge(c, "in_dst", 0.4) and not bmk_ext.fluid_ge(c, "in_dst", 0.6)
+    assert bmk_ext.fluid_le(c, "spilled", 0.1)
+    e = _Ctx({})
+    assert not bmk_ext.fluid_ge(e, "in_dst", 0.0) and not bmk_ext.fluid_le(e, "spilled", 1.0)   # never a silent pass
+    assert math.isnan(bmk_ext.fluid_frac(e, "in_dst"))
+
+
+# ---------------------------------------------------------------- s4
+def _sq(x, y, w, h):
+    return [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+
+
+def _ctx(tmp: Path) -> Ctx:
+    p = Project(name="t", out=str(tmp / "out"), scene={}, assets=[], robot={},
+                tasks={"templates": ["pour", "pick_place"], "max_tasks": 4, "require_mobile_share": 0.0, "irm_prefilter": False,
+                       "pour": {"template": "/x/scene.usda", "sources": ["jug"], "receivers": ["cyl"], "min_in": 0.5}},
+                llm={"enabled": False})
+    ctx = Ctx(p, llm_enabled=False)
+    side = Grasp((-0.055, 0.0, 0.045), (0, -1, 0), (1, 0, 0), 0.015, kind="pinch")
+    AssetMeta("jug", "x", "y", category="cup", size_m=(0.15, 0.1, 0.09), mass_kg=0.12, grasps=[side],
+              container_inner={"lo": [-0.04, -0.04, 0.0], "hi": [0.04, 0.04, 0.09]}).save(ctx.path("s1_annotate", "jug.json"))
+    AssetMeta("cyl", "x", "y", category="graduated_cylinder", size_m=(0.12, 0.12, 0.2), mass_kg=0.42).save(ctx.path("s1_annotate", "cyl.json"))
+    SceneMeta("lab", "scene.usda", surfaces=[Surface("bench", 0.8, _sq(0, 0, 1.2, 0.7), _sq(0.05, 0.05, 1.1, 0.6))]).save(
+        ctx.path("s2_scene", "scene_meta.json"))
+    return ctx
+
+
+def test_s4_pour_task_and_card(tmp_path):
+    ctx = _ctx(tmp_path)
+    res = s4_tasks.run(ctx)
+    assert res["ok"], res
+    specs = [s for s in s4_tasks.load_tasks(ctx) if s.template == "pour"]
+    assert len(specs) == 1
+    sp = specs[0]
+    assert sp.bindings["obj"] == "jug" and sp.bindings["container"] == "cyl" and not sp.requires_mobile
+    assert sp.bindings["fluid"]["min_in"] == 0.5 and sp.bindings["fluid"]["template"] == "/x/scene.usda"
+    assert "fluid" in sp.bindings["geo_keys"] and "pour(obj, container)" in sp.skills
+    import yaml
+    card = yaml.safe_load(Path(sp.card_yaml).read_text())
+    txt = json.dumps(card)
+    assert '"fluid_ge": {"key": "in_dst", "min": 0.5}' in txt and '"fluid_le": {"key": "spilled", "max": 0.1}' in txt
+    assert {"never_grasped", "nothing_poured", "too_little", "spilled", "not_put_back"} <= set(card["failure_tags"])
+    assert [s["id"] for s in card["steps"]] == ["grasp", "lifted", "pouring", "poured", "put_back"]
+
+
+def test_s4_pour_needs_config(tmp_path):
+    ctx = _ctx(tmp_path)
+    ctx.p.tasks.pop("pour")
+    assert not [c for c in s4_tasks.enumerate_candidates(*s4_tasks._load_inputs(ctx), ["pour"], ctx.p.tasks) if c["template"] == "pour"]
+
+
+@pytest.mark.skipif(not Path(BMK or "/nonexistent", "bmk").exists(), reason="maxinsights bmk repo not on this host")
+def test_pour_card_validates_with_bmk(tmp_path):
+    """the card's expressions only use predicates the bmk spec (+ bmkgen's) knows"""
+    ctx = _ctx(tmp_path)
+    s4_tasks.run(ctx)
+    sp = next(s for s in s4_tasks.load_tasks(ctx) if s.template == "pour")
+    sys.path.insert(0, BMK)
+    bmk_ext.register()
+    import yaml
+    from bmk.predicates import check_expr
+    spec = yaml.safe_load(Path(sp.card_yaml).read_text())
+    for st in spec["steps"]:
+        check_expr(st["expr"], st["id"])
+    assert "metrics" not in spec                  # task cards (level task) reject a metrics section (11-30)
+    check_expr(spec["goal"], "goal")
+    for k, f in spec["failure_tags"].items():
+        check_expr(f["when"], k)
+
+
+# ---------------------------------------------------------------- genie files
+def test_app_flags_in_task_yaml(tmp_path):
+    gs = tmp_path / "gs"
+    for d in ("benchmark/config/eval_tasks", "config"):
+        (gs / d).mkdir(parents=True)
+    rc = genie_task.robot_cfg(Project(name="t", out="", scene={}, assets=[], robot={"physics_step": 120}), None)
+    genie_task.write_task_files(gs, "n", rc, (0, 0, 0), "s.usda", "d", [], [], "i", 300, app={"enable_gpu_dynamics": True})
+    import yaml
+    app = yaml.safe_load((gs / "config/n.yaml").read_text())["app"]
+    assert app == {"physics_step": 120, "enable_rate_limit": True, "enable_ros": False, "enable_gpu_dynamics": True}
+    genie_task.write_task_files(gs, "m", genie_task.robot_cfg(Project(name="t", out="", scene={}, assets=[], robot={}), None), (0, 0, 0), "s.usda", "d",
+                                [], [], "i", 300)
+    assert (gs / "config/m.yaml").read_text().startswith(
+        "app:\n  physics_step: 60\n  enable_rate_limit: true\n  enable_ros: false\nbenchmark:\n")      # unchanged for other tasks
+
+
+# ---------------------------------------------------------------- oracle geometry
+def test_pour_step_and_geometry():
+    jug = AssetMeta("jug", "x", "/nonexistent.usda", size_m=(0.15, 0.1, 0.09),
+                    grasps=[Grasp((-0.055, 0.0, 0.045), (0, -1, 0), (1, 0, 0), 0.015, kind="pinch")])
+    cyl = AssetMeta("cyl", "x", "/nonexistent.usda", size_m=(0.12, 0.12, 0.2))
+    s = primitives.pour_step("jug", "cyl", Placement("/World/Objects/jug", "jug", (1.0, 0.0, 0.8), 90.0, "bench"),
+                             Placement("/World/Objects/cyl", "cyl", (1.0, 0.2, 0.8), 0.0, "bench"), {"jug": jug, "cyl": cyl})
+    assert s["spout_local"] == [1.0, 0.0] and s["lip_local"][0] == pytest.approx(0.075)
+    assert s["mouth"] == pytest.approx([1.0, 0.2, 1.0])
+    stance = [0.4, 0.0, 0.0]                                    # robot facing +x, jug spout to its left (+y)
+    g = np.array(primitives._yaw_to_base(stance, [1.0, -0.055, 0.845]))
+    lip_off, d, a, T = primitives._pour_geom(s, {"xyz": [1.0, 0.0, 0.8]}, stance, g)
+    assert d == pytest.approx([0, 1, 0]) and a == pytest.approx([-1, 0, 0])
+    assert g + lip_off == pytest.approx(primitives._yaw_to_base(stance, [1.0, 0.075, 0.89]))
+    assert T == pytest.approx(primitives._yaw_to_base(stance, [1.0, 0.2, 1.0 + primitives.POUR_LIP_CLEAR_M]))
+    from scipy.spatial.transform import Rotation as R
+    assert R.from_rotvec(a * math.radians(90)).apply(d) == pytest.approx([0, 0, -1], abs=1e-9)   # the spout tips down
+
+
+# ---------------------------------------------------------------- real genie assets
+@real
+def test_template_and_cavities_on_genie_assets():
+    t = fluid.load_template(TPL)
+    assert t["count"] == 22500
+    L = t["local"]
+    assert np.hypot(L[:, 0], L[:, 1]).max() < 0.045 and 0.0 < L[:, 2].min() and L[:, 2].max() < 0.09   # resting in the jug
+    jug, cyl = fluid.cavity(JUG), fluid.cavity(CYL)
+    assert jug["r_ring"] == pytest.approx(0.0475, abs=0.005) and jug["top"] == pytest.approx(0.09, abs=1e-3)
+    assert cyl["r_in"] == pytest.approx(0.021, abs=0.003) and cyl["mouth"] == pytest.approx(0.2, abs=2e-3)
+    g = fluid.geo_fluid({}, "jug", "cyl", jug, cyl, t["count"])
+    M = fluid.pose_matrix([2.0, -1.0, 0.75], 37.0)
+    W = (np.c_[L, np.ones(len(L))] @ M)[:, :3]
+    h = math.radians(37.0) / 2
+    m = fluid.measure(W, g, {"jug": ([2.0, -1.0, 0.75], (math.cos(h), 0, 0, math.sin(h))), "cyl": ([3, 3, 0.75], (1, 0, 0, 0))})
+    assert m["fluid.in_src"] == 1.0 and m["fluid.spilled"] == 0.0
+
+
+@real
+def test_write_fluid_reroots_and_moves_particles():
+    from pxr import Sdf, Usd, UsdGeom
+    t = fluid.load_template(TPL)
+    lay = Sdf.Layer.CreateAnonymous("s.usda")
+    M = fluid.pose_matrix([2.0, -1.0, 0.75], 37.0)
+    pp = fluid.write_fluid(lay, t, "/World/Fluid/liquid", M)
+    txt = lay.ExportToString()
+    assert "/World/Objects/liquid" not in txt and "simulationOwner" not in txt
+    st = Usd.Stage.Open(lay)
+    P = np.array(UsdGeom.PointInstancer(st.GetPrimAtPath(pp)).GetPositionsAttr().Get(), float)
+    Wexp = (np.c_[t["local"], np.ones(len(P))] @ M)[:, :3]
+    assert np.abs(P - Wexp).max() < 1e-5
+    rel = st.GetPrimAtPath(pp).GetRelationship("physxParticle:particleSystem").GetTargets()
+    assert [str(x) for x in rel] == ["/World/Fluid/liquid/entity/System"]

@@ -82,6 +82,12 @@ DRAWER_PULL_M = 0.21             # oracle pull (cards judge DRAWER_OPEN_M 0.15);
 CART_GAP_M = 0.05                # robot front to the handle of the cart it pushes
 PARK_GAP_M = 0.08                # robot to a parked cart beside it (> ROBOT_START_CLEARANCE_M)
 DIVERSE_EXTRA_M = 0.25           # ... or their params.diverse_xy (a second layout variable: the parked cart) by this
+POUR_DIST_M = (0.17, 0.24)       # pour: receiver centre this far from the jug origin along the spout direction
+POUR_YAW_JITTER = 15.0           # pour: spout direction off the robot's lateral axis (deg)
+POUR_ABOVE_M = 0.06              # pour: reach target this far above the receiver's top (the hand at the pour)
+POUR_STANCE_TRIES = 8            # pour: stances drawn per sample ...
+POUR_SPOT_TRIES = 25             # ... jug spots tried in each
+POUR_MIN_AREA_M2 = 0.015         # pour: stance prefilter (free area of the surface in its reach sector)
 DIVERSE_M = 0.10                 # accepted layouts differ by at least this (primary object or stance)
 # planner-consistent reachability (project `layout:` section overrides; env BMKGEN_S5_VERIFY=1 turns verify on):
 #   plan_check        host replica of primitives.expand (reach_check.HostPlanner) on every layout that passed the
@@ -1112,6 +1118,53 @@ class Sampler:
         geo = {"basket_lo": inner.get("lo"), "basket_hi": inner.get("hi"), "furniture": [src.polygon]}
         return self._layout(st, plc, [{"stance": _st(st), "targets": tg}], geo, floor=floor, removed=removed,
                             primary=plc[0].xyz[:2])
+
+    def _pour(self):
+        """fluid source (jug) + receiver on one surface, one stance (bmkgen/fluid.py, primitives pour). The jug's spout
+        (+x of the asset: the handle is its -x side) points to the robot's left (+-POUR_YAW_JITTER), so the right hand
+        pinches the handle from the front and pours by rolling the wrist; the receiver stands POUR_DIST_M along the
+        spout direction (+- lateral jitter). Targets: grasp jug, drop above the receiver (reach of the pour), place back."""
+        src = self.surf("src")
+        jid, cid = self.b["obj"], self.b["container"]
+        ja, ca = self.w.asset(jid), self.w.asset(cid)
+        removed = self.w.scene_prims_of(jid) + self.w.scene_prims_of(cid)
+        arm_sign = 1.0 if self.b.get("arm", "right") == "right" else -1.0       # left arm: mirrored (spout to the right)
+        region = self.w.free_region(src, removed)
+        found = None
+        for _ in range(POUR_STANCE_TRIES):          # the reach sector of one stance is small (11-30: mostly 0.01-0.09 m2)
+            st = self.stance(src, need_area=POUR_MIN_AREA_M2, removed=removed, radius=min(ja.radius, ca.radius))
+            zone = _sector(st[:2], st[2])
+            reg_j = region.buffer(-(ja.radius + rules.PLACE_EDGE_MARGIN_M)).intersection(zone)
+            reg_c = region.buffer(-(ca.radius + rules.PLACE_EDGE_MARGIN_M)).intersection(zone)
+            if reg_j.is_empty or reg_c.is_empty:
+                continue
+            for _ in range(POUR_SPOT_TRIES):
+                p = _sample_point(self.rng, reg_j)
+                if p is None:
+                    break
+                yaw = math.degrees(st[2]) + arm_sign * 90.0 + float(self.rng.uniform(-POUR_YAW_JITTER, POUR_YAW_JITTER))
+                d = np.array([math.cos(math.radians(yaw)), math.sin(math.radians(yaw))])
+                q = np.asarray(p) + d * float(self.rng.uniform(*POUR_DIST_M)) + np.array([-d[1], d[0]]) * float(self.rng.uniform(-0.03, 0.03))
+                if reg_c.contains(_pt(q)) and _pt(p).distance(_pt(q)) >= ja.radius + ca.radius + rules.OBJECT_GAP_M:
+                    found = (st, p, q, yaw)
+                    break
+            if found:
+                break
+        if found is None:
+            raise SampleError(f"no jug + receiver spots in one stance's reach on {src.name}")
+        st, p, q, yaw = found
+        jprim, cprim = f"/World/Objects/{_name(jid)}", f"/World/Objects/{_name(cid)}"
+        zj = self.w.plane_z(src, p) - ja.lo[2] + 0.002
+        zc = self.w.plane_z(src, q) - ca.lo[2] + 0.002
+        plc = [Placement(jprim, jid, (round(p[0], 4), round(p[1], 4), round(zj, 4)), round(yaw, 2), src.name),
+               Placement(cprim, cid, (round(q[0], 4), round(q[1], 4), round(zc, 4)), round(float(self.rng.uniform(-180, 180)), 2), src.name)]
+        tg = [{"kind": "grasp", "obj": jprim, "local": [0, 0, 0], "approach": "side"},
+              {"kind": "drop", "obj": cprim, "local": [0.0, 0.0, float(ca.hi[2] + POUR_ABOVE_M)], "approach": "side"},
+              {"kind": "place", "obj": None, "xyz": [p[0], p[1], zj + 0.01], "approach": "side"}]
+        geo = {"src_polygon": src.polygon, "src_top_z": src.top_z, "furniture": [src.polygon]}
+        L = self._layout(st, plc, [{"stance": _st(st), "targets": tg}], geo, removed=removed, primary=plc[0].xyz[:2])
+        L.params["targets"] = {"src": [round(p[0], 4), round(p[1], 4), round(self.w.plane_z(src, p), 4)]}    # put the jug back here
+        return L
 
     def _push_then_load(self):
         src = self.surf("src")

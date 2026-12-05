@@ -763,11 +763,21 @@ class HostPlanner:
                 continue
             elif op == "push":                  # held-tool push: checked by primitives.expand (verify_expand)
                 continue
+            elif op == "pour":
+                # primitives._pour: carry -> pre-pour pose (lip above the receiver). The tilt itself (wrist roll about
+                # the lip) is left to the genie expand of s5's verify / s8: only the pre-pour pose is checked here.
+                lip0, dl, _, Tl = PR._pour_geom(s, gstep, stance, np.zeros(3))
+                pre = (PR.pour_lip(s, Tl, dl, 0.0) - lip0)[None] + G
+                up = hand.copy()
+                up[:, 2] = np.maximum(hand[:, 2], pre[:, 2])
+                Q, alive = self.chain_pts(Q, alive, [hand, up, pre], R)
+                hand = pre
+                err = "pour: pre-pour pose IK / limits"
             elif op == "follow_joint":
                 Q, alive, hand = self.arc(Q, alive, hand, R, s, gstep, stance)
                 err = "door arc: no orientation solves"
             elif op == "release":
-                if g0["op"] == "grasp_handle" or s.get("axis"):
+                if g0["op"] == "grasp_handle" or s.get("axis") or gstep.get("preshape_w"):      # primitives: back off along the gripper axis
                     F = T.fk(Q)
                     Rn = F[:, :3, :3]
                     if g0["op"] == "grasp_handle":     # primitives: shorter back-offs off a door handle when needed

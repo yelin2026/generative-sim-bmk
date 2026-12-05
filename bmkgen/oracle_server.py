@@ -320,6 +320,36 @@ def lift_start(traj, tg) -> int:
     return k
 
 
+def pour_fix(w, tg, traj):
+    """pour trajectories (primitives._pour, step key pour_fix): before the first one, measure how far the held jug sits
+    from where the plan put it relative to the hand (hook object point - gripper centre vs plan, horizontal, gripper
+    frame); every pour trajectory is then shifted by it (primitives.pour_shift). 11-30: the grasp pushed the jug 2 cm,
+    the spout missed the 4 cm cylinder mouth by 6.5 cm"""
+    pf = w["pour_fix"]
+    if "pour_dh" not in st:
+        st["pour_dh"] = None
+        o, h = (tg.get("objects") or {}).get(pf["obj"]), (tg.get("gripper_center") or {}).get(ARM)
+        if o is not None and h is not None:
+            from scipy.spatial.transform import Rotation as R
+            d = (np.asarray(o, float) - np.asarray(h, float)) - (np.asarray(pf["o_nom"]) - np.asarray(pf["g"]))
+            d[2] = 0.0
+            d = np.clip(d, -0.05, 0.05)
+            log(event="pour_fix", d_cm=(d * 100).round(2).tolist())
+            if np.linalg.norm(d) > 0.003:
+                st["pour_dh"] = R.from_quat(pf["R"]).inv().apply(d)
+    if st["pour_dh"] is None:
+        return traj
+    for f in (1.0, 0.75, 0.5):          # a partial correction when the full one runs into the joint limits
+        try:
+            out = [list(map(float, q)) for q in PR.pour_shift(ARM_IK, traj, st["pour_dh"] * f)]
+            if f < 1.0:
+                log(event="pour_fix_partial", frac=f)
+            return out
+        except Exception as e:  # noqa: BLE001 - keep the planned trajectory
+            log(event="pour_fix_fail", frac=f, error=str(e)[:160])
+    return traj
+
+
 def step(req):
     global st, STEPS
     ep = req.get("params", {}).get("episode_idx")
@@ -405,7 +435,8 @@ def step(req):
         adv = st["n"] >= w["n"]
         info.update(waist=st["waist"])
     elif w["kind"] == "grip":
-        st["grip"] = a.closed if w["grip"] == "closed" else a.open
+        # a number = that gripper joint value (primitives.jaw_q: pre-shaped jaws for a handle next to a body)
+        st["grip"] = float(w["grip"]) if isinstance(w["grip"], (int, float)) else (a.closed if w["grip"] == "closed" else a.open)
         if w.get("both"):
             st["grip_other"] = st["grip"]
         n = a.hold_chunk
@@ -448,6 +479,8 @@ def step(req):
                             info["fix_cm"] = delta * 100
                         except Exception as e:
                             log(event="fix_fail", error=str(e)[:160])
+            if w.get("pour_fix") and ARM_IK is not None:
+                st["traj"] = pour_fix(w, tg, st["traj"])
             if w["name"] in LIFT_NAMES:
                 skip = lift_start(st["traj"], tg)
                 if skip:

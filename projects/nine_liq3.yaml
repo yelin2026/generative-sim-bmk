@@ -1,0 +1,45 @@
+# 9 类 x 3 BMK（12-04，液体类）LIQ-3 端水不洒：盛了 63 ml 水的玻璃杯（BEHAVIOR water_glass lvqgvn，tools/fluid_prep.py）
+# 从超市工作台 S12 端到收银台 S19 放下。判定到位、立着、松手、洒出 <= 10%（cap 模板 liq_carry）。
+name: nine_liq3_g2m
+out: "{assets_root}/bmkgen_out/20261204/nine_liq3_g2m"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/store/return_juice_tbl/background.usda"
+  genie_scene_dir: background/sandbox/store/return_juice_tbl
+  genie_scene_usd: background/sandbox/store/return_juice_tbl/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_a2_tbl_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: water_glass, path: "{assets_root}/objects/behavior1k_dec/water_glass/lvqgvn/usd/lvqgvn_fluid.usda", keep_colliders: true,
+     provided: {annotation: {category: cup, name_zh: 水杯, aliases: [glass of water, water glass, glass]}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  physics_step: 120           # PBD fluid (GPU dynamics) needs a finer step than the G2m default 60 Hz
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: liq_carry_glass, template: liq_carry, src: S12, dst: S19,
+       bind: {obj: water_glass, fluid: {template: "{assets_root}/objects/behavior1k_dec/water_glass/lvqgvn/usd/lvqgvn_fluid_tpl.usda", max_spill: 0.10}},
+       name_zh: "LIQ-3 端水不洒", zh: ["把工作台上那杯水端到收银台上放下，别洒出来"],
+       en: ["Carry the glass of water from the work table to the checkout counter and put it down without spilling."]}
+layout: {host: gpu4, per_task: 8, min_layouts: 5, n_try: 3000}
+physics: {host: gpu4}
+accept: {oracle: {port_base: 21640}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
