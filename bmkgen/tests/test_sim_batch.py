@@ -123,6 +123,7 @@ def test_probe_first_sequence(tmp_path, monkeypatch):
 
 
 def test_probe_infra_and_rank(tmp_path, monkeypatch):
+    monkeypatch.setattr(PB, "INFRA_RETRIES", 0)                        # the verdict after the infra reruns
     b, out = _probe_batch(tmp_path, monkeypatch)
     _finish(b, out, "a", "L0", s8=False, end="no_result")               # infrastructure: does not count
     assert b.task_gate("a")[0] == "probing" and b.units["L__a__L0"]["verdict"] == "infra"
