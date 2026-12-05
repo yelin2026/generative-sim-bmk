@@ -2302,11 +2302,11 @@ def card(spec, assets, n_roles: dict) -> dict:
             steps[2]["expr"] = {"all": [{"holding": {"obj": "$obj"}}, {"displaced": {"obj": "$obj", "min_cm": 10}}]}
         if spec.template == "cart_to_surface":    # the cart stands next to the goal surface: near_polygon holds at t=0
             steps[2]["expr"] = {"all": [{"holding": {"obj": "$obj"}}, {"displaced": {"obj": "$obj", "min_cm": 15}}]}
-            if b.get("lie"):                      # lay lying in the cart: stood up (as the upright template)
-                placed["all"][-1] = {"not": {"tilted": {"obj": "$obj", "min_deg": UPRIGHT_MAX_DEG}}}
+            if b.get("lie"):                      # lay in the cart: stood up; tilt to world up (absolute: the start pose lies)
+                placed["all"][-1] = {"not": {"tilted": {"obj": "$obj", "min_deg": UPRIGHT_MAX_DEG, "absolute": True}}}
                 fails["tipped_over"] = {"desc": f"放下后没有立正（倾斜 ≥ {UPRIGHT_MAX_DEG:g}°）",
                                         "when": {"all": [{"released": {"obj": "$obj"}},
-                                                         {"tilted": {"obj": "$obj", "min_deg": UPRIGHT_MAX_DEG}}]}}
+                                                         {"tilted": {"obj": "$obj", "min_deg": UPRIGHT_MAX_DEG, "absolute": True}}]}}
         goal = {"step_ok": {"id": "placed"}}
         nb = [f"$n{k}" for k in range(1, len(b.get("neighbors") or []) + 1)]
         for k, nid in enumerate(b.get("neighbors") or [], 1):
