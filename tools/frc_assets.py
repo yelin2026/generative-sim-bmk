@@ -29,7 +29,7 @@ LID_DAMPING = 0.05
 SCREW_DAMPING = 0.02          # screw: the tip's friction torque mu*F*r_patch must carry it -> needs axial force (T9a)
 TORSION_PATCH_M = 0.004
 SCREW_HEAD_R = 0.016
-CAP_LO_DEG = float(__import__("os").environ.get("FRC_CAP_LO_DEG", "-370"))   # T11: PhysX revolute limits beyond +-180 deg?
+CAP_LO_DEG = float(__import__("os").environ.get("FRC_CAP_LO_DEG", "-190"))   # cap tight stop (12-05: was -370; FRC-1 = half a turn)
 GAP_M = 0.002                 # cap / lid / screw head clear of the part below (head on the plate locked the screw at 50 N)
 
 
@@ -164,13 +164,15 @@ def twist_bottle(out: Path):
     cyl(st, R + "/body/label", 0.0455, 0.06, 0.06, label, collide=False)
     cyl(st, R + "/body/shoulder", 0.030, 0.025, 0.1225, green, ph_body)
     cyl(st, R + "/body/neck", 0.014, 0.030, 0.150, green, ph_body)
-    # cap: R 0.020 x 0.040, sits on the neck top (z 0.167 .. 0.207); link origin = cap centre
-    zc = 0.165 + GAP_M + 0.020
-    cap = link(st, R + "/cap", 0.03, (0, 0, zc))
-    cyl(st, R + "/cap/shell", 0.020, 0.040, 0.0, white, ph_cap)
+    # cap: R 0.020 x 0.060, sits on the neck top (z 0.167 .. 0.227); link origin = cap centre
+    # 12-05: 6 cm high: the G2 hand height in the world varies +-1.5-2 cm for one arm posture (body compliance under the
+    # arm load), the closed fingertips must land on the cap at every regrasp
+    zc = 0.165 + GAP_M + 0.030
+    cap = link(st, R + "/cap", 0.04, (0, 0, zc))
+    cyl(st, R + "/cap/shell", 0.020, 0.060, 0.0, white, ph_cap)
     for k in range(12):      # grip ribs (visual)
         a = math.radians(30 * k)
-        box(st, R + f"/cap/rib{k}", (0.002, 0.003, 0.036), (0.0201 * math.cos(a), 0.0201 * math.sin(a), 0.0), 30 * k,
+        box(st, R + f"/cap/rib{k}", (0.002, 0.003, 0.056), (0.0201 * math.cos(a), 0.0201 * math.sin(a), 0.0), 30 * k,
             white, collide=False)
     joint(st, R + "/cap_joint", "rev", body.GetPath(), cap.GetPath(), (0, 0, zc), CAP_LO_DEG, 5.0,
           0.0, CAP_DAMPING)
@@ -189,7 +191,7 @@ def jam_jar(out: Path):
     # 12-05: lid 6 cm (was 7.2 cm: near the 9 cm max opening the fingers slid off it while turning)
     # 12-05: lid 3.6 cm high (was 2.4): the closed G2 fingertips sit ~3.9 cm below the gripper centre (rules.G2_TIP_DEPTH_BY_GAP);
     # with a 2.4 cm lid they covered only its top 7 mm and closed past it (frc3 L4: jaws fully shut, lid not held)
-    RN, RL, HL = 0.022, 0.030, 0.036          # neck, lid radius, lid height
+    RN, RL, HL = 0.022, 0.030, 0.056          # neck, lid radius, lid height (5.6 cm: hand height +-1.5-2 cm, see twist_bottle)
     cyl(st, R + "/jar/main", 0.040, 0.10, 0.05, glass, ph_jar)
     cyl(st, R + "/jar/shoulder", 0.032, 0.008, 0.104, glass, ph_jar)
     cyl(st, R + "/jar/neck", RN, 0.022, 0.119, glass, ph_jar)          # neck top z 0.130

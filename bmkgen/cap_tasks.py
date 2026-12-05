@@ -121,8 +121,8 @@ CAP_TEMPLATES: Dict[str, dict] = {
                         "(tilt vs world up < UPRIGHT_MAX_DEG, released, 2 s)"},
     # ---- FRC 力反馈 / 拧转（nine-cat 12-04）：articulated cap / lid / screw with a static friction effort (tools/frc_assets.py)
     "frc_tighten": {"caps": ["PHY", "DEX"], "sampler": "twist", "card": "frc_tighten", "t_max": 240, "null": ["never_turned"],
-                    "skills": ["navigate(src)", "grasp(obj)", "twist(obj, -385)", "release(obj)"],
-                    "desc": "FRC-1: turn the loose bottle cap clockwise >= 360 deg (to its tight limit) with regrasp cycles; "
+                    "skills": ["navigate(src)", "grasp(obj)", "twist(obj, -205)", "release(obj)"],
+                    "desc": "FRC-1: turn the loose bottle cap clockwise >= 180 deg (to its tight limit) with regrasp cycles; "
                             "the bottle must not tip over or be lifted"},
     "frc_unscrew": {"caps": ["PHY", "DEX"], "sampler": "twist", "card": "frc_unscrew", "t_max": 240, "null": ["never_turned"],
                     "skills": ["navigate(src)", "grasp(obj)", "twist(obj, 192)", "pull(obj, 0.10)"],
@@ -1024,7 +1024,8 @@ def _s_upright(S, tp):
 
 
 # ---- FRC twisting (12-04)
-FRC_TIGHT_DEG = 360.0        # frc_tighten: cap turned clockwise this far (joint stops at -370 = tight)
+FRC_TIGHT_DEG = 180.0        # frc_tighten: cap turned clockwise this far (joint stops at -190 = tight; 12-05: was 360,
+                             # six regrasp cycles, each one a chance to miss the cap)
 FRC_UNLOCK_DEG = 150.0       # frc_unscrew: lid turned counter-clockwise this far (bayonet frees it from ~155 deg)
 FRC_LID_OFF_M = 0.05         # frc_unscrew: lid lifted this far off the rim (prismatic joint)
 FRC_SCREW_DEG = 720.0        # frc_screw: two turns clockwise (oracle commands -1500: the tip drives the screw at ~40-50 %; the joint stops at -800)

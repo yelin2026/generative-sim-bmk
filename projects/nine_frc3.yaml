@@ -1,5 +1,5 @@
 # nine-cat FRC-3 (2026-12-04): force-feedback twisting BMK on the store work table (articulated frc assets, tools/frc_assets.py)
-# grasp height: the closed fingertips sit ~3.9 cm below the gripper centre (rules.G2_TIP_DEPTH_BY_GAP, 6 cm jaw gap); lid 0.132..0.168 (12-05: 3.6 cm high) -> centre 0.185 puts the tips 1.4 cm above the lid bottom (0.188 on the 2.4 cm lid closed past it)
+# grasp height (12-05): closed fingertips ~3.9-4.3 cm below the gripper centre; the hand height in the world varies +-1.5-2 cm (body compliance) -> tips aimed at the middle of the 5.6-6 cm cap / lid
 name: nine_frc3_g2m
 out: "{assets_root}/bmkgen_out/20261204/nine_frc3_g2m"
 path_map:
@@ -15,7 +15,7 @@ scene:
   provided: {scene_meta: "{assets_root}/bmkgen_out/mk_a2_tbl_g2m/artifacts/s2_scene/scene_meta.json"}
 assets:
   - {id: jam_jar, path: "{assets_root}/objects/frc/jam_jar/asset.usda",
-     provided: {annotation: {category: jar, name_zh: 果酱罐, aliases: [jam jar, jar with a screw lid], grasps: [{pos: [0.0, 0.0, 0.185], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.060, kind: top, source: provided}]}, physics: {params: {static_friction: 0.9, dynamic_friction: 0.8}}}}
+     provided: {annotation: {category: jar, name_zh: 果酱罐, aliases: [jam jar, jar with a screw lid], grasps: [{pos: [0.0, 0.0, 0.199], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.060, kind: top, source: provided}]}, physics: {params: {static_friction: 0.9, dynamic_friction: 0.8}}}}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
