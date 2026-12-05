@@ -152,19 +152,22 @@ def twist_bottle(out: Path):
     label = _mat_vis(st, R + "/Looks/label", (0.95, 0.80, 0.25), 0.6)
     ph_body = _mat_phys(st, R + "/Looks/ph_body", 0.8)
     ph_cap = _mat_phys(st, R + "/Looks/ph_cap", 1.0)
-    # body: base cylinder R 0.045 x 0.15, shoulder, neck R 0.014 up to z 0.205
+    # body: base cylinder R 0.045 x 0.11, shoulder, neck R 0.014 up to z 0.165
+    # 12-05: shorter body + 4 cm cap (was 0.15 body, 2.5 cm cap at 0.207..0.232): the closed fingertips sit ~5 cm below
+    # the gripper centre, so a grasp centre high enough to keep them on the cap (0.264) left almost no IRM stance on
+    # the store table (s5 1/7 in 3000 tries); now the grasp centre is 0.222 with the fingertips 5 mm above the cap bottom
     body = link(st, R + "/body", 1.6)
-    cyl(st, R + "/body/main", 0.045, 0.15, 0.075, green, ph_body)
-    cyl(st, R + "/body/label", 0.0455, 0.07, 0.08, label, collide=False)
-    cyl(st, R + "/body/shoulder", 0.030, 0.025, 0.1625, green, ph_body)
-    cyl(st, R + "/body/neck", 0.014, 0.030, 0.190, green, ph_body)
-    # cap: R 0.020 x 0.025, sits on the neck top (z 0.205 .. 0.230); link origin = cap centre
-    zc = 0.205 + GAP_M + 0.0125
-    cap = link(st, R + "/cap", 0.02, (0, 0, zc))
-    cyl(st, R + "/cap/shell", 0.020, 0.025, 0.0, white, ph_cap)
+    cyl(st, R + "/body/main", 0.045, 0.11, 0.055, green, ph_body)
+    cyl(st, R + "/body/label", 0.0455, 0.06, 0.06, label, collide=False)
+    cyl(st, R + "/body/shoulder", 0.030, 0.025, 0.1225, green, ph_body)
+    cyl(st, R + "/body/neck", 0.014, 0.030, 0.150, green, ph_body)
+    # cap: R 0.020 x 0.040, sits on the neck top (z 0.167 .. 0.207); link origin = cap centre
+    zc = 0.165 + GAP_M + 0.020
+    cap = link(st, R + "/cap", 0.03, (0, 0, zc))
+    cyl(st, R + "/cap/shell", 0.020, 0.040, 0.0, white, ph_cap)
     for k in range(12):      # grip ribs (visual)
         a = math.radians(30 * k)
-        box(st, R + f"/cap/rib{k}", (0.002, 0.003, 0.022), (0.0201 * math.cos(a), 0.0201 * math.sin(a), 0.0), 30 * k,
+        box(st, R + f"/cap/rib{k}", (0.002, 0.003, 0.036), (0.0201 * math.cos(a), 0.0201 * math.sin(a), 0.0), 30 * k,
             white, collide=False)
     joint(st, R + "/cap_joint", "rev", body.GetPath(), cap.GetPath(), (0, 0, zc), -370.0, 5.0,
           0.0, CAP_DAMPING)
