@@ -374,6 +374,9 @@ class Replay:
         return out
 
 
+LIQUID_MIN_SIZE = (960, 720)            # per view, for episodes with a fluid recording
+
+
 class FluidReplay:
     """recorded liquid (bmkgen/fluid.py FluidRecorder) drawn by the particle instancer: isosurface off (it is only
     rebuilt by physics steps, which a state-only replay does not take), prototype radius scaled up by the sampling,
@@ -434,6 +437,8 @@ def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
     task = ep.get("task") or meta["task"]
     period = speed / fps
     t0 = time.time()
+    if (hook / "fluid_particles.json").exists() and size[0] < LIQUID_MIN_SIZE[0]:
+        size = LIQUID_MIN_SIZE           # liquid tasks: at 480 x 360 the glass / stream are a few pixels
     frames = read_frames(hook, period, episode_end(result))
     inputs = ep.get("inputs") or task_inputs(task)       # hand-built genie tasks: give background / scene / robot directly
     rec = {"hook": str(hook), "out": str(out), "task": task, "frames": len(frames), "speed": speed, "fps": fps,
