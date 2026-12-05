@@ -36,7 +36,9 @@ Steps (each logged; a failed step is recorded and the next one still runs when i
   e. export (with select on): bmkgen.cli export --max-layouts N (--per-task when the project keeps several tasks):
      the evaluation package(s) with only passing layouts; tasks with fewer than N passing layouts are listed in
      summary.txt as not deliverable (their package has fewer layouts)
-  5. videos: replay videos of the BMK's own layouts (12-05: per task 1 successful episode of the picked layouts;
+  6. report: bmkgen/bmk_report.py -> <out>/bmk_report/index.html (instruction, success / failure rules, a reference
+     video per BMK layout, install / run commands of the package), path appended to summary.txt
+  5. videos: replay videos of the BMK's own layouts (12-05: the successful reference episode of every picked layout;
      until then 1 success + every failure of every layout, 7.4 h of the 27-BMK batch) -> <out>/videos/index.html
      (bmkgen/videos.py; --videos-failures adds the failed episodes, --no-videos skips it; nothing is rendered when no
      task has a passing layout; a render failure does not change the acceptance result)
@@ -62,7 +64,7 @@ from . import sitecfg, state_tools
 REPO = Path(__file__).resolve().parents[1]
 # oracle settings of the acceptance batch (the former tools/accept_unattended.sh, 11-27), overridable by the project's accept.oracle
 ACCEPT_ORACLE = {"runs": 1, "null_policies": ["stand_still", "declare_done", "flail"], "gpu_free_mb": 9500, "port_base": 19440}
-STEPS = ["recover", "version", "workstation", "regress", "keep", "sim", "select", "freeze", "summary", "export", "videos"]
+STEPS = ["recover", "version", "workstation", "regress", "keep", "sim", "select", "freeze", "summary", "export", "videos", "report"]
 BMK_LAYOUTS = 5                      # layouts per BMK (accept --bmk-layouts / project accept.bmk_layouts)
 
 
@@ -663,7 +665,7 @@ class Accept:
             if picks:
                 pf = self.dir / "bmk_pick.json"
                 pf.write_text(json.dumps(picks, indent=1))
-                args = ["--pick", pf, "--no-failures"]
+                args = ["--pick", pf, "--no-failures", "--per-task", str(self._bmk_n())]   # every BMK layout (bmk_report)
         rc = self.sh([sys.executable, "-m", "bmkgen.cli", "videos", self.project, *args])
         self._video_line(rc)
         return rc
@@ -693,6 +695,19 @@ class Accept:
             sj.write_text(json.dumps(s, indent=1, ensure_ascii=False))
         except (OSError, ValueError) as e:
             self.log(f"videos: could not update the summary ({e})")
+
+    def report(self):
+        """BMK report of this project's packages (bmkgen/bmk_report.py); never changes the acceptance result"""
+        rc = self.sh([sys.executable, "-m", "bmkgen.cli", "bmk-report", self.project])
+        line = (f"BMK report: {self.out / 'bmk_report' / 'index.html'}" if rc == 0 else
+                f"BMK report: FAILED (exit {rc}) - rerun: python -m bmkgen.cli bmk-report {self.project}")
+        self.log(line)
+        try:
+            with open(self.dir / "summary.txt", "a") as f:
+                f.write(line + "\n")
+        except OSError:
+            pass
+        return rc
 
     def version(self):
         from . import sim_version

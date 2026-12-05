@@ -16,6 +16,7 @@
     python -m bmkgen.cli sim-version P.yaml                          # genie_sim / G2 control version (id, commit, dirty files)
     python -m bmkgen.cli replica-check P.yaml [--n 16] [--out f]     # s5 host planner replica vs genie expand agreement
     python -m bmkgen.cli videos P.yaml [--all] [--tasks ..]          # replay videos of the s8 episodes + videos/index.html
+    python -m bmkgen.cli bmk-report P.yaml [P2.yaml ..] [--dest DIR]   # what each BMK is: instruction, rules, videos, commands
     python -m bmkgen.cli export P.yaml [--select all] [--variants] [--install]   # evaluation package for evaluate_sim_bmk (bmkgen/export_eval.py)
 """
 import argparse
@@ -41,6 +42,9 @@ def main(argv=None):
     if argv[:1] == ["replica-check"]:            # bmkgen/sim_regress.py
         from . import sim_regress
         sys.exit(sim_regress.main(argv[1:]))
+    if argv[:1] == ["bmk-report"]:               # BMK report (bmkgen/bmk_report.py)
+        from . import bmk_report
+        sys.exit(bmk_report.main(argv[1:]))
     if argv[:1] == ["videos"]:                   # replay videos (bmkgen/videos.py, bmkgen/render_replay.py)
         from . import videos
         sys.exit(videos.main(argv[1:]))
