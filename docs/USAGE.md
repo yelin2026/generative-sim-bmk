@@ -200,7 +200,8 @@ genie 不需要任何代码来创建它。只要子场景被引用、app 打开 
   - `fluid.spilled`：两者都不在的比例。
   - `fluid.total`：粒子总数比例。
   - 诊断量（不进判定）：`spill_at_src`、`spill_at_dst`、`spill_low`。
-- 比例都相对开局时的粒子数。信号缺失时谓词一律判假，不会悄悄判成功。maxinsights_sim_self 不改。
+- 比例都相对开局时的粒子数。信号缺失时谓词一律判假，不会悄悄判成功。
+- 2026-12-05 起判定以评测仓库为准：maxinsights_sim_self 的 `bmk/fluid.py`（c73682e，分支 fluid-judge）自带谓词和粒子读数，`bmkgen/bmk_ext.native()` 检测到时生成器只写绑定（`$geo.fluid`），不再注册谓词、不再给钩子打补丁；旧版评测代码（没有 bmk.fluid）才用这里的那份。导出的评测包要用带 bmk/fluid.py 的评测代码跑。
 
 **判定卡**：
 - 步骤：`grasp`（抓住量杯，保持到 pouring）→ `lifted` → `pouring`（量筒里 ≥ `min_start`）→ `poured`（≥ `min_in` 且量筒立着，保持 1 s）→ `put_back`（倒完后量杯松手、立着、回到开局高度，保持到结束）。

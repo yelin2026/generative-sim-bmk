@@ -59,9 +59,22 @@ EXT_PREDICATES = {"fluid_ge": fluid_ge, "fluid_le": fluid_le, "fluid_frac": flui
                   "cloth_ge": cloth_ge, "cloth_le": cloth_le, "cloth_frac": cloth_frac}
 
 
+def native() -> bool:
+    """the evaluation repository judges fluid itself (bmk/fluid.py, maxinsights_sim_self c73682e, 2026-12-05): its
+    predicates are registered by bmk.predicates and its SignalReader reads the particles; bmkgen then only writes
+    the bindings ($geo.fluid). Older bmk mirrors (no bmk.fluid) fall back to the copies here."""
+    import importlib.util
+    try:
+        return importlib.util.find_spec("bmk.fluid") is not None
+    except (ImportError, ValueError):
+        return False
+
+
 def register() -> None:
     """idempotent; raises when the bmk spec already has a different predicate of the same name"""
     from bmk.predicates import PREDICATES
+    if native() and all(k in PREDICATES for k in EXT_PREDICATES):
+        return                       # the evaluation repository's own fluid / cloth predicates
     for k, f in EXT_PREDICATES.items():
         cur = PREDICATES.get(k)
         if cur is not None and getattr(cur, "__module__", "") != __name__ and cur.__name__ != f.__name__:

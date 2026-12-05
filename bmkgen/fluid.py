@@ -198,7 +198,8 @@ def inside_cyl(P, pos, quat, region: dict):
 
 
 def measure(P, geo: dict, objects: Dict[str, tuple]) -> Dict[str, float]:
-    """fractions for WorldState.coverage; objects = {id: (pos, quat)}"""
+    """fractions for WorldState.coverage; objects = {id: (pos, quat)}. Fallback for bmk mirrors older than the
+    evaluation repository's bmk/fluid.py (same computation, which is the reference since 2026-12-05)"""
     import numpy as np
     n0 = max(1, int(geo.get("count") or len(P)))
     P = np.asarray(P, float).reshape(-1, 3)
@@ -272,6 +273,9 @@ def install() -> bool:
         geo = None
     if not geo:
         return False
+    if bmk_ext.native():             # the evaluation repository's SignalReader reads the particles (bmk/fluid.py)
+        print(f"[bmkgen] fluid signals: judged by the evaluation repository (bmk/fluid.py), {geo['particles']}", flush=True)
+        return True
     from bmk.adapters import geniesim_signals as gs
     aug0 = gs.SignalReader.augment
     if getattr(aug0, "_bmkgen_fluid", False):
