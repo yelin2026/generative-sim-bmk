@@ -28,6 +28,7 @@ CAP_DAMPING = 0.05            # N*m*s/rad: cap / lid turned at ~0.5 rad/s needs 
 LID_DAMPING = 0.05
 SCREW_DAMPING = 0.02          # screw: the tip's friction torque mu*F*r_patch must carry it -> needs axial force (T9a)
 TORSION_PATCH_M = 0.004
+CAP_LO_DEG = float(__import__("os").environ.get("FRC_CAP_LO_DEG", "-370"))   # T11: PhysX revolute limits beyond +-180 deg?
 GAP_M = 0.002                 # cap / lid / screw head clear of the part below (head on the plate locked the screw at 50 N)
 
 
@@ -169,7 +170,7 @@ def twist_bottle(out: Path):
         a = math.radians(30 * k)
         box(st, R + f"/cap/rib{k}", (0.002, 0.003, 0.036), (0.0201 * math.cos(a), 0.0201 * math.sin(a), 0.0), 30 * k,
             white, collide=False)
-    joint(st, R + "/cap_joint", "rev", body.GetPath(), cap.GetPath(), (0, 0, zc), -370.0, 5.0,
+    joint(st, R + "/cap_joint", "rev", body.GetPath(), cap.GetPath(), (0, 0, zc), CAP_LO_DEG, 5.0,
           0.0, CAP_DAMPING)
     st.GetRootLayer().Save()
 
@@ -184,7 +185,9 @@ def jam_jar(out: Path):
     ph_lid = _mat_phys(st, R + "/Looks/ph_lid", 1.0)
     jar = link(st, R + "/jar", 1.4)
     # 12-05: lid 6 cm (was 7.2 cm: near the 9 cm max opening the fingers slid off it while turning)
-    RN, RL, HL = 0.022, 0.030, 0.024          # neck, lid radius, lid height
+    # 12-05: lid 3.6 cm high (was 2.4): the closed G2 fingertips sit ~3.9 cm below the gripper centre (rules.G2_TIP_DEPTH_BY_GAP);
+    # with a 2.4 cm lid they covered only its top 7 mm and closed past it (frc3 L4: jaws fully shut, lid not held)
+    RN, RL, HL = 0.022, 0.030, 0.036          # neck, lid radius, lid height
     cyl(st, R + "/jar/main", 0.040, 0.10, 0.05, glass, ph_jar)
     cyl(st, R + "/jar/shoulder", 0.032, 0.008, 0.104, glass, ph_jar)
     cyl(st, R + "/jar/neck", RN, 0.022, 0.119, glass, ph_jar)          # neck top z 0.130
