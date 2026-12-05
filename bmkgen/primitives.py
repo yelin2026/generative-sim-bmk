@@ -40,7 +40,9 @@ from . import rules
 PRE_GRASP_M = 0.12            # pre-grasp: back along the approach direction
 TOP_GRASP_FWD_M = 0.01        # top grasp of a round object: 1 cm forward in the base frame so the pads close below the equator
 LIFT_M = rules.LIFT_M         # 0.10
-TWIST_PER_DEG = (150.0, 130.0, 110.0, 90.0, 70.0, 50.0)   # FRC twist: largest wrist turn per regrasp cycle that solves
+TWIST_PER_DEG = (70.0, 60.0, 50.0, 40.0)   # FRC twist: largest wrist turn per regrasp cycle that solves (12-05: 96 deg cycles
+                                           # lost the lid at the end of the arc and tipped the jar, frc3 L2)
+TWIST_OPEN_N = 6              # executor calls holding open before the turn back (2: fingers still closed, dragged the lid back 31 deg)
 TWIST_STEP_DEG = 10.0         # arc sub-steps (hand turned about the cap axis, not its own centre)
 TWIST_MAX_DQ = 0.6            # a jump larger than this (rad, any arm joint) between sub-steps = IK branch flip -> reject
 TWIST_REGRIP_DZ_M = 0.025     # open, rise this much, turn back, lower, close (12-05: 1.2 cm left the open pads on the lid)
@@ -1703,7 +1705,7 @@ def _twist_cycles(arm, q, hand, Rc, c, total, dz, keep_closed=False, log=print):
             out += [_jt(fwd, "twist", slow=True), _grip("closed", 1)]
             if k < n - 1:
                 if not keep_closed:
-                    out.append(_grip("open", 2))
+                    out.append(_grip("open", TWIST_OPEN_N))
                 out += [_jt(up, "twist_rise", slow=True, tol=TWIST_SETTLE_RAD), _jt(back, "twist_back", slow=True, tol=TWIST_SETTLE_RAD),
                         _jt(dn, "twist_lower", slow=True, tol=TWIST_SETTLE_RAD)]
                 if not keep_closed:
