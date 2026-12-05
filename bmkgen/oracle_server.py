@@ -462,7 +462,9 @@ def step(req):
         arms(res, nxt or [st["jhold"]], a.chunk)
         base_hold(res, tg, a.chunk)
         jerr = float(np.abs(st["jhold"] - q).max()) if len(q) == 14 else 0.0
-        adv = (st["k"] >= len(traj) and jerr < 0.03) or st["n"] >= len(traj) // max(1, per) + 25
+        # tol: settle tolerance of the waypoint (12-05 FRC regrip: a 1.2 cm rise / lower is ~0.02 rad, so with 0.03 the
+        # executor moved on before the hand got there and the gripper closed 1.2 cm above the grasp)
+        adv = (st["k"] >= len(traj) and jerr < float(w.get("tol") or 0.03)) or st["n"] >= len(traj) // max(1, per) + 25
         stall = float(getattr(RULES, "APPROACH_STALL_JERR", 1e9))
         if adv and w["name"] == "approach" and jerr > stall and w.get("alt") and not st.get("alt_used"):
             # the arm stalled on the way (11-28: 8 runs, joint error 0.45-0.74 rad, no scene contact reported): back

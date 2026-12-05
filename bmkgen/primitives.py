@@ -43,7 +43,8 @@ LIFT_M = rules.LIFT_M         # 0.10
 TWIST_PER_DEG = (150.0, 130.0, 110.0, 90.0, 70.0, 50.0)   # FRC twist: largest wrist turn per regrasp cycle that solves
 TWIST_STEP_DEG = 10.0         # arc sub-steps (hand turned about the cap axis, not its own centre)
 TWIST_MAX_DQ = 0.6            # a jump larger than this (rad, any arm joint) between sub-steps = IK branch flip -> reject
-TWIST_REGRIP_DZ_M = 0.012     # open, rise this much, turn back, lower, close
+TWIST_REGRIP_DZ_M = 0.025     # open, rise this much, turn back, lower, close (12-05: 1.2 cm left the open pads on the lid)
+TWIST_SETTLE_RAD = 0.006      # rise / turn back / lower settle until the arm joint error is below this (executor tol)
 PRESS_DEPTH_M = 0.010         # screwdriver: hand commanded this far below tip-on-head contact (arm position error presses; 6 mm stalled short, 20 mm pressed the head onto the plate, sub-tests T6-T9 12-05)
 PRESS_HOVER_M = 0.025         # ... approach from this far above the head
 PRESS_LIFT_M = 0.025          # ... tip lifted off the head this much for the turn back (12-05: 1.2 cm still dragged the screw back, frc2 L1 -86 -> -71 deg)
@@ -1320,8 +1321,11 @@ def _drive(w, tol):
     return {"kind": "drive", "goal": [float(w[0]), float(w[1]), float(w[2])], "tol": tol}
 
 
-def _jt(traj, name, slow=False, fix=None):
-    return {"kind": "jt", "traj": [list(map(float, x)) for x in traj], "slow": slow, "name": name, "fix": fix}
+def _jt(traj, name, slow=False, fix=None, tol=None):
+    d = {"kind": "jt", "traj": [list(map(float, x)) for x in traj], "slow": slow, "name": name, "fix": fix}
+    if tol is not None:
+        d["tol"] = float(tol)
+    return d
 
 
 def _grip(g, n):
@@ -1700,7 +1704,8 @@ def _twist_cycles(arm, q, hand, Rc, c, total, dz, keep_closed=False, log=print):
             if k < n - 1:
                 if not keep_closed:
                     out.append(_grip("open", 2))
-                out += [_jt(up, "twist_rise", slow=True), _jt(back, "twist_back", slow=True), _jt(dn, "twist_lower", slow=True)]
+                out += [_jt(up, "twist_rise", slow=True, tol=TWIST_SETTLE_RAD), _jt(back, "twist_back", slow=True, tol=TWIST_SETTLE_RAD),
+                        _jt(dn, "twist_lower", slow=True, tol=TWIST_SETTLE_RAD)]
                 if not keep_closed:
                     out += [_grip("closed", 3), _grip("closed", 1)]
         return out, fwd[-1], np.asarray(h1, float), R1
