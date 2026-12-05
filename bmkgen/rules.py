@@ -473,3 +473,21 @@ POSTURE_RULES = {
 # FRC twisting assets (tools/frc_assets.py, 12-04): articulated cap / lid / screw on a vertical revolute joint with a
 # static friction effort (PhysX has no threads). s0 accepts them as articulated and looks for no door handle.
 TWIST_ART_KEYS = ("twist_bottle", "jam_jar", "screw_board")
+
+
+# ---- ego input (bmkgen/ego, 2026-12-05, episode 01M86JQFFRG8MJBDT9RQZNMQ3E: three white cups carried ~2 m from a
+# worktop and hung on a rack). First values; each to be re-measured on more episodes.
+EGO_HOLD_GAP_FRAMES = 10          # held_by flickers to 0 for a few frames inside one carry (30 Hz) -> merge gaps <= 1/3 s
+EGO_MIN_HOLD_FRAMES = 8           # holds shorter than ~0.25 s are touches / track noise, not a grasp
+EGO_HOLD_WRIST_MAX_M = 0.25       # object origin to wrist while held: cup handle grasps put the origin 0.08-0.15 m from the MANO wrist
+EGO_HOLD_KP_MAX_M = 0.06         # nearest hand keypoint to the object while held: 12-05 cup carry right fingers 2.5-3.3 cm from the handle, left 4-4.5 cm from the body
+EGO_FLOOR_FOOT_PCT = 5            # floor = low percentile of the per-frame lowest SMPL-X foot joint (robust to wrong legs)
+EGO_FOOT_JOINT_SOLE_M = 0.03      # SMPL-X foot joint (10/11) sits ~3 cm above the sole
+EGO_PLANE_TOL_M = 0.03            # map points within +-3 cm of a surface height count as that surface
+EGO_SUPPORT_SEARCH_M = 1.0        # footprint of the start surface: map points within 1 m of the objects
+EGO_SUPPORT_RADIUS_M = 0.06       # map points under an object (cup radius ~4 cm + margin) = it stands on something
+EGO_SUPPORT_DEPTH_M = 0.04        # ... no deeper than 4 cm below its bottom
+EGO_MIN_SUPPORT_POINTS = 3        # fewer map points under it -> unsupported
+EGO_HUNG_TILT_DEG = 15.0          # an unsupported object tilted more than this rests on a hook, not on a surface
+EGO_HANDLE_VERTEX_PCT = 3.0       # handle = the 3 % of mesh vertices farthest from the body axis
+EGO_HANDLE_MIN_RADIUS_RATIO = 1.25   # ... only if they stick out >= 25 % beyond the body radius (else: no handle)
