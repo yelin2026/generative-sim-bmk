@@ -94,6 +94,12 @@ def cavity(asset_usd: str) -> dict:
     floors = [float(a[2]) for a, b in walls]
     r_out = float(np.hypot(*(np.array([[x, y] for x in (lo_all[0], hi_all[0]) for y in (lo_all[1], hi_all[1])]) - c).T).max())
     ov = root.GetCustomDataByKey("bmkgen_cavity") or {}      # tools/fluid_prep.py: profile-following rings
+    if not ov:      # 12-05: s0 wraps the asset by referencing </<root>/base_link>: the root's customData is not composed
+        for lay in st.GetUsedLayers():
+            dp = lay.defaultPrim and lay.GetPrimAtPath("/" + lay.defaultPrim)
+            if dp and dp.customData.get("bmkgen_cavity"):
+                ov = dict(dp.customData["bmkgen_cavity"])
+                break
     if ov.get("r_in"):
         r_in = float(ov["r_in"])
     return {"r_in": round(r_in, 4), "r_ring": round(r_ring, 4), "floor": round(min(floors), 4), "mouth": round(float(hi[2]), 4),
