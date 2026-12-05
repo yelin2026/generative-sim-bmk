@@ -40,6 +40,33 @@ from . import rules
 PRE_GRASP_M = 0.12            # pre-grasp: back along the approach direction
 TOP_GRASP_FWD_M = 0.01        # top grasp of a round object: 1 cm forward in the base frame so the pads close below the equator
 LIFT_M = rules.LIFT_M         # 0.10
+DRIVE_STALL_CALLS = 10        # oracle drive waypoint: no progress over this many inferences -> move on (as max_n would)
+DRIVE_STALL_M = 0.005         # ... progress = the distance to the goal shrank by this much
+DRIVE_STALL_DEG = 0.5         # ... or the yaw error by this much
+
+
+class DriveStall:
+    """oracle drive waypoint that no longer gets closer to its goal (base pushing against a table / cart, wheels
+    slipping): 12-05 nav L0 / L5 and grs3 L0 / L4 kept commanding until max_n x chunk control steps ran the episode into
+    t_max (375 / 756 s wall each). After DRIVE_STALL_CALLS inferences without DRIVE_STALL_M / _DEG of progress the
+    waypoint counts as done; the plan then ends (or fails) and the early stop of the idle policy applies."""
+
+    def __init__(self, calls: int = DRIVE_STALL_CALLS, m: float = DRIVE_STALL_M, deg: float = DRIVE_STALL_DEG):
+        self.calls, self.m, self.deg = calls, m, deg
+        self.reset()
+
+    def reset(self):
+        self.best_d, self.best_y, self.since = None, None, 0
+
+    def update(self, dist_m: float, dyaw_deg: float) -> bool:
+        """record one inference of the waypoint; True = stalled"""
+        if self.best_d is None or dist_m < self.best_d - self.m or dyaw_deg < self.best_y - self.deg:
+            self.best_d = dist_m if self.best_d is None else min(self.best_d, dist_m)
+            self.best_y = dyaw_deg if self.best_y is None else min(self.best_y, dyaw_deg)
+            self.since = 0
+            return False
+        self.since += 1
+        return self.since >= self.calls
 TWIST_PER_DEG = (70.0, 60.0, 50.0, 40.0)   # FRC twist: largest wrist turn per regrasp cycle that solves (12-05: 96 deg cycles
                                            # lost the lid at the end of the arc and tipped the jar, frc3 L2)
 TWIST_OPEN_N = 6              # executor calls holding open before the turn back (2: fingers still closed, dragged the lid back 31 deg)

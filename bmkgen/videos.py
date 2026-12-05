@@ -5,6 +5,8 @@ recorded states are, and write <out>/videos/index.html.
     python -m bmkgen.cli videos P.yaml --all                 # every s8 episode
     python -m bmkgen.cli videos P.yaml --tasks cola orange   # tasks whose id contains one of these
     python -m bmkgen.cli videos P.yaml --index-only          # only rebuild index.html from the videos on disk
+    python -m bmkgen.cli videos P.yaml --pick pick.json --no-failures   # only these layouts ({task: [layout, ...]}:
+                                                             # accept's default, the BMK's own layouts)
     options: --per-task N (successes per task, default 1), --no-failures, --speed 2 --fps 15 --size 480 360,
              --parallel 4 (8-GPU host jobs at once), --force (render again), --dry-run (list, render nothing)
 
@@ -28,7 +30,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 REPO = Path(__file__).resolve().parents[1]
 VIDEO = "bmkgen_video.mp4"
@@ -53,7 +55,7 @@ def host_path(ctx, path: str) -> str:
     return path
 
 
-def collect(ctx, tasks: List[str] = None) -> List[dict]:
+def collect(ctx, tasks: List[str] = None, pick: Optional[dict] = None) -> List[dict]:
     """one row per (task, layout) with an s8 oracle run: hook dir, run dir, ok, where its states are"""
     rows = []
     try:                                # the tasks / layouts of the current build (s6 manifest); older s8 dirs are stale
@@ -69,6 +71,8 @@ def collect(ctx, tasks: List[str] = None) -> List[dict]:
             continue
         for f in sorted(glob.glob(d + "L*_summary.json")):
             if current is not None and (tid, Path(f).name.split("_")[0]) not in current:
+                continue
+            if pick is not None and Path(f).name.split("_")[0] not in (pick.get(tid) or []):
                 continue
             s = json.loads(Path(f).read_text())
             runs = [r for r in _runs(s) if isinstance(r, dict) and r.get("result_json")]
@@ -296,6 +300,7 @@ def main(argv=None) -> int:
     ap.add_argument("--per-task", type=int, default=1)
     ap.add_argument("--no-failures", action="store_true")
     ap.add_argument("--all", action="store_true")
+    ap.add_argument("--pick", help="json file {task: [layout, ...]}: only these layouts (accept: the BMK's layouts)")
     ap.add_argument("--speed", type=float, default=2.0)
     ap.add_argument("--fps", type=int, default=15)
     ap.add_argument("--size", type=int, nargs=2, default=[480, 360])
@@ -309,7 +314,8 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     from .pipeline import Ctx, Project
     ctx = Ctx(Project.load(a.project), llm_enabled=False)
-    rows = select(collect(ctx, a.tasks), a.per_task, not a.no_failures, a.all)
+    pick = json.loads(Path(a.pick).read_text()) if a.pick else None
+    rows = select(collect(ctx, a.tasks, pick), a.per_task, not a.no_failures, a.all)
     if a.on == "local" and not a.dry_run and not a.index_only:
         _pull_states(rows)
     where = {k: sum(1 for r in rows if r["where"] == k) for k in ("local", "remote", None)}

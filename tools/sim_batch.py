@@ -437,6 +437,9 @@ class Batch:
     def __init__(self, a, p: dict):
         self.a, self.p = a, p
         self.out = Path(p["out"])
+        # oracle.enough {task: n} (bmkgen.cli accept keep-passed): stop a task's layouts once n of them succeeded in
+        # this batch, and never have more in flight than the successes still missing (the rest are reserves)
+        self.enough = {str(k): int(v) for k, v in ((p.get("oracle") or {}).get("enough") or {}).items()}
         self.stages = [STAGE.get(s, s) for s in a.stages]
         self.mode = getattr(a, "mode", "container")
         self.runner = getattr(a, "runner", "tools/sim_host_run.sh")     # container mode: per-unit runner
@@ -648,9 +651,29 @@ class Batch:
         success nothing of it is skipped any more, so this does not change after the first success"""
         return next((x for x in self.units.values() if x["kind"] == "L" and x["task"] == t and x["state"] != "skipped"), None)
 
+    def enough_counts(self, t: str):
+        """(successes still missing, L units in flight) of task t under oracle.enough; (None, n) without a target"""
+        ls = [u for u in self.units.values() if u["kind"] == "L" and u["task"] == t]
+        fly = sum(1 for u in ls if u["state"] in ("running", "syncing"))
+        need = self.enough.get(t)
+        if need is None:
+            return None, fly
+        ok = 0
+        for u in ls:
+            if u["state"] in ("done", "failed"):
+                u.setdefault("verdict", verdict(self.out, u))
+                ok += u["verdict"] == "success"
+        return max(0, need - ok), fly
+
     def gate(self):
         """skip what probing / s9 gating rules out; returns nothing (unit states change)"""
         for t in {u["task"] for u in self.units.values() if u["kind"] == "L"}:
+            miss, _ = self.enough_counts(t)
+            if miss == 0:
+                for u in self.units.values():
+                    if u["kind"] == "L" and u["task"] == t and u["state"] == "queued":
+                        u.update(state="skipped", reason=f"enough: {self.enough[t]} layouts passed (oracle.enough)")
+                        self.log(f"skip  {u['name']}: {u['reason']}")
             st, why = self.task_gate(t)
             if st == "closed":
                 for u in self.units.values():
@@ -701,6 +724,9 @@ class Batch:
             return self.n_ready(u)
         if u["kind"] == "C":
             return all(x["state"] in ("done", "failed", "skipped") for x in self.units.values() if x["kind"] in ("L", "T", "N"))
+        miss, fly = self.enough_counts(u["task"])
+        if miss is not None and fly >= miss:
+            return False               # oracle.enough: the layouts in flight can already close the task (reserve)
         if not self.probe_first:
             return True
         st, _ = self.task_gate(u["task"])

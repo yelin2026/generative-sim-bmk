@@ -76,6 +76,7 @@ def main(argv=None):
     x.add_argument("--no-tar", action="store_true")
     x.add_argument("--per-task", action="store_true", help="one package (= one BMK) per task")
     x.add_argument("--max-layouts", type=int, help="at most N base layouts per task (the first passing ones)")
+    x.add_argument("--pick", help="json file {task: [layout, ...]}: only these base layouts (written by accept)")
     x.add_argument("--install", action="store_true", help="install into this machine's evaluate_sim_bmk / genie_sim / assets")
     c = sub.add_parser("phys-compare")
     c.add_argument("project")
@@ -97,11 +98,13 @@ def main(argv=None):
         sys.exit(0)
     if a.cmd == "export":
         from . import export_eval
+        pick = json.loads(Path(a.pick).read_text()) if a.pick else None
         if a.per_task:
             infos = export_eval.build_per_task(a.project, select=a.select, variants=a.variants, dest=a.dest, tar=not a.no_tar,
-                                               max_layouts=a.max_layouts)
+                                               max_layouts=a.max_layouts, pick=pick)
             sys.exit(max([export_eval.install_local(a.project, i) for i in infos] or [0]) if a.install else (0 if infos else 1))
-        info = export_eval.build(a.project, select=a.select, variants=a.variants, dest=a.dest, tar=not a.no_tar, max_layouts=a.max_layouts)
+        info = export_eval.build(a.project, select=a.select, variants=a.variants, dest=a.dest, tar=not a.no_tar, max_layouts=a.max_layouts,
+                                 pick=pick)
         sys.exit(export_eval.install_local(a.project, info) if a.install else 0)
     if a.cmd == "phys-compare":
         from .phys_compare import compare

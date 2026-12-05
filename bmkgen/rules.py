@@ -74,6 +74,8 @@ MIN_NAV_DISTANCE_M = 1.5           # mobile tasks: the robot must really drive (
 NAV_GRID_M = 0.05
 AISLE_MIN_M = 0.81                 # narrowest aisle the G2m passed in Kosmo
 LAYOUTS_PER_TASK = 5
+LAYOUTS_SAMPLED = 8           # s5 default when the project sets no layout.per_task (12-05: 5 BMK layouts + 3 reserves)
+LAYOUTS_MIN_KEEP = 5          # s5 keeps a task with at least this many layouts (or per_task when smaller; layout.min_layouts)
 VARIANTS_PER_LAYOUT = 30
 EVAL_LAYOUT = "L4"                 # held out (unseen layout) for evaluation, like K01/K03
 
