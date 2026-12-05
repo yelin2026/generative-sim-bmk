@@ -277,6 +277,16 @@ def build(project_path: str, select: str = "passed", variants: bool = False, des
                 d = root / "genie_sim_assets" / f.relative_to(clo.assets)
                 d.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(f, d)
+    # MDL modules next to the base assets the scenes need (BEHAVIOR-1K materials use OmniGibson's omnigibson_vray_mtl.mdl,
+    # not shipped with Isaac Sim; tools/fluid_prep.py copy_mdl puts it there, 12-05): they travel with the package so an
+    # evaluating machine whose base assets predate them does not render those objects untextured grey
+    shipped_mdl = []
+    for dd in sorted({(clo.assets / r).parent for r in clo.outside if not os.path.isabs(r)}):
+        for f in sorted(dd.glob("*.mdl")) + sorted(dd.glob("OMNIGIBSON_MDL_LICENSE.txt")):
+            d = root / "genie_sim_assets" / f.relative_to(clo.assets)
+            d.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(f, d)
+            shipped_mdl.append(str(f.relative_to(clo.assets)))
     for f in clo.inside:
         d = root / "genie_sim_assets" / f.relative_to(clo.assets)
         d.parent.mkdir(parents=True, exist_ok=True)
@@ -305,7 +315,7 @@ def build(project_path: str, select: str = "passed", variants: bool = False, des
         "ref_success": f"{ok}/{len(base)}", "ref_success_all_layouts": f"{all_ok}/{len(all_base)}",
         "platform": sorted({x["platform"] for x in entries}), "gripper_force": gf,
         "generator": {"repo": "https://github.com/yelin2026/generative-sim-bmk", "commit": _code_version(REPO)},
-        "sim_version": sv.get("id") or sv, "requires": sorted(clo.outside),
+        "sim_version": sv.get("id") or sv, "requires": sorted(clo.outside), "ships_mdl": shipped_mdl,
         "genie_registry": [{"file": REGISTRY_REL, "block": "genie_sim_registry/robot_init_states.block.py",
                             "begin": begin, "end": end}],
         "skipped": skipped, "t_max_not_applied": sorted(set(stale)), **({"runtime": runtime} if runtime else {})}
@@ -319,7 +329,7 @@ def build(project_path: str, select: str = "passed", variants: bool = False, des
     if stale:
         log(f"[export] s9 calibrated t_max not applied to {len(set(stale))} cards: run `python -m bmkgen.cli tmax {project_path}` and export again")
     if tar:
-        tgz = (root.parent if task else out) / f"eval_package_{name}.tar.gz"
+        tgz = (root.parent if task or dest else out) / f"eval_package_{name}.tar.gz"   # --dest: next to it, not in <out>"
         with tarfile.open(tgz, "w:gz") as t:
             t.add(root, arcname=f"eval_package_{name}")
         info["tarball"] = str(tgz)

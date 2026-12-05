@@ -197,7 +197,7 @@ def copy_mdl(usd: str) -> int:
             from pxr import Usd, UsdShade
             st = Usd.Stage.Open(usd)
             if not any(UsdShade.Shader(p).GetSourceAsset("mdl").path == "omnigibson_vray_mtl.mdl"
-                       for p in st.Traverse() if p.IsA(UsdShade.Shader)):
+                       for p in Usd.PrimRange(st.GetPseudoRoot(), Usd.TraverseInstanceProxies()) if p.IsA(UsdShade.Shader)):
                 return 0
         except Exception:  # noqa: BLE001
             return 0
