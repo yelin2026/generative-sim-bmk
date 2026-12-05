@@ -469,3 +469,7 @@ POSTURE_RULES = {
         "jump_rad": 0.7,                 # between consecutive trajectory points (2 cm march / 0.06 rad interpolation)
     },
 }
+
+# FRC twisting assets (tools/frc_assets.py, 12-04): articulated cap / lid / screw on a vertical revolute joint with a
+# static friction effort (PhysX has no threads). s0 accepts them as articulated and looks for no door handle.
+TWIST_ART_KEYS = ("twist_bottle", "jam_jar", "screw_board")

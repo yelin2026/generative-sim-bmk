@@ -37,7 +37,7 @@ needs_isaac = False
 PROJECT_KEYS: list = ["assets"]
 PROVIDED = (("asset", "normalized"),)   # bmkgen/provided.py
 CODE_DEPS: list = ["geom.py"]
-ARTICULATED_SUPPORTED = ("microwave", "cabinet")
+ARTICULATED_SUPPORTED = ("microwave", "cabinet") + rules.TWIST_ART_KEYS
 HANDLE_RE = re.compile(r"handle|pull|knob|grip", re.I)
 APPROX_MAP = {"convexHull": "convex_hull", "convexDecomposition": "convex_decomposition", "none": "mesh",
               "boundingCube": "boxes", "boundingSphere": "sphere", "meshSimplification": "mesh", "sdf": "sdf"}
@@ -354,7 +354,8 @@ def _articulation(ctx, st, root, meta: AssetMeta, vis):
                   lo=lo, hi=hi, damping=None if damp is None else float(damp), friction=None if fr is None else float(fr))
         meta.notes.append(f"joint {j.name}: pivot {np.round(pivot, 4).tolist()} axis {np.round(axis, 3).tolist()}"
                           f"{' continuous' if continuous else ''} prim {p.GetPath()} body1 {b1[0] if b1 else '-'}")
-        if b1 and not continuous and is_rev:            # a door / lid: handle near the free edge, hinge friction rule
+        twist = any(k in key for k in rules.TWIST_ART_KEYS)   # FRC cap / lid / screw: turned by its own body, no handle
+        if b1 and not continuous and is_rev and not twist:   # a door / lid: handle near the free edge, hinge friction rule
             j.handle_prim = _find_handle(st, st.GetPrimAtPath(b1[0]), pivot, axis, Wroot_inv)
             if j.handle_prim is None:
                 ctx.review.add(f"s0.{aid}.{j.name}.handle", "s0_ingest", f"{aid}: no handle found on {b1[0]}",

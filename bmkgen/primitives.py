@@ -40,6 +40,16 @@ from . import rules
 PRE_GRASP_M = 0.12            # pre-grasp: back along the approach direction
 TOP_GRASP_FWD_M = 0.01        # top grasp of a round object: 1 cm forward in the base frame so the pads close below the equator
 LIFT_M = rules.LIFT_M         # 0.10
+TWIST_PER_DEG = (70.0, 60.0, 50.0, 40.0)   # FRC twist: largest wrist turn per regrasp cycle that solves (12-05: 96 deg cycles
+                                           # lost the lid at the end of the arc and tipped the jar, frc3 L2)
+TWIST_OPEN_N = 6              # executor calls holding open before the turn back (2: fingers still closed, dragged the lid back 31 deg)
+TWIST_STEP_DEG = 10.0         # arc sub-steps (hand turned about the cap axis, not its own centre)
+TWIST_MAX_DQ = 0.6            # a jump larger than this (rad, any arm joint) between sub-steps = IK branch flip -> reject
+TWIST_REGRIP_DZ_M = 0.025     # open, rise this much, turn back, lower, close (12-05: 1.2 cm left the open pads on the lid)
+TWIST_SETTLE_RAD = 0.006      # rise / turn back / lower settle until the arm joint error is below this (executor tol)
+PRESS_DEPTH_M = 0.010         # screwdriver: hand commanded this far below tip-on-head contact (arm position error presses; 6 mm stalled short, 20 mm pressed the head onto the plate, sub-tests T6-T9 12-05)
+PRESS_HOVER_M = 0.025         # ... approach from this far above the head
+PRESS_LIFT_M = 0.025          # ... tip lifted off the head this much for the turn back (12-05: 1.2 cm still dragged the screw back, frc2 L1 -86 -> -71 deg)
 WAIST_MOVE_CALLS = 10          # 'waist' executor step: policy calls spent commanding the planning posture (~1.2 rad/s)
 UPRIGHT_RELEASE_DZ_M = 0.004  # upright: item bottom above the surface at release
 UPRIGHT_RETREAT_M = 0.10       # upright: back off along the (now level) gripper axis after release
@@ -504,6 +514,22 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                     x["pour_grasp"] = (b.get("fluid") or {}).get("grasp", "side")
                     if x["pour_grasp"] != "top":       # side pinch on the handle bar (a top grasp needs neither)
                         x["pad_depth"] = POUR_PAD_DEPTH_M
+        elif prim == "twist":               # FRC: turn the held cap / lid about its own vertical axis (regrasp cycles)
+            g = next((x for x in reversed(steps) if x["op"] == "grasp"), {})
+            g["round"] = False              # twist grasp: hand centred on the axis (no round-object forward shift, 12-05 L2:
+            #                                 1 cm off-axis turned the bottle around and the next regrasp missed the cap)
+            steps.append({"op": "twist", "obj": g.get("asset_id"), "deg": float(args[1]), "axis_xy": list(g.get("xyz", [0, 0])[:2]),
+                          "regrip_dz": TWIST_REGRIP_DZ_M})
+        elif prim == "pull":                # FRC: straight up with the gripper closed (lid off its jar, tool out of its holder)
+            steps.append({"op": "retreat", "dz": float(args[1]) if len(args) > 1 else LIFT_M})
+        elif prim == "press_twist":         # FRC: held screwdriver tip onto the screw head, press + turn, lift + turn back
+            tg = (P.get("targets") or {}).get("screw")
+            if tg is None:
+                raise ValueError(f"layout {layout.name}: no screw target (params.targets.screw)")
+            g = next((x for x in reversed(steps) if x["op"] == "grasp"), {})
+            g["round"] = False              # hand centred on the tool axis (see twist)
+            steps.append({"op": "press_twist", "screw": [float(v) for v in tg], "deg": float(args[1]),
+                          "press": PRESS_DEPTH_M, "hover": PRESS_HOVER_M, "lift": PRESS_LIFT_M})
         elif prim == "release":
             plc_sh = next((x.get("shelf") for x in reversed(steps) if x["op"] in ("place", "place_in")), None)
             if any(x["op"] == "upright" for x in steps):   # set down upright with a level hand: back off along its axis
@@ -1782,8 +1808,11 @@ def _drive(w, tol):
     return {"kind": "drive", "goal": [float(w[0]), float(w[1]), float(w[2])], "tol": tol}
 
 
-def _jt(traj, name, slow=False, fix=None):
-    return {"kind": "jt", "traj": [list(map(float, x)) for x in traj], "slow": slow, "name": name, "fix": fix}
+def _jt(traj, name, slow=False, fix=None, tol=None):
+    d = {"kind": "jt", "traj": [list(map(float, x)) for x in traj], "slow": slow, "name": name, "fix": fix}
+    if tol is not None:
+        d["tol"] = float(tol)
+    return d
 
 
 def _grip(g, n):
@@ -2147,6 +2176,26 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
                     if x.get("kind") == "jt":
                         x["pour_fix"] = pf
                 out += segs
+            elif op == "twist":
+                c = np.asarray(hand, float)[:2]    # about the hand centre: the closed jaws centre the cap on it
+                blk, q, hand, Rc = _twist_cycles(arm, q, hand, Rc, c, float(s["deg"]), float(s["regrip_dz"]), log=log)
+                out += blk
+            elif op == "press_twist":
+                sc = np.array(_yaw_to_base(stance, s["screw"]))
+                tip_off = off                    # hand - tool origin (tip) in the grasp-stance base frame
+                above = np.array([sc[0] + tip_off[0], sc[1] + tip_off[1], sc[2] + tip_off[2] + s["hover"]])
+                down = above - [0, 0, s["hover"] + s["press"]]
+                try:
+                    seg = arm.chain(q, [hand, np.array([above[0], above[1], hand[2]]), above], Rc)
+                    dn = arm.chain(seg[-1], [above, down], Rc)
+                except PlanError as e:
+                    raise PlanError(f"press_twist approach: {e}")
+                out += [_jt(seg, "tool_over_screw", slow=True), _jt(dn, "tool_press", slow=True)]
+                blk, q, hand, Rc = _twist_cycles(arm, dn[-1], down, Rc, np.asarray(down, float)[:2], float(s["deg"]), float(s["lift"]),
+                                                 keep_closed=True, log=log)
+                up = arm.chain(q, [hand, hand + [0, 0, 0.05]], Rc)
+                out += blk + [_jt(up, "tool_up", slow=True)]
+                q, hand = up[-1], hand + [0, 0, 0.05]
             elif op == "follow_joint":
                 seg, hand = _arc(arm, q, hand, Rc, s, gstep, stance)
                 out.append(_jt(seg, "follow_joint", slow=True))
@@ -2332,6 +2381,64 @@ def _pour(arm, q, hand, Rc, s, gstep, stance, g):
     out = [_jt(seg, "pour_pre", slow=True), _jt(tilt + [tilt[-1]] * int(s["hold_pts"]), "pour_tilt", slow=True),
            _jt(back, "pour_back", slow=True), _grip("closed", 1)]
     return out, seg[-1], pre
+
+
+def _twist_arc(arm, q, hand, Rc, c, deg):
+    """hand turned by deg (world z, + = counter-clockwise seen from above) about the vertical axis through c (base
+    frame xy): position on the arc, orientation Rz(theta) * Rc; rejects IK branch jumps"""
+    import numpy as np
+    from scipy.spatial.transform import Rotation as _R
+    n = max(1, int(math.ceil(abs(deg) / TWIST_STEP_DEG)))
+    out, qk = [], np.asarray(q, float)
+    p_prev, R_prev = np.asarray(hand, float), Rc
+    for k in range(1, n + 1):
+        Rz = _R.from_euler("z", math.radians(deg * k / n))
+        d = np.asarray(hand, float) - [c[0], c[1], hand[2]]
+        pk = np.array([c[0], c[1], hand[2]]) + Rz.apply(d)
+        Rk = Rz * Rc
+        seg = arm.march(p_prev, pk, Rk, qk, R0=R_prev, step=0.01)
+        for a_, b_ in zip([qk] + seg[:-1], seg):
+            if float(np.abs(np.asarray(b_)[arm.sl] - np.asarray(a_)[arm.sl]).max()) > TWIST_MAX_DQ:
+                raise PlanError(f"twist: IK branch jump at {deg * k / n:.0f} deg")
+        out += seg
+        qk, p_prev, R_prev = seg[-1], pk, Rk
+    return out, p_prev, R_prev
+
+
+def _twist_cycles(arm, q, hand, Rc, c, total, dz, keep_closed=False, log=print):
+    """FRC regrasp cycles for a total turn: turn (closed), then open + rise dz (keep_closed: rise only, the tool stays
+    in the hand: its tip leaves the screw head), turn back, lower, close; the largest per-cycle turn whose forward and
+    backward arcs both solve (TWIST_PER_DEG). Returns (executor steps, q, hand, R) after the last forward turn"""
+    import numpy as np
+    sign = 1.0 if total >= 0 else -1.0
+    err = None
+    for per in TWIST_PER_DEG:
+        n = max(1, int(math.ceil(abs(total) / per - 1e-6)))
+        d = total / n
+        try:
+            fwd, h1, R1 = _twist_arc(arm, q, hand, Rc, c, d)
+            if n > 1:
+                up = arm.chain(fwd[-1], [h1, h1 + [0, 0, dz]], R1)
+                back, h0, R0 = _twist_arc(arm, up[-1], h1 + [0, 0, dz], R1, c, -d)
+                dn = arm.chain(back[-1], [h0, h0 - [0, 0, dz]], R0)
+                if float(np.abs(np.asarray(dn[-1])[arm.sl] - np.asarray(q)[arm.sl]).max()) > 0.15:
+                    raise PlanError("twist: the turn back does not return to the grasp posture")
+        except PlanError as e:
+            err = e
+            continue
+        log(f"[primitives] twist {total:+.0f} deg: {n} cycle(s) of {d:+.0f} deg about ({c[0]:.3f}, {c[1]:.3f})")
+        out = []
+        for k in range(n):
+            out += [_jt(fwd, "twist", slow=True), _grip("closed", 1)]
+            if k < n - 1:
+                if not keep_closed:
+                    out.append(_grip("open", TWIST_OPEN_N))
+                out += [_jt(up, "twist_rise", slow=True, tol=TWIST_SETTLE_RAD), _jt(back, "twist_back", slow=True, tol=TWIST_SETTLE_RAD),
+                        _jt(dn, "twist_lower", slow=True, tol=TWIST_SETTLE_RAD)]
+                if not keep_closed:
+                    out += [_grip("closed", 3), _grip("closed", 1)]
+        return out, fwd[-1], np.asarray(h1, float), R1
+    raise PlanError(f"twist {total:+.0f} deg: no per-cycle turn solves ({err})")
 
 
 def _arc(arm, q, hand, Rc, s, gstep, stance):

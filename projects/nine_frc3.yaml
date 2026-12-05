@@ -1,0 +1,43 @@
+# nine-cat FRC-3 (2026-12-04): force-feedback twisting BMK on the store work table (articulated frc assets, tools/frc_assets.py)
+# grasp height (12-05): closed fingertips ~3.9-4.3 cm below the gripper centre; the hand height in the world varies +-1.5-2 cm (body compliance) -> tips aimed at the middle of the 5.6-6 cm cap / lid
+name: nine_frc3_g2m
+out: "{assets_root}/bmkgen_out/20261204/nine_frc3_g2m"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/store/return_juice_tbl/background.usda"
+  genie_scene_dir: background/sandbox/store/return_juice_tbl
+  genie_scene_usd: background/sandbox/store/return_juice_tbl/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_a2_tbl_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: jam_jar, path: "{assets_root}/objects/frc/jam_jar/asset.usda",
+     provided: {annotation: {category: jar, name_zh: 果酱罐, aliases: [jam jar, jar with a screw lid], grasps: [{pos: [0.0, 0.0, 0.199], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.060, kind: top, source: provided}]}, physics: {params: {static_friction: 0.9, dynamic_friction: 0.8}}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: frc_open_jar, template: frc_unscrew, src: S12, bind: {obj: jam_jar},
+       name_zh: "FRC-3 拧开果酱罐盖", zh: ["把工作台上果酱罐的盖子逆时针拧开并取下来"], en: ["Unscrew the lid of the jam jar on the work table (counter-clockwise) and take it off."]}
+layout: {host: gpu4b, per_task: 10, min_layouts: 5, n_try: 3000, verify_rounds: 6}
+physics: {host: gpu4b, allow_unverified_grasp: true}
+oracle: {port_base: 22020, gripper_force: 15}
+accept: {oracle: {port_base: 22020}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

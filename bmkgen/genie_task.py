@@ -813,6 +813,8 @@ def write_contract(path: Path, objs: List[dict], assets: Dict[str, AssetMeta]):
         if movable:              # the judge's $art.door (cards: joint_ge) = the first movable joint (articulation DOF 0)
             j0 = movable[0]
             inst["parts"] = {"door": {"joint_index": 0, **({"unit": "m"} if getattr(j0, "kind", getattr(j0, "type", "")) == "prismatic" else {})}}
+            for ji, jj in enumerate(movable[1:], 1):     # FRC jar: j1 = lid lift (prismatic, metres); DOF order = USD order
+                inst["parts"][f"j{ji}"] = {"joint_index": ji, **({"unit": "m"} if getattr(jj, "kind", getattr(jj, "type", "")) == "prismatic" else {})}
         cats.setdefault(a.category if a else "object", []).append(inst)
     data = {"version": "bmkgen-0.1", "source": "generative-sim-bmk bmkgen/genie_task.py (foreground objects of the bmkgen tasks)",
             "floor_z": 0.0, "grip_nominal_n": 28, "grip_delta": rules.JUDGE_GRIP_DELTA,
