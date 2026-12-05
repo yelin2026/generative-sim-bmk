@@ -1,0 +1,45 @@
+# 12-05 fast-path copy of projects/nine_frc2.yaml (layout / task changes for speed)
+# nine-cat FRC-2 (2026-12-04): force-feedback twisting BMK on the store work table (articulated frc assets, tools/frc_assets.py)
+name: fast_frc2_g2m
+out: "{assets_root}/bmkgen_out/20261205_fast/fast_frc2_g2m"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/store/return_juice_tbl/background.usda"
+  genie_scene_dir: background/sandbox/store/return_juice_tbl
+  genie_scene_usd: background/sandbox/store/return_juice_tbl/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_a2_tbl_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: screw_board, path: "{assets_root}/objects/frc/screw_board/asset.usda",
+     provided: {annotation: {category: board, name_zh: 带螺丝的木板, aliases: [wooden board with a screw]}, physics: {params: {static_friction: 0.9, dynamic_friction: 0.8}}}}
+  - {id: screwdriver, path: "{assets_root}/objects/frc/screwdriver/asset.usda",
+     provided: {annotation: {category: screwdriver, name_zh: 螺丝刀, aliases: [screwdriver], grasps: [{pos: [0.0, 0.0, 0.16], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.028, kind: top, source: provided}]}, physics: {params: {static_friction: 0.9, dynamic_friction: 0.8}}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: frc_drive_screw, template: frc_screw, src: S12, bind: {obj: screw_board, tool: screwdriver, turns: 1},
+       name_zh: "FRC-2 用螺丝刀拧螺丝", zh: ["用支架上的螺丝刀把木板上的螺丝顺时针拧紧一圈"], en: ["Take the screwdriver from its holder and drive the screw in the board one turn clockwise."]}
+layout: {host: gpu4b, per_task: 7, min_layouts: 5, n_try: 3000, verify_rounds: 6}
+physics: {host: gpu4b, allow_unverified_grasp: true}
+oracle: {port_base: 21960, gripper_force: 30}   # 12-05: at 15 the screwdriver tilted 4-5 deg in the hand pulling out of the holder and the tip landed 2.4 cm off the screw
+accept: {oracle: {port_base: 21960}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

@@ -1056,7 +1056,7 @@ def _s_goto(S, tp):
         raise S5.SampleError(f"landmark not in front of the stance (box {d_box:.2f} m, {ang:.0f} deg)")
     if distract:
         plc += S.place_objs(src, st, distract, removed, taken=[(m.xyz[:2], a.radius)])
-    start = S.start_for(st[:2])
+    start = S.start_for(st[:2], dist=tuple(b["start_m"]) if b.get("start_m") else None)   # bind.start_m: (lo, hi) geodesic m
     geo = _common_geo(S, src, st)
     geo.update(goal_stance=[round(float(st[0]), 4), round(float(st[1]), 4), round(math.degrees(st[2]), 2)])
     if tp.get("point"):                   # robot_in_polygons(radius) around a 2 mm triangle = distance to the goal point
@@ -1756,6 +1756,12 @@ FRC_TIGHT_DEG = 180.0        # frc_tighten: cap turned clockwise this far (joint
 FRC_UNLOCK_DEG = 150.0       # frc_unscrew: lid turned counter-clockwise this far (bayonet frees it from ~155 deg)
 FRC_LID_OFF_M = 0.05         # frc_unscrew: lid lifted this far off the rim (prismatic joint)
 FRC_SCREW_DEG = 720.0        # frc_screw: two turns clockwise (oracle commands -1500: the tip drives the screw at ~40-50 %; the joint stops at -800)
+FRC_SCREW_CMD_PER_TURN = 900.0   # frc_screw bind.turns: oracle command per required turn (12-05: 1 turn = 900, 2 turns stay -1500)
+
+
+def screw_deg(b: dict) -> float:
+    """frc_screw: degrees the screw must turn (bind.turns, default FRC_SCREW_DEG = 2 turns)"""
+    return 360.0 * float(b["turns"]) if b.get("turns") is not None else FRC_SCREW_DEG
 FRC_TILT_DEG = 15.0          # bottle / jar / board must not tilt this much
 FRC_LIFT_CM = 3.0            # ... nor be lifted
 FRC_BOARD_MOVE_CM = 2.0      # frc_screw: the board must not be pushed away
@@ -2671,13 +2677,13 @@ def card(spec, assets, n_roles: dict) -> dict:
         params = {"obj": _ref(cat(b["obj"])), "tool": _ref(cat(b["tool"])), "geo": {"type": "text"}}
         steps = [{"id": "grasp", "expr": {"all": [{"holding": {"obj": "$tool"}}, {"lifted": {"obj": "$tool", "min_cm": 3}}]}},
                  {"id": "turned", "expr": {"joint_le": {"joint": "$obj.door", "deg": -90.0}}},
-                 {"id": "driven", "expr": {"all": [{"joint_le": {"joint": "$obj.door", "deg": -FRC_SCREW_DEG}},
+                 {"id": "driven", "expr": {"all": [{"joint_le": {"joint": "$obj.door", "deg": -screw_deg(b)}},
                                                    {"not": {"displaced": {"obj": "$obj", "min_cm": FRC_BOARD_MOVE_CM}}}]},
                   "hold_s": 1.0}]
         fails = {"never_grasped": {"desc": "没有拿起螺丝刀", "when": {"not": {"step_done": {"id": "grasp"}}}},
                  "never_turned": {"desc": "拿起了螺丝刀，但螺丝没转动（< 90°）",
                                   "when": {"all": [{"step_done": {"id": "grasp"}}, {"not": {"step_done": {"id": "turned"}}}]}},
-                 "not_driven": {"desc": f"螺丝转了，但不到 {FRC_SCREW_DEG / 360:g} 圈",
+                 "not_driven": {"desc": f"螺丝转了，但不到 {screw_deg(b) / 360:g} 圈",
                                 "when": {"all": [{"step_done": {"id": "turned"}}, {"not": {"step_done": {"id": "driven"}}}]}},
                  "board_pushed": {"desc": f"木板被推动 ≥ {FRC_BOARD_MOVE_CM:g} cm（压力过大 / 撞板）",
                                   "when": {"ever": {"displaced": {"obj": "$obj", "min_cm": FRC_BOARD_MOVE_CM}}}},

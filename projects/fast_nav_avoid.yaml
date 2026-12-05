@@ -1,0 +1,47 @@
+# 12-05 fast-path copy of projects/nine_nav_avoid.yaml (layout / task changes for speed)
+# 9 类 x 3 BMK（12-04，主会话部分），每个 BMK 5 个 layout：导航 避障（超市）；NAV-1/2 在 nine_nav.yaml
+name: fast_nav_avoid_g2m
+out: "{assets_root}/bmkgen_out/20261205_fast/fast_nav_avoid_g2m"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/store/return_juice/background.usda"
+  genie_scene_dir: background/sandbox/store/return_juice
+  genie_scene_usd: background/sandbox/store/return_juice/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_store_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: cola, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda"}
+  - {id: apple, path: "{assets_root}/objects/access_fruit/apple/apple.usd",
+     provided: {annotation: {category: fruit, name_zh: 苹果, aliases: [apple]}}}
+  - {id: carton_a, path: "{assets_root}/objects/benchmark/carton/benchmark_carton_000/Aligned.usda",
+     provided: {annotation: {category: box, name_zh: 纸箱, aliases: [carton]}, physics: {params: {mass_kg: 3.0}}}}
+  - {id: carton_b, path: "{assets_root}/objects/benchmark/carton/benchmark_carton_001/Aligned.usda",
+     provided: {annotation: {category: box, name_zh: 纸箱, aliases: [carton]}, physics: {params: {mass_kg: 3.0}}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: nav_avoid, template: nav_avoid, src: checkout_counter_main, bind: {landmark: cola, obstacles: [carton_a, carton_b], start_m: [2.0, 3.0]},
+       name_zh: "NAV-3 避开障碍物到达目标", zh: ["走到收银台前，面朝台上的可乐停下；路上有纸箱，别碰到"], en: ["Go to the checkout counter and stop facing the cola; there are cartons in the aisle, do not touch them."]}
+layout: {host: gpu4, per_task: 8, min_layouts: 5, n_try: 2000}
+physics: {host: gpu4}
+accept: {oracle: {port_base: 21180}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

@@ -45,6 +45,12 @@ DRIVE_STALL_M = 0.005         # ... progress = the distance to the goal shrank b
 DRIVE_STALL_DEG = 0.5         # ... or the yaw error by this much
 
 
+def _screw_cmd(b: dict) -> float:
+    """frc_screw bind.turns: oracle press_twist command (positive degrees; the step turns clockwise = negative)"""
+    from .cap_tasks import FRC_SCREW_CMD_PER_TURN
+    return FRC_SCREW_CMD_PER_TURN * float(b["turns"])
+
+
 class DriveStall:
     """oracle drive waypoint that no longer gets closer to its goal (base pushing against a table / cart, wheels
     slipping): 12-05 nav L0 / L5 and grs3 L0 / L4 kept commanding until max_n x chunk control steps ran the episode into
@@ -555,7 +561,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                 raise ValueError(f"layout {layout.name}: no screw target (params.targets.screw)")
             g = next((x for x in reversed(steps) if x["op"] == "grasp"), {})
             g["round"] = False              # hand centred on the tool axis (see twist)
-            steps.append({"op": "press_twist", "screw": [float(v) for v in tg], "deg": float(args[1]),
+            cmd = float(args[1]) if b.get("turns") is None else -_screw_cmd(b)     # bind.turns (cap_tasks.screw_deg)
+            steps.append({"op": "press_twist", "screw": [float(v) for v in tg], "deg": cmd,
                           "press": PRESS_DEPTH_M, "hover": PRESS_HOVER_M, "lift": PRESS_LIFT_M})
         elif prim == "release":
             plc_sh = next((x.get("shelf") for x in reversed(steps) if x["op"] in ("place", "place_in")), None)
