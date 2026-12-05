@@ -125,6 +125,7 @@ def finish(b, out, u, outcome):
 
 
 def test_parallel_probes_cap_and_order(tmp_path, monkeypatch):
+    monkeypatch.setattr(PB, "INFRA_RETRIES", 0)                        # infra verdicts as after the reruns (test_accept_finish covers them)
     b, out = batch(tmp_path, monkeypatch, tasks=("a", "b"))
     ready = lambda: [u["name"] for u in b.queue()]                 # noqa: E731
     assert ready() == ["L__a__L0", "L__b__L0"]                      # first probe of each task first, s9 units wait

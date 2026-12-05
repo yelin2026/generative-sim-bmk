@@ -103,6 +103,11 @@ INFRA_END = {"no_result", "plan_timeout", None, ""}
 # the robot falling over within the first seconds (before the policy did anything; 11-28: L0 fell at 3.9 s, the same
 # layout succeeded in the two reruns) counts as infrastructure too, not as the task being hopeless
 EARLY_FALL_S = 10.0
+# an L unit whose results say "infrastructure" (s7 without states.jsonl, every oracle run no_result / plan_timeout /
+# early fall) is queued again up to INFRA_RETRIES times before its verdict counts (12-05 devbox pid limit: Kit died
+# with "Resource temporarily unavailable" -> s7 "no states.jsonl" / s8 no_result sim_exit 139 on 7 of 24 HRI layouts,
+# every one succeeded on a manual rerun)
+INFRA_RETRIES = int(os.environ.get("BMKGEN_INFRA_RETRIES", "2"))
 
 
 def infra_run(r: dict) -> bool:
@@ -210,6 +215,11 @@ def layout_rank(out: Path, t: str, lay: str):
     return (1, 0.0, idx)
 
 
+def s7_infra(s7: dict) -> bool:
+    """an s7 result that failed because the hold episode produced nothing (simulator died), not because of the layout"""
+    return s7.get("error") == "no states.jsonl" and s7.get("end") in INFRA_END
+
+
 def verdict(out: Path, u: dict) -> str:
     """what a finished L unit says about its task: success | oracle_fail | infra | s7_fail | none"""
     if u.get("state") == "failed":
@@ -228,10 +238,11 @@ def verdict(out: Path, u: dict) -> str:
         return "oracle_fail"
     if "s7_physics" in u["stages"]:
         try:
-            if not json.loads((a / "s7_physics" / u["task"] / f"{u['layout']}.json").read_text()).get("ok"):
-                return "s7_fail"
+            s7 = json.loads((a / "s7_physics" / u["task"] / f"{u['layout']}.json").read_text())
         except (OSError, ValueError):
             return "infra"
+        if not s7.get("ok"):
+            return "infra" if s7_infra(s7) else "s7_fail"
     return "none"
 
 
@@ -834,12 +845,20 @@ class Batch:
             u.update(state="done", outcome=self.outcome(u))
             if u["kind"] == "L":
                 u["verdict"] = verdict(self.out, u)
+                if u["verdict"] == "infra" and u.get("infra_retries", 0) < INFRA_RETRIES:
+                    u["infra_retries"] = u.get("infra_retries", 0) + 1
+                    self.log(f"retry {u['name']}: {u['outcome']} on infrastructure (no states.jsonl / no_result / early fall), "
+                             f"infra retry {u['infra_retries']}/{INFRA_RETRIES} ({u['wall_s']} s, GPU {u.get('gpu')} slot {u.get('slot')})")
+                    u.pop("verdict", None)
+                    u.update(state="queued", outcome=None, run_id=None, gpu=None, slot=None, gpu_start=None,
+                             worker=None, job=None, job_t0=None, attach=False)
+                    return
             self.log(f"done  {u['name']}: {u['outcome']} ({u['wall_s']} s{', job ' + str(u['job_s']) + ' s' if u.get('job_s') else ''}, "
                      f"GPU {u.get('gpu')} slot {u.get('slot')}{', probe' if u.get('probe') else ''})")
         elif rc == 3 and u.get("run_id") and u.get("reattach", 0) < 20:
             u.update(state="queued", attach=True, reattach=u.get("reattach", 0) + 1)   # link lost, 8-GPU host run goes on
             self.log(f"reattach {u['name']}: lost 8-GPU host link, run {u['run_id']} keeps running there")
-        elif u["attempts"] < 2:
+        elif u["attempts"] - u.get("infra_retries", 0) < 2:   # infra reruns above do not use up the rc retry
             u.update(state="queued", run_id=None, gpu=None, slot=None, gpu_start=None, worker=None, job=None, job_t0=None)
             self.log(f"retry {u['name']}: rc {rc}, results {'present' if self.result_ok(u) else 'missing'} (log {u.get('log')})")
         else:

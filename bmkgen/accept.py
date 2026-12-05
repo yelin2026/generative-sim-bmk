@@ -18,8 +18,17 @@ Steps (each logged; a failed step is recorded and the next one still runs when i
   2. s7 physics, s8 oracle, s9 judge self-check on the sim host (tools/sim_batch.py with the batch options below), on
      <out>/sim_accept.yaml (older runs: p110_accept.yaml) = the project + accept overrides (project section `accept: {oracle: {...}}` merged over the
      defaults ACCEPT_ORACLE; isaac.cmd -> tools/sim_host_run.sh; confirm_runs false; repair off)
+  s. select (--bmk-layouts N, default the project's accept.bmk_layouts or 5; 0 = off): a BMK is N layouts whose
+     reference solution succeeded. Per kept task the first N passing layouts (L index order) become oracle.pick of
+     <out>/sim_bmk.yaml and s9 runs again on just those (sim_batch --stages s9, then its bmkgen.cli tmax), so failed
+     or surplus layouts no longer fail s9 and the calibrated t_max is applied. Skipped when s9 is already ok and every
+     run layout passed (<= N of them). 12-05: these were 4 manual steps per BMK (pick yaml, s9 batch, tmax, export) and
+     the fridge package went out once without its t_max
   3. s10 variants, s11 freeze + report on the workstation
   4. summary: <out>/accept/<ts>/{run.log, status.json, summary.txt, summary.json}
+  e. export (with select on): bmkgen.cli export --max-layouts N (--per-task when the project keeps several tasks):
+     the evaluation package(s) with only passing layouts; tasks with fewer than N passing layouts are listed in
+     summary.txt as not deliverable (their package has fewer layouts)
   5. videos: replay videos of the oracle episodes (per task 1 success + every failure) -> <out>/videos/index.html
      (bmkgen/videos.py; --no-videos skips it; a render failure does not change the acceptance result)
 --detach starts itself with setsid nohup (survives the ssh session; SSH_AUTH_SOCK unset: the workstation's own key) and
@@ -32,6 +41,7 @@ import copy
 import glob
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -42,7 +52,8 @@ from . import sitecfg, state_tools
 REPO = Path(__file__).resolve().parents[1]
 # oracle settings of the acceptance batch (the former tools/accept_unattended.sh, 11-27), overridable by the project's accept.oracle
 ACCEPT_ORACLE = {"runs": 1, "null_policies": ["stand_still", "declare_done", "flail"], "gpu_free_mb": 9500, "port_base": 19440}
-STEPS = ["recover", "version", "workstation", "regress", "sim", "freeze", "summary", "videos"]
+STEPS = ["recover", "version", "workstation", "regress", "sim", "select", "freeze", "summary", "export", "videos"]
+BMK_LAYOUTS = 5                      # layouts per BMK (accept --bmk-layouts / project accept.bmk_layouts)
 
 
 
@@ -87,6 +98,56 @@ def sim_project(project: str, out: Path, local: bool = False) -> Path:
     dst.write_text("# written by bmkgen.cli accept from " + str(Path(project).resolve()) + "\n" +
                    yaml.safe_dump(p, sort_keys=False, allow_unicode=True))
     return dst
+
+
+def _lay_idx(lay: str) -> int:
+    m = re.fullmatch(r"L(\d+)", lay)
+    return int(m.group(1)) if m else -1
+
+
+def task_layouts(out: Path) -> dict:
+    """{kept task: {layout: s8 ok}} of the base layouts (L<i>) with an s8 summary"""
+    art = Path(out) / "artifacts"
+    kp = art / "s5_layout" / "kept_tasks.json"
+    kept = json.loads(kp.read_text()).get("kept", []) if kp.exists() else []
+    res = {}
+    for t in kept:
+        lays = {}
+        for f in glob.glob(str(art / "s8_oracle" / t / "L*_summary.json")):
+            lay = Path(f).name[:-len("_summary.json")]
+            if _lay_idx(lay) < 0:
+                continue
+            try:
+                lays[lay] = bool(json.loads(Path(f).read_text()).get("ok"))
+            except (OSError, ValueError):
+                lays[lay] = False
+        res[t] = dict(sorted(lays.items(), key=lambda kv: _lay_idx(kv[0])))
+    return res
+
+
+def bmk_pick(out: Path, n: int) -> dict:
+    """{task: [layout, ...]}: the first n passing base layouts (L index order) of each kept task with a success"""
+    picks = {}
+    for t, lays in task_layouts(out).items():
+        ok = [lay for lay, v in lays.items() if v][:n]
+        if ok:
+            picks[t] = ok
+    return picks
+
+
+def s9_needs_pick(out: Path, n: int) -> bool:
+    """False when s9 is already ok for every task with a success and each of those ran only passing layouts (<= n):
+    the acceptance's own s9 then is the BMK's s9"""
+    art = Path(out) / "artifacts"
+    rp = art / "s9_judge" / "report.json"
+    rep = json.loads(rp.read_text()) if rp.exists() else {}
+    for t, lays in task_layouts(out).items():
+        if not any(lays.values()):
+            continue
+        r = rep.get(t) if isinstance(rep.get(t), dict) else {}
+        if not r.get("ok") or not all(lays.values()) or len(lays) > n:
+            return True
+    return False
 
 
 def summarize(out: Path) -> dict:
@@ -214,6 +275,72 @@ class Accept:
         self.status["batch_dir"] = bd
         self.save()
         return self.sh(cmd)
+
+    def _bmk_n(self) -> int:
+        n = getattr(self.a, "bmk_layouts", None)
+        if n is None:
+            n = (_load(self.project).get("accept") or {}).get("bmk_layouts", BMK_LAYOUTS)
+        return int(n)
+
+    def select(self):
+        n = self._bmk_n()
+        if n <= 0:
+            self.log("skipped: --bmk-layouts 0")
+            return 0
+        rc = self.status["steps"].get("sim", {}).get("rc")
+        if rc not in (0, None):
+            self.log(f"skipped: the sim step failed (exit {rc})")
+            return 99
+        picks = bmk_pick(self.out, n)
+        self.status["bmk_pick"] = picks
+        self.save()
+        short = {t: v for t, v in picks.items() if len(v) < n}
+        self.log(f"BMK layouts (first {n} passing per task): " + "; ".join(f"{t} {','.join(v)}" for t, v in picks.items())
+                 + (f"; fewer than {n}: {', '.join(short)}" if short else ""))
+        if not picks:
+            self.log("no task has a passing layout: nothing to judge")
+            return 1
+        if not s9_needs_pick(self.out, n):
+            self.log("s9 already ok on passing layouts only: no s9 rerun")
+            return 0
+        import yaml
+        p = yaml.safe_load(accept_yaml(self.out).read_text())
+        p.setdefault("oracle", {})["pick"] = [[t, lay] for t, v in picks.items() for lay in v]
+        p["oracle"].pop("layouts", None)
+        y = self.out / "sim_bmk.yaml"
+        y.write_text("# written by bmkgen.cli accept (select): sim_accept.yaml + oracle.pick of the BMK layouts\n" +
+                     yaml.safe_dump(p, sort_keys=False, allow_unicode=True))
+        if self.local:
+            return self.sh([sys.executable, "-m", "bmkgen.cli", "run", y, "--only", "s9_judge", "--force", "s9_judge", "--yes"])
+        bd = str(self.out / BATCH_DIR / (time.strftime("%Y%m%d_%H%M%S") + "_bmk"))
+        self.status["bmk_batch_dir"] = bd
+        self.save()
+        return self.sh([sys.executable, REPO / "tools" / "sim_batch.py", "run", y, "--stages", "s9", "--no-probe-first",
+                        "--batch-dir", bd, *self._batch_opts()])
+
+    def export(self):
+        n = self._bmk_n()
+        if n <= 0:
+            self.log("skipped: --bmk-layouts 0")
+            return 0
+        if self.status["steps"].get("select", {}).get("rc") not in (0, None):
+            self.log("skipped: the select step failed (s9 on the BMK layouts)")
+            return 99
+        picks = self.status.get("bmk_pick") or bmk_pick(self.out, n)
+        many = len(task_layouts(self.out)) > 1
+        rc = self.sh([sys.executable, "-m", "bmkgen.cli", "export", self.project, "--max-layouts", n,
+                      *(["--per-task"] if many else [])])
+        rp = self.out / "artifacts" / "s9_judge" / "report.json"
+        rep = json.loads(rp.read_text()) if rp.exists() else {}
+        lines = [f"BMK export (--max-layouts {n}{', per task' if many else ''}): rc {rc}"]
+        for t, v in picks.items():
+            ok9 = (rep.get(t) or {}).get("ok") if isinstance(rep.get(t), dict) else None
+            lines.append(f"  {t}: {len(v)}/{n} layouts {','.join(v)}  s9 {ok9}"
+                         + ("" if len(v) >= n and ok9 else "  NOT DELIVERABLE"))
+        with open(self.dir / "summary.txt", "a") as f:
+            f.write("\n".join(lines) + "\n")
+        self.log("\n".join(lines))
+        return rc
 
     def freeze(self):
         rc = self.status["steps"].get("sim", {}).get("rc")
@@ -458,6 +585,9 @@ class Accept:
 def add_args(ap):
     ap.add_argument("project")
     ap.add_argument("--no-videos", action="store_true", help="skip the last step (replay videos, bmkgen.cli videos)")
+    ap.add_argument("--bmk-layouts", type=int, default=None,
+                    help="layouts per BMK: after the batch, s9 again on the first N passing layouts per task, t_max, "
+                    "export --max-layouts N (default project accept.bmk_layouts or 5; 0 = off)")
     # 5: 11-28 on the 4-GPU devbox (same CPU load, one GPU each): 3 / 4 / 5 slots -> 28 / 33 / 44 oracle units per GPU-hour,
     # median episode 319 / 364 / 339 s (within 1.15x of 3 slots)
     ap.add_argument("--slots", type=int, default=int(os.environ.get("SLOTS", "5")), help="slots per GPU (default 5)")

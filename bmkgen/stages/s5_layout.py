@@ -729,11 +729,13 @@ class Sampler:
 
     def stance(self, s: Surface, need_targets=None, need_area=0.0, removed=(), radius=0.05):
         c = self.w.stances(s)
+        if not c:
+            raise SampleError(f"no stance at {s.name}")
         if need_area > 0:
             reg = self.w.free_region(s, removed).buffer(-(radius + rules.PLACE_EDGE_MARGIN_M))
             c = [q for q in c if reg.intersection(_sector(q["xy"], q["yaw"])).area >= need_area]
-        if not c:
-            raise SampleError(f"no stance at {s.name}")
+            if not c:     # told apart from "no stance": 12-05 HRI-3 moved to a table whose sectors were all too small
+                raise SampleError(f"no stance at {s.name} with a free placing sector >= {need_area:.3f} m2")
         if need_targets is not None:
             c = [q for q in c if np.min(np.linalg.norm(np.asarray(need_targets)[:, :2] - q["xy"], axis=1)) < 0.85]
             if not c:
@@ -1778,6 +1780,37 @@ def load_tasks(ctx) -> Tuple[List[TaskSpec], str]:
     return [TaskSpec.from_dict(d) for d in json.loads(p.read_text())], src
 
 
+# s5 rejection reason (substring) -> what to change; the first match in this order for the most frequent reason
+# (12-05: HRI-3 0/8 took 30 min to trace to the IRM top-k x bearing filter; the reason text alone did not say)
+SHORT_HINTS = [
+    ("of the heading", "IRM stances face away from the target: raise IRM_SCENE_TOP / IRM_TOP (more candidates) or "
+                       "IRM_BEARING_MAX_DEG, or use a source surface the robot can stand square to"),
+    ("free placing sector", "every stance's placing sector on that surface is too cluttered / small: a larger or emptier "
+                            "surface, fewer distractors, or a smaller object"),
+    ("no free spot", "the objects do not fit the surface's free area in the arm's zone: fewer distractors, a larger "
+                     "surface, or ITEM_ZONE_DEG"),
+    ("no stance near the targets", "stances exist but none within 0.85 m of the targets: targets nearer the surface edge"),
+    ("no IRM stance within", "no IRM stance near enough to the target: the target sits too deep / high for the arm"),
+    ("no IRM stance", "the IRM has no base pose reaching the grasp: a lower / nearer placement, or another surface"),
+    ("no stance at", "the surface has no standing spot next to it (walls / furniture around it, or the robot footprint "
+                     "does not fit): another surface, or check the scene's free floor there"),
+    ("plan:ik", "IK fails on the sampled poses: target out of reach (too high / deep) for the stance"),
+    ("clearance", "robot or arm collides with the scene at the stance: a more open surface side"),
+    ("reach", "targets outside the arm's reach from the stance"),
+    ("nav", "no drivable route to the stance: check the 2.5D map / doorways"),
+]
+
+
+def short_hint(rej: dict, tries: int):
+    """(reason, count, hint) for the most frequent rejection of a task that came up short; None without rejections"""
+    rs = {k: v for k, v in (rej or {}).items() if k != "duplicate" and not k.startswith("any:")}
+    if not rs:
+        return None
+    k, n = max(rs.items(), key=lambda kv: kv[1])
+    hint = next((h for sub, h in SHORT_HINTS if sub in k), "see the rejection counts")
+    return k, n, hint
+
+
 def run(ctx) -> dict:
     for k in [k for k in ctx.review.items if k.startswith("s5.")]:   # stale items of earlier runs
         ctx.review.items.pop(k)
@@ -1848,7 +1881,11 @@ def run(ctx) -> dict:
                            f"{t.task_id}: kept, but the oracle planner cannot plan this template: {unsup[0]}",
                            proposed=unsup, source="code", blocking=False)
         if len(acc) < rules.LAYOUTS_PER_TASK:
-            ctx.review.add(f"s5.short.{t.task_id}", "s5_layout", f"only {len(acc)} layouts for {t.task_id}",
+            h = short_hint(rej, tries)
+            why = f"; mostly '{h[0]}' ({h[1]}/{tries} tries) -> {h[2]}" if h else ""
+            summary["tasks"][t.task_id]["short_hint"] = list(h) if h else None
+            ctx.log(f"[s5] {t.task_id}: SHORT {len(acc)}/{rules.LAYOUTS_PER_TASK}{why}")
+            ctx.review.add(f"s5.short.{t.task_id}", "s5_layout", f"only {len(acc)} layouts for {t.task_id}{why}",
                            proposed=rej, source="code", blocking=False)
     summary["negative_controls"] = negative_controls(w, first_ok)
     summary["sim_version"] = sim_version.short(sim_version.describe(ctx.p.raw, ctx.local))
