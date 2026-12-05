@@ -272,8 +272,10 @@ def s9_needs_pick(out: Path, n: int, since: Optional[float] = None) -> bool:
     return False
 
 
-def summarize(out: Path) -> dict:
+def summarize(out: Path, since: Optional[float] = None) -> dict:
+    """since: only this acceptance's s8 summaries (run or kept, layouts of the current manifest)"""
     art = out / "artifacts"
+    cur = {(e["task_id"], e["layout"]) for e in _manifest(out)} if since is not None else set()
     kp = art / "s5_layout" / "kept_tasks.json"
     kept = json.loads(kp.read_text()).get("kept", []) if kp.exists() else []
     rep = json.loads((art / "s9_judge" / "report.json").read_text()) if (art / "s9_judge" / "report.json").exists() else {}
@@ -281,6 +283,8 @@ def summarize(out: Path) -> dict:
     for t in kept:
         sums = []
         for f in sorted(glob.glob(str(art / "s8_oracle" / t / "L*_summary.json"))):
+            if since is not None and (Path(f).stat().st_mtime < since or (t, Path(f).name.split("_")[0]) not in cur):
+                continue
             try:
                 sums.append(json.loads(Path(f).read_text()))
             except (OSError, ValueError):
@@ -553,7 +557,7 @@ class Accept:
         return self.sh([sys.executable, "-m", "bmkgen.cli", "run", self.project, "--only", "s10_variants", "s11_freeze", "--yes"])
 
     def summary(self):
-        s = summarize(self.out)
+        s = summarize(self.out, self._since())
         st = {k: v.get("rc") for k, v in self.status["steps"].items()}
         bsum = {}
         if self.status.get("batch_dir") and Path(self.status["batch_dir"], "summary.json").exists():
