@@ -473,6 +473,16 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                                    "yaw": g0["yaw"] + (cur_yaw[0] - held[1])}
         elif prim == "release2":
             steps.append({"op": "release2", "retreat": BIM_RETREAT_M})
+        elif prim in ("cloth_carry", "cloth_fold"):   # FEM towel (bmkgen/cloth.py): pinned by the closed gripper
+            aid, k = obj_ref(args[0])
+            cpl = placement_for(layout, aid, k)
+            am = assets.get(aid)
+            kpl = kam = None
+            if len(args) > 1:
+                hid = b.get(args[1])
+                kpl, kam = placement_for(layout, hid), assets.get(hid)
+            steps.append(cloth_step(prim, cpl, am, kpl, kam, (P.get("targets") or {}).get("container"),
+                                    mode=(layout.params.get("cloth") or {}).get("mode")))
         else:
             raise ValueError(f"unknown primitive {prim}")
         idx[prim] = idx.get(prim, 0) + 1
@@ -480,6 +490,177 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             "ik_cfg": rc["ik_cfg"], "init_state": rc["init_state"], "start": start, "steps": steps,
             **({"spawn_body_state": rc["spawn_body_state"]} if rc.get("spawn_body_state") else {}),
             **({"posture": rc["posture"]} if rc.get("posture") is not None else {})}
+
+
+# ---------------------------------------------------------------- FEM cloth (bmkgen/cloth.py)
+CLOTH_GRASP_H = 0.03          # gripper centre above the table at the pinch: genie's jaw pocket spans 1.5 cm above to
+                              # 6.5 cm below the centre (gripper_*_base_link + 0.2025 m +- 0.04), the towel lies 2-4 mm up
+CLOTH_HOVER_M = 0.07          # approach / retreat height above the pinch
+CLOTH_INSET_M = 0.02          # fold: pinch this far inside the corner (the pinned patch then holds the corner itself)
+CLOTH_HANG_M = 0.20           # towel hanging from its centre: lowest node below the hand (half diagonal of 0.32 x 0.24)
+CLOTH_IN_ABOVE_RIM_M = 0.14   # in: hand above the rim at release (the towel tip then hangs ~10 cm into the basket)
+CLOTH_COVER_ABOVE_RIM_M = 0.04  # cover: hand above the bowl rim at release (the pinned patch lies on the opening)
+CLOTH_FOLD_LIFT_M = 0.08
+CLOTH_FOLD_ARC_M = 0.14       # fold: far edge carried over at this height above the table (mid way)
+CLOTH_FOLD_REL_M = 0.025      # fold: hand above the table at release
+CLOTH_FOLD_OVER_M = 0.01      # fold: carry the corner this far past the near corner (12-05 L0: released on it at 2.9 cm,
+                              # the top layer then sprang back towards the fold to 6.3 cm)
+CLOTH_RETREAT_UP_M = 0.30     # fold: hands this high above the table before going home
+CLOTH_YAWS = (0.0, 90.0, 45.0, -45.0, 135.0)   # top-down hand: finger axis in the base frame
+
+
+def _cloth_world(cpl, am, lx, ly, dz=0.0):
+    c, s = math.cos(math.radians(cpl.yaw_deg)), math.sin(math.radians(cpl.yaw_deg))
+    top = float(cpl.xyz[2]) - (am.bottom_offset_m if am else 0.002)
+    return [float(cpl.xyz[0]) + c * lx - s * ly, float(cpl.xyz[1]) + s * lx + c * ly, top + dz]
+
+
+def cloth_step(prim, cpl, am, kpl=None, kam=None, ktarget=None, mode=None) -> dict:
+    """the phases (world hand points per arm, grip changes) of a cloth carry / fold; planned by _plan_cloth"""
+    top = _cloth_world(cpl, am, 0, 0)[2]
+    ph = []
+    if prim == "cloth_carry":
+        g = _cloth_world(cpl, am, 0.0, 0.0, CLOTH_GRASP_H)
+        rim = float(kpl.xyz[2]) - kam.bottom_offset_m + float(kam.size_m[2])
+        mode = mode or "in"
+        k = list(ktarget) if ktarget else [float(kpl.xyz[0]), float(kpl.xyz[1]), rim]
+        rel = rim + (CLOTH_COVER_ABOVE_RIM_M if mode == "cover" else CLOTH_IN_ABOVE_RIM_M)
+        zc = max(top + CLOTH_HANG_M + 0.12, rel + 0.10, rim + CLOTH_HANG_M + 0.05)
+        R = lambda p: {"right": [round(float(v), 4) for v in p]}  # noqa: E731
+        ph = [{"name": "hover", "pts": R(g[:2] + [g[2] + CLOTH_HOVER_M])},
+              {"name": "descend", "pts": R(g), "grip": "closed", "n": 3, "slow": True},
+              {"name": "lift", "pts": R(g[:2] + [zc]), "slow": True},
+              {"name": "carry", "pts": R(k[:2] + [zc]), "slow": True},
+              {"name": "lower", "pts": R(k[:2] + [rel]), "grip": "closed", "n": 3, "slow": True},
+              {"name": "settle", "pts": R(k[:2] + [rel]), "grip": "open", "n": 4},
+              {"name": "retreat", "pts": R(k[:2] + [rel + 0.12])}]
+        return {"op": "cloth", "mode": mode, "obj": cpl.asset_id, "hands": ["right"], "phases": ph, "table_z": top}
+    # fold (both arms): pinch the two corners of the far edge, carry them over onto the near corners
+    hx, hy = float(am.size_m[0]) / 2, float(am.size_m[1]) / 2
+    return {"op": "cloth", "mode": "fold", "obj": cpl.asset_id, "hands": ["left", "right"], "table_z": top,
+            "corners": {"hx": hx, "hy": hy, "inset": CLOTH_INSET_M}, "cpl": {"xyz": list(cpl.xyz), "yaw": cpl.yaw_deg,
+                                                                              "bottom_offset": am.bottom_offset_m}}
+
+
+def cloth_fold_phases(s, stance) -> List[dict]:
+    """fold phases for a base at stance: the far edge (cloth-local +-y, whichever is farther from the base) comes onto
+    the near one; the hand on the base's left (+y) takes the left corner"""
+    cp = s["cpl"]
+    hx, hy, ins = s["corners"]["hx"], s["corners"]["hy"], s["corners"]["inset"]
+
+    class _P:
+        xyz, yaw_deg = cp["xyz"], cp["yaw"]
+
+    class _A:
+        bottom_offset_m = cp["bottom_offset"]
+    far = None
+    for sy in (1, -1):
+        w = _cloth_world(_P, _A, 0.0, sy * hy)
+        b = _yaw_to_base(stance, w)
+        if far is None or b[0] > far[1]:
+            far = (sy, b[0])
+    sy = far[0]
+    pts = {}
+    for sx in (1, -1):
+        g = _cloth_world(_P, _A, sx * (hx - ins), sy * (hy - ins), CLOTH_GRASP_H)
+        t = _cloth_world(_P, _A, sx * (hx - ins), -sy * (hy - ins + CLOTH_FOLD_OVER_M), CLOTH_GRASP_H)   # pinch mirrored across the fold line (+ overshoot): hy + ins put the corner 2*ins + over = 5 cm past the near one, dragged the towel over the table edge (12-05 L1/L3: towel on the floor, corner springback to 4.5-7 cm)
+        side = "left" if _yaw_to_base(stance, g)[1] > _yaw_to_base(stance, _cloth_world(_P, _A, 0, 0))[1] else "right"
+        pts[side] = (g, t)
+    if set(pts) != {"left", "right"}:
+        raise PlanError("cloth fold: both pinches on one side of the base")
+    top = s["table_z"]
+
+    def at(f):
+        return {sd: [round(float(v), 4) for v in f(*pts[sd])] for sd in pts}
+    mid = lambda g, t: [(g[0] + t[0]) / 2, (g[1] + t[1]) / 2, top + CLOTH_FOLD_ARC_M]  # noqa: E731
+    # approach high, then straight down: the joint-space approach to a low hover brushed the towel before the pinch
+    # (12-05 accept L3/L4: corner moved 4 cm and the cloth lifted 1.6 cm before the grippers closed)
+    return [{"name": "hover_high", "pts": at(lambda g, t: [g[0], g[1], top + CLOTH_RETREAT_UP_M])},
+            {"name": "hover", "pts": at(lambda g, t: [g[0], g[1], g[2] + CLOTH_HOVER_M]), "slow": True},
+            {"name": "descend", "pts": at(lambda g, t: g), "grip": "closed", "n": 3, "slow": True},
+            {"name": "lift", "pts": at(lambda g, t: [g[0], g[1], top + CLOTH_FOLD_LIFT_M]), "slow": True},
+            {"name": "over", "pts": at(mid), "slow": True},
+            {"name": "above", "pts": at(lambda g, t: [t[0], t[1], top + 0.07]), "slow": True},
+            {"name": "lower", "pts": at(lambda g, t: [t[0], t[1], top + CLOTH_FOLD_REL_M]), "grip": "closed", "n": 3, "slow": True},
+            # hold still with the jaws shut first: the pin servo trails the moving hand by 1-2.4 cm (12-05 L1: released
+            # 2.4 cm short, corner 6.7 cm off); standing still it catches up
+            {"name": "settle", "pts": at(lambda g, t: [t[0], t[1], top + CLOTH_FOLD_REL_M]), "grip": "open", "n": 4},
+            # straight up well clear before the joint-space way home: the forearms swept the released towel off the table
+            # (12-05 L2: the whole towel ended on the floor during cloth_home)
+            {"name": "retreat", "pts": at(lambda g, t: [t[0], t[1], top + CLOTH_RETREAT_UP_M])}]
+
+
+def _plan_cloth(plan: dict, s: dict, stance, q0, home, log):
+    """cloth phases -> executor steps: per arm one IK branch (top-down hand, finger yaw tried in CLOTH_YAWS) carries
+    straight lines through all phase points; approach and return home in joint space; both arms merged per phase"""
+    import numpy as np
+    phases = s["phases"] if s.get("phases") else cloth_fold_phases(s, stance)
+    waist = plan["init_state"]["body_state"]
+    sides = list(s["hands"])
+    rng = np.random.default_rng(0)
+    sel, errs = {}, []
+    for sd in sides:
+        arm = Arm(sd, waist, plan["ik_cfg"])
+        P = [np.array(_yaw_to_base(stance, ph["pts"][sd])) for ph in phases]
+        done = False
+        for yd in CLOTH_YAWS:
+            if done:
+                break
+            Rc = frame([0, 0, -1], [math.cos(math.radians(yd)), math.sin(math.radians(yd)), 0])
+            seen = set()
+            for _ in range(160):
+                seed = np.array(q0, float)
+                seed[arm.sl] = rng.uniform(arm.lo, arm.hi)
+                try:
+                    q = arm.solve(P[0], Rc, seed)
+                except arm.IKErr:
+                    continue
+                key = tuple(np.round(q[arm.sl], 1))
+                if key in seen or not arm.ok(q):
+                    continue
+                seen.add(key)
+                try:
+                    app = arm.interp(q0, q)
+                    segs, qq, Rk = [], q, Rc
+                    for a_, b_ in zip(P[:-1], P[1:]):
+                        # the hand may turn about the vertical between phases (the cloth pin keeps world offsets, the
+                        # towel does not turn with the hand): first the current finger yaw, then the others
+                        seg, last = None, None
+                        for y2 in [None] + [v for v in CLOTH_YAWS]:
+                            R1 = Rk if y2 is None else frame([0, 0, -1], [math.cos(math.radians(y2)), math.sin(math.radians(y2)), 0])
+                            try:
+                                seg = arm.march(a_, b_, R1, qq, R0=Rk, step=0.01)
+                                Rk = R1
+                                break
+                            except PlanError as e2:
+                                last = e2
+                        if seg is None:
+                            raise last
+                        segs.append(seg)
+                        qq = seg[-1]
+                    hm = arm.interp(qq, home)
+                except PlanError as e:
+                    errs.append(f"{sd} yaw {yd:g}: {e}"[:100])
+                    continue
+                sel[sd] = (arm, app, segs, hm)
+                log(f"[primitives] cloth {s.get('mode')} {sd}: finger yaw {yd:g}, start {np.round(P[0], 3).tolist()}")
+                done = True
+                break
+        if sd not in sel:
+            raise PlanError(f"cloth {s.get('mode')}: no {sd}-arm branch through the phases: " + "; ".join(errs[-3:]))
+    both = len(sides) > 1
+    grip = lambda g, n: ({"kind": "grip", "grip": g, "n": n, "both": True} if both else _grip(g, n))  # noqa: E731
+    out = [_jt(_merge_arms(q0, [(v[0], v[1]) for v in sel.values()]), "cloth_approach")]
+    q = out[-1]["traj"][-1]
+    for i, ph in enumerate(phases[1:]):
+        tr = _merge_arms(q, [(v[0], v[2][i]) for v in sel.values()])
+        out.append(_jt(tr, f"cloth_{ph['name']}", slow=bool(ph.get("slow"))))
+        q = tr[-1]
+        if ph.get("grip"):
+            out.append(grip(ph["grip"], int(ph.get("n", 3))))
+    tr = _merge_arms(q, [(v[0], v[3]) for v in sel.values()])
+    out.append(_jt(tr, "cloth_home"))
+    return out, list(stance), np.asarray(tr[-1], float)
 
 
 # ============================================================================ arm planning (container)
@@ -1362,6 +1543,11 @@ def expand(plan: dict, log=print) -> List[dict]:
             continue
         if s["op"] == "answer":               # capability templates: write the answer (oracle_server "answer" step)
             out.append({"kind": "answer", "key": s["key"], "value": s["value"]})
+            i += 1
+            continue
+        if s["op"] == "cloth":                # FEM towel: carry / fold phases (_plan_cloth)
+            block, stance, q = _plan_cloth(plan, s, stance, q, home, log)
+            out += block
             i += 1
             continue
         if s["op"] == "grasp2":               # BIM box: both hands pinch, lift, strafe, lower, release (_plan_bimanual)

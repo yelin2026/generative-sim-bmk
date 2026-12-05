@@ -1806,6 +1806,8 @@ def judge_t0(w: World, task: TaskSpec, L: Layout) -> dict:
             return False
         if op == "released":
             return True
+        if op == "coverage_le":          # sim-only signals (stain, FEM cloth: bmkgen/cloth.py): never counted as met at t=0,
+            return not pos               # in either polarity (a negated leaf is treated as unmet too)
         if op == "joint_ge":
             return 0.0 >= float(arg.get("deg", 0)) / margin
         if op in DIST_LEAVES and arg.get("obj") in keep_objs and pos:
@@ -2357,7 +2359,9 @@ def _verify_rounds(ctx, w: World, states: Dict[str, dict]) -> List[dict]:
                 if "verify" in L.checks:
                     continue
                 pc = (L.checks.get("plan") or {}).get("detail") or {}
-                if pc.get("unsupported"):         # the planner cannot plan the template at all: nothing to verify
+                # the planner cannot plan the template at all: nothing to verify (FEM cloth: the host replica has no
+                # cloth op, genie's IK in primitives._plan_cloth decides)
+                if pc.get("unsupported") and not st["task"].template.startswith("dfm_cloth"):
                     L.checks["verify"] = {"ok": True, "detail": {"skipped": "plan unsupported"}}
                     continue
                 key = f"{tid}#{id(L)}"

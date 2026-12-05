@@ -55,7 +55,7 @@ from ..schema import *  # noqa: F401,F403
 needs_isaac = True
 SIM_VERSION = True                  # the input hash includes the genie_sim / G2 control version (bmkgen/sim_version.py)
 PROJECT_KEYS: list = ["oracle", "external"]
-CODE_DEPS: list = ["primitives.py", "oracle_server.py", "genie_task.py", "sim_launch.py", "sim_speed.py", "judge_replay.py", "traj_reuse.py",
+CODE_DEPS: list = ["cloth.py", "primitives.py", "oracle_server.py", "genie_task.py", "sim_launch.py", "sim_speed.py", "judge_replay.py", "traj_reuse.py",
              "grasp_miss.py", "posture.py"]
 GPU_FREE_MB = 20000
 # genie's free-base settle wait (PiEnv._wait_robot_settled, before every inference): ~40 % of the waits on the G2 never

@@ -42,7 +42,7 @@ from .s8_oracle import _write_shared, ocfg, run_episode, selected
 needs_isaac = True
 SIM_VERSION = True                  # the input hash includes the genie_sim / G2 control version (bmkgen/sim_version.py)
 PROJECT_KEYS: list = ["oracle", "external"]
-CODE_DEPS: list = ["genie_task.py", "oracle_server.py", "stages/s8_oracle.py", "sim_launch.py", "judge_replay.py", "cap_tasks.py"]
+CODE_DEPS: list = ["cloth.py", "genie_task.py", "oracle_server.py", "stages/s8_oracle.py", "sim_launch.py", "judge_replay.py", "cap_tasks.py"]
 OFFLINE_NULLS = ("stand_still", "declare_done")
 
 EXPECTED = {

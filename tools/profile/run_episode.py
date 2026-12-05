@@ -43,7 +43,7 @@ class Popen(P0):
 
 
 subprocess.Popen = Popen
-s = S8.run_episode(ctx, e, a.policy, tag=a.tag, extra_env=json.loads(a.env))
+s = S8.run_episode(ctx, e, a.policy, tag=a.tag, extra_env=json.loads(open(a.env[1:]).read() if a.env.startswith("@") else a.env))   # @file: JSON from a file (devbox_isaac.sh re-splits arguments)
 keys = ("success", "end_reason", "failure_tags", "steps_used", "sim_s", "episode_wall_s", "wall_s", "control_steps",
         "physics_ticks", "run_dir", "early_stop")
 print("RESULT " + json.dumps({k: s.get(k) for k in keys}), flush=True)
