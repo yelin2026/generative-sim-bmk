@@ -158,7 +158,8 @@ def twist_bottle(out: Path):
     # 12-05: shorter body + 4 cm cap (was 0.15 body, 2.5 cm cap at 0.207..0.232): the closed fingertips sit ~5 cm below
     # the gripper centre, so a grasp centre high enough to keep them on the cap (0.264) left almost no IRM stance on
     # the store table (s5 1/7 in 3000 tries); now the grasp centre is 0.222 with the fingertips 5 mm above the cap bottom
-    body = link(st, R + "/body", 1.6)
+    # 12-05: 3 kg (was 1.6): the clamp + twist pushed the 1.6 kg bottle ~2 cm per cycle and the regrasp missed the cap
+    body = link(st, R + "/body", 3.0)
     cyl(st, R + "/body/main", 0.045, 0.11, 0.055, green, ph_body)
     cyl(st, R + "/body/label", 0.0455, 0.06, 0.06, label, collide=False)
     cyl(st, R + "/body/shoulder", 0.030, 0.025, 0.1225, green, ph_body)

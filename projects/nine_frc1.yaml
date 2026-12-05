@@ -15,7 +15,7 @@ scene:
   provided: {scene_meta: "{assets_root}/bmkgen_out/mk_a2_tbl_g2m/artifacts/s2_scene/scene_meta.json"}
 assets:
   - {id: twist_bottle, path: "{assets_root}/objects/frc/twist_bottle/asset.usda",
-     provided: {annotation: {category: bottle, name_zh: 饮料瓶, aliases: [bottle with a screw cap, drink bottle], grasps: [{pos: [0.0, 0.0, 0.222], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.04, kind: top, source: provided}]}, physics: {params: {static_friction: 0.9, dynamic_friction: 0.8}}}}
+     provided: {annotation: {category: bottle, name_zh: 饮料瓶, aliases: [bottle with a screw cap, drink bottle], grasps: [{pos: [0.0, 0.0, 0.222], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.04, kind: top, source: provided}]}, physics: {params: {static_friction: 1.2, dynamic_friction: 1.1}}}}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
