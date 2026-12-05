@@ -30,7 +30,7 @@ tasks:
   capability:
     - {id: frc_open_jar, template: frc_unscrew, src: S12, bind: {obj: jam_jar},
        name_zh: "FRC-3 拧开果酱罐盖", zh: ["把工作台上果酱罐的盖子逆时针拧开并取下来"], en: ["Unscrew the lid of the jam jar on the work table (counter-clockwise) and take it off."]}
-layout: {host: gpu4b, per_task: 7, min_layouts: 5, n_try: 3000, verify_rounds: 6}
+layout: {host: gpu4b, per_task: 10, min_layouts: 5, n_try: 3000, verify_rounds: 6}
 physics: {host: gpu4b, allow_unverified_grasp: true}
 oracle: {port_base: 22020, gripper_force: 15}
 accept: {oracle: {port_base: 22020}}
