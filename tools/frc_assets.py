@@ -28,6 +28,7 @@ CAP_DAMPING = 0.05            # N*m*s/rad: cap / lid turned at ~0.5 rad/s needs 
 LID_DAMPING = 0.05
 SCREW_DAMPING = 0.02          # screw: the tip's friction torque mu*F*r_patch must carry it -> needs axial force (T9a)
 TORSION_PATCH_M = 0.004
+SCREW_HEAD_R = 0.016
 CAP_LO_DEG = float(__import__("os").environ.get("FRC_CAP_LO_DEG", "-370"))   # T11: PhysX revolute limits beyond +-180 deg?
 GAP_M = 0.002                 # cap / lid / screw head clear of the part below (head on the plate locked the screw at 50 N)
 
@@ -239,9 +240,10 @@ def screw_board(out: Path):
     sx = -0.05
     zs = T + GAP_M + 0.0025
     screw = link(st, R + "/screw", 0.01, (sx, 0, zs))
-    cyl(st, R + "/screw/head", 0.009, 0.005, 0.0, steel, ph_head, torsion=TORSION_PATCH_M)
-    box(st, R + "/screw/slot_a", (0.014, 0.0015, 0.001), (0, 0, 0.0026), 0, dark, collide=False)
-    box(st, R + "/screw/slot_b", (0.014, 0.0015, 0.001), (0, 0, 0.0026), 90, dark, collide=False)
+    # 12-05: head R 0.016 (was 0.009): the screwdriver tilts 3-4 deg in the hand, its tip lands ~1.1 cm off the axis
+    cyl(st, R + "/screw/head", SCREW_HEAD_R, 0.005, 0.0, steel, ph_head, torsion=TORSION_PATCH_M)
+    box(st, R + "/screw/slot_a", (1.6 * SCREW_HEAD_R, 0.0015, 0.001), (0, 0, 0.0026), 0, dark, collide=False)
+    box(st, R + "/screw/slot_b", (1.6 * SCREW_HEAD_R, 0.0015, 0.001), (0, 0, 0.0026), 90, dark, collide=False)
     joint(st, R + "/screw_joint", "rev", board.GetPath(), screw.GetPath(), (sx, 0, zs), -800.0, 5.0,
           0.0, SCREW_DAMPING)
     st.GetRootLayer().Save()
