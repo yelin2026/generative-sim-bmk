@@ -400,6 +400,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             hp = (b.get("fluid") or {}).get("hold_pts")   # tasks.pour.hold_pts: slow pourers (carafe: ~5 %/s at full tilt)
             if hp:
                 steps[-1]["hold_pts"] = int(hp)
+            if (b.get("fluid") or {}).get("lip_back_m") is not None:
+                steps[-1]["lip_back"] = float(b["fluid"]["lip_back_m"])
             for k in ("tilt_deg", "min_tilt_deg"):         # tasks.pour.tilt_deg / min_tilt_deg: narrow-neck pourers
                 if (b.get("fluid") or {}).get(k) is not None:  # (carafe: nothing leaves at 90 deg, slow at 105)
                     steps[-1][k] = float(b["fluid"][k])
@@ -1853,6 +1855,9 @@ def _pour_geom(s, gstep, stance, g):
     d = d / np.linalg.norm(d)
     a = np.cross([0.0, 0.0, 1.0], d)
     T = np.array(_yaw_to_base(stance, s["mouth"])) + [0, 0, s["clear"]]
+    # lip_back (tasks.pour.lip_back_m, 12-05 nine_liq2): past 90 deg the opening centre sits -r cos(th) ahead of the lip
+    # and the jet carries further: keep the lip that far back towards the source so the stream lands mid-mouth
+    T = T - d * float(s.get("lip_back", 0.0))
     return lip_off, d, a, T
 
 
