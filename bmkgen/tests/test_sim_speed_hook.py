@@ -71,3 +71,48 @@ def test_settle_replica_matches_genie():
         pytest.skip("genie_sim source not found")
     assert SS._src_sha_file(path, "PiEnv", "_wait_robot_settled") == SS.SETTLE_SHA, \
         "genie PiEnv._wait_robot_settled changed: update sim_speed._settle_factory and SETTLE_SHA"
+
+
+def test_contact_report_replica_behaves_like_hook(monkeypatch):
+    """the cached replica and the hook's own _on_report give the same pairs / normals / peak on synthetic reports
+    (FOUND with normals, PERSIST, LOST, a report without contact data); pxr stubbed"""
+    import importlib
+    import importlib.util
+    import sys
+    import types
+    from types import SimpleNamespace as NS
+    if not os.path.exists(os.path.join(BMK_MIRROR, "bmk", "adapters", "geniesim_hook.py")):
+        pytest.skip("bmk mirror not found")
+    pxr = types.ModuleType("pxr")
+    pxr.PhysicsSchemaTools = NS(intToSdfPath=lambda i: f"/World/a{i}")
+    monkeypatch.setitem(sys.modules, "pxr", pxr)
+    for m in ("jsonschema",):        # imported at the hook module top, not used by _on_report
+        if importlib.util.find_spec(m) is None:
+            monkeypatch.setitem(sys.modules, m, types.ModuleType(m))
+    monkeypatch.syspath_prepend(BMK_MIRROR)
+    try:
+        gh = importlib.import_module("bmk.adapters.geniesim_hook")
+    except Exception as e:  # noqa: BLE001
+        pytest.skip(f"geniesim_hook not importable here: {e}")
+    import threading
+    class V(tuple):            # carb.Float3: .x / .y / .z and [i] (the hook evaluates getattr(v, "x", v[0]))
+        def __new__(cls, x, y, z):
+            return super().__new__(cls, (x, y, z))
+        x, y, z = (property(lambda s, i=i: s[i]) for i in range(3))
+    data = [NS(impulse=V(1.0, 0.0, 0.0), normal=V(0.0, 0.0, 2.0)), NS(impulse=V(0.0, 3.0, 0.0), normal=V(1.0, 0.0, 0.0)),
+            NS(impulse=V(0.5, 0.5, 0.5), normal=None)]
+    reports = [
+        [NS(actor0=2, actor1=1, type=0, contact_data_offset=0, num_contact_data=2),
+         NS(actor0=3, actor1=4, type=0, contact_data_offset=2, num_contact_data=1)],
+        [NS(actor0=1, actor1=2, type=2, contact_data_offset=1, num_contact_data=1),
+         NS(actor0=3, actor1=4, type=2, contact_data_offset=0, num_contact_data=0)],
+        [NS(actor0=3, actor1=4, type=1, contact_data_offset=0, num_contact_data=0)],
+    ]
+    fake = lambda: NS(lock=threading.Lock(), pairs={}, normals={}, peak={})  # noqa: E731
+    a, b = fake(), fake()
+    rep = SS._on_report_factory(verify=False)
+    for r in reports:
+        gh.ContactCollector._on_report(a, r, data)
+        rep(b, r, data)
+        assert (a.pairs, a.normals, a.peak) == (b.pairs, b.normals, b.peak)
+    assert a.normals and a.peak

@@ -45,7 +45,7 @@ import os
 import threading
 
 MOVERS = ("BMK_HUMAN", "BMK_NAV_ACTORS", "BMK_PERTURB", "BMK_RESTORE", "BMK_SELFTEST", "BMK_INIT")
-ON_REPORT_SHA = "accf8a80183b"
+ON_REPORT_SHA = "44fa153a3cd7"   # 12-05: + contact normals (self.normals, gh._unit)
 MAIN = threading.main_thread()      # Kit / physics thread: the hook reads there; other threads (genie's benchmark worker
                                     # also reads poses, racing PhysX's USD writes) always get the original computation      # ContactCollector._on_report as replicated in _on_report below
 
@@ -204,6 +204,8 @@ def _on_report_factory(verify: bool):
     """geniesim_hook.ContactCollector._on_report (sha ON_REPORT_SHA) with the actor id -> path conversion cached"""
     import math
     from pxr import PhysicsSchemaTools
+    from bmk.adapters import geniesim_hook as gh
+    _unit = gh._unit
 
     def path_of(i):
         p = C.paths.get(i)
@@ -227,14 +229,24 @@ def _on_report_factory(verify: bool):
                 t = int(h.type)
                 if t == 1:
                     self.pairs.pop(key, None)
+                    self.normals.pop(key, None)
                     continue
                 ix = iy = iz = 0.0
+                nx = ny = nz = 0.0
+                sgn = 1.0 if key[0] == a else -1.0
                 for d in data[h.contact_data_offset:h.contact_data_offset + h.num_contact_data]:
                     imp = d.impulse
                     ix += float(getattr(imp, "x", imp[0])); iy += float(getattr(imp, "y", imp[1]))
                     iz += float(getattr(imp, "z", imp[2]))
+                    nv = getattr(d, "normal", None)
+                    if nv is not None:
+                        u = _unit((float(getattr(nv, "x", nv[0])), float(getattr(nv, "y", nv[1])), float(getattr(nv, "z", nv[2]))))
+                        if u is not None:
+                            nx += sgn * u[0]; ny += sgn * u[1]; nz += sgn * u[2]
                 m = math.sqrt(ix * ix + iy * iy + iz * iz)
                 self.pairs[key] = m
+                if h.num_contact_data:
+                    self.normals[key] = (nx, ny, nz)
                 self.peak[key] = max(self.peak.get(key, 0.0), m)
     return _on_report
 
