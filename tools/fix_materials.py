@@ -1,4 +1,5 @@
-"""Re-point the visual materials of existing s0 wrappers (bmkgen_out/<proj>/artifacts/s0_ingest/<asset>/asset.usda)
+"""Repair tool for s0 outputs made before create_bmk ebea69d (new runs do this in s0 itself: carry_materials +
+bmkgen/omnigibson_mdl.py). Re-points the visual materials of existing s0 wrappers (bmkgen_out/<proj>/artifacts/s0_ingest/<asset>/asset.usda)
 that lost them (s0 before ebea69d referenced only the body prim, materials sit outside it), and put OmniGibson's MDL
 modules next to the source asset when its materials use them. Only material prims / binding overs are added; nothing
 else in the wrapper changes (no physics, geometry or transform edits), so earlier s7 / s8 / s9 results stay valid.
@@ -29,7 +30,7 @@ def lost_bindings(st, child):
 def fix_asset(asset: Path, apply: bool) -> dict:
     from pxr import Sdf, Usd
     from bmkgen.stages.s0_ingest import carry_materials
-    import fluid_prep
+    from bmkgen import omnigibson_mdl
     st = Usd.Stage.Open(str(asset))
     root = st.GetDefaultPrim()
     child = root.GetChild("src") if root else None
@@ -41,7 +42,7 @@ def fix_asset(asset: Path, apply: bool) -> dict:
     ref = refs[0]
     src = (asset.parent / ref.assetPath).resolve() if not os.path.isabs(ref.assetPath) else Path(ref.assetPath)
     if root.GetChild("SrcLooks"):
-        return {"done": True, "src": str(src), "mdl_copied": fluid_prep.copy_mdl(str(src)) if apply else 0}
+        return {"done": True, "src": str(src), "mdl_copied": omnigibson_mdl.ensure(str(src)) if apply else 0}
     sst = Usd.Stage.Open(str(src))
     rsrc = sst.GetPrimAtPath(ref.primPath) if ref.primPath else sst.GetDefaultPrim()
     if not rsrc:
@@ -63,7 +64,7 @@ def fix_asset(asset: Path, apply: bool) -> dict:
     if n:
         st.GetRootLayer().Save()
     out["repointed"] = n
-    out["mdl_copied"] = fluid_prep.copy_mdl(str(src))
+    out["mdl_copied"] = omnigibson_mdl.ensure(str(src))
     st2 = Usd.Stage.Open(str(asset))
     out["lost_after"] = lost_bindings(st2, st2.GetDefaultPrim().GetChild("src"))
     return out

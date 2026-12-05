@@ -18,6 +18,7 @@ fluid exists only for its measuring jug; the jug's 1.5 cm handle bar was the 11-
 from __future__ import annotations
 
 import argparse
+import sys
 import math
 from pathlib import Path
 
@@ -181,36 +182,13 @@ def write_template(usd: str, scale: float, fill_h: float, color: str, wall_usd: 
     return out
 
 
-OMNIGIBSON_MDL_DIR = "/home/yelin/codes/rax/BEHAVIOR-1K/OmniGibson/omnigibson/materials"   # MIT (Stanford SVL)
-OMNIGIBSON_MDL = ("omnigibson_vray_mtl.mdl", "vray_maps.mdl", "vray_materials.mdl")
-
-
 def copy_mdl(usd: str) -> int:
-    """BEHAVIOR-1K materials use OmniGibson's own MDL module (omnigibson_vray_mtl.mdl, not shipped with Isaac Sim):
-    without it the shader fails and the object renders untextured grey. The module resolves next to the asset layer,
-    so copy it (and the vray_* modules it imports) into the asset's usd/ directory. Returns the files copied."""
-    import shutil
-    d = Path(usd).parent
-    txt = Path(usd).read_bytes() if Path(usd).suffix == ".usda" else b""
-    if b"omnigibson_vray_mtl.mdl" not in txt:
-        try:
-            from pxr import Usd, UsdShade
-            st = Usd.Stage.Open(usd)
-            if not any(UsdShade.Shader(p).GetSourceAsset("mdl").path == "omnigibson_vray_mtl.mdl"
-                       for p in Usd.PrimRange(st.GetPseudoRoot(), Usd.TraverseInstanceProxies()) if p.IsA(UsdShade.Shader)):
-                return 0
-        except Exception:  # noqa: BLE001
-            return 0
-    n = 0
-    for f in OMNIGIBSON_MDL:
-        if not (d / f).exists():
-            shutil.copy2(Path(OMNIGIBSON_MDL_DIR) / f, d / f)
-            n += 1
+    """OmniGibson's MDL modules next to the asset (bmkgen/omnigibson_mdl.py)"""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from bmkgen import omnigibson_mdl
+    n = omnigibson_mdl.ensure(usd)
     if n:
-        (d / "OMNIGIBSON_MDL_LICENSE.txt").write_text("omnigibson_vray_mtl.mdl, vray_maps.mdl, vray_materials.mdl: copied from "
-                                                      "BEHAVIOR-1K OmniGibson (omnigibson/materials), MIT License, "
-                                                      "Copyright (c) 2023 Stanford Vision and Learning Group\n")
-    print(f"mdl: {n} OmniGibson MDL file(s) copied next to {usd}")
+        print(f"mdl: {n} OmniGibson MDL file(s) copied next to {usd}")
     return n
 
 

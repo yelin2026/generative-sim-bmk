@@ -485,6 +485,22 @@ for f, q in pairs:
             groups.append(f"{h.rstrip('/')}\t{sub(c, c2p).rstrip('/')}\t{f[len(h):].lstrip('/')}")
             break
 v["GENIE_GROUPS"] = "\n".join(groups)
+# OmniGibson MDL modules next to the base assets s0 wrapped (bmkgen/omnigibson_mdl.py, 12-05): the host's asset mirror needs
+# them too or those objects render untextured grey there (replays, videos); same "<ws root>\t<host root>\t<rel>" groups
+import glob
+mdl = set()
+for mf in glob.glob(os.path.join(out, "artifacts/s0_ingest/*/meta.json")):
+    try:
+        src = json.load(open(mf)).get("src") or ""
+    except (OSError, ValueError):
+        continue
+    sd = os.path.dirname(src)
+    for f in glob.glob(os.path.join(sd, "*.mdl")) + glob.glob(os.path.join(sd, "OMNIGIBSON_MDL_LICENSE.txt")):
+        for h, c in pm:
+            if f.startswith(h.rstrip("/") + "/") and sub(c, c2p):
+                mdl.add(f"{h.rstrip('/')}\t{sub(c, c2p).rstrip('/')}\t{f[len(h):].lstrip('/')}")
+                break
+v["MDL_GROUPS"] = "\n".join(sorted(mdl))
 for k, x in v.items():
     print(f"{k}={shlex.quote(x)}")
 EOF
@@ -561,6 +577,15 @@ if [ "${BMKGEN_SIM_NO_SYNC:-0}" != 1 ]; then
     done
     log "out-dir files checked on $SIMHOST: $(wc -l < "$VF") (sha256 equal to the workstation)"
     rm -f "$VF"
+  fi
+  if [ -n "${MDL_GROUPS:-}" ]; then
+    for root in $(printf '%s\n' "$MDL_GROUPS" | cut -f1 | sort -u); do
+      proot=$(printf '%s\n' "$MDL_GROUPS" | awk -F'\t' -v r="$root" '$1 == r && !n++ {print $2}')
+      printf '%s\n' "$MDL_GROUPS" | awk -F'\t' -v r="$root" '$1 == r {print $3}' > "/tmp/bmkgen_mdl_$ID.txt"
+      "${RSYNC[@]}" -a -u -e "$RSH" --files-from="/tmp/bmkgen_mdl_$ID.txt" "$root/" "$P:$proot/"
+      log "synced $(wc -l < "/tmp/bmkgen_mdl_$ID.txt") OmniGibson MDL files next to base assets $root -> $proot"
+      rm -f "/tmp/bmkgen_mdl_$ID.txt"
+    done
   fi
   if [ -n "$GENIE_PAIRS" ]; then
     # same relative layout on both sides (both are below a mount): one rsync --files-from per mount

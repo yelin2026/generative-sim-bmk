@@ -170,6 +170,9 @@ def _ingest_usd(ctx, aid, src: Path, d: Path) -> AssetMeta:
     nmat = carry_materials(st, child, sst, rsrc, _relref(src, d))
     if nmat:
         notes.append(f"{nmat} visual material binding(s) outside {rsrc.GetName()} re-pointed to the referenced materials")
+    from .. import omnigibson_mdl
+    if omnigibson_mdl.ensure(str(src)):          # BEHAVIOR-1K materials: OmniGibson's MDL module next to the asset
+        notes.append("OmniGibson MDL modules copied next to the source asset (bmkgen/omnigibson_mdl.py)")
     meta = AssetMeta(asset_id=aid, src=str(src), usd=str(out), articulated=articulated, notes=notes)
     meta.source.update(up_axis="provided", units="provided", format="provided")
     if up != "Z" or abs(mpu - 1) > 1e-9:
