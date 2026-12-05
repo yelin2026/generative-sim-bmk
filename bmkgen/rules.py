@@ -169,6 +169,7 @@ DRIVE_SCENE_CLEAR_M = 0.04         # base box + both arms (+ held object) vs sta
                                    # and the base turned while driving; s5 only kept the base centre 0.37 m clear)
 G2_BASE_BOX_M = ((-0.375, -0.318, 0.0), (0.382, 0.318, 0.35))   # wheeled base in base_link (robot USD bbox of
                                    # /genie/base_link: x -0.375..0.382, y +-0.318, z 0.038..0.39 above the floor)
+FLOOR_OBJ_DRIVE_CLEAR_M = 0.10    # s5: base box vs the layout's floor objects (obstacles) along every drive leg
 DRIVE_WIDE_PATH_EXTRA_M = 0.06     # s5 re-plan: A* with the nav radius + this when no yaw profile clears a leg
 DRIVE_REPLAN_MAX = 10              # s5 re-plan attempts (yaw profile / wider path per failing leg) per layout
 
