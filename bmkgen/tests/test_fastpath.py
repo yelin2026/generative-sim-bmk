@@ -189,3 +189,35 @@ def test_accept_videos_only_picks(tmp_path):
     A.a.videos_failures = True
     A.videos()
     assert "--pick" not in ran[-1]                              # the old selection
+
+
+# ---------------------------------------------------------------- stage keys: rules mutated at run time
+def test_rules_digest_ignores_runtime_mutation(tmp_path, monkeypatch):
+    from bmkgen import pipeline as P
+    f = tmp_path / "x.py"
+    f.write_text("n = rules.LAYOUTS_PER_TASK\n")
+    d0 = P._rules_digest([f])
+    monkeypatch.setattr(rules, "LAYOUTS_PER_TASK", 8)            # s5 World: project layout.per_task
+    assert P._rules_digest([f]) == d0
+
+
+# ---------------------------------------------------------------- s9 reuse when every BMK layout was kept
+def test_s9_reuse(tmp_path):
+    from types import SimpleNamespace
+    out = _out(tmp_path)
+    (out / "artifacts" / "s9_judge").mkdir(parents=True)
+    (out / "artifacts" / "s9_judge" / "report.json").write_text(json.dumps({"t1": {"ok": True}}))
+    A = object.__new__(AC.Accept)
+    A.a = SimpleNamespace(bmk_layouts=5, keep_passed=True)
+    A.out, A.dir = out, tmp_path / "acc"
+    A.status = {"t0": 0, "sim_version": {"id": "sim1"}, "kept_passed": {"t1": ["L0", "L2"]}}
+    picks = {"t1": ["L0", "L2"]}
+    assert not A._s9_reusable(picks)                             # nothing recorded yet
+    A._record_s9(picks)
+    assert A._s9_reusable(picks)
+    assert not A._s9_reusable({"t1": ["L0", "L1"]})              # another layout set
+    A.status["kept_passed"] = {"t1": ["L0"]}                     # L2 ran in this acceptance: s9 again
+    assert not A._s9_reusable(picks)
+    A.status.update(kept_passed={"t1": ["L0", "L2"]}, sim_version={"id": "sim2"})
+    assert not A._s9_reusable(picks)
+    assert AC.keep_passed(out, "sim1") == {}                     # "_s9" is not a task

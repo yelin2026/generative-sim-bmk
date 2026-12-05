@@ -18,7 +18,10 @@ def _files(stage):
 
 def test_oracle_rule_does_not_touch_physics_stage(monkeypatch):
     before_s1b, before_s8 = _digest("s1b_physics"), _digest("s8_oracle")
-    monkeypatch.setattr(rules, "PRE_GRASP_TOP_CLEAR_M", rules.PRE_GRASP_TOP_CLEAR_M + 0.01)
+    # an edit of rules.py (the digest reads the file's own values, not the live module: stages set some at run time)
+    r0 = dict(P._rules_defaults())
+    r0["PRE_GRASP_TOP_CLEAR_M"] = r0["PRE_GRASP_TOP_CLEAR_M"] + 0.01
+    monkeypatch.setattr(P, "_RULES0", r0)
     assert _digest("s1b_physics") == before_s1b          # the Isaac physics stage is not rerun for a grasp tweak
     assert _digest("s8_oracle") != before_s8             # the oracle stage is
 

@@ -113,7 +113,7 @@ def keep_passed(out: Path, sim_id) -> dict:
     res = {}
     for e in _manifest(out):
         t, lay = e["task_id"], e["layout"]
-        r = (led.get(t) or {}).get(lay)
+        r = (led.get(t) or {}).get(lay) if t != "_s9" else None
         if not r or not r.get("ok") or r.get("sim") != sim_id or r.get("sig") != layout_sig(out, e):
             continue
         f = out / "artifacts" / "s8_oracle" / t / f"{lay}_summary.json"
@@ -499,6 +499,11 @@ class Accept:
             return 1
         if not s9_needs_pick(self.out, n, since):
             self.log("s9 already ok on passing layouts only: no s9 rerun")
+            self._record_s9(picks)
+            return 0
+        if since is not None and self._s9_reusable(picks):
+            self.log("s9: every BMK layout was kept and s9 passed on exactly these layouts before (same sim version): "
+                     "no s9 rerun")
             return 0
         import yaml
         p = yaml.safe_load(accept_yaml(self.out).read_text())
@@ -512,8 +517,45 @@ class Accept:
         bd = str(self.out / BATCH_DIR / (time.strftime("%Y%m%d_%H%M%S") + "_bmk"))
         self.status["bmk_batch_dir"] = bd
         self.save()
-        return self.sh([sys.executable, REPO / "tools" / "sim_batch.py", "run", y, "--stages", "s9", "--no-probe-first",
-                        "--batch-dir", bd, *self._batch_opts()])
+        rc = self.sh([sys.executable, REPO / "tools" / "sim_batch.py", "run", y, "--stages", "s9", "--no-probe-first",
+                      "--batch-dir", bd, *self._batch_opts()])
+        if rc == 0:
+            self._record_s9(picks)
+        return rc
+
+    def _record_s9(self, picks: dict):
+        """ledger "_s9": per task the layouts s9 passed on (null policies all failed) and the sim version"""
+        if self._since() is None:
+            return
+        rp = self.out / "artifacts" / "s9_judge" / "report.json"
+        try:
+            rep = json.loads(rp.read_text())
+        except (OSError, ValueError):
+            return
+        led = load_ledger(self.out)
+        s9 = led.setdefault("_s9", {})
+        sim_id = (self.status.get("sim_version") or {}).get("id")
+        for t, v in picks.items():
+            r = rep.get(t) if isinstance(rep.get(t), dict) else {}
+            if r.get("ok"):
+                s9[t] = {"picks": list(v), "sim": sim_id, "accept": self.dir.name, "report": r}
+            else:
+                s9.pop(t, None)
+        p = self.out / "artifacts" / LEDGER
+        p.write_text(json.dumps(led, indent=1, ensure_ascii=False))
+
+    def _s9_reusable(self, picks: dict) -> bool:
+        """every picked layout was kept from the ledger (none ran now) and s9 passed on exactly these before"""
+        kept = self.status.get("kept_passed") or {}
+        s9 = load_ledger(self.out).get("_s9") or {}
+        sim_id = (self.status.get("sim_version") or {}).get("id")
+        for t, v in picks.items():
+            if not set(v) <= set(kept.get(t) or []):
+                return False
+            r = s9.get(t) or {}
+            if r.get("picks") != list(v) or r.get("sim") != sim_id:
+                return False
+        return bool(picks)
 
     def export(self):
         n = self._bmk_n()
