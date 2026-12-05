@@ -213,6 +213,18 @@ def measure(P, geo: dict, objects: Dict[str, tuple]) -> Dict[str, float]:
         e = dict(d, r=geo.get("dst_r_out", d["r"] + 0.04) + DIAG_PAD_M, z0=d["z0"] - 0.05, z1=d["z1"] + 0.05)
         out["fluid.spill_at_dst"] = round(float((sp & inside_cyl(P, *objects[geo["dst"]], e)).sum()) / n0, 4)
         out["fluid.spill_low"] = round(float((sp & (P[:, 2] < objects[geo["dst"]][0][2] + 0.01)).sum()) / n0, 4)
+        # 12-05 nine_liq2: which side of the receiver the spill lies on (world xy, towards the source = near), its
+        # median distance from the receiver axis, and the part still above the mouth (in flight)
+        if geo["src"] in objects and sp.any():
+            c0, s0 = np.asarray(objects[geo["dst"]][0], float), np.asarray(objects[geo["src"]][0], float)
+            u = (s0 - c0)[:2]
+            u = u / (np.linalg.norm(u) or 1.0)
+            Q = P[sp, :2] - c0[:2]
+            near = (Q @ u) > 0
+            out["fluid.dbg_spill_near"] = round(float(near.sum()) / n0, 4)
+            out["fluid.dbg_spill_far"] = round(float((~near).sum()) / n0, 4)
+            out["fluid.dbg_spill_r_med"] = round(float(np.median(np.hypot(Q[:, 0], Q[:, 1]))), 4)
+            out["fluid.dbg_spill_air"] = round(float((P[sp, 2] > c0[2] + d["z1"]).sum()) / n0, 4)
     return out
 
 
