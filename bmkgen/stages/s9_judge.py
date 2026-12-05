@@ -64,7 +64,7 @@ def provided(ctx) -> bool:
 def bmk_cli(ctx, *args) -> dict:
     mss = ctx.local(ctx.p.external["bmk_mirror"])
     # bmk cli with the bmkgen predicates registered (bmkgen/bmk_ext.py: fluid_ge / fluid_le ...)
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join([mss, str(Path(__file__).resolve().parents[2])]))
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([mss, str(Path(__file__).resolve().parents[2])] + [x for x in [os.environ.get("PYTHONPATH", "")] if x]))  # keep host-mode image site paths (jsonschema)
     r = subprocess.run(["python3", "-m", "bmkgen.bmk_ext", *args], cwd=mss, capture_output=True, text=True, timeout=600, env=env)
     return {"ok": r.returncode == 0, "out": (r.stdout + r.stderr)[-1200:]}
 
