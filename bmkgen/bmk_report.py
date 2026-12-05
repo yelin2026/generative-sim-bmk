@@ -90,6 +90,14 @@ def null_results(out: Path, task_id: str) -> Dict[str, Optional[bool]]:
     return {k: bool((v or {}).get("ok")) for k, v in n.items()} if isinstance(n, dict) else {}
 
 
+def _violation(v) -> str:
+    """a card violation entry: a name, or {name: {param: value}} -> name(param=value)"""
+    if isinstance(v, dict):
+        return "、".join(f"{k}({', '.join(f'{a}={b}' for a, b in (p or {}).items())})" if isinstance(p, dict) and p
+                        else str(k) for k, p in v.items())
+    return str(v)
+
+
 def code_of(name: str) -> str:
     m = re.match(r"\s*([A-Z]+)-(\d+)", name or "")
     return f"{m.group(1)}-{m.group(2)}" if m else ""
@@ -126,7 +134,7 @@ def collect(project_paths: List[str]) -> List[dict]:
                              "caps": list(card.get("capabilities") or []), "t_max": card.get("t_max"),
                              "t_hold": card.get("t_hold"), "steps": card.get("steps") or [], "goal": card.get("goal"),
                              "fails": {k: (v or {}).get("desc", "") for k, v in (card.get("failure_tags") or {}).items()},
-                             "violations": card.get("violations") or [], "nulls": null_results(out, tid),
+                             "violations": [_violation(v) for v in card.get("violations") or []], "nulls": null_results(out, tid),
                              "ref": pk["info"].get("ref_success"), "ref_all": pk["info"].get("ref_success_all_layouts"),
                              "commit": (pk["info"].get("generator") or {}).get("commit"),
                              "created": pk["info"].get("created"), "layouts": lays})

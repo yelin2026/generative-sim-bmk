@@ -33,9 +33,9 @@ tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
-    - {id: nav_avoid, template: nav_avoid, src: checkout_counter_main, bind: {landmark: cola, obstacles: [carton_a, carton_b], start_m: [2.5, 3.5]},
+    - {id: nav_avoid, template: nav_avoid, src: checkout_counter_main, bind: {landmark: cola, obstacles: [carton_a, carton_b], start_m: [2.0, 4.0]},
        name_zh: "NAV-3 避开障碍物到达目标", zh: ["走到收银台前，面朝台上的可乐停下；路上有纸箱，别碰到"], en: ["Go to the checkout counter and stop facing the cola; there are cartons in the aisle, do not touch them."]}
-layout: {host: gpu4, per_task: 8, min_layouts: 5, n_try: 2000}
+layout: {host: gpu4, per_task: 8, min_layouts: 5, n_try: 6000}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 21180}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

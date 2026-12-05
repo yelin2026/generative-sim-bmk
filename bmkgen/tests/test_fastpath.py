@@ -221,3 +221,26 @@ def test_s9_reuse(tmp_path):
     A.status.update(kept_passed={"t1": ["L0", "L2"]}, sim_version={"id": "sim2"})
     assert not A._s9_reusable(picks)
     assert AC.keep_passed(out, "sim1") == {}                     # "_s9" is not a task
+
+
+def test_enough_ignores_stale_s8_summary(tmp_path):
+    """a summary left from an earlier run (older than the unit's start) is not a success: s7 failed, s8 never ran"""
+    import importlib.util, json, os, sys, time
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location("sim_batch_t", root / "tools" / "sim_batch.py")
+    sb = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(root / "tools"))
+    spec.loader.exec_module(sb)
+    a = tmp_path / "artifacts"
+    (a / "s8_oracle" / "t").mkdir(parents=True)
+    (a / "s7_physics" / "t").mkdir(parents=True)
+    f8 = a / "s8_oracle" / "t" / "L6_summary.json"
+    f8.write_text(json.dumps({"ok": True}))
+    old = time.time() - 3600
+    os.utime(f8, (old, old))
+    (a / "s7_physics" / "t" / "L6.json").write_text(json.dumps({"ok": False}))
+    u = {"task": "t", "layout": "L6", "state": "done", "stages": ["s7_physics", "s8_oracle"], "started": time.time() - 60}
+    assert sb.verdict(tmp_path, u) != "success"
+    f8.write_text(json.dumps({"ok": True}))           # written during this run
+    assert sb.verdict(tmp_path, u) == "success"

@@ -78,3 +78,10 @@ def test_rows_videos_html(tmp_path, monkeypatch):
 def test_accept_report_step():
     from bmkgen import accept as AC
     assert AC.STEPS[-1] == "report"
+
+
+def test_violation_entries_with_params():
+    from bmkgen.bmk_report import _violation
+    assert _violation("knock_over") == "knock_over"
+    assert _violation({"push": {"push_cm": 2.0}}) == "push(push_cm=2.0)"
+    assert _violation({"fallen": None}) == "fallen"

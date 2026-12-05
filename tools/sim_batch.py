@@ -220,14 +220,24 @@ def s7_infra(s7: dict) -> bool:
     return s7.get("error") == "no states.jsonl" and s7.get("end") in INFRA_END
 
 
+def unit_fresh(u: dict, f: Path) -> bool:
+    """f was written by this run of unit u (not left over from an earlier run or a copied out dir)"""
+    t0 = u.get("job_t0") or u.get("started")
+    try:
+        return f.exists() and (t0 is None or f.stat().st_mtime >= t0 - 5)
+    except OSError:
+        return False
+
+
 def verdict(out: Path, u: dict) -> str:
     """what a finished L unit says about its task: success | oracle_fail | infra | s7_fail | none"""
     if u.get("state") == "failed":
         return "infra"
     a = out / "artifacts"
+    f8 = a / "s8_oracle" / u["task"] / f"{u['layout']}_summary.json"
     try:
-        s8 = json.loads((a / "s8_oracle" / u["task"] / f"{u['layout']}_summary.json").read_text())
-    except (OSError, ValueError):
+        s8 = json.loads(f8.read_text()) if unit_fresh(u, f8) else None    # an older summary (earlier run / copied
+    except (OSError, ValueError):                                         # out dir) is not this unit's result
         s8 = None
     if s8 is not None and "s8_oracle" in u["stages"]:
         if s8.get("ok"):
@@ -856,7 +866,7 @@ class Batch:
             for st, f in (("s7_physics", a / "s7_physics" / u["task"] / f"{u['layout']}.json"),
                           ("s8_oracle", a / "s8_oracle" / u["task"] / f"{u['layout']}_summary.json")):
                 if st in u["stages"]:
-                    res.append(f"{st[:2]}:{'ok' if f.exists() and json.loads(f.read_text()).get('ok') else ('fail' if f.exists() else 'skip')}")
+                    res.append(f"{st[:2]}:{'ok' if unit_fresh(u, f) and json.loads(f.read_text()).get('ok') else ('fail' if unit_fresh(u, f) else 'skip')}")
             return " ".join(res)
         except (OSError, ValueError):
             return "?"
