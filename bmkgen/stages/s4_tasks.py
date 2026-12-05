@@ -91,7 +91,25 @@ def _fits(a: AssetMeta, s) -> bool:
 
 
 ART_KEYS = {"microwave": ("microwave", "微波炉"), "fridge": ("fridge", "refrigerator", "冰箱", "冷柜", "freezer", "冰柜"),
-            "cabinet": ("cabinet", "cupboard", "柜")}
+            "cabinet": ("cabinet", "cupboard", "柜", "nightstand", "dresser", "drawer", "抽屉")}
+DRAWER_OPEN_M = 0.15          # prismatic joints (drawers): judged open at this travel (cards: joint_ge with unit m)
+
+
+def _art_joint(a: AssetMeta):
+    """the joint an open_articulated task binds: the first limited revolute / prismatic joint (microwave turntables are
+    continuous); prismatic only when its travel reaches DRAWER_OPEN_M"""
+    for j in a.joints:
+        if j.kind == "prismatic" and math.isfinite(j.hi) and j.hi >= DRAWER_OPEN_M + 0.02:
+            return j
+        if j.kind == "revolute" and math.isfinite(j.lo) and math.isfinite(j.hi) and (j.hi - j.lo) < 2 * math.pi - 1e-3:
+            return j
+    return a.joints[0]
+
+
+def _is_slide(assets, b) -> bool:
+    a = assets.get(b.get("art")) if b.get("art") else None
+    j = next((j for j in (a.joints if a else []) if j.name == b.get("joint")), None)
+    return bool(j is not None and j.kind == "prismatic")
 
 
 def _art_kind(a: AssetMeta):
@@ -166,9 +184,11 @@ def enumerate_candidates(assets, scene, card, allowed):
                 if len(objs) >= 1:
                     add("push_then_load", {"cart": c.asset_id, "objs": objs, "src": src.name}, True)
     for a in arts:
-        j = a.joints[0]
+        j = _art_joint(a)
         if "open_articulated" in allowed:
             add("open_articulated", {"art": a.asset_id, "joint": j.name}, False)
+            if j.kind == "prismatic":
+                out[-1].update(part_zh="抽屉", part_en="drawer", part="drawer (prismatic: pull it out)")
         if "open_then_pick" in allowed:
             for o in grasp:
                 # fridges: open only (the item would need a shelf inside the asset; interior shelves are not detected yet)
@@ -252,7 +272,7 @@ def _select_llm(ctx, cands, n, mobile_share, an, sn):
     sample = [c for v in by_t.values() for c in v[:: max(1, len(v) // per)][:per]]   # every template represented
     brief = [{"cand_id": c["cand_id"], "template": c["template"], "mobile": c["mobile"],
               "bindings": {k: (an.get(v, (v,))[0] if isinstance(v, str) else [an.get(x, (x,))[0] for x in v])
-                           for k, v in c["bindings"].items()}} for c in sample]
+                           for k, v in c["bindings"].items()}, **({"part": c["part"]} if c.get("part") else {})} for c in sample]
     prompt = (f"Here are {len(brief)} feasible benchmark task candidates for a mobile manipulation robot (JSON below). "
               f"Choose {n} that together form a diverse benchmark: cover every template that appears, vary the objects and "
               f"the places, and make at least {math.ceil(n * mobile_share)} of them mobile (moving the base between "
@@ -379,6 +399,28 @@ def _build_card(spec: TaskSpec, assets) -> dict:
         card = _hdr(spec.bindings["card_id"], spec.name_zh, "long_horizon", spec.capabilities, params, related, spec.t_max_s, spec.instructions_zh)
         card["ops"] = {"items": len(objs), "kind": "装车" if t == "push_then_load" else "放入"}
         card.update(steps=steps, goal=goal, violations=VIOL, failure_tags={**fails, **_common_fail(related)})
+        return card
+    if t == "open_articulated" and _is_slide(assets, b):     # drawer: joint travel in metres (contract part unit m)
+        params = {"art": {"type": "object_ref", "category": cat(b["art"])}, "geo": {"type": "text"}}
+        D, cm = DRAWER_OPEN_M, int(round(DRAWER_OPEN_M * 100))
+        steps = [{"id": "touch", "expr": {"not": {"released": {"obj": "$art"}}}, "progress_only": True},
+                 {"id": "drawer_5cm", "expr": {"joint_ge": {"joint": "$art.door", "deg": 0.05}}},
+                 {"id": "drawer_10cm", "expr": {"joint_ge": {"joint": "$art.door", "deg": 0.10}}},
+                 {"id": f"drawer_{cm}cm", "expr": {"joint_ge": {"joint": "$art.door", "deg": D}}, "hold_s": 1.0, "keep_until": "end"}]
+        fails = {
+            "never_touched": {"desc": f"从没碰到物体，抽屉也没拉出 {cm} cm",
+                              "when": {"all": [{"not": {"step_done": {"id": "touch"}}}, {"not": {"ever": {"joint_ge": {"joint": "$art.door", "deg": D}}}}]}},
+            "insufficient_opening": {"desc": f"抽屉拉出过（≥ 2 cm）但没到 {cm} cm",
+                                     "when": {"all": [{"ever": {"joint_ge": {"joint": "$art.door", "deg": 0.02}}},
+                                                      {"not": {"ever": {"joint_ge": {"joint": "$art.door", "deg": D}}}}]}},
+            "drawer_closed_again": {"desc": f"拉出到过 {cm} cm 后又被推回去",
+                                    "when": {"all": [{"ever": {"joint_ge": {"joint": "$art.door", "deg": D}}},
+                                                     {"not": {"joint_ge": {"joint": "$art.door", "deg": D}}}]}},
+            "body_moved": {"desc": "柜体被拖动 ≥ 5 cm", "when": {"ever": {"moved_from_start": {"obj": "$art", "min_cm": 5.0}}}},
+        }
+        card = _hdr(spec.bindings["card_id"], spec.name_zh, "basic", spec.capabilities, params, ["$art"], spec.t_max_s, spec.instructions_zh)
+        card.update(steps=steps, goal={"joint_ge": {"joint": "$art.door", "deg": D}}, violations=["knock_over", {"push": {"push_cm": 2.0}}, "fallen"],
+                    failure_tags={**fails, **_common_fail(["$art"])})
         return card
     if t == "open_articulated":
         params = {"art": {"type": "object_ref", "category": cat(b["art"])}, "geo": {"type": "text"}}
@@ -719,8 +761,10 @@ def run(ctx) -> dict:
         tp = TEMPLATES[c["template"]]
         key = "__".join([c["template"]] + [("+".join(v) if isinstance(v, list) else str(v)) for v in c["bindings"].values()])
         task_id = key.replace(" ", "_")[:80]
-        zh = c.get("instructions_zh") or [_fill(p, c["bindings"], an, sn, "zh") for p in tp["instructions_zh"]]
-        en = c.get("instructions_en") or [_fill(p, c["bindings"], an, sn, "en") for p in tp["instructions_en"]]
+        pb = dict(c["bindings"], **({"part": c["part_zh"]} if c.get("part_zh") else {}))
+        zh = c.get("instructions_zh") or [_fill(p, pb, an, sn, "zh") for p in tp["instructions_zh"]]
+        pb = dict(c["bindings"], **({"part": c["part_en"]} if c.get("part_en") else {}))
+        en = c.get("instructions_en") or [_fill(p, pb, an, sn, "en") for p in tp["instructions_en"]]
         caps = list(tp["capabilities"])
         if c["mobile"] and "MOB" not in caps:
             caps.append("MOB")

@@ -90,6 +90,7 @@ def run(ctx) -> dict:
         for L in layouts.get(t.task_id, []):
             if L.checks.get("ok") is False:
                 continue
+            genie_task.settle_fixed_floor(ctx, L)
             try:
                 genie_task.card_bindings(t, genie_task.normalize(t, L), scene, assets)
                 ok.append(L)

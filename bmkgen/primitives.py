@@ -251,8 +251,13 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
         bot = am.bottom_offset_m if am else size[2] / 2
         grasps = [g.to_dict() for g in (am.grasps if am else [])]
         xyz, yaw = list(pl.xyz), pl.yaw_deg
-        if pl.support == "floor":                       # spawned rules.FLOOR_SPAWN_CLEAR_M up, settles on the floor
+        fixed = bool(((layout.params.get("floor_objects") or {}).get(pl.prim) or {}).get("fixed"))
+        if pl.support == "floor" and not fixed:         # spawned rules.FLOOR_SPAWN_CLEAR_M up, settles on the floor
             xyz[2] -= rules.FLOOR_SPAWN_CLEAR_M - 0.002   # (12-01: the cart rim was planned 3 cm high, grips missed)
+        # the robot stands on the scanned floor (s6 base_floor_dz, single-stance layouts with a fixed floor object): the
+        # plan's base frame assumes floor z 0, so targets move down by the floor height under the wheels (12-04 drawer
+        # L2: knob 2.8 cm above the closing fingers on a floor 0 cm under the robot / L0 hit it on a +3.4 cm floor)
+        xyz[2] -= float(layout.params.get("base_floor_dz") or 0.0)
         if (aid, k) in moved:                           # placed earlier in this plan: grasp it where it was put
             xyz, yaw = moved[(aid, k)]["xyz"], moved[(aid, k)]["yaw"]
         out = {"obj": obj_name(pl.prim), "asset_id": aid, "xyz": xyz, "yaw": yaw, "size": size,
@@ -339,6 +344,10 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                         h["hinge_xy"] = [s["xyz"][0] + lp[0], s["xyz"][1] + lp[1]]
                 if "sign" not in h:
                     h["sign"] = float((P.get("door") or {}).get("hinge_side", 1.0))
+                if jt is not None and jt.kind == "prismatic" and "slide_dir" not in h:   # drawer: pull along the joint axis
+                    d = rot([float(jt.axis[0]), float(jt.axis[1]), 0.0])
+                    n_ = math.hypot(d[0], d[1]) or 1.0
+                    h["slide_dir"] = [d[0] / n_, d[1] / n_, 0.0]
                 s.update(op="grasp_handle", handle=h, joint=(jt.to_dict() if jt else None))
                 steps.append(s)
             else:
@@ -431,7 +440,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                 steps.append({"op": "navigate", "site": "load", "path": [list(map(float, w)) for w in paths.get("load", [stances["load"]])]})
         elif prim == "follow_joint":
             steps.append({"op": "follow_joint", "joint": b.get("joint"), "to": args[1] if len(args) > 1 else "open",
-                          "open_deg": float(P.get("open_deg", 70.0))})
+                          "open_deg": float(P.get("open_deg", 70.0)),
+                          **({"open_m": float(P["open_m"])} if P.get("open_m") is not None else {})})
         elif prim == "hold":
             aid = b.get(args[0], args[0])
             s = obj_step(aid, 0)
@@ -1691,7 +1701,15 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
         elif op == "release":
             if g0op == "grasp_handle" or s.get("axis"):   # back off along the gripper axis, keeping the orientation
                 _, Rn = arm.fk(q)
-                ret = arm.chain(q, [hand, hand - Rn.apply([0, 0, s["retreat"]])], Rn)
+                ret, err_r = None, None
+                for rr in (handle_retreats(s["retreat"]) if g0op == "grasp_handle" else [s["retreat"]]):
+                    try:
+                        ret = arm.chain(q, [hand, hand - Rn.apply([0, 0, rr])], Rn)
+                        break
+                    except PlanError as e:
+                        err_r = e
+                if ret is None:
+                    raise err_r
                 out += [_grip("open", 3), _jt(ret, "release_retreat")]
                 q = ret[-1]
                 continue
@@ -1710,10 +1728,56 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
     return out, stance, q
 
 
+def handle_retreats(r: float) -> list:
+    """back-off distances tried after releasing a door handle: the full retreat, then shorter ones (after a 70 deg arc
+    the left arm's wrist is near its limits; 4 cm already clears the open fingers off a 1.6 cm bar)"""
+    return [r] + [x for x in (0.06, 0.04) if x < r]
+
+
+ARC_RIGID = True              # door arc on a pull bar (handle grip_d set, s5): the hand turns with the door (rigid grasp).
+                              # The fallbacks (hand turning 75..0 % of the door) fought the held bar in the sim: 12-04
+                              # microwave L0 x4 the arm lagged 0.4 rad at ~35 deg, the hand climbed the bar and tilted the
+                              # 12.9 kg microwave. Handles without grip_d (BEHAVIOR fridges) keep the fallbacks.
+DRAWER_MIN_M = 0.17           # follow_joint on a drawer may stop early once past this (cards judge 0.15 m)
+DRAWER_STEP_M = 0.02
+
+
+def slide_dir_base(gstep, stance):
+    """drawer opening direction (world, layout handle.slide_dir) in the base frame of stance; None for hinged doors"""
+    d = (gstep.get("handle") or {}).get("slide_dir")
+    if d is None:
+        return None
+    c, sn = math.cos(math.radians(stance[2])), math.sin(math.radians(stance[2]))
+    return [c * d[0] + sn * d[1], -sn * d[0] + c * d[1], 0.0]
+
+
+def _slide(arm, q, hand, Rc, s, gstep, stance):
+    """drawer pull: the hand moves straight along the joint axis by open_m, orientation kept; may stop past
+    DRAWER_MIN_M when the arm runs out of reach"""
+    import numpy as np
+    d = np.asarray(slide_dir_base(gstep, stance), float)
+    dist = float(s.get("open_m", 0.21))
+    n = max(2, int(math.ceil(dist / DRAWER_STEP_M)))
+    out, qq, p = [], q, np.asarray(hand, float)
+    for k in range(1, n + 1):
+        p1 = np.asarray(hand, float) + d * dist * k / n
+        try:
+            seg = arm.chain(qq, [p, p1], Rc)
+        except PlanError:
+            if dist * (k - 1) / n >= s.get("min_m", DRAWER_MIN_M):
+                break
+            raise PlanError(f"drawer pull @{k}/{n} ({dist * k / n:.2f} m): IK / limits")
+        out += seg
+        qq, p = seg[-1], p1
+    return out, p
+
+
 def _arc(arm, q, hand, Rc, s, gstep, stance):
     """door arc: rotate the hand about the joint axis (vertical hinge at gstep.joint_pos world) by open_deg"""
     import numpy as np
     from scipy.spatial.transform import Rotation as R
+    if (gstep.get("handle") or {}).get("slide_dir") is not None:
+        return _slide(arm, q, hand, Rc, s, gstep, stance)
     hinge = (gstep.get("handle") or {}).get("hinge_xy")
     if hinge is None:
         raise PlanError("follow_joint: layout.params.handle.hinge_xy (world) missing")
@@ -1722,13 +1786,21 @@ def _arc(arm, q, hand, Rc, s, gstep, stance):
     n = max(2, int(abs(s["open_deg"]) / 5))
     out, qq = [], q
     frac = 1.0
+    # the bar is held grip_d ahead of the gripper centre (along its approach axis): that contact turns with the door and
+    # the centre sits grip_d behind it along the hand's own axis (12-04 microwave: rotating the centre about the hinge
+    # while the hand turned less than the door pulled the bar sideways, lifted and dragged the microwave)
+    gd = float((gstep.get("handle") or {}).get("grip_d") or 0.0)
+    contact = hand + Rc.apply([0.0, 0.0, gd])
     for k in range(1, n + 1):
         a = math.radians(sign * s["open_deg"] * k / n)
-        p = hb + R.from_euler("z", a).apply(hand - hb)
+        c_a = hb + R.from_euler("z", a).apply(contact - hb)
         # a vertical bar handle leaves the rotation about the bar free: let the hand turn less than the door when needed
-        for f in sorted({frac, 0.75, 0.5, 0.25, 0.0}, key=lambda v: abs(v - frac)):
+        fopts = [1.0] if (ARC_RIGID and gd) else sorted({frac, 0.75, 0.5, 0.25, 0.0}, key=lambda v: abs(v - frac))
+        for f in fopts:
+            Rt = R.from_euler("z", a * f) * Rc
+            p = c_a - Rt.apply([0.0, 0.0, gd])
             try:
-                q1 = arm.solve(p, R.from_euler("z", a * f) * Rc, qq)
+                q1 = arm.solve(p, Rt, qq)
             except arm.IKErr:
                 continue
             if arm.ok(q1) and np.abs(q1 - qq).max() < 0.5:
@@ -1741,7 +1813,7 @@ def _arc(arm, q, hand, Rc, s, gstep, stance):
                 break
             raise PlanError(f"door arc @{k}/{n} ({math.degrees(a):.0f} deg): no orientation solves")
         out.append(qq.copy())
-    return out, hb + R.from_euler("z", a).apply(hand - hb)
+    return out, hb + R.from_euler("z", a).apply(contact - hb) - (R.from_euler("z", a * frac) * Rc).apply([0.0, 0.0, gd])
 
 
 # ============================================================================ shopping cart: hold / push_to / release (container)

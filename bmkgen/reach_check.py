@@ -770,7 +770,15 @@ class HostPlanner:
                 if g0["op"] == "grasp_handle" or s.get("axis"):
                     F = T.fk(Q)
                     Rn = F[:, :3, :3]
-                    Q, alive = self.march(Q, alive, hand, hand - Rn[:, :, 2] * s["retreat"], Rn)
+                    if g0["op"] == "grasp_handle":     # primitives: shorter back-offs off a door handle when needed
+                        Q0, a0, ok = Q.copy(), alive.copy(), np.zeros(len(Q), bool)
+                        for rr in self.PR.handle_retreats(s["retreat"]):
+                            Qr, ar = self.march(Q0, a0 & ~ok, hand, hand - Rn[:, :, 2] * rr, Rn)
+                            Q = np.where((ar & ~ok)[:, None], Qr, Q)
+                            ok |= ar
+                        alive = alive & ok
+                    else:
+                        Q, alive = self.march(Q, alive, hand, hand - Rn[:, :, 2] * s["retreat"], Rn)
                     err = "release retreat: IK / limits"
                     continue
                 Q, alive = self.chain_pts(Q, alive, [hand, hand + [0, 0, s["retreat"]]], R)
@@ -784,6 +792,12 @@ class HostPlanner:
         np, T = self.np, self.T
         from scipy.spatial.transform import Rotation as Rot
         h = gstep.get("handle") or {}
+        d = self.PR.slide_dir_base(gstep, stance)
+        if d is not None:      # drawer: straight pull; the oracle may stop past DRAWER_MIN_M, so that much must be reachable
+            dist = min(float(s.get("open_m", 0.21)), float(s.get("min_m", self.PR.DRAWER_MIN_M)))
+            p1 = hand + np.asarray(d, float)[None] * dist
+            Q, alive = self.march(Q, alive, hand, p1, Rc)
+            return Q, alive, p1
         hinge = h.get("hinge_xy")
         if hinge is None:
             alive = alive & False
@@ -799,21 +813,23 @@ class HostPlanner:
         running = alive.copy()
         Q = Q.copy()
         Rz = lambda ang: Rot.from_euler("z", ang).as_matrix()
+        gd = float(h.get("grip_d") or 0.0)                 # bar contact ahead of the gripper centre (primitives._arc)
+        contact = hand + Rc[:, :, 2] * gd
         for k in range(1, n + 1):
             idx = np.nonzero(running)[0]
             if idx.size == 0:
                 break
             a = math.radians(sign * od * k / n)
-            p = hb[idx] + (Rz(a) @ (hand[idx] - hb[idx]).T).T
+            p = hb[idx] + (Rz(a) @ (contact[idx] - hb[idx]).T).T
             solved = np.zeros(idx.size, bool)
-            opts = [sorted({frac[r], 0.75, 0.5, 0.25, 0.0}, key=lambda v: abs(v - frac[r])) for r in idx]
+            opts = [[1.0] if (self.PR.ARC_RIGID and gd) else sorted({frac[r], 0.75, 0.5, 0.25, 0.0}, key=lambda v: abs(v - frac[r])) for r in idx]
             for m in range(max(len(o) for o in opts)):
                 sub = np.array([j for j in range(idx.size) if not solved[j] and m < len(opts[j])], int)
                 if sub.size == 0:
                     break
                 f = np.array([opts[j][m] for j in sub])
                 Rt = np.array([Rz(a * fj) @ Rc[idx[j]] for j, fj in zip(sub, f)])
-                Qn, conv = T.solve(p[sub], Rt, Q[idx[sub]])
+                Qn, conv = T.solve(p[sub] - Rt[:, :, 2] * gd, Rt, Q[idx[sub]])
                 good = conv & T.ok(Qn) & (np.abs(Qn - Q[idx[sub]]).max(axis=1) < 0.5)
                 Q[idx[sub[good]]] = Qn[good]
                 frac[idx[sub[good]]] = f[good]
@@ -827,8 +843,11 @@ class HostPlanner:
                 else:
                     alive[r] = False
         c, sn = np.cos(a_end), np.sin(a_end)
-        d = hand - hb
+        d = contact - hb
         hand = hb + np.column_stack([c * d[:, 0] - sn * d[:, 1], sn * d[:, 0] + c * d[:, 1], d[:, 2]])
+        if gd:
+            Re = np.array([Rz(a_end[r] * frac[r]) @ Rc[r] for r in range(len(Q))])
+            hand = hand - Re[:, :, 2] * gd
         return Q, alive, hand
 
 

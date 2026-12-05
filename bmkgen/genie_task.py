@@ -538,6 +538,14 @@ def _weld(layer, obj_path: str, ob: dict):
     if sp.specifier != Sdf.SpecifierDef:
         sp.specifier = Sdf.SpecifierOver
     Sdf.AttributeSpec(sp, "physics:mass", Sdf.ValueTypeNames.Float).default = FIXED_ART_ROOT_KG
+    # no self-collision between the links of the fixed articulated object: BEHAVIOR-1K drawers (nightstand kanola, 12-04)
+    # have convex collision parts overlapping the carcass, PhysX pushed the drawer out 13 cm before the first frame
+    # (joint 0.13 m at t = 0, half the card's checkpoints true for every policy); OmniGibson filters these pairs too
+    items = list(sp.GetInfo("apiSchemas").prependedItems) if sp.HasInfo("apiSchemas") else []
+    if "PhysxArticulationAPI" not in items:
+        items.append("PhysxArticulationAPI")
+    sp.SetInfo("apiSchemas", Sdf.TokenListOp.Create(prependedItems=items))
+    Sdf.AttributeSpec(sp, "physxArticulation:enabledSelfCollisions", Sdf.ValueTypeNames.Bool).default = False
     return
     h = math.radians(ob["yaw"]) / 2
     qo = Gf.Quatd(math.cos(h), 0, 0, math.sin(h))
@@ -611,6 +619,50 @@ def floor_heights(usd: str, xy, z0: float = 0.3, margin: float = 0.5) -> List[Op
     for k, r in enumerate(ri):
         out[int(r)] = float(loc[k, 2])
     return out
+
+
+FIXED_FLOOR_CLEAR_M = 0.002
+
+
+def settle_fixed_floor(ctx, layout) -> None:
+    """fixed floor objects (fridge, nightstand): spawn z from the scanned floor under the footprint (highest of the
+    corners and the centre + FIXED_FLOOR_CLEAR_M) instead of the flat floor_z of s5, in layout.params in place so the
+    oracle plan (handle points) and the genie scene agree. 12-04 Kosmo tea room: the floor scan is -1.4..+3 cm; the
+    nightstand settled 2.5 cm above its planned height and the closing fingers passed under the 3.6 cm drawer knob"""
+    su = (ctx.p.raw.get("scene") or {}).get("usd")
+    fl = layout.params.get("floor_objects") or {}
+    if not su or not any(f.get("fixed") for f in fl.values()):
+        return
+    for prim, f in fl.items():
+        if not f.get("fixed") or f.get("lo") is None:
+            continue
+        lo, hi = f["lo"], f["hi"]
+        c, s = math.cos(math.radians(f["yaw_deg"])), math.sin(math.radians(f["yaw_deg"]))
+        loc = [(x, y) for x in (lo[0], hi[0]) for y in (lo[1], hi[1])] + [((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2)]
+        pts = [(f["xy"][0] + c * x - s * y, f["xy"][1] + s * x + c * y) for x, y in loc]
+        try:
+            h = [z for z in floor_heights(ctx.local(su), pts) if z is not None]
+        except Exception:  # noqa: BLE001 - keep s5's height
+            continue
+        if h:
+            z = round(max(h) - float(lo[2]) + FIXED_FLOOR_CLEAR_M, 4)
+            if abs(z - float(f["z"])) > 1e-4:
+                f.setdefault("z_s5", f["z"])
+                f["z"] = z
+    # one stance (open a fixed fridge / drawer in place): the floor height under the wheels there shifts the robot's
+    # base frame (primitives.obj_step subtracts it from the targets)
+    sites = layout.params.get("sites") or []
+    st = {tuple(round(float(v), 3) for v in x["stance"][:2]) for x in sites}
+    if len(st) == 1 and not layout.params.get("requires_mobile"):
+        x, y, yaw = sites[0]["stance"][:3]
+        c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+        try:
+            h = [z for z in floor_heights(ctx.local(su), [(x + c * dx - s * dy, y + s * dx + c * dy) for dx, dy in G2_WHEEL_XY])
+                 if z is not None]
+        except Exception:  # noqa: BLE001
+            h = []
+        if h:
+            layout.params["base_floor_dz"] = round(max(h), 4)
 
 
 def robot_spawn_z(usd: Optional[str], start) -> float:

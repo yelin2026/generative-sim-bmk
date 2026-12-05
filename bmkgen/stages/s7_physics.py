@@ -116,15 +116,82 @@ def rate_check(want: tuple, got: dict) -> list:
     return bad
 
 
+START_OPEN = {"m": 0.02, "deg": 2.0}   # an articulated part reading more than this at the first frame = not closed
+# (BEHAVIOR drawers settle 1.2-1.3 cm ajar on a tilted floor and then hold on their 2 N joint friction; cards judge >= 5 cm)
+
+
+def start_open(states_path: Path, units: dict) -> dict:
+    """articulated parts (<obj>.<part> joints) open at the first recorded frame: {key: value}. A part judged by
+    joint_ge must start closed, else checkpoints hold at t = 0 for any policy (12-01 fridge 120 deg via a fixed joint;
+    12-04 BEHAVIOR drawer pushed out 0.13 m by its own overlapping colliders)"""
+    with open(states_path) as fh:
+        first = next((json.loads(ln) for ln in fh if ln.strip()), None)
+    out = {}
+    for k, v in ((first or {}).get("joints") or {}).items():
+        if k.startswith("robot.") or ".joint" in k or not isinstance(v, (int, float)):
+            continue
+        if abs(v) >= START_OPEN["m" if units.get(k) == "m" else "deg"]:
+            out[k] = round(float(v), 4)
+    return out
+
+
+def _part_units(ctx, e: dict) -> dict:
+    """{'<obj>.<part>': unit} from the layout's asset contract (parts with joint_index)"""
+    try:
+        import yaml
+        c = yaml.safe_load(open(ctx.local(e["contract"]))) if e.get("contract") else {}
+    except Exception:  # noqa: BLE001 - degrees
+        return {}
+    out = {}
+    for cat in (c or {}).get("categories", {}).values():
+        for inst in cat.get("instances") or []:
+            for part, attr in (inst.get("parts") or {}).items():
+                out[f"{inst['id']}.{part}"] = (attr or {}).get("unit", "deg")
+    return out
+
+
+_POSE_DZ = {}
+
+
+def _pose_dz(usd) -> float:
+    """z of the prim the judge hook reads an object's pose from, relative to the asset root at rest: the hook uses the
+    root when it is a rigid body (or has /entity), else the first rigid body under it (Kosmo assets: the root is a
+    static Xform, the cabinet link sits 0.131 m below it - 12-04 microwave: s7 read that as a 13 cm start drop)"""
+    if not usd:
+        return 0.0
+    if usd not in _POSE_DZ:
+        dz = 0.0
+        try:
+            from pxr import Usd, UsdGeom, UsdPhysics
+            st = Usd.Stage.Open(str(usd))
+            root = st.GetDefaultPrim()
+            if root and not root.HasAPI(UsdPhysics.RigidBodyAPI) and not st.GetPrimAtPath(root.GetPath().AppendChild("entity")).IsValid():
+                body = next((q for q in Usd.PrimRange(root) if q.HasAPI(UsdPhysics.RigidBodyAPI)), None)
+                if body is not None:
+                    xc = UsdGeom.XformCache()
+                    rel = xc.GetLocalToWorldTransform(body) * xc.GetLocalToWorldTransform(root).GetInverse()
+                    dz = float(rel.ExtractTranslation()[2]) * UsdGeom.GetStageMetersPerUnit(st)
+        except Exception:  # noqa: BLE001 - no pxr / unreadable: the root pose
+            dz = 0.0
+        _POSE_DZ[usd] = dz
+    return _POSE_DZ[usd]
+
+
 def report(ctx, e: dict, r: dict, states, rate_want: tuple) -> dict:
     """s7 verdict of layout e from its hold episode (run summary r, the episode's states.jsonl)"""
     names = {o["name"] for o in e.get("objects") or [] if o.get("name")}
     # expected settled position: floor objects spawn spawn_clear_m above the floor on purpose (s5, scanned floors);
     # fixed floor objects (fridge, person) are not checked for a start drop
-    placed = {o["name"]: [o["xyz"][0], o["xyz"][1], o["xyz"][2] - float(o.get("spawn_clear_m") or 0.0)]
+    placed = {o["name"]: [o["xyz"][0], o["xyz"][1], o["xyz"][2] - float(o.get("spawn_clear_m") or 0.0)
+                          + _pose_dz(ctx.local(o["usd"]) if o.get("usd") else None)]
               for o in e.get("objects") or [] if o.get("name") and o.get("xyz") and not o.get("fixed")}
     rep = analyze(Path(states), names or None, placed) if states and Path(states).exists() else \
         {"ok": False, "error": "no states.jsonl", "end": r.get("end_reason")}
+    if states and Path(states).exists() and rep.get("t_span"):
+        so = start_open(Path(states), _part_units(ctx, e))
+        if so:
+            rep["start_open"] = so
+            rep["ok"] = False
     rate = genie_rate(ctx, e)
     ticks, sim_s = r.get("physics_ticks"), r.get("sim_s")
     rate["physics_hz_measured"] = round(ticks / sim_s, 1) if ticks and sim_s else None

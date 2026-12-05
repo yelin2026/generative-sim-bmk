@@ -75,7 +75,10 @@ FLOOR_ART_DRAWS = 400            # floor spots tried for a fridge-like asset
 FLOOR_ART_CLEAR_M = 0.03         # its footprint vs the static scene
 FLOOR_ART_BACK_PROBE_M = 0.20    # clearance of the footprint moved this far back: small = backed against a wall
 FLOOR_ART_HANDLE_X = (0.62, 0.80)  # handle in the robot base frame (right arm, G2): forward
-FLOOR_ART_HANDLE_Y = (-0.36, -0.20)  # ... and to the right  # stance shifted towards the handle side (away from the door swing)
+FLOOR_ART_HANDLE_Y = (-0.36, -0.20)  # ... and to the right
+DRAWER_HANDLE_X = (0.66, 0.82)   # drawer handle in the robot base frame (right arm pulls straight back towards the base)
+DRAWER_HANDLE_Y = (-0.30, -0.12)
+DRAWER_PULL_M = 0.21             # oracle pull (cards judge DRAWER_OPEN_M 0.15); capped at 85 % of the joint travel  # stance shifted towards the handle side (away from the door swing)
 CART_GAP_M = 0.05                # robot front to the handle of the cart it pushes
 PARK_GAP_M = 0.08                # robot to a parked cart beside it (> ROBOT_START_CLEARANCE_M)
 DIVERSE_EXTRA_M = 0.25           # ... or their params.diverse_xy (a second layout variable: the parked cart) by this
@@ -184,8 +187,10 @@ def _norm_kin(r) -> Tuple[bool, Optional[float]]:
 
 # ============================================================================= world
 class AssetInfo:
-    def __init__(self, aid, lo, hi, category="unknown", container_inner=None, handle=None, front=(0.0, -1.0)):
+    def __init__(self, aid, lo, hi, category="unknown", container_inner=None, handle=None, front=(0.0, -1.0), slide=None):
         self.id, self.lo, self.hi = aid, np.asarray(lo, float), np.asarray(hi, float)
+        self.slide = slide          # drawer (prismatic joint): {joint, travel, closing (asset frame)}; None = hinged door
+        self.grip_d = 0.0           # pull bar: bar centre ahead of the gripper centre along the approach (door arc)
         self.category = category
         self.container_inner = container_inner
         self.handle = None if handle is None else np.asarray(handle, float)
@@ -476,10 +481,10 @@ class World:
                     pass
         path = next((a.get("path") for a in (self.ctx.p.assets or []) if a.get("id") == aid), None)
         lo = hi = None
-        handle, front = None, (0.0, -1.0)
+        handle, front, slide, grip_d = None, (0.0, -1.0), None, 0.0
         if path:
             try:
-                lo, hi, handle, front = _usd_info(self.ctx.local(path))
+                lo, hi, handle, front, slide, grip_d = _usd_info(self.ctx.local(path))
             except Exception as e:  # noqa: BLE001
                 self.ctx.log(f"[s5] bbox of {aid} from {path} failed: {e}")
         if meta is not None and any(meta.size_m):
@@ -496,7 +501,8 @@ class World:
             # default (s1 not run yet): basket = bbox shrunk 10 % in xy, upper 58 % of the height (cart measured: 0.074..0.414)
             inner = {"lo": [lo[0] * 0.89, lo[1] * 0.89, lo[2] + 0.59 * (hi[2] - lo[2])], "hi": [hi[0] * 0.89, hi[1] * 0.89, hi[2]],
                      "source": "default"}
-        info = AssetInfo(aid, lo, hi, cat, inner, handle, front)
+        info = AssetInfo(aid, lo, hi, cat, inner, handle, front, slide)
+        info.grip_d = float(grip_d or 0.0)
         self.assets[aid] = info
         return info
 
@@ -544,7 +550,7 @@ def _usd_info(path):
     lo, hi = np.array(r.GetMin()) * mpu, np.array(r.GetMax()) * mpu
     if UsdGeom.GetStageUpAxis(st) == "Y":
         lo, hi = np.array([lo[0], -hi[2], lo[1]]), np.array([hi[0], -lo[2], hi[1]])
-    handle, front = None, (0.0, -1.0)
+    handle, front, grip_d = None, (0.0, -1.0), 0.0
     hp = [q for q in st.Traverse() if any(k in q.GetName().lower() for k in ("pull", "handle"))]
     if hp:
         xc = UsdGeom.XformCache()
@@ -563,12 +569,97 @@ def _usd_info(path):
         f = np.zeros(2)
         f[ax] = np.sign(rel[ax])
         front = tuple(f)
+        # a pull bar on the door face: grasp centre so the closed fingertips stop DRAWER_TIP_CLEAR_M in front of the face
+        # behind the bar (12-04 Kosmo microwave: centre at the bar centre put the tips 3 cm into the door, the descend
+        # pushed the 12.9 kg microwave 3 cm back, the arc then tore at the handle and lifted the microwave)
+        Pm = P * mpu
+        ext = Pm.max(0) - Pm.min(0)
+        face = float((Pm[:, ax] * f[ax]).min())
+        from .. import primitives as PRM
+        w = float(min(ext[1 - ax], ext[2]))
+        bar_c = float(handle[ax] * f[ax])
+        # measured closed tip depth (as the drawer knob): with the linkage model (1 cm deeper) the pads held only the
+        # outer 1.7 cm of the 2.3 cm bar and it slipped out on the second grip step (12-05 microwave L7, 1 of 3 runs)
+        handle[ax] = f[ax] * (face + DRAWER_TIP_CLEAR_M + PRM.tip_depth_measured(w))
+        grip_d = float(handle[ax] * f[ax] - bar_c)        # bar centre this far ahead of the gripper centre
+    slide = None
     if handle is None:                         # no handle prim (BEHAVIOR-1K fridges): from the first revolute door
         try:
             handle, front = _door_handle(st, root, lo, hi, mpu)
         except Exception:  # noqa: BLE001 - keep the defaults
             pass
-    return lo, hi, handle, front
+    if handle is None:                         # no hinged door: a drawer (BEHAVIOR-1K nightstands / cabinets)
+        try:
+            handle, front, slide = _drawer_handle(st, mpu)
+        except Exception:  # noqa: BLE001 - keep the defaults
+            pass
+    return lo, hi, handle, front, slide, grip_d
+
+
+DRAWER_TIP_M = 0.006       # drawer handle: visual points within this of the frontmost point = the handle tip
+DRAWER_GRIP_IN_M = 0.010   # no face found: assume the face this far behind the handle tip
+DRAWER_TIP_CLEAR_M = 0.006  # closed fingertips this far in front of the drawer face
+
+
+def _drawer_handle(st, mpu):
+    """drawer of the first prismatic joint: front = its opening direction (horizontal, asset frame); handle = the
+    frontmost visual points of the drawer link (knob / bar tip), grasp point 1 cm behind the tip; closing = vertical
+    unless the handle is a vertical bar. Returns (handle, front, slide) with slide = {joint, travel, closing}."""
+    from pxr import Gf, UsdGeom, UsdPhysics
+    jt = next((q for q in st.Traverse() if q.IsA(UsdPhysics.PrismaticJoint)), None)
+    if jt is None:
+        return None, (0.0, -1.0), None
+    j = UsdPhysics.PrismaticJoint(jt)
+    b0 = st.GetPrimAtPath(j.GetBody0Rel().GetTargets()[0])
+    drw = st.GetPrimAtPath(j.GetBody1Rel().GetTargets()[0])
+    xc = UsdGeom.XformCache()
+    M0 = np.asarray(xc.GetLocalToWorldTransform(b0))
+    r0 = j.GetLocalRot0Attr().Get() or Gf.Quatf(1)
+    e = Gf.Vec3d(*[1.0 if k == (j.GetAxisAttr().Get() or "X") else 0.0 for k in "XYZ"])
+    a_j = np.array(Gf.Rotation(Gf.Quatd(r0)).TransformDir(e))
+    ax_w = a_j @ M0[:3, :3]
+    ax = int(np.argmax(np.abs(ax_w[:2])))
+    f = np.zeros(2)
+    f[ax] = np.sign(ax_w[ax])
+    P = []
+    for q in Usd_range(drw):
+        if q.IsA(UsdGeom.Mesh) and "visual" in str(q.GetPath()).lower() and UsdGeom.Mesh(q).GetPointsAttr().Get():
+            Mq = np.asarray(xc.GetLocalToWorldTransform(q))
+            P.append(np.asarray(UsdGeom.Mesh(q).GetPointsAttr().Get(), float) @ Mq[:3, :3] + Mq[3, :3])
+    if not P:
+        return None, (0.0, -1.0), None
+    P = np.concatenate(P) * mpu
+    v = P[:, ax] * f[ax]
+    tip = P[v > v.max() - DRAWER_TIP_M]
+    h = (tip.min(0) + tip.max(0)) / 2
+    ext = tip.max(0) - tip.min(0)
+    lat = 1 - ax
+    closing = [0.0, 0.0, 1.0]
+    if ext[lat] < 1.5 * ext[2]:              # vertical bar or knob: fingers close sideways (as the fridge bar)
+        closing = [0.0, 1.0, 0.0] if ax == 0 else [1.0, 0.0, 0.0]
+    # drawer face = the frontmost points outside the handle's (lateral, z) box; the handle target is the gripper centre
+    # link, whose closed fingertips reach finger_tip_depth(w) further: centre = face + DRAWER_TIP_CLEAR_M + that depth, so
+    # the tips stop just in front of the face and the pads close on the protruding knob (12-04 kanola L2: centre 1 cm
+    # behind the knob tip put the tips into the face, the open fingers jammed on it and never closed)
+    pad = 0.01
+    out = (np.abs(P[:, lat] - h[lat]) > ext[lat] / 2 + pad) | (np.abs(P[:, 2] - h[2]) > ext[2] / 2 + pad)
+    face = float(v[out].max()) if out.any() else float(v.max()) - DRAWER_GRIP_IN_M
+    from .. import primitives as PRM
+    w = float(ext[2] if closing[2] else ext[lat])
+    # measured closed tip depth (genie hook, rules.G2_TIP_DEPTH_BY_GAP): the linkage model is ~1 cm deeper, which left
+    # only ~1.2 cm of the 2.8 cm kanola knob between the pads and the round knob squeezed out (L5 12-04)
+    depth = PRM.tip_depth_measured(w)
+    h[ax] = f[ax] * (face + DRAWER_TIP_CLEAR_M + depth)
+    protrude = float(v.max()) - face
+    hi_lim = j.GetUpperLimitAttr().Get()
+    travel = float(hi_lim) * mpu if hi_lim is not None else 0.25
+    return h, tuple(f), {"joint": jt.GetName(), "travel": travel, "closing": closing,
+                         "handle_ext": [round(float(x), 4) for x in ext], "protrude_m": round(protrude, 4)}
+
+
+def Usd_range(prim):
+    from pxr import Usd
+    return Usd.PrimRange(prim)
 
 
 DOOR_HANDLE_PROTRUDE_M = 0.015   # handle bar: door visual points at least this far in front of the door face
@@ -1117,13 +1208,28 @@ class Sampler:
         lat_dir = np.array([-n[1], n[0]])
         hs = 1.0 if np.dot(hw, lat_dir) > 0 else -1.0
         st = None
-        for d in self.rng.permutation(np.linspace(MW_STANCE_M[0], MW_STANCE_M[1], 7)):
-            shift = float(self.rng.uniform(*MW_HANDLE_SHIFT_M))
-            sxy = center + n * d + lat_dir * hs * shift
-            yaw_r = math.atan2(-n[1], -n[0])
-            if self.w.grid.rect_clearance(sxy, yaw_r, self.w.fp) >= rules.ROBOT_START_CLEARANCE_M:
-                st = (float(sxy[0]), float(sxy[1]), yaw_r)
-                break
+        yaw_r = math.atan2(-n[1], -n[0])
+        fwd, left = -n, np.array([-math.sin(yaw_r), math.cos(yaw_r)])
+        h_w = center + hw
+        if self.w.cfg.get("door_handle_window", True) and hs > 0:
+            # handle right of the hinge (as seen by the robot): the right arm's door window of the floor fridges (sub-test
+            # T1b 12-01). The centre-distance rule put the handle at base y -0.11: the 70 deg arc then crossed the body
+            # (hand at base x 0.38, y +0.11), the arm lagged 0.56 rad, slid up the bar and dragged the microwave (12-04 L0/L2)
+            wx = self.w.cfg.get("door_handle_x") or FLOOR_ART_HANDLE_X
+            wy = self.w.cfg.get("door_handle_y") or FLOOR_ART_HANDLE_Y
+            for _ in range(12):
+                xb, yb = float(self.rng.uniform(*wx)), float(self.rng.uniform(*wy))
+                sxy = h_w - fwd * xb - left * yb
+                if self.w.grid.rect_clearance(sxy, yaw_r, self.w.fp) >= rules.ROBOT_START_CLEARANCE_M:
+                    st = (float(sxy[0]), float(sxy[1]), yaw_r)
+                    break
+        else:
+            for d in self.rng.permutation(np.linspace(MW_STANCE_M[0], MW_STANCE_M[1], 7)):
+                shift = float(self.rng.uniform(*MW_HANDLE_SHIFT_M))
+                sxy = center + n * d + lat_dir * hs * shift
+                if self.w.grid.rect_clearance(sxy, yaw_r, self.w.fp) >= rules.ROBOT_START_CLEARANCE_M:
+                    st = (float(sxy[0]), float(sxy[1]), yaw_r)
+                    break
         if st is None:
             raise SampleError(f"no stance in front of {aid}")
         z = self.w.plane_z(s, center) - a.lo[2] + 0.002
@@ -1132,7 +1238,8 @@ class Sampler:
             raise SampleError(f"{aid} does not fit on {s.name}")
         prim = prims[0] if prims else f"/World/Objects/{_name(aid)}"
         plc = [Placement(prim, aid, (round(center[0], 4), round(center[1], 4), round(z, 4)), round(math.degrees(yaw), 2), s.name)]
-        tg = [{"kind": "handle", "obj": prim, "local": [float(v) for v in h], "approach": [float(-f_loc[0]), float(-f_loc[1]), 0.0]}]
+        tg = [{"kind": "handle", "obj": prim, "local": [float(v) for v in h], "approach": [float(-f_loc[0]), float(-f_loc[1]), 0.0],
+               **({"grip_d": round(a.grip_d, 4)} if a.grip_d else {})}]
         geo = {"front": [round(n[0], 4), round(n[1], 4)], "furniture": [s.polygon]}
         L = self._layout(st, plc, [{"stance": _st(st), "targets": tg}], geo, removed=prims, primary=center)
         L.params["door"] = {"joint": self.b.get("joint"), "hinge_side": -hs, "front_local": list(map(float, f_loc))}
@@ -1179,8 +1286,9 @@ class Sampler:
         yaw_r = math.atan2(-n[1], -n[0])
         fwd, left = -n, np.array([-math.sin(yaw_r), math.cos(yaw_r)])
         h_w = org + hw
+        wx, wy = (DRAWER_HANDLE_X, DRAWER_HANDLE_Y) if a.slide else (FLOOR_ART_HANDLE_X, FLOOR_ART_HANDLE_Y)
         for _ in range(12):
-            xb, yb = float(self.rng.uniform(*FLOOR_ART_HANDLE_X)), float(self.rng.uniform(*FLOOR_ART_HANDLE_Y))
+            xb, yb = float(self.rng.uniform(*wx)), float(self.rng.uniform(*wy))
             sxy = h_w - fwd * xb - left * yb
             if self.w.grid.rect_clearance(sxy, yaw_r, self.w.fp) >= rules.ROBOT_START_CLEARANCE_M:
                 st = (float(sxy[0]), float(sxy[1]), yaw_r)
@@ -1192,6 +1300,8 @@ class Sampler:
                         "z": round(self.w.meta.floor_z - a.lo[2] + 0.002, 4), "lo": a.lo.tolist(), "hi": a.hi.tolist(),
                         "fixed": True}}
         lat_loc = [0.0, 1.0, 0.0] if ax == 0 else [1.0, 0.0, 0.0]        # vertical door bar: fingers close sideways
+        if a.slide:
+            lat_loc = list(map(float, a.slide["closing"]))
         tg = [{"kind": "handle", "obj": prim, "local": [float(v) for v in h], "approach": [float(-f_loc[0]), float(-f_loc[1]), 0.0],
                "closing": lat_loc}]
         geo = {"front": [round(n[0], 4), round(n[1], 4)], "furniture": [], "back_clearance_m": round(float(back), 3)}
@@ -1200,6 +1310,9 @@ class Sampler:
             start = self.start_for(st[:2])
         L = self._layout(start, [], [{"stance": _st(st), "targets": tg}], geo, floor=floor, primary=center)
         L.params["door"] = {"joint": self.b.get("joint"), "hinge_side": -hs, "front_local": list(map(float, f_loc))}
+        if a.slide:
+            L.params["door"].update(kind="prismatic", travel=a.slide["travel"])
+            L.params["open_m"] = round(min(DRAWER_PULL_M, 0.85 * a.slide["travel"]), 3)
         return L
 
     def _open_then_pick(self):

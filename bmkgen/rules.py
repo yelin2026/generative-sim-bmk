@@ -40,6 +40,7 @@ COLLIDER_FOR_CAVITY = "boxes"
 COLLIDER_DEFAULT = "convex_hull"
 # hinge static friction 0.654 N*m let the microwave door drift open 4-9 deg on a slightly tilted counter
 MIN_HINGE_STATIC_FRICTION_NM = 1.5
+MIN_SLIDE_STATIC_FRICTION_N = 2.0   # prismatic joints (drawers): joint friction floor (s1b physics.usda); a 1 kg drawer holds on a 10 deg tilt
 
 # ---------------------------------------------------------------- grasps
 GRASP_MARGIN_M = 0.010             # object width must be <= gripper max width - margin
