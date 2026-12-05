@@ -500,7 +500,7 @@ def cloth_fold_phases(s, stance) -> List[dict]:
     pts = {}
     for sx in (1, -1):
         g = _cloth_world(_P, _A, sx * (hx - ins), sy * (hy - ins), CLOTH_GRASP_H)
-        t = _cloth_world(_P, _A, sx * (hx - ins), -sy * (hy + ins + CLOTH_FOLD_OVER_M), CLOTH_GRASP_H)   # corner past the near one
+        t = _cloth_world(_P, _A, sx * (hx - ins), -sy * (hy - ins + CLOTH_FOLD_OVER_M), CLOTH_GRASP_H)   # pinch mirrored across the fold line (+ overshoot): hy + ins put the corner 2*ins + over = 5 cm past the near one, dragged the towel over the table edge (12-05 L1/L3: towel on the floor, corner springback to 4.5-7 cm)
         side = "left" if _yaw_to_base(stance, g)[1] > _yaw_to_base(stance, _cloth_world(_P, _A, 0, 0))[1] else "right"
         pts[side] = (g, t)
     if set(pts) != {"left", "right"}:
