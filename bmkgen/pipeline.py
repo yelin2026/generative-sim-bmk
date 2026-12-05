@@ -330,10 +330,8 @@ def run_manifest(ctx) -> dict:
     kp = ctx.art / "s5_layout" / "kept_tasks.json"
     if kp.exists():
         kept = json.loads(kp.read_text()).get("kept", [])
-    rej = {}
-    rp = ctx.art / "repair" / "rejected_layouts.json"
-    if rp.exists():
-        rej = json.loads(rp.read_text())
+    from .repair import pending_rejections
+    rej = pending_rejections(ctx.art)
     n_lay = sum(1 for t in kept for f in (ctx.art / "s5_layout" / t).glob("L*.json") if f.stem not in rej.get(t, {}))
     o = ctx.p.raw.get("oracle", {}) or {}
     runs = int(o.get("runs", 3))

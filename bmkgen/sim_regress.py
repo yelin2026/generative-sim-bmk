@@ -49,7 +49,8 @@ def probe_layouts(out: Path, manifest: Optional[List[dict]] = None) -> List[list
     out = Path(out)
     man = manifest if manifest is not None else (_jl(out / "manifest_g2m.json") or [])
     kept = set((_jl(out / "artifacts" / "s5_layout" / "kept_tasks.json") or {}).get("kept") or [])
-    rej = _jl(out / "artifacts" / "repair" / "rejected_layouts.json") or {}
+    from .repair import pending_rejections
+    rej = pending_rejections(out / "artifacts")
     by_task: Dict[str, List[str]] = {}
     for e in man:
         t, lay = e["task_id"], e["layout"]
