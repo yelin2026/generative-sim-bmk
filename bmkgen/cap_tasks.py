@@ -130,7 +130,7 @@ CAP_TEMPLATES: Dict[str, dict] = {
                             "> 5 cm off the rim"},
     "frc_screw": {"caps": ["PHY", "TOOL", "DEX"], "sampler": "screw", "card": "frc_screw", "t_max": 360,
                   "null": ["never_grasped"],
-                  "skills": ["navigate(src)", "grasp(tool)", "pull(tool, 0.10)", "press_twist(obj, -760)"],
+                  "skills": ["navigate(src)", "grasp(tool)", "pull(tool, 0.10)", "press_twist(obj, -1500)"],
                   "desc": "FRC-2: take the screwdriver from its holder, set the tip on the screw head and drive it >= 2 "
                           "turns clockwise; torque reaches the screw only while the tip presses down (>= ~5 N)"},
     "place_on": {"caps": ["DEX", "MOB", "SPA"], "sampler": "place_on", "card": "place_on", "t_max": 300, "null": ["never_grasped"],
@@ -1027,7 +1027,7 @@ def _s_upright(S, tp):
 FRC_TIGHT_DEG = 360.0        # frc_tighten: cap turned clockwise this far (joint stops at -370 = tight)
 FRC_UNLOCK_DEG = 150.0       # frc_unscrew: lid turned counter-clockwise this far (bayonet frees it from ~155 deg)
 FRC_LID_OFF_M = 0.05         # frc_unscrew: lid lifted this far off the rim (prismatic joint)
-FRC_SCREW_DEG = 720.0        # frc_screw: two turns clockwise
+FRC_SCREW_DEG = 720.0        # frc_screw: two turns clockwise (oracle commands -1500: the tip drives the screw at ~40-50 %; the joint stops at -800)
 FRC_TILT_DEG = 15.0          # bottle / jar / board must not tilt this much
 FRC_LIFT_CM = 3.0            # ... nor be lifted
 FRC_BOARD_MOVE_CM = 2.0      # frc_screw: the board must not be pushed away
