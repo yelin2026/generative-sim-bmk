@@ -139,6 +139,15 @@ CAP_TEMPLATES: Dict[str, dict] = {
                    "desc": "move the item to a marked spot >= 0.3 m away on the same surface, without moving the base"},
     "place_in": {"caps": ["DEX", "SPA"], "sampler": "put", "card": "put", "t_max": 240, "null": ["not_all_in"], "skills": PUT_SKILLS,
                  "desc": "put the item into the container standing on the same table"},
+    # FINE (12-04): a long thin item (pen) lies on the table; grasp it near its top end, turn it upright in the hand
+    # above the container and lower it in standing (the asset's +z = its long axis: nine_fine pen_upright wrapper)
+    "place_in_upright": {"caps": ["DEX", "SPA"], "sampler": "put", "card": "put", "t_max": 240, "null": ["not_all_in"],
+                         # no transit: the turn itself carries the hand over the container (a level transit in the
+                         # top-grasp orientation ran wrist joint 7 into its limit, s5 verify 12-05)
+                         "skills": ["navigate(src)", "for o in objs: grasp(o), lift(o), upright(o, container), release(o)"],
+                         "lie": True, "end_upright_deg": 30.0,
+                         "desc": "the item lies on the table: pick it up, turn it upright and insert it into the container "
+                                 "standing (item axis vs world up < end_upright_deg at the end)"},
     # ---- 商超 A 轨第二批（12-02，《商超具身 BMK 任务设计》逐行）
     "nav_point": {"caps": ["MOB"], "sampler": "goto", "card": "goto_point", "t_max": 120, "null": ["never_reached"],
                   "mobile": True, "skills": ["navigate(goal)"], "point": True,
@@ -407,7 +416,7 @@ def _footprint(S5, a, p, yaw):
     return S5._pt(p).buffer(a.radius)
 
 
-def _place_container(S, src, st, cid, removed, prim=None, avoid=()):
+def _place_container(S, src, st, cid, removed, prim=None, avoid=(), zone_r=CONT_ZONE_R, zone_deg=CONT_ZONE_DEG, zone_mid_deg=0.0):
     """a container by its footprint (rectangle aligned with the table edge +-10 deg) in a wide zone in front of the
     stance, clear of `avoid` (footprints of what is already placed); returns (Placement, footprint polygon)"""
     np = _np()
@@ -415,7 +424,7 @@ def _place_container(S, src, st, cid, removed, prim=None, avoid=()):
     w = S.w
     a = w.asset(cid)
     free = w.free_region(src, removed)
-    zone = S5._sector(st[:2], st[2], r=CONT_ZONE_R, ang=CONT_ZONE_DEG)
+    zone = S5._sector(st[:2], st[2] + math.radians(zone_mid_deg), r=zone_r, ang=zone_deg)
     reg = free.buffer(-(0.5 * min(a.size[0], a.size[1]) + 0.01)).intersection(zone)
     for q in avoid:
         reg = reg.difference(q.buffer(0.5 * min(a.size[0], a.size[1]) + rules.OBJECT_GAP_M))
@@ -453,6 +462,79 @@ def _place_items(S, src, st, aids, removed, polys=(), taken=()):
                                 round(float(S.rng.uniform(-180, 180)), 2), src.name))
         taken.append((p, a.radius))
     return out
+
+
+LIE_GRIP_UP_FRAC = 0.33     # place_in_upright: grasp this share of the item length above its centre (toward the top end):
+                            # the fingers stay above the container rim when the item stands on the container floor
+LIE_HAND_JITTER_DEG = 20.0  # ... the level hand after the turn within this of the stance -> container bearing
+LIE_CONT_ZONE_R = (0.40, 0.70)   # ... and the container close in front (a level hand far out / to the side ran
+LIE_CONT_ZONE_DEG = 45.0         # wrist joint 7 into its limit, s5 verify 12-05)
+LIE_TRIES = 30
+
+
+def _r_lie(a):
+    return math.hypot(float(a.size[0]), float(a.size[2])) / 2
+
+
+def _lay_items(S, src, st, mv, removed, polys, aim=None):
+    """place_in_upright: re-place the movers lying on their side (roll +-90 about their x axis) with their long axis
+    across the stance heading, so the hand after the in-hand turn points away from the robot (as _s_upright); the
+    lying footprint (x by the long axis) clears the containers. aim: the point the turn happens over (the hand
+    then points from the stance toward it). Returns (placements, {prim: roll})"""
+    S5 = _S5()
+    w = S.w
+    free = w.free_region(src, removed)
+    region = free.intersection(S5._sector(st[:2], st[2], r=ITEM_ZONE_R, ang=ITEM_ZONE_DEG))
+    inner = free.buffer(-rules.PLACE_EDGE_MARGIN_M)
+    out, lie, taken = [], {}, []
+    for p in mv:
+        a = w.asset(p.asset_id)
+        # lying footprint: x across, the long axis (asset z) along the item yaw's normal (Rx(+-90): z -> -+y)
+        lo2, hi2 = (float(a.lo[0]), float(a.lo[2])), (float(a.hi[0]), float(a.hi[2]))
+        hw = max(abs(lo2[0]), abs(hi2[0]))
+        reg = region.buffer(-(hw + rules.PLACE_EDGE_MARGIN_M))
+        for poly in polys:
+            reg = reg.difference(poly.buffer(hw + rules.OBJECT_GAP_M))
+        for _ in range(LIE_TRIES):
+            q = S5._sample_point(S.rng, reg)
+            if q is None:
+                break
+            roll = 90.0 if S.rng.random() < 0.5 else -90.0
+            # hand after the turn = Rot(x_item, -roll) (0, 0, -1): heading yaw - 90 for roll +90, yaw + 90 for roll -90
+            jit = float(S.rng.uniform(-LIE_HAND_JITTER_DEG, LIE_HAND_JITTER_DEG))
+            head = math.degrees(st[2]) if aim is None else math.degrees(math.atan2(aim[1] - st[1], aim[0] - st[0]))
+            yaw = head + (90.0 if roll > 0 else -90.0) * (-1.0 if S.b.get("lie_hand_back") else 1.0) + jit
+            yaw = (yaw + 180.0) % 360.0 - 180.0
+            rect = S5.rect_poly(q, math.radians(yaw), lo2, hi2)
+            if not inner.contains(rect) or any(rect.distance(poly) < rules.OBJECT_GAP_M for poly in polys) \
+                    or any(rect.distance(t) < rules.OBJECT_GAP_M for t in taken):
+                continue
+            z = w.plane_z(src, q) + (-float(a.lo[1]) if roll > 0 else float(a.hi[1])) + 0.002
+            out.append(S5.Placement(p.prim, p.asset_id, (round(q[0], 4), round(q[1], 4), round(z, 4)), round(yaw, 2), src.name))
+            lie[p.prim] = roll
+            taken.append(rect)
+            break
+        else:
+            q = None
+        if q is None:
+            raise S5.SampleError(f"no free spot for the lying {p.asset_id} on {src.name}")
+    return out, lie
+
+
+def _in_stand(S, src, st, mv, stand, removed, polys):
+    """the stand on the table (item zone, clear of the containers), each mover standing on its inner floor (the
+    stand's container_inner lo z, else its bottom): returns (movers, stand placement)"""
+    S5 = _S5()
+    w = S.w
+    spl = _place_items(S, src, st, [stand], removed, polys)[0]
+    sa = w.asset(stand)
+    floor = float((sa.container_inner or {}).get("lo", [0.0, 0.0, float(sa.lo[2])])[2])
+    out = []
+    for p in mv:
+        a = w.asset(p.asset_id)
+        z = spl.xyz[2] + floor - float(a.lo[2]) + 0.002
+        out.append(S5.Placement(p.prim, p.asset_id, (spl.xyz[0], spl.xyz[1], round(z, 4)), p.yaw_deg, spl.prim))
+    return out, spl
 
 
 def _need(S, aids):
@@ -494,7 +576,16 @@ def _s_put(S, tp):
         cpl = Placement(cprim, cid, (floor[cprim]["xy"][0], floor[cprim]["xy"][1], floor[cprim]["z"]), floor[cprim]["yaw_deg"], "floor")
     polys = []
     if not ca.on_floor:
-        if S.rng.random() < 0.5:                         # container first, items around it
+        if tp.get("lie"):                                # the in-hand turn happens over the container: close in front
+            cpl, cpoly = _place_container(S, src, st, cid, removed, prim=cprim, zone_r=LIE_CONT_ZONE_R,
+                                          zone_deg=LIE_CONT_ZONE_DEG)
+            mv = _place_items(S, src, st, movers, removed, [cpoly])
+        elif b.get("cont_zone_deg"):                     # FINE (12-05): container bearing window [lo, hi] deg from the
+            lo_d, hi_d = (float(x) for x in b["cont_zone_deg"])   # stance heading (central targets failed the right arm)
+            cpl, cpoly = _place_container(S, src, st, cid, removed, prim=cprim, zone_deg=(hi_d - lo_d) / 2,
+                                          zone_mid_deg=(hi_d + lo_d) / 2)
+            mv = _place_items(S, src, st, movers, removed, [cpoly])
+        elif S.rng.random() < 0.5:                       # container first, items around it
             cpl, cpoly = _place_container(S, src, st, cid, removed, prim=cprim)
             mv = _place_items(S, src, st, movers, removed, [cpoly])
         else:                                            # items first, the (big) container where room is left
@@ -505,8 +596,17 @@ def _s_put(S, tp):
         polys.append(cpoly)
     else:
         mv = _place_items(S, src, st, movers, removed, polys)
+    stand_pl = None
+    if b.get("stand"):     # FINE-1 (12-05): the mover stands in a pen stand (a 1.8 cm pen lying flat is below the G2 pads)
+        mv, stand_pl = _in_stand(S, src, st, mv, b["stand"], removed, polys)
+        plc.append(stand_pl)
+    lie = {}
+    if tp.get("lie"):
+        mv, lie = _lay_items(S, src, st, mv, removed, polys, aim=cpl.xyz[:2])
     plc += mv
-    taken = [(p.xyz[:2], w.asset(p.asset_id).radius) for p in mv]
+    taken = [(p.xyz[:2], (_r_lie(w.asset(p.asset_id)) if p.prim in lie else w.asset(p.asset_id).radius)) for p in mv]   # distractors: circle
+    if stand_pl is not None:
+        taken.append((stand_pl.xyz[:2], w.asset(stand_pl.asset_id).radius))
     if tp.get("others_cm"):                               # SAF clutter: distractors hug the (first) mover
         region = w.free_region(src, removed)        # neighbours may sit outside the item zone (not grasped)
         for poly in polys:
@@ -522,13 +622,20 @@ def _s_put(S, tp):
         lo_box, _ = _box_of(ca)
         z = cpl.xyz[2] + lo_box[2] - a.lo[2] + 0.005
         plc.append(S5.Placement(S.uprim(aid), aid, (round(float(q[0]), 4), round(float(q[1]), 4), round(float(z), 4)), 0.0, cprim))
-    tg = [_grasp_tg(S, p) for p in mv] + [_drop_tg(S, ca, cprim)]
+    # lying movers: the place happens with the turned (level) hand, outside the grasp's IRM hand classes; the turn
+    # and the descent into the container are checked by primitives.expand (s5 verify), as for _s_upright
+    tg = [_grasp_tg(S, p) for p in mv] + ([] if lie else [_drop_tg(S, ca, cprim)])
     geo = _common_geo(S, src, st, cprim, ca)
     L = S._layout(st, plc, [{"stance": S5._st(st), "targets": tg}], geo, floor=floor, removed=removed, primary=mv[0].xyz[:2])
     L.params["targets"] = {"container": _container_target(S, ca, cpl)}
+    if lie:
+        L.params["lie"] = lie
+        L.params["grip_up"] = {p: float(b.get("grip_up_frac", LIE_GRIP_UP_FRAC)) * float(w.asset(a).size[2]) for p, a in
+                               ((q.prim, q.asset_id) for q in mv if q.prim in lie)}
     roles = {"container": cprim}
     roles.update({f"d{i}": p.prim for i, p in enumerate(mv, 1)})
-    roles.update({f"x{i}": p.prim for i, p in enumerate([p for p in plc if p not in mv and p.prim != cprim and p.support != cprim], 1)})
+    roles.update({f"x{i}": p.prim for i, p in enumerate([p for p in plc if p not in mv and p.prim != cprim and p.support != cprim
+                                                         and p is not stand_pl], 1)})
     roles.update({f"p{i}": p.prim for i, p in enumerate([p for p in plc if p.support == cprim], 1)})
     L.params["card_objs"] = roles
     L.params["answers"] = {"count": len(pre) + len(movers)}
@@ -2084,13 +2191,22 @@ def card(spec, assets, n_roles: dict) -> dict:
         nd, nx, npre = n_roles["d"], n_roles["x"], n_roles["p"]
         params = {"container": _ref(cat(b["container"])), "geo": {"type": "text"}}
         steps, ins = [], []
+        # FINE (12-04) per-task judge knobs from the project bind (or the template): the item stands at the end
+        # (absolute tilt of its +z vs world up), its centre within center_cm of the container's (xy), longer hold
+        up_deg = b.get("end_upright_deg", tp.get("end_upright_deg"))
+        ctr_cm = b.get("center_cm")
+        hold = float(b.get("hold_s", 1.0))
         for i in range(1, nd + 1):
             o = f"$d{i}"
             params[f"d{i}"] = _ref(cat(b["objs"][i - 1]))
             put = {"all": [_inbox(o, "$container"), {"released": {"obj": o}}]}
+            if up_deg:
+                put["all"].append({"not": {"tilted": {"obj": o, "min_deg": float(up_deg), "absolute": True}}})
+            if ctr_cm:
+                put["all"].append({"centered": {"a": o, "b": "$container", "max_cm": float(ctr_cm)}})
             steps += [{"id": f"grasp_{i}", "expr": {"holding": {"obj": o}}, "keep_until": f"in_{i}", "keep": {"holding": {"obj": o}}},
                       {"id": f"lifted_{i}", "expr": {"all": [{"holding": {"obj": o}}, {"lifted": {"obj": o, "min_cm": 3}}]}},
-                      {"id": f"in_{i}", "expr": put, "hold_s": 1.0, "keep_until": "end"}]
+                      {"id": f"in_{i}", "expr": put, "hold_s": hold, "keep_until": "end"}]
             ins.append(f"in_{i}")
         # real categories: bmk compile samples each object param from the asset contract by category (11-30: "object"
         # matched no contract instance -> s9 compile failed for every card with distractors / pre-placed items)
@@ -2138,6 +2254,16 @@ def card(spec, assets, n_roles: dict) -> dict:
         if tp.get("upright_deg"):
             fails["tipped_in_transit"] = {"desc": f"杯子倾斜过 ≥ {tp['upright_deg']:g}°（会洒）",
                                           "when": {"ever": {"tilted": {"obj": "$d1", "min_deg": tp["upright_deg"]}}}}
+        movers_in = {"local_box_count_ge": {"objs": movers, "frame": "$container", "lo": "$geo.box_lo", "hi": "$geo.box_hi", "n": nd}}
+        if up_deg:
+            fails["not_upright"] = {"desc": f"放进去了，但没有立着（倾斜 ≥ {float(up_deg):g}°）",
+                                    "when": {"all": [movers_in, {"any": [{"tilted": {"obj": o, "min_deg": float(up_deg), "absolute": True}}
+                                                                         for o in movers]}]}}
+        if ctr_cm:
+            fails["off_center"] = {"desc": f"放上去了，但中心偏差 ≥ {float(ctr_cm):g} cm",
+                                   "when": {"all": [movers_in, {"any": [{"not": {"centered": {"a": o, "b": "$container",
+                                                                                              "max_cm": float(ctr_cm)}}}
+                                                                        for o in movers]}]}}
         if kind == "stack":
             fails["fell_off"] = {"desc": "放上去后又掉下来了", "when": {"all": [{"step_done": {"id": "in_1"}}, {"not": {"step_ok": {"id": "in_1"}}}]}}
             fails["not_on_top"] = fails.pop("not_all_in")
