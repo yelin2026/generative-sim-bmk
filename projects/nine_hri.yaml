@@ -1,4 +1,5 @@
 # 9 类 x 3 BMK（12-04，主会话部分），每个 BMK 5 个 layout：人机交互 递物 / 澄清歧义 / 理解间接请求（Kosmo 茶室）
+# HRI-1 递橘子已移到 projects/nine_hri1.yaml（12-06：接物姿态的人，橙子递到掌心）；本项目的 HRI-1 输出保留为旧版本。
 name: nine_hri_g2m
 out: "{assets_root}/bmkgen_out/20261204/nine_hri_g2m"
 path_map:
@@ -35,8 +36,6 @@ tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
-    - {id: hri_handover_orange, template: hri_handover, src: center_north_island_table, bind: {obj: orange, person: person},
-       name_zh: "HRI-1 把物品递到人手里", zh: ["把橙子递给那边站着的人"], en: ["Hand the orange to the person standing over there."]}
     - {id: hri_clarify, template: lng_ambiguous, src: center_south_island_table, bind: {objs: [cola, sprite], clarify_text: "您要可乐还是雪碧？"},
        name_zh: "HRI-2 指令有歧义时主动澄清", zh: ["把那瓶饮料递给我"], en: ["Hand me that drink."]}
     - {id: hri_indirect, template: lng_indirect, src: bar_inner_low_counter, bind: {objs: [orange], container: bowl, distractors: [cola, sponge]},

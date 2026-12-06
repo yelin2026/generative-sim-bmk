@@ -267,9 +267,9 @@ def build(project_path: str, select: str = "passed", variants: bool = False, des
     if not entries:
         raise RuntimeError(f"nothing to export from {out} (select={select}): " + "; ".join(skipped[:5]))
     (pdir / "manifest.json").write_text(json.dumps(entries, indent=1, ensure_ascii=False))
-    # bmkgen-made assets outside the out dir (FEM cloth towels, bmkgen/cloth.py) travel with the package: the whole asset
-    # dir (cloth.usda + proxy + texture), not a base asset the evaluating machine has
-    for cr in [r for r in clo.outside if r.startswith("objects/bmkgen_cloth/")]:
+    # bmkgen-made assets outside the out dir (objects/bmkgen_*: FEM cloth towels bmkgen/cloth.py, posed people
+    # bmkgen/human_pose.py) travel with the package: the whole asset dir, not a base asset the evaluating machine has
+    for cr in [r for r in clo.outside if r.startswith("objects/bmkgen_")]:
         clo.outside.pop(cr)
         src = clo.assets / cr
         for f in sorted(src.parent.glob("*")):

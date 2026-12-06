@@ -495,7 +495,9 @@ for mf in glob.glob(os.path.join(out, "artifacts/s0_ingest/*/meta.json")):
     except (OSError, ValueError):
         continue
     sd = os.path.dirname(src)
-    for f in glob.glob(os.path.join(sd, "*.mdl")) + glob.glob(os.path.join(sd, "OMNIGIBSON_MDL_LICENSE.txt")):
+    # bmkgen-made source assets (objects/bmkgen_*: posed people, bmkgen/human_pose.py): the whole dir
+    made = glob.glob(os.path.join(sd, "*")) if "/objects/bmkgen_" in sd else []
+    for f in [g for g in made if os.path.isfile(g)] + glob.glob(os.path.join(sd, "*.mdl")) + glob.glob(os.path.join(sd, "OMNIGIBSON_MDL_LICENSE.txt")):
         for h, c in pm:
             if f.startswith(h.rstrip("/") + "/") and sub(c, c2p):
                 mdl.add(f"{h.rstrip('/')}\t{sub(c, c2p).rstrip('/')}\t{f[len(h):].lstrip('/')}")

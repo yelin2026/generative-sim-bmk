@@ -2034,25 +2034,45 @@ def _s_carry(S, tp):
     return L
 
 
-HANDOVER_PALM_FWD_M = 0.35      # palm centre in front of the person's body axis
-HANDOVER_PALM_Z_M = 0.95        # palm top above the floor (G2 counter-height place)
+HANDOVER_PALM_FWD_M = 0.35      # palm centre in front of the person's body axis   (an unposed person asset only:
+HANDOVER_PALM_Z_M = 0.95        # palm top above the floor                          a posed one gives its own palm)
 HANDOVER_ROBOT_D_M = (0.45, 0.70)   # robot base centre to the palm along the person's facing direction
 HANDOVER_ARM_Y_M = -0.20        # palm in the robot base frame: on the right arm's side
 HANDOVER_PERSON_R_M = 0.30      # floor clearance kept around the person's body axis
 HANDOVER_DIST_M = (1.5, 4.5)    # person from the grasp stance (a walk with the object)
 
 
+def handover_palm(w, pid: str) -> tuple:
+    """(x forward, y left, z up) of the receiving palm top centre in the person asset's frame: the palm a posed person
+    (bmkgen/human_pose.py, STAMP next to its source USD) holds out; else the fixed point in front of the body
+    (HANDOVER_PALM_FWD_M / _Z_M: an A-pose mannequin's hands hang at its hips - 12-06 HRI-1: the orange went to a
+    point in front of the belly, beside the person, not into a hand)"""
+    from . import human_pose
+    try:
+        path = next(a.get("path") for a in (w.ctx.p.assets or []) if a.get("id") == pid)
+        src = w.ctx.local(path) if path else None
+    except Exception:  # noqa: BLE001
+        src = None
+    d = human_pose.palm_of(src) if src else None
+    if d:
+        x, y, z = (float(v) for v in d["palm"])
+        return x, y, z
+    return HANDOVER_PALM_FWD_M, 0.0, HANDOVER_PALM_Z_M
+
+
 def _s_handover(S, tp):
     """object on the table (grasp stance st1); a standing person (bindings.person: a person asset, e.g. the stood-up
-    BEHAVIOR mannequin, front +x, kinematic) on free floor 1.5-4.5 m away, facing open floor; the hand-over palm in front
-    of the person; the robot stance facing the person with the palm on its right-arm side. layout.params.human =
-    the BMK_HUMAN config of the evaluate_sim_bmk scripted receiver (world frame)."""
+    BEHAVIOR mannequin, front +x, kinematic; best a posed receiver holding its palm out, bmkgen/human_pose.py) on free
+    floor 1.5-4.5 m away, facing open floor; the hand-over point = that palm (handover_palm); the robot stance facing
+    the person with the palm on its right-arm side. layout.params.human = the BMK_HUMAN config of the
+    evaluate_sim_bmk scripted receiver (world frame), its palm on the visible one."""
     np = _np()
     S5 = _S5()
     w, b = S.w, S.b
     src = S.surf("src")
     aid, pid = b["obj"], b["person"]
     a, pa = w.asset(aid), w.asset(pid)
+    px, py, pz = handover_palm(w, pid)
     removed = w.scene_prims_of(aid)
     st1 = S.stance(src, need_area=0.005, removed=removed, radius=a.radius)
     plc = S.place_objs(src, st1, [aid], removed)
@@ -2067,7 +2087,7 @@ def _s_handover(S, tp):
             continue
         yaw_p = float(S.rng.uniform(-math.pi, math.pi))
         n = np.array([math.cos(yaw_p), math.sin(yaw_p)])           # the person faces n
-        palm = bxy + n * HANDOVER_PALM_FWD_M
+        palm = bxy + n * px + np.array([-n[1], n[0]]) * py          # the palm in the person's frame -> world
         d = float(S.rng.uniform(*HANDOVER_ROBOT_D_M))
         yaw_r = yaw_p + math.pi                                     # robot faces the person
         fwd, left = -n, np.array([-math.sin(yaw_r), math.cos(yaw_r)])
@@ -2082,7 +2102,7 @@ def _s_handover(S, tp):
     floor = {pprim: {"asset_id": pid, "xy": [round(bxy[0], 4), round(bxy[1], 4)], "yaw_deg": round(math.degrees(yaw_p), 2),
                      "z": round(w.meta.floor_z - pa.lo[2] + 0.002, 4), "lo": pa.lo.tolist(), "hi": pa.hi.tolist(),
                      "fixed": True}}                                  # kinematic person: never moves
-    hand = [round(float(palm[0]), 4), round(float(palm[1]), 4), round(w.meta.floor_z + HANDOVER_PALM_Z_M, 4)]
+    hand = [round(float(palm[0]), 4), round(float(palm[1]), 4), round(w.meta.floor_z + pz, 4)]
     app = "side" if a.size[2] > 1.4 * max(a.size[:2]) else "top"
     sites = [{"stance": S5._st(st1), "targets": [{"kind": "grasp", "obj": plc[0].prim, "local": [0, 0, 0], "approach": app}]},
              {"stance": S5._st(st2), "targets": [{"kind": "place", "obj": None, "xyz": [hand[0], hand[1], hand[2] - a.lo[2] + 0.01],

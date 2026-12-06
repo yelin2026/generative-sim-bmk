@@ -56,6 +56,12 @@ def run(ctx) -> dict:
                 from .. import cloth
                 if cloth.ensure_asset(ctx.local(a["cloth"]["usd"]), ctx.local(a["path"]), a["cloth"].get("spec")):
                     ctx.log(f"[s0_ingest] {aid}: towel asset (re)built (bmkgen/cloth.py ensure_asset v{cloth.ASSET_VERSION})")
+            if a.get("pose"):          # posed person (bmkgen/human_pose.py): made by code from the stood-up mannequin
+                from .. import human_pose
+                spec = dict(a["pose"])
+                spec["from"] = ctx.local(spec["from"])
+                if human_pose.ensure(ctx.local(a["path"]), spec):
+                    ctx.log(f"[s0_ingest] {aid}: posed person (re)built (bmkgen/human_pose.py v{human_pose.POSE_VERSION})")
             m = ingest_one(ctx, a)
             res["assets"][aid] = {"size_m": [round(x, 4) for x in m.size_m], "mass_kg": round(m.mass_kg, 3),
                                   "collider": m.collider, "articulated": m.articulated}
