@@ -33,7 +33,7 @@ tasks:
        bind: {obj: water_glass, fluid: {template: "{assets_root}/objects/behavior1k_dec/water_glass/lvqgvn/usd/lvqgvn_fluid_tpl.usda", max_spill: 0.10}},
        name_zh: "LIQ-3 端水不洒", zh: ["把工作台上那杯水端到收银台上放下，别洒出来"],
        en: ["Carry the glass of water from the work table to the checkout counter and put it down without spilling."]}
-layout: {host: gpu4, per_task: 8, min_layouts: 5, n_try: 3000}
+layout: {host: gpu4, per_task: 6, min_layouts: 5, n_try: 3000}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 21640}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

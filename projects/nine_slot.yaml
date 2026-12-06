@@ -30,7 +30,7 @@ tasks:
   capability:
     - {id: plc_shelf_slot, template: place_slot, src: checkout_counter_main, dst: central_gondola_west_south_middle, bind: {obj: cola, neighbors: [can_b, can_c]},
        name_zh: "PLC-2 把商品放到货架指定货位", zh: ["把可乐放到中间货架中层两瓶饮料中间的空位上"], en: ["Put the cola into the empty slot between the two bottles on the middle layer of the central gondola."]}
-layout: {host: gpu4, per_task: 8, min_layouts: 5, n_try: 3000, place_reach_max_m: 0.95}
+layout: {host: gpu4, per_task: 6, min_layouts: 5, n_try: 3000, place_reach_max_m: 0.95}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 21120}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

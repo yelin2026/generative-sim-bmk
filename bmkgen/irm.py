@@ -187,6 +187,12 @@ def classify(app, x) -> np.ndarray:
     return out
 
 
+def bearing_mask(S, xy, max_deg: float):
+    """stances S (n, 3) [x, y, yaw_rad] that see xy within max_deg of their heading"""
+    b = np.degrees(np.arctan2(float(xy[1]) - S[:, 1], float(xy[0]) - S[:, 0])) - np.degrees(S[:, 2])
+    return np.abs((b + 180.0) % 360.0 - 180.0) <= float(max_deg)
+
+
 # ============================================================================ targets
 @dataclass
 class Target:
@@ -591,12 +597,15 @@ class IRM:
 
     def stances(self, targets: Sequence[Target], grid=None, fp=None, k: int = 20, scene=None, dfield=None,
                 walkable: Optional[Callable] = None, yaw_step_deg: float = YAW_STEP_DEG, min_clear=None,
-                scene_top: int = 60, log=None, max_exact: Optional[int] = None, robust: bool = False) -> List[dict]:
+                scene_top: int = 60, log=None, max_exact: Optional[int] = None, robust: bool = False,
+                bearing: Optional[tuple] = None) -> List[dict]:
         """ranked stances from which every target is reachable (see module doc). grid: nav.NavGrid (footprint
         clearance), fp: nav.Footprint, scene: primitives.SceneCloud (arm / carry clearance at the stance),
         dfield: nav.distance_field from the previous stance (nav cost), walkable(xy) -> bool (e.g. World.on_main),
         max_exact: stop after this many exact footprint tests (quick feasibility probes, s4); robust: the first
-        (grasp) target in the eroded map (IRM.robust: survives s5's object perturbations)"""
+        (grasp) target in the eroded map (IRM.robust: survives s5's object perturbations); bearing = (xy, max_deg):
+        only stances that see xy within max_deg of their heading, applied before the ranking (the sampler's bearing
+        limit; filtering the k best afterwards rejected 30-60 % of the fine / frc / grs draws, 12-04)"""
         S, sc, cls0 = self.candidates(targets[0], yaw_step_deg, robust=robust and targets[0].kind == "grasp")
         info = {"irm_cand": len(S)}
         if not len(S):
@@ -606,6 +615,12 @@ class IRM:
             ok, s2, c2 = self.target_ok(tg, S)
             S, sc, classes = S[ok], np.minimum(sc[ok], s2[ok]), [c[ok] for c in classes] + [c2[ok]]
         info["all_targets"] = len(S)
+        if bearing is not None and len(S):
+            keep = bearing_mask(S, *bearing)
+            S, sc, classes = S[keep], sc[keep], [c[keep] for c in classes]
+            info["bearing"] = len(S)
+            if not len(S):
+                return []
         # dedupe on a 2 cm / yaw grid
         q = np.column_stack([np.round(S[:, 0] / 0.02), np.round(S[:, 1] / 0.02), np.round(np.degrees(S[:, 2]) / yaw_step_deg)])
         _, first = np.unique(q, axis=0, return_index=True)

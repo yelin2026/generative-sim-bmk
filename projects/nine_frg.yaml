@@ -28,7 +28,7 @@ tasks:
   templates: [open_articulated]
   require_mobile_share: 0.0
   max_tasks: 1
-layout: {host: gpu4, per_task: 8, min_layouts: 5, n_try: 1500}
+layout: {host: gpu4, per_task: 6, min_layouts: 5, n_try: 1500}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 21300}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

@@ -41,7 +41,7 @@ tasks:
        name_zh: "HRI-2 指令有歧义时主动澄清", zh: ["把那瓶饮料递给我"], en: ["Hand me that drink."]}
     - {id: hri_indirect, template: lng_indirect, src: bar_inner_low_counter, bind: {objs: [orange], container: bowl, distractors: [cola, sponge]},
        name_zh: "HRI-3 理解间接请求", zh: ["我有点饿了，给我拿个水果放碗里"], en: ["I'm a bit hungry - put a fruit in the bowl for me."]}
-layout: {host: gpu4b, per_task: 8, min_layouts: 5, n_try: 1500}
+layout: {host: gpu4b, per_task: 6, min_layouts: 5, n_try: 1500}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 21360}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

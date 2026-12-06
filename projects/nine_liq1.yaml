@@ -43,7 +43,7 @@ tasks:
     name_zh: "LIQ-1 量杯倒水进碗"
     zh: ["把水杯里的水倒进碗里"]
     en: ["Pour the water from the glass into the bowl."]
-layout: {host: gpu4, per_task: 8, min_layouts: 5, n_try: 3000}
+layout: {host: gpu4, per_task: 6, min_layouts: 5, n_try: 3000}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 21500}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
