@@ -2813,9 +2813,15 @@ def card(spec, assets, n_roles: dict) -> dict:
         return c
     if kind == "hang_on":
         params = {"obj": _ref(cat(b["obj"])), "hook": {"type": "text"}, "geo": {"type": "text"}}
-        steps = [{"id": "grasp", "expr": {"holding": {"obj": "$obj"}}, "keep_until": "carried", "keep": {"holding": {"obj": "$obj"}}},
-                 {"id": "lifted", "expr": {"all": [{"holding": {"obj": "$obj"}}, {"lifted": {"obj": "$obj", "min_cm": 5}}]}},
-                 {"id": "carried", "expr": {"all": [{"holding": {"obj": "$obj"}}, {"displaced": {"obj": "$obj", "min_cm": 25}},
+        # held: the judge's holding needs two opposed finger normals; a pinch on the top of a curved handle bar wedges
+        # the cup with both normals pointing down (12-07 ego hang cup 3: carried and hung, held never set) -> also a
+        # closed hand in contact, its centre at the object, the object lifted
+        held = {"any": [{"holding": {"obj": "$obj"}},
+                        {"all": [{"not": {"released": {"obj": "$obj"}}}, {"gripper_near": {"obj": "$obj", "cm": 2.0}},
+                                 {"lifted": {"obj": "$obj", "min_cm": 2}}]}]}
+        steps = [{"id": "grasp", "expr": held, "keep_until": "carried", "keep": held},
+                 {"id": "lifted", "expr": {"all": [held, {"lifted": {"obj": "$obj", "min_cm": 5}}]}},
+                 {"id": "carried", "expr": {"all": [held, {"displaced": {"obj": "$obj", "min_cm": 25}},
                                                     {"near_point": {"obj": "$obj", "xy": "$geo.goal_xy", "dist_m": 0.5}}]}},
                  {"id": "hung", "expr": {"hung": {"obj": "$obj", "hook": "$hook"}}, "hold_s": 1.0, "keep_until": "end"}]
         fails = {"never_grasped": {"desc": "一直没抓住目标物体", "when": {"not": {"step_done": {"id": "grasp"}}}},
@@ -2825,7 +2831,7 @@ def card(spec, assets, n_roles: dict) -> dict:
                               "when": {"all": [{"step_done": {"id": "carried"}}, {"released": {"obj": "$obj"}},
                                                {"not": {"hung": {"obj": "$obj", "hook": "$hook"}}}]}},
                  "still_holding": {"desc": "到了挂钩旁但一直没松手",
-                                   "when": {"all": [{"holding": {"obj": "$obj"}},
+                                   "when": {"all": [held,
                                                     {"near_point": {"obj": "$obj", "xy": "$geo.goal_xy", "dist_m": 0.2}}]}}}
         c = _hdr(spec, "basic", params, ["$obj"], instr)
         c.update(steps=steps, goal={"step_ok": {"id": "hung"}}, violations=VIOL,
