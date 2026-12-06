@@ -995,7 +995,8 @@ class Sampler:
                     g = self._given_xy(at["goal_xy"], at.get("jitter_m")) if at.get("goal_xy") else _sample_point(self.rng, region)
                     if g is None:
                         raise SampleError(f"no goal spot on {dst.name}")
-                    pt = I.Target(xyz=[g[0], g[1], dst.top_z + hand_dz], kind="place", classes_base=[pick1["classes"][0]])
+                    gz_hand = float(at["goal_z"]) if at.get("goal_z") is not None else dst.top_z + hand_dz   # hang: rod height
+                    pt = I.Target(xyz=[g[0], g[1], gz_hand], kind="place", classes_base=[pick1["classes"][0]])
                     c2 = M.stances([pt], dfield=w.dfield(st1[:2], w.grid), **q)
                     if c2:
                         reach = float((self.w.ctx.p.raw.get("layout") or {}).get("place_reach_max_m", PLACE_REACH_MAX_M))
@@ -1022,7 +1023,7 @@ class Sampler:
             st2 = self._close_stance(g, st2)
         prim = f"/World/Objects/{_name(aid)}"
         plc = [Placement(prim, aid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(yaw, 2), src.name)]
-        gz = w.plane_z(dst, g)
+        gz = w.plane_z(dst, g) if at.get("goal_z") is None else float(at["goal_z"]) + a.lo[2] - 0.01
         app = "side" if a.size[2] > 1.4 * max(a.size[:2]) else "top"
         sites = [{"stance": _st(st1), "targets": [{"kind": "grasp", "obj": prim, "local": [0, 0, 0], "approach": app}]},
                  {"stance": _st(st2), "targets": [{"kind": "place", "obj": None, "xyz": [g[0], g[1], gz - a.lo[2] + 0.01], "approach": "top"}]}]
@@ -1036,8 +1037,8 @@ class Sampler:
         L = self._layout(start, plc, sites, geo, removed=removed, primary=plc[0].xyz[:2])
         L.params["stance_source"] = "irm"
         if at:
-            L.params["given"] = {k: at[k] for k in ("xy", "yaw", "goal_xy", "start", "still", "jitter_m", "min_nav_m", "min_object_gap_m",
-                                                         "yaw_alt_deg", "max_branch_dq", "source")
+            L.params["given"] = {k: at[k] for k in ("xy", "yaw", "goal_xy", "goal_z", "start", "still", "jitter_m", "min_nav_m",
+                                                         "min_object_gap_m", "yaw_alt_deg", "max_branch_dq", "source")
                                  if k in at}
         if at.get("yaw") is not None:
             L.params["given"]["yaw_used"] = round(yaw, 2)

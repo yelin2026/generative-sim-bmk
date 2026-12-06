@@ -763,6 +763,8 @@ class HostPlanner:
                 continue
             elif op == "push":                  # held-tool push: checked by primitives.expand (verify_expand)
                 continue
+            elif op == "hang":                  # hang_on rod insertion: checked by primitives.expand (verify_expand)
+                continue
             elif op == "pour":
                 # primitives._pour: carry -> pre-pour pose (lip above the receiver). The tilt itself (wrist roll about
                 # the lip) is left to the genie expand of s5's verify / s8: only the pre-pour pose is checked here.

@@ -131,8 +131,97 @@ def _handle_colliders(usd: str) -> list:
     return []
 
 
+def add_rack(sc: synth.EgoScene, Ssc: dict) -> list:
+    """hang version: a back plate standing on the end support and one rod per recorded hook (the handle point of a hung
+    object at its end pose, SLAM frame), rods along the loop axis pointing to the aisle (the start support side),
+    lowered to EGO_HOOK_Z_M and spread to EGO_HOOK_MIN_GAP_M. Returns the hooks [{id, obj, point, dir, rod_lo, rod_hi}]
+    (sim frame) and adds the boxes to sc."""
+    fx = Ssc.get("end_fixture") or {}
+    hooks = [h for h in fx.get("hooks") or []]
+    if not hooks:
+        raise ValueError("hang version: no hooks in the recording (no object ends hung)")
+    fz = sc.floor_z_slam
+    P = np.array([synth.to_sim(np.array(h["point"], float), fz) for h in hooks])
+    A = np.array([h["loop_axis"] for h in hooks], float)[:, :2]
+    A /= np.linalg.norm(A, axis=1, keepdims=True)
+    n = A[0].copy()
+    for a in A[1:]:
+        n += a if float(np.dot(a, n)) >= 0 else -a
+    n /= np.linalg.norm(n)
+    aisle = np.mean(np.array(sc.supports["start"]["polygon"]), axis=0) - P[:, :2].mean(axis=0)
+    if float(np.dot(n, aisle)) < 0:
+        n = -n
+    e = np.array([n[1], -n[0]])                                     # along the rack
+    c = P.mean(axis=0)
+    from shapely.geometry import LineString, Polygon
+    ring = Polygon(sc.supports["end"]["polygon"]).exterior
+    hit = ring.intersection(LineString([tuple(c[:2]), tuple(c[:2] + n * 3.0)]))
+    if not hit.is_empty:                                            # front edge of the end support along the rods
+        pts = [hit] if hit.geom_type == "Point" else list(getattr(hit, "geoms", []))
+        d = min(float(np.dot(np.array([q.x, q.y]) - c[:2], n)) for q in pts)
+        if d > rules.EGO_RACK_FRONT_M:
+            c[:2] += n * (d - rules.EGO_RACK_FRONT_M)
+            sc.notes.append(f"hooks brought forward {d - rules.EGO_RACK_FRONT_M:.3f} m ({d:.3f} -> {rules.EGO_RACK_FRONT_M:.3f} m "
+                            f"behind the end support front edge, robot reach)")
+    s = (P[:, :2] - c[:2]) @ e
+    order = np.argsort(s)
+    gap = max(rules.EGO_HOOK_MIN_GAP_M, float(np.min(np.diff(np.sort(s)))) if len(s) > 1 else 0.0)
+    s_new = np.empty(len(s))
+    s_new[order] = (np.arange(len(s)) - (len(s) - 1) / 2) * gap
+    z = min(float(P[:, 2].max()), rules.EGO_HOOK_Z_M)
+    if z < float(P[:, 2].max()):
+        sc.notes.append(f"hooks lowered from {float(P[:, 2].max()):.3f} to {z:.3f} m above the floor (robot reach)")
+    yaw = math.degrees(math.atan2(n[1], n[0]))
+    top = sc.supports["end"]["top_z"]
+    L, hole = rules.EGO_ROD_LEN_M, rules.EGO_HOOK_HOLE_FROM_PLATE_M
+    out = []
+    for i, h in enumerate(hooks):
+        p = np.array([*(c[:2] + e * s_new[i]), z])
+        n3 = np.array([n[0], n[1], 0.0])
+        mid = p + n3 * (L / 2 - hole)
+        sc.boxes.append(synth.Box(name=f"rod_{i + 1}", center=mid.round(4).tolist(), size=[L, rules.EGO_ROD_W_M, rules.EGO_ROD_W_M],
+                                  yaw_deg=round(yaw, 2), color=[0.75, 0.75, 0.78], kind="rod"))
+        a0, a1 = p - n3 * 0.05, p + n3 * (L - hole)
+        r = rules.EGO_ROD_W_M / 2 + 0.003
+        out.append({"id": f"Hook{i + 1}", "obj": h["obj"], "point": p.round(4).tolist(), "dir": n.round(4).tolist(),
+                    "rod_lo": (np.minimum(a0, a1) - r).round(4).tolist(), "rod_hi": (np.maximum(a0, a1) + r).round(4).tolist()})
+    plate_c = c[:2] - n * (hole + 0.01)
+    # end-support clutter boxes (the scanned rack / wall behind it) are cut back to behind the plate: the rods and the
+    # hung cups need the space in front of it (12-06: end_clutter_1, 2.07 x 0.36 x 0.69 m, held the hook points)
+    back = plate_c - n * 0.01                                       # plate back face (point on it)
+    for b in list(sc.boxes):
+        if b.kind != "clutter" or not b.name.startswith("end_"):
+            continue
+        yw = math.radians(b.yaw_deg)
+        u = np.array([-math.sin(yw), math.cos(yw)])                 # box local y
+        if float(np.dot(u, n)) < 0:
+            u = -u
+        cu = float(np.dot(np.array(b.center[:2]), u))
+        lo_u, hi_u = cu - b.size[1] / 2, cu + b.size[1] / 2
+        if b.center[2] + b.size[2] / 2 < z - 0.15:                  # low clutter: below the hung cups
+            continue
+        lim = float(np.dot(back, u)) - rules.EGO_RACK_CLUTTER_CLEAR_M
+        if hi_u <= lim:
+            continue
+        if lim <= lo_u + 0.02:
+            sc.boxes.remove(b)
+            sc.notes.append(f"hang rack: clutter {b.name} removed (in front of the rack plate)")
+            continue
+        d = hi_u - lim
+        b.size = [b.size[0], round(b.size[1] - d, 4), b.size[2]]
+        b.center = [round(b.center[0] - u[0] * d / 2, 4), round(b.center[1] - u[1] * d / 2, 4), b.center[2]]
+        sc.notes.append(f"hang rack: clutter {b.name} cut back {d:.3f} m (behind the rack plate)")
+    span = float(s_new.max() - s_new.min()) + 0.20
+    hz = z + 0.08 - top
+    sc.boxes.append(synth.Box(name="rack_plate", center=[round(float(plate_c[0]), 4), round(float(plate_c[1]), 4), round(top + hz / 2, 4)],
+                              size=[0.02, round(span, 3), round(hz, 3)], yaw_deg=round(yaw, 2), color=[0.55, 0.4, 0.28],
+                              kind="rack"))
+    sc.notes.append(f"hang rack: {len(out)} rods at {z:.3f} m, {gap:.3f} m apart, along {np.round(n, 3).tolist()}")
+    return out
+
+
 def project_dict(name: str, ep, S: dict, sc: synth.EgoScene, plan: dict, scene_rel: str, obj_rel: dict, host: str,
-                 card: bool = False, scene_sha: str = "") -> dict:
+                 card: bool = False, scene_sha: str = "", version: str = "carry_place", hooks=None) -> dict:
     sup = sc.supports
     robot = dict(ROBOT_G2)
     if card:
@@ -149,13 +238,42 @@ def project_dict(name: str, ep, S: dict, sc: synth.EgoScene, plan: dict, scene_r
             ann.update(_usd_physics(o.usd))
         a = {"id": oid, "path": "{assets_root}/" + obj_rel[oid], "provided": {"annotation": ann}}
         kc = _handle_colliders(o.usd) if o.usd else []
-        if kc:
+        if version == "hang":           # the delivered colliders as they are (the cavity boxes fill the handle hole)
+            a["keep_colliders"] = True
+            a["angular_damping"] = rules.EGO_HANG_DAMPING
+            ann["grasps"] = [{"pos": list(rules.EGO_HANG_GRASP), "approach": [0.0, 0.0, -1.0], "closing": [0.0, 1.0, 0.0],
+                              "width_m": 0.015, "kind": "top", "score": 1.0, "source": "ego:hang"}]
+        elif kc:
             a["keep_colliders"] = kc
         assets.append(a)
     names = {a["id"]: a["provided"]["annotation"]["name_zh"] for a in assets}
     tasks = []
+    hk = {h["obj"]: h for h in hooks or []}
     for t in plan["tasks"]:
         oid = t["obj"]
+        if version == "hang":
+            h = hk[oid]
+            n = min(t["n_same"], 3)
+            rz, re_ = RANK_ZH[n][min(t["rank"], n - 1)], RANK_EN[n][min(t["rank"], n - 1)]
+            nz, ne = names[oid], _words(oid)
+            src_c = np.mean(np.array(sup["start"]["polygon"]), axis=0)
+            dst_c = np.mean(np.array(sup["end"]["polygon"]), axis=0)
+            hz = h["point"][2] + rules.EGO_HANG_GRASP[2] - rules.EGO_HANG_HOLE[2]
+            tasks.append({
+                "id": f"ego_hang_{oid}", "template": "hang_on",
+                "src": {"at": [round(float(src_c[0]), 4), round(float(src_c[1]), 4), sup["start"]["top_z"]]},
+                "dst": {"at": [round(float(dst_c[0]), 4), round(float(dst_c[1]), 4), sup["end"]["top_z"]]},
+                "bind": {"obj": oid,
+                         "hang": {"hook": h["id"], "point": h["point"], "dir": h["dir"], "hole": list(rules.EGO_HANG_HOLE)},
+                         "at": {"xy": t["xy"], "yaw": t["yaw"], "goal_xy": h["point"][:2], "goal_z": round(hz, 4),
+                                "start": t["start"], "still": [x for x in t["still"] if len(x) == 4],
+                                "min_nav_m": rules.EGO_MIN_NAV_M, "min_object_gap_m": rules.EGO_MIN_OBJECT_GAP_M,
+                                "yaw_alt_deg": list(rules.EGO_YAW_ALT_DEG), "max_branch_dq": rules.EGO_MAX_BRANCH_DQ,
+                                "source": f"ego {ep.episode_id} frames {t['frames'][0]}-{t['frames'][1]}"}},
+                "name_zh": f"EGO.HANG 把{nz}挂到杯架挂钩上",
+                "zh": [f"把台面上{rz}那只{nz}拿过去，挂到对面杯架的挂钩上"],
+                "en": [f"Take the {re_}{ne} from the worktop and hang it on a hook of the cup rack on the other side."]})
+            continue
         n = min(t["n_same"], 3)
         rz, re_ = RANK_ZH[n][min(t["rank"], n - 1)], RANK_EN[n][min(t["rank"], n - 1)]
         nz, ne = names[oid], _words(oid)
@@ -177,7 +295,7 @@ def project_dict(name: str, ep, S: dict, sc: synth.EgoScene, plan: dict, scene_r
     return {
         "name": name,
         "out": "{assets_root}/bmkgen_out/" + name,
-        "input": {"kind": "ego", "dir": str(ep.root), "episode": ep.episode_id, "version": "carry_place",
+        "input": {"kind": "ego", "dir": str(ep.root), "episode": ep.episode_id, "version": version,
                   "scene": scene_rel + "/ego_scene.json", **({"lowered": sc.lowered} if sc.lowered else {})},
         "path_map": [["{assets_root}", "/geniesim_assets"], ["{genie_sim}", "/workspace"]],
         # sim_support off: the synthesized colliders are convex boxes (= their meshes), and the probe would start Isaac
@@ -194,6 +312,12 @@ def project_dict(name: str, ep, S: dict, sc: synth.EgoScene, plan: dict, scene_r
         "llm": dict(LLM),
         "isaac": {"cmd": "tools/run_in_isaac.sh"},
         "external": {"bmk_repo": "{bmk_repo}", "bmk_mirror": "{bmk_mirror}", "genie_sim": "{genie_sim}"},
+        **({"contract_extra": {
+            "parts": {a["id"]: {"hang_hole": {"derive": "local_box", "lo": list(rules.EGO_HANG_HOLE_BOX[0]),
+                                              "hi": list(rules.EGO_HANG_HOLE_BOX[1])}} for a in assets},
+            "instances": [{"category": "hook", "id": h["id"], "name_zh": f"挂钩{i + 1}", "prim": f"/World/Scene/rod_{i + 1}",
+                           "parts": {"rod": {"derive": "world_box", "lo": h["rod_lo"], "hi": h["rod_hi"]}}}
+                          for i, h in enumerate(hooks)]}} if version == "hang" else {}),
     }
 
 
@@ -219,7 +343,7 @@ def _yaml(d) -> str:
 
 def build(root: str, name: str, project_path: Path, host: str = "gpu4", scan: bool = True, sync_hosts=(),
           variant: str = "", no_clutter=(), alone: bool = False,
-          max_top: Optional[float] = rules.EGO_G2_MAX_SUPPORT_TOP_M, log=print) -> dict:
+          max_top: Optional[float] = rules.EGO_G2_MAX_SUPPORT_TOP_M, version: str = "carry_place", log=print) -> dict:
     ep = reader.load(root)
     S = inspect.summarize(ep)
     rp_path = replay.find(root)
@@ -232,7 +356,10 @@ def build(root: str, name: str, project_path: Path, host: str = "gpu4", scan: bo
     radius = max(rs) if rs else 0.06                  # goal spacing: the largest object footprint
     sc = synth.build(ep, S["scene"], rp, radius=radius, max_top=max_top,
                      clutter_roles=[r for r in ("start", "end") if r not in no_clutter])
+    hooks = add_rack(sc, S["scene"]) if version == "hang" else None
     ar = Path(sitecfg.path("assets_root")).expanduser()
+    if version == "hang" and not variant:
+        variant = "hang"
     scene_rel = f"background/ego/{ep.episode_id}" + (f"_{variant}" if variant else "")   # debug variants: own scene dir
     sd = ar / scene_rel
     sd.mkdir(parents=True, exist_ok=True)
@@ -255,13 +382,14 @@ def build(root: str, name: str, project_path: Path, host: str = "gpu4", scan: bo
     if alone:                                         # debug: each object alone (no other objects in its layout)
         for t in plan["tasks"]:
             t["still"] = []
-    (sd / "ego_scene.json").write_text(json.dumps({**sc.to_dict(), "plan": plan, "segments": S["segments"]},
+    (sd / "ego_scene.json").write_text(json.dumps({**sc.to_dict(), "plan": plan, "segments": S["segments"], "hooks": hooks},
                                                   ensure_ascii=False, indent=1, default=float))
     import hashlib
     sha = hashlib.sha256((sd / "background.usda").read_bytes()).hexdigest()[:16]
-    P = project_dict(name, ep, S, sc, plan, scene_rel, obj_rel, host, card=(ar / ROBOT_G2_CARD).is_file(), scene_sha=sha)
+    P = project_dict(name, ep, S, sc, plan, scene_rel, obj_rel, host, card=(ar / ROBOT_G2_CARD).is_file(), scene_sha=sha,
+                     version=version, hooks=hooks)
     project_path.parent.mkdir(parents=True, exist_ok=True)
-    project_path.write_text(f"# generated by python -m bmkgen.ego.build from {root} (ego input, carry-and-place version)\n"
+    project_path.write_text(f"# generated by python -m bmkgen.ego.build from {root} (ego input, {version} version)\n"
                             + _yaml(P))
     log(f"[ego.build] scene {sd / 'background.usda'} ({len(sc.boxes)} boxes, {0 if sc.scan is None else len(sc.scan)} "
         f"backdrop points); {len(plan['tasks'])} tasks -> {project_path}")
@@ -283,6 +411,8 @@ def main(argv=None) -> int:
     ap.add_argument("--no-clutter", action="append", default=[], choices=["start", "end"],
                     help="debug: leave out the clutter boxes of this support")
     ap.add_argument("--alone", action="store_true", help="debug: each object alone in its layout (no other objects)")
+    ap.add_argument("--version", default="carry_place", choices=["carry_place", "hang"],
+                    help="carry_place: put the objects down on the end support; hang: hang them on synthesized hook rods")
     ap.add_argument("--max-top", type=float, default=rules.EGO_G2_MAX_SUPPORT_TOP_M,
                     help="lower supports above this (m above the floor) to it: the robot's reach (default: G2); <= 0 keeps "
                          "the recorded heights")
@@ -292,7 +422,7 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     build(a.episode, a.name, Path(a.project or f"projects/{a.name}.yaml"), host=a.host, scan=not a.no_scan,
           sync_hosts=a.sync, max_top=a.max_top if a.max_top and a.max_top > 0 else None, variant=a.variant,
-          no_clutter=a.no_clutter, alone=a.alone)
+          no_clutter=a.no_clutter, alone=a.alone, version=a.version)
     return 0
 
 

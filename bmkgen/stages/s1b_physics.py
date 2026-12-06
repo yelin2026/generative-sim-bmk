@@ -435,6 +435,12 @@ def estimate(ctx, m: AssetMeta, rig: dict) -> dict:
     mass = params.get("mass_kg", {}).get("value", m.mass_kg or 0.0)
     scls = PR.solver_class(m.articulated, wheeled, float(mass or 0.0))
     solver = {"class": scls, **PR.solver_settings(scls)}
+    # project assets[].angular_damping (opt-in): a body that hangs and must come to rest (12-06 ego cups on a hook rod:
+    # undamped they swung 28-109 deg for > 4 s; 3.0 settles in ~5 s at 73 deg, recorded 75-86)
+    pa = next((x for x in (ctx.p.raw.get("assets") or []) if x.get("id") == m.asset_id), {})
+    if pa.get("angular_damping") is not None:
+        solver["angular_damping"] = float(pa["angular_damping"])
+        notes.append(f"angular damping {solver['angular_damping']} (project)")
     # a container's grasp test only reports: its failure must not move the mass / friction of a basket the tasks
     # put things into (12-01: the plate's rim pinch failed and calibration doubled its friction to 0.9)
     report_only = ["grasp_hold", "carry"] if m.container_inner and "grasp_hold" in tests else []

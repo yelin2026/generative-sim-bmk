@@ -378,6 +378,8 @@ def card_bindings(task: TaskSpec, layout: Layout, scene: SceneMeta, assets: Dict
     for k, prim in (layout.params.get("card_objs") or {}).items():     # capability templates: explicit roles
         out[k] = obj_name(prim)
     out["geo"] = geo_for(task, layout, scene, assets)
+    if isinstance(b.get("hang"), dict) and b["hang"].get("hook"):     # hang_on: the hook (contract instance) id
+        out["hook"] = b["hang"]["hook"]
     return out
 
 
@@ -797,8 +799,11 @@ def update_init_states(gs: Path, project: str, subs: List[str], rc: dict) -> Pat
     return p
 
 
-def write_contract(path: Path, objs: List[dict], assets: Dict[str, AssetMeta]):
+def write_contract(path: Path, objs: List[dict], assets: Dict[str, AssetMeta], extra: Optional[dict] = None):
+    """extra (project contract_extra, opt-in): {parts: {asset_id: {part: rule}}} added to that asset's instances,
+    {instances: [{category, id, name_zh, parts}]} extra judge-only instances (ego hang version: hook rods as world_box)"""
     import yaml
+    extra = extra or {}
     cats: Dict[str, list] = {}
     seen = set()
     for ob in objs:
@@ -815,7 +820,11 @@ def write_contract(path: Path, objs: List[dict], assets: Dict[str, AssetMeta]):
             inst["parts"] = {"door": {"joint_index": 0, **({"unit": "m"} if getattr(j0, "kind", getattr(j0, "type", "")) == "prismatic" else {})}}
             for ji, jj in enumerate(movable[1:], 1):     # FRC jar: j1 = lid lift (prismatic, metres); DOF order = USD order
                 inst["parts"][f"j{ji}"] = {"joint_index": ji, **({"unit": "m"} if getattr(jj, "kind", getattr(jj, "type", "")) == "prismatic" else {})}
+        if (extra.get("parts") or {}).get(ob["asset_id"]):
+            inst.setdefault("parts", {}).update(extra["parts"][ob["asset_id"]])
         cats.setdefault(a.category if a else "object", []).append(inst)
+    for x in extra.get("instances") or []:
+        cats.setdefault(x.get("category", "fixture"), []).append({k: v for k, v in x.items() if k != "category"})
     data = {"version": "bmkgen-0.1", "source": "generative-sim-bmk bmkgen/genie_task.py (foreground objects of the bmkgen tasks)",
             "floor_z": 0.0, "grip_nominal_n": 28, "grip_delta": rules.JUDGE_GRIP_DELTA,
             "robot_radius_m": 0.35, "control_hz": G2_DEFAULTS["control_hz"],
@@ -1048,7 +1057,7 @@ def build_all(ctx, tasks: List[TaskSpec], layouts: Dict[str, List[Layout]], scen
     if n_reused:
         ctx.log(f"[s6] reused {n_reused}/{len(man)} unchanged layouts")
     ip = update_init_states(gs, p.name, [e["task"] for e in man], rc)
-    contract = write_contract(ctx.out / "contract.yaml", objs_all, assets)
+    contract = write_contract(ctx.out / "contract.yaml", objs_all, assets, p.raw.get("contract_extra"))
     for e in man:
         e["contract"] = str(contract)
     (ctx.out / "manifest_g2m.json").write_text(json.dumps(man, indent=1, ensure_ascii=False))

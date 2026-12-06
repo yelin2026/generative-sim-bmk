@@ -519,6 +519,20 @@ EGO_MIN_NAV_M = 0.3              # ego layouts: shortest drive (the recorded sce
                                  # counters, the G2 turns around with ~0.4-0.9 m of base travel; MIN_NAV_DISTANCE_M 1.5 m cannot hold)
 EGO_MIN_OBJECT_GAP_M = 0.03      # ego layouts: neighbour gap check (recorded spots kept; 12-06 cups stood 5 cm apart < OBJECT_GAP_M;
                                  # whether the fingers clear the neighbour is left to the s8 reference run)
+EGO_HOOK_Z_M = 1.00              # ego hang version: hook rods above this (recorded 1.11-1.13 m) are lowered to it (G2 reach;
+                                 # 12-07 s5: at 1.05 m, 45 cm behind the counter front, 0/120 layouts reached)
+EGO_RACK_FRONT_M = 0.25          # ... and the hook points brought forward to this far behind the end support's front edge
+EGO_HOOK_MIN_GAP_M = 0.12        # ... and spread to at least this apart along the rack (recorded 7 cm: hung cups would touch)
+EGO_RACK_CLUTTER_CLEAR_M = 0.03  # end clutter boxes end this far behind the rack plate back face (skew margin)
+EGO_ROD_LEN_M = 0.13             # rod length from the back plate (5 mm square bar)
+EGO_ROD_W_M = 0.005
+EGO_HOOK_HOLE_FROM_PLATE_M = 0.095   # the handle hole ends this far from the plate: the G2 fingers reach 7.5 cm along the rod
+EGO_HANG_HOLE = (0.0425, 0.0, 0.010)  # handle hole point in the cup frame (delivered colliders: Bowl hull to x 0.038, handle
+                                      # bar from 0.046-0.053, z 0.002-0.020)
+EGO_HANG_GRASP = (0.062, 0.0, 0.015)  # handle grasp for hanging: the pads (+-11.5 mm about the grasp) start at x 0.0505, 5.5 mm
+                                      # off the 5 mm rod through the hole (s1b 12-06: x 0.060-0.0615 held)
+EGO_HANG_HOLE_BOX = ((0.038, -0.009, 0.002), (0.048, 0.009, 0.020))   # judge hang_hole (local box)
+EGO_HANG_DAMPING = 3.0           # cup angular damping: 12-06 H2 undamped it swung 28-109 deg > 4 s, 3.0 settles in ~5 s at 73 deg
 EGO_MAX_BRANCH_DQ = 2.8          # ego layouts: bind.at.max_branch_dq (primitives.BRANCH_DQ_MAX). 12-06 cups: the plans
                                  # that swung the right shoulder 3.5-3.6 rad to a cup 0.75 m away turned the base 25 deg
                                  # (gripper 13 cm off the handle) and knocked cups off the worktop; direct plans were <= 2.6

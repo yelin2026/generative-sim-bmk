@@ -144,6 +144,12 @@ CAP_TEMPLATES: Dict[str, dict] = {
                   "skills": ["navigate(src)", "grasp(tool)", "pull(tool, 0.10)", "press_twist(obj, -1500)"],
                   "desc": "FRC-2: take the screwdriver from its holder, set the tip on the screw head and drive it >= 2 "
                           "turns clockwise; torque reaches the screw only while the tip presses down (>= ~5 N)"},
+    "hang_on": {"caps": ["DEX", "MOB", "SPA"], "sampler": "place_on", "card": "hang_on", "t_max": 300, "null": ["never_grasped"],
+                "mobile": True,
+                "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "navigate(dst)", "hang(obj, dst)", "release(obj)"],
+                "desc": "take the item (a cup) from surface A and hang it by its handle on a hook rod (ego input 12-06: bind.hang "
+                        "= rod point / direction / handle hole; judged by the hung predicate: rod through the hang_hole, "
+                        "carrying it)"},
     "place_on": {"caps": ["DEX", "MOB", "SPA"], "sampler": "place_on", "card": "place_on", "t_max": 300, "null": ["never_grasped"],
                  "mobile": True,
                  "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "navigate(dst)", "place(obj, dst)", "release(obj)"],
@@ -2805,6 +2811,26 @@ def card(spec, assets, n_roles: dict) -> dict:
         c = _hdr(spec, "basic", params, ["$obj"], instr)
         c.update(steps=steps, goal=goal, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj"])})
         return c
+    if kind == "hang_on":
+        params = {"obj": _ref(cat(b["obj"])), "hook": {"type": "text"}, "geo": {"type": "text"}}
+        steps = [{"id": "grasp", "expr": {"holding": {"obj": "$obj"}}, "keep_until": "carried", "keep": {"holding": {"obj": "$obj"}}},
+                 {"id": "lifted", "expr": {"all": [{"holding": {"obj": "$obj"}}, {"lifted": {"obj": "$obj", "min_cm": 5}}]}},
+                 {"id": "carried", "expr": {"all": [{"holding": {"obj": "$obj"}}, {"displaced": {"obj": "$obj", "min_cm": 25}},
+                                                    {"near_point": {"obj": "$obj", "xy": "$geo.goal_xy", "dist_m": 0.5}}]}},
+                 {"id": "hung", "expr": {"hung": {"obj": "$obj", "hook": "$hook"}}, "hold_s": 1.0, "keep_until": "end"}]
+        fails = {"never_grasped": {"desc": "一直没抓住目标物体", "when": {"not": {"step_done": {"id": "grasp"}}}},
+                 "dropped_in_transit": {"desc": "抓起后、挂上前掉了", "when": {"step_lost": {"id": "grasp"}}},
+                 "object_on_floor": {"desc": "目标物体掉到地上", "when": {"event": {"type": "drop_outside"}}},
+                 "not_hung": {"desc": "在挂钩旁松了手，但杯子没挂在钩上",
+                              "when": {"all": [{"step_done": {"id": "carried"}}, {"released": {"obj": "$obj"}},
+                                               {"not": {"hung": {"obj": "$obj", "hook": "$hook"}}}]}},
+                 "still_holding": {"desc": "到了挂钩旁但一直没松手",
+                                   "when": {"all": [{"holding": {"obj": "$obj"}},
+                                                    {"near_point": {"obj": "$obj", "xy": "$geo.goal_xy", "dist_m": 0.2}}]}}}
+        c = _hdr(spec, "basic", params, ["$obj"], instr)
+        c.update(steps=steps, goal={"step_ok": {"id": "hung"}}, violations=VIOL,
+                 failure_tags={**fails, **_common_fail(["$obj"])})
+        return c
     if kind == "place_on":
         params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}
         placed = {"all": [{"on_polygon": {"obj": "$obj", "polygon": "$geo.goal_polygon", "top_z": "$geo.goal_top_z", "gap_cm": 2.0}},
@@ -2923,7 +2949,7 @@ def roles_count(template: str, b: dict) -> dict:
     tp = CAP_TEMPLATES[template]
     if tp["card"] in ("answer", "ask"):
         return {"o": 0 if b.get("count_obj") else len(b.get("objs") or [])}
-    if tp["card"] in ("goto", "pick", "place_on", "goto_point", "align"):
+    if tp["card"] in ("goto", "pick", "place_on", "hang_on", "goto_point", "align"):
         return {"x": len(b.get("distractors") or []), **({"o": len(b["obstacles"])} if b.get("obstacles") else {}),
                 **({"n": len(b["neighbors"])} if b.get("neighbors") else {})}
     if tp["card"] == "pick_out":

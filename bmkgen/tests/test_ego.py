@@ -205,3 +205,75 @@ def test_max_branch_dq_skips_far_branches(monkeypatch):
     monkeypatch.setattr(PR, "BRANCH_DQ_MAX", 2.8)
     with pytest.raises(PR.PlanError, match="max_branch_dq"):
         PR._plan_block(FakeArm(), block, (0.0, 0.0, 0.0), np.zeros(14), np.zeros(14), log=lambda m: None)
+
+
+def test_contract_extra_parts_and_hooks(tmp_path):
+    """project contract_extra: hang_hole on the asset's instances, hook rods as extra judge instances"""
+    import yaml
+    from bmkgen import genie_task as G
+    ex = {"parts": {"cup": {"hang_hole": {"derive": "local_box", "lo": [0, 0, 0], "hi": [1, 1, 1]}}},
+          "instances": [{"category": "hook", "id": "Hook1", "prim": "/World/Scene/rod_1",
+                         "parts": {"rod": {"derive": "world_box", "lo": [0, 0, 1], "hi": [0.1, 0.1, 1.1]}}}]}
+    G.write_contract(tmp_path / "c.yaml", [{"name": "Cup1", "asset_id": "cup"}], {}, ex)
+    d = yaml.safe_load((tmp_path / "c.yaml").read_text())
+    cup = d["categories"]["object"]["instances"][0]
+    assert cup["parts"]["hang_hole"]["derive"] == "local_box"
+    assert d["categories"]["hook"]["instances"][0]["parts"]["rod"]["derive"] == "world_box"
+    G.write_contract(tmp_path / "d.yaml", [{"name": "Cup1", "asset_id": "cup"}], {})       # old call: unchanged
+    assert "parts" not in yaml.safe_load((tmp_path / "d.yaml").read_text())["categories"]["object"]["instances"][0]
+
+
+def test_add_rack_rods_aisle_and_clutter_cut():
+    """hang rack: rods point to the aisle, lowered, spread; end clutter in front of the plate is cut back"""
+    import numpy as np
+    from bmkgen import rules
+    from bmkgen.ego import build, synth
+    sc = synth.EgoScene(floor_z_slam=-1.0)
+    sc.supports = {"start": {"polygon": [[-1, 1], [1, 1], [1, 2], [-1, 2]], "top_z": 0.9},
+                   "end": {"polygon": [[-1, -2], [1, -2], [1, -1], [-1, -1]], "top_z": 0.87}}
+    sc.boxes.append(synth.Box(name="end_clutter_1", center=[0.0, -1.7, 1.2], size=[2.0, 0.4, 0.7], yaw_deg=0.0,
+                              color=[1, 1, 1], kind="clutter"))
+    hooks = [{"obj": f"c{i}", "point": [x, -1.6, 0.13], "loop_axis": [0.0, -1.0, 0.0]} for i, x in enumerate((0.0, 0.07))]
+    out = build.add_rack(sc, {"end_fixture": {"hooks": hooks}})
+    assert [h["id"] for h in out] == ["Hook1", "Hook2"]
+    assert out[0]["dir"][1] > 0.99                                     # towards the start support (aisle)
+    assert abs(out[0]["point"][2] - rules.EGO_HOOK_Z_M) < 1e-6          # 1.13 m recorded -> lowered
+    assert abs(abs(out[1]["point"][0] - out[0]["point"][0]) - rules.EGO_HOOK_MIN_GAP_M) < 1e-3
+    cl = next(b for b in sc.boxes if b.name == "end_clutter_1")
+    plate = next(b for b in sc.boxes if b.name == "rack_plate")
+    assert cl.center[1] + cl.size[1] / 2 <= plate.center[1] - 0.01 - rules.EGO_RACK_CLUTTER_CLEAR_M + 1e-6
+    assert sum(b.kind == "rod" for b in sc.boxes) == 2
+
+
+def test_hang_op_aligns_loop_axis_with_rod(monkeypatch):
+    """primitives hang: the hand turns so the object y axis lies along the rod; the hole point ends on the rod point"""
+    import math
+    import numpy as np
+    from scipy.spatial.transform import Rotation as R
+    from bmkgen import primitives as PR
+
+    class FakeArm:
+        sl = slice(7, 14)
+
+        def chain(self, q, pts, Rc, R0=None):
+            self.last = (pts, Rc)
+            return [np.zeros(14) for _ in pts]
+
+    arm = FakeArm()
+    gstep = {"obj": "Cup", "xyz": [1.0, 0.0, 1.0], "yaw": 0.0, "size": [0.1, 0.1, 0.06], "bottom_offset": 0.02}
+    hole = [0.0425, 0.0, 0.01]
+    g = np.array([1.0 + 0.062, 0.0, 1.0 + 0.015])                  # base at the origin, yaw 0: base frame = world
+    s = {"op": "hang", "point": [0.5, 1.0, 1.05], "dir": [1.0, 0.0], "hole": hole, "slide": 0.06, "above": 0.04}
+    monkeypatch.setattr(PR, "_approach_route", lambda *a, **k: [np.zeros(14)])
+    monkeypatch.setattr(PR, "_hover_alt", lambda *a, **k: None)
+    monkeypatch.setattr(PR, "nominal_center", lambda gs, st: np.zeros(3))
+    out, _, _ = PR._try_block(arm, [{"op": "grasp"}, s], [0.0, 0.0, 0.0], np.zeros(14), g, R.identity(), g,
+                              [np.zeros(14)], gstep, log=lambda m: None)
+    pts, Rp = arm.last
+    hand_f = np.asarray(pts[-1])
+    a = Rp.as_euler("xyz")[2]                                     # hand turn
+    assert abs(abs(math.cos(a)) - 0.0) < 1e-6                     # object y (0,1) turned onto the rod x axis: +-90 deg
+    obj_f = hand_f - R.from_euler("z", a).apply(g - np.array(gstep["xyz"]))
+    hole_w = obj_f + R.from_euler("z", a).apply(hole)
+    assert np.allclose(hole_w, s["point"], atol=1e-9)
+    assert [x["name"] for x in out if x.get("kind") == "jt"][-2:] == ["hang_above", "hang_in"]

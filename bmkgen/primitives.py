@@ -84,6 +84,8 @@ FINGER_TIP_M = rules.FINGER_TIP_BELOW_CENTER_M
 GRASP_CLEAR_M = rules.GRASP_SUPPORT_CLEAR_M
 # carry targets in base_link (absolute), tried after the relative ones: the arm near the body, object beside the torso
 CARRY_ZONE_B = ((0.45, -0.30, 0.95), (0.50, -0.25, 1.00), (0.50, -0.20, 1.05), (0.40, -0.35, 0.90), (0.50, -0.30, 0.90))
+HANG_SLIDE_M = 0.06            # hang: the handle hole starts this far out along the rod (past its tip), then slides in
+HANG_ABOVE_M = 0.04            # hang: and comes down to that start point from this much above it
 BRANCH_DQ_MAX = None          # plan.max_branch_dq (layout param, opt-in): grasp branches whose first posture is further
                               # than this from the current one [rad, max over the arm joints] are not tried (ego cups 12-06:
                               # a 3.6 rad shoulder swing to a far cup turned the base 25 deg and knocked cups over)
@@ -471,6 +473,12 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                 bot = am.bottom_offset_m if am else 0.0
                 moved[held[0]] = {"xyz": [tgt[0], tgt[1], tgt[2] + bot + steps[-1]["release_dz"]],
                                   "yaw": yaw0 + (cur_yaw[0] - held[1])}
+        elif prim == "hang":                       # hang_on: handle hole slid onto a hook rod (bind.hang)
+            aid, k = obj_ref(args[0])
+            hg = b.get("hang") or {}
+            steps.append({"op": "hang", "obj": aid, "point": [float(v) for v in hg["point"]],
+                          "dir": [float(v) for v in hg["dir"]], "hole": [float(v) for v in hg["hole"]],
+                          "slide": float(hg.get("slide", HANG_SLIDE_M)), "above": float(hg.get("above", HANG_ABOVE_M))})
         elif prim == "upright":
             g = next((x for x in reversed(steps) if x["op"] == "grasp"), {})
             steps.append({"op": "upright", "obj": g.get("asset_id"), "roll": float(g.get("lie") or 0.0),
@@ -2052,6 +2060,7 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
     q = path[-1]
     hand = np.asarray(g, float)
     off = np.asarray(g) - np.array(_yaw_to_base(stance, gstep["xyz"]))      # grasp point - object origin, grasp-stance base frame
+    psi_b = math.radians(float(gstep.get("yaw", 0.0)) - float(stance[2]))   # object yaw in the (carried) base frame
     obj = {"off": off, "size": gstep.get("size", [0.05, 0.05, 0.1]), "bottom_offset": gstep.get("bottom_offset", 0.05),
            "round": gstep.get("round")}
     for bi, s in enumerate(block[1:], 1):
@@ -2180,6 +2189,37 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
                 down = arm.chain(seg[-1], [above, gd], Rc)
                 out += [_jt(seg, "above", slow=True), _jt(down, "down", slow=True)]
                 q, hand = down[-1], gd
+            elif op == "hang":
+                # turn the hand about the vertical so the object's y axis (handle loop axis) lies along the rod, bring
+                # the handle hole past the rod tip, slide it in along the rod (rod axis through the hole point)
+                from scipy.spatial.transform import Rotation as _R
+                P_b = np.array(_yaw_to_base(stance, s["point"]))
+                yb = math.radians(stance[2])
+                dw = np.array(s["dir"][:2], float) / max(1e-9, float(np.linalg.norm(s["dir"][:2])))
+                d_b = np.array([math.cos(yb) * dw[0] + math.sin(yb) * dw[1], -math.sin(yb) * dw[0] + math.cos(yb) * dw[1], 0.0])
+                phi, th = math.atan2(d_b[1], d_b[0]), psi_b + math.pi / 2
+                wrap = lambda x: (x + math.pi) % (2 * math.pi) - math.pi  # noqa: E731
+                hole, err, done = np.asarray(s["hole"], float), None, None
+                for a_ in sorted([wrap(phi - th), wrap(phi - th + math.pi)], key=abs):
+                    Rz = _R.from_euler("z", a_)
+                    Rp, off2 = Rz * Rc, Rz.apply(off)
+                    hand_f = P_b + off2 - _R.from_euler("z", psi_b + a_).apply(hole)
+                    pre_h = hand_f + d_b * s["slide"]
+                    try:
+                        seg = arm.chain(q, [hand, pre_h + [0, 0, s["above"]], pre_h], Rp, R0=Rc)
+                        ins = arm.chain(seg[-1], [pre_h, hand_f], Rp)
+                    except PlanError as e:
+                        err = e
+                        continue
+                    done = (seg, ins, hand_f, Rp, off2, a_)
+                    break
+                if done is None:
+                    raise err
+                seg, ins, hand_f, Rp, off2, a_ = done
+                log(f"[primitives] hang {s.get('obj')}: hand turned {math.degrees(a_):+.1f} deg, rod along the loop axis")
+                out += [_jt(seg, "hang_above", slow=True), _jt(ins, "hang_in", slow=True)]
+                q, hand, Rc, off, psi_b = ins[-1], hand_f, Rp, off2, psi_b + a_
+                obj = dict(obj, off=off)
             elif op == "pour":
                 segs, q, hand = _pour(arm, q, hand, Rc, s, gstep, stance, np.asarray(g, float))
                 pf = {"obj": gstep.get("obj"), "o_nom": list(map(float, o_nom)), "g": list(map(float, g)), "R": Rc.as_quat().tolist()}
