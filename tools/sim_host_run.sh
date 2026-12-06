@@ -101,7 +101,9 @@ CTR_TO_WS=${BMKGEN_CTR_TO_WS:-$CTR_TO_WS_SITE}     # site container.path_map
 # one shared ssh connection per host: a unit / a poll makes many short ssh calls over a slow link. The master is started
 # here with its stdio on /dev/null (an implicit ControlMaster=auto master keeps the caller's stdout / stderr pipe open,
 # and a captured $(ssh ...) then hangs until it exits); the calls only use it (ControlMaster=no: direct when it is gone)
-CM_PATH=/tmp/bmkgen_cm_%u_%r@%h:%p
+# BMKGEN_SSH_CM: another socket (12-06: the shared master answered -O check but every session through it hung;
+# a batch on its own socket gets its own master without touching the shared one other runs use)
+CM_PATH=${BMKGEN_SSH_CM:-/tmp/bmkgen_cm_%u_%r@%h:%p}
 CM=(-o ControlMaster=no -o "ControlPath=$CM_PATH")
 SSH=(retry ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=8 -o ConnectTimeout=20 "${CM[@]}")
 RSH="ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=8 -o ConnectTimeout=20 ${CM[*]}"

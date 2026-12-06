@@ -203,7 +203,8 @@ def voxel(P: np.ndarray, C: np.ndarray, size: float):
 
 
 # ---------------------------------------------------------------- the whole scene
-def build(ep, facts: dict, replay, radius: float, max_top: Optional[float] = None) -> EgoScene:
+def build(ep, facts: dict, replay, radius: float, max_top: Optional[float] = None,
+          clutter_roles: Sequence[str] = ("start", "end")) -> EgoScene:
     """ep: reader.EgoEpisode, facts: scene.analyse(...), replay: replay.Replay (scene points), radius: object radius
     used for the goal spots (m), max_top: highest support top the robot works on (m above the floor): a higher support
     is lowered to it together with its clutter and the scan points over its footprint (S.lowered records it)"""
@@ -251,7 +252,7 @@ def build(ep, facts: dict, replay, radius: float, max_top: Optional[float] = Non
         S.boxes.append(b)
         S.supports[role] = {"box": b.name, "top_z": round(h, 4), "polygon": [[round(x, 4), round(y, 4)] for x, y in b.corners_xy()],
                             "slam_top_z": round(sup["top_z"], 4), "cells": sup["cells"]}
-        for cb in clutter(P, sup, excl, role, RGB):
+        for cb in (clutter(P, sup, excl, role, RGB) if role in clutter_roles else []):   # debug: --no-clutter
             c = list(cb["center"])
             c[2] += dz - fz
             S.boxes.append(Box(name=cb["name"], center=c, size=cb["size"], yaw_deg=cb["yaw_deg"], color=cb["color"],

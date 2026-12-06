@@ -117,7 +117,7 @@ def infra_run(r: dict) -> bool:
     return str(r.get("end_reason") or "").startswith("violation:fallen") and t is not None and float(t) < EARLY_FALL_S
 # shared ssh connection (as tools/sim_host_run.sh): the master is started explicitly with stdio on /dev/null (an implicit
 # ControlMaster=auto master inherits a captured stdout and the call hangs); calls only use it (ControlMaster=no)
-CM_PATH = "/tmp/bmkgen_cm_%u_%r@%h:%p"
+CM_PATH = os.environ.get("BMKGEN_SSH_CM") or "/tmp/bmkgen_cm_%u_%r@%h:%p"   # as tools/sim_host_run.sh
 SSH_BASE = ["-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=8", "-o", "ConnectTimeout=20"]
 SSH_OPTS = [*SSH_BASE, "-o", "ControlMaster=no", "-o", f"ControlPath={CM_PATH}"]
 HEAVY = ["--exclude=states.jsonl", "--exclude=snapshots.jsonl"]

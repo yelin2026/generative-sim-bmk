@@ -120,6 +120,17 @@ def episode_plan(ep, S: dict, sc: synth.EgoScene) -> dict:
     return {"tasks": plan}
 
 
+def _handle_colliders(usd: str) -> list:
+    """["Handle_*"] when the delivered USD has collider prims named Handle_* (s0 keeps them next to the cavity
+    boxes, so the handle can be grasped; 12-06: the cup bodies are wider than the G2 jaw, rim pinches were lost)"""
+    from pxr import Usd, UsdPhysics
+    st = Usd.Stage.Open(str(usd))
+    for p in Usd.PrimRange(st.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
+        if p.HasAPI(UsdPhysics.CollisionAPI) and p.GetName().lower().startswith("handle"):
+            return [p.GetName().split("_")[0] + "_*"]
+    return []
+
+
 def project_dict(name: str, ep, S: dict, sc: synth.EgoScene, plan: dict, scene_rel: str, obj_rel: dict, host: str,
                  card: bool = False, scene_sha: str = "") -> dict:
     sup = sc.supports
@@ -136,7 +147,11 @@ def project_dict(name: str, ep, S: dict, sc: synth.EgoScene, plan: dict, scene_r
             ann["mass_kg"] = round(float(o.mass_kg), 4)
         if o.usd:
             ann.update(_usd_physics(o.usd))
-        assets.append({"id": oid, "path": "{assets_root}/" + obj_rel[oid], "provided": {"annotation": ann}})
+        a = {"id": oid, "path": "{assets_root}/" + obj_rel[oid], "provided": {"annotation": ann}}
+        kc = _handle_colliders(o.usd) if o.usd else []
+        if kc:
+            a["keep_colliders"] = kc
+        assets.append(a)
     names = {a["id"]: a["provided"]["annotation"]["name_zh"] for a in assets}
     tasks = []
     for t in plan["tasks"]:
@@ -202,6 +217,7 @@ def _yaml(d) -> str:
 
 
 def build(root: str, name: str, project_path: Path, host: str = "gpu4", scan: bool = True, sync_hosts=(),
+          variant: str = "", no_clutter=(), alone: bool = False,
           max_top: Optional[float] = rules.EGO_G2_MAX_SUPPORT_TOP_M, log=print) -> dict:
     ep = reader.load(root)
     S = inspect.summarize(ep)
@@ -213,9 +229,10 @@ def build(root: str, name: str, project_path: Path, host: str = "gpu4", scan: bo
     rs = [float(np.linalg.norm((V.max(0) - V.min(0))[:2]) / 2)
           for V in (mesh_vertices(o.mesh) for o in ep.objects.values() if o.mesh)]
     radius = max(rs) if rs else 0.06                  # goal spacing: the largest object footprint
-    sc = synth.build(ep, S["scene"], rp, radius=radius, max_top=max_top)
+    sc = synth.build(ep, S["scene"], rp, radius=radius, max_top=max_top,
+                     clutter_roles=[r for r in ("start", "end") if r not in no_clutter])
     ar = Path(sitecfg.path("assets_root")).expanduser()
-    scene_rel = f"background/ego/{ep.episode_id}"
+    scene_rel = f"background/ego/{ep.episode_id}" + (f"_{variant}" if variant else "")   # debug variants: own scene dir
     sd = ar / scene_rel
     sd.mkdir(parents=True, exist_ok=True)
     synth.write_usd(sc, str(sd / "background.tmp.usda"), scan=scan)
@@ -234,6 +251,9 @@ def build(root: str, name: str, project_path: Path, host: str = "gpu4", scan: bo
             shutil.copy2(srcf, dst)
         obj_rel[oid] = str(dst.relative_to(ar))
     plan = episode_plan(ep, S, sc)
+    if alone:                                         # debug: each object alone (no other objects in its layout)
+        for t in plan["tasks"]:
+            t["still"] = []
     (sd / "ego_scene.json").write_text(json.dumps({**sc.to_dict(), "plan": plan, "segments": S["segments"]},
                                                   ensure_ascii=False, indent=1, default=float))
     import hashlib
@@ -258,6 +278,10 @@ def main(argv=None) -> int:
     ap.add_argument("--project", default=None, help="project file to write (default projects/<name>.yaml)")
     ap.add_argument("--host", default="gpu4", help="layout / physics host of the project (site file host name)")
     ap.add_argument("--no-scan", action="store_true", help="no backdrop point cloud in the scene")
+    ap.add_argument("--variant", default="", help="debug: scene dir suffix (background/ego/<episode>_<variant>)")
+    ap.add_argument("--no-clutter", action="append", default=[], choices=["start", "end"],
+                    help="debug: leave out the clutter boxes of this support")
+    ap.add_argument("--alone", action="store_true", help="debug: each object alone in its layout (no other objects)")
     ap.add_argument("--max-top", type=float, default=rules.EGO_G2_MAX_SUPPORT_TOP_M,
                     help="lower supports above this (m above the floor) to it: the robot's reach (default: G2); <= 0 keeps "
                          "the recorded heights")
@@ -266,7 +290,8 @@ def main(argv=None) -> int:
                          "share one CPFS mirror)")
     a = ap.parse_args(argv)
     build(a.episode, a.name, Path(a.project or f"projects/{a.name}.yaml"), host=a.host, scan=not a.no_scan,
-          sync_hosts=a.sync, max_top=a.max_top if a.max_top and a.max_top > 0 else None)
+          sync_hosts=a.sync, max_top=a.max_top if a.max_top and a.max_top > 0 else None, variant=a.variant,
+          no_clutter=a.no_clutter, alone=a.alone)
     return 0
 
 

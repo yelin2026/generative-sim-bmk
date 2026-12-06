@@ -145,3 +145,39 @@ def test_surface_at():
     src, dst = cap_tasks.pick_surfaces({"template": "place_on", "src": {"at": [0, 0.6, 1.13]}, "dst": {"at": [0, -1.5, 0.87]}},
                                        surfs, {})
     assert (src, dst) == ("A", "B")
+
+
+def test_grasp_on_kept_hull():
+    """a grasp across a kept provided collider (cup handle hull, no cavity box there) counts as held; s1 12-06"""
+    import numpy as np
+    from bmkgen.schema import Grasp
+    from bmkgen.stages import s1_annotate as s1
+    wall = np.diag([0.015, 0.08, 0.08, 1.0]); wall[3, :3] = [0.035, 0, 0]          # a cavity wall box
+    bar = np.array([[x, y, z] for x in (0.053, 0.062) for y in (-0.0085, 0.0085) for z in (0.0, 0.03)])  # handle bar
+    g = Grasp(pos=(0.0575, 0.0, 0.015), approach=(0, 0, -1), closing=(0, 1, 0), width_m=0.017, kind="top", score=0.8,
+              source="code")
+    assert not s1.grasp_on_colliders(g, [wall])
+    assert s1.grasp_on_colliders(g, [wall], [bar])
+    assert s1._inside_hulls([bar])(np.array([0.0575, 0.0, 0.015]))
+
+
+def test_handle_grasp_clears_body():
+    """a top grasp centred on a handle bar 4 mm from the body moves out until the 23 mm pads clear the body box, goes
+    straight down with the jaw across the bar; a horizontal handle pinch is dropped (12-06 ego cup s1b)"""
+    import numpy as np
+    from bmkgen import rules
+    from bmkgen.schema import Grasp
+    from bmkgen.stages import s1_annotate as s1
+    body = np.diag([0.092, 0.092, 0.07, 1.0]); body[3, :3] = [0.0, 0.0, 0.0]               # body box, x up to 0.046
+    bar = np.array([[x, y, z] for x in (0.050, 0.062) for y in (-0.0085, 0.0085) for z in (-0.01, 0.025)])
+    P = np.asarray(s1.boxes_mesh([body]).sample(4000, seed=0))
+    ins = s1._inside_hulls([bar])
+    g = Grasp(pos=(0.054, 0.0, 0.005), approach=(0.0, 0.09, -1.0), closing=(-0.07, 0.99, 0.09), width_m=0.017,
+              kind="top", score=0.8, source="code")
+    m = s1.clear_of_body(g, P, [bar], ins, 0.0896)
+    assert m is not None
+    assert m.approach == (0.0, 0.0, -1.0) and abs(m.closing[1]) > 0.99
+    assert m.pos[0] - rules.G2_PAD_HALF_WIDTH_M >= 0.046 + rules.HANDLE_PAD_CLEAR_M - 0.002
+    assert m.pos[0] <= 0.062
+    assert s1.clear_of_body(Grasp(pos=(0.054, 0.0, 0.005), approach=(-1.0, 0.0, 0.0), closing=(0.0, 1.0, 0.0),
+                                  width_m=0.017, kind="pinch", score=0.8, source="code"), P, [bar], ins, 0.0896) is None

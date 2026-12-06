@@ -397,6 +397,12 @@ SUPPORT_CELL_PAD_M = 0.005       # bad cells grow by this before they are cut fr
 # (measuring jug: every grasp was on the handle, which has no collider; the fingers closed on nothing, 2026-11-29)
 GRASP_COLLIDER_TOL_M = 0.004
 GRASP_COLLIDER_STROKE_M = 0.012   # scan this far beyond each finger contact along the closing line
+# grasps on kept provided colliders (a cup handle next to the cavity boxes): the G2 finger pads are 23 mm wide (support
+# link +-11.5 mm along the jaw axis, robot_full_body_collision.usda); the grasp moves out along that axis until the pads
+# clear the body boxes by HANDLE_PAD_CLEAR_M. 12-06 ego cup (handle bar 9 mm, 4 mm from the body): centred on the bar
+# the pads hit the body and pushed the cup 19 mm (s1b close_push); 6-7.5 mm further out: push 0.7 mm, slip 0.4 mm, held
+G2_PAD_HALF_WIDTH_M = 0.0115
+HANDLE_PAD_CLEAR_M = 0.0015
 SUPPORT_MAX_SHIFT_M = 0.05       # a uniform collider offset up to this moves the surface to the simulator height; more: cells cut
 
 # ---------------------------------------------------------------- small / low objects dropped at the lift (stage s8 oracle, 2026-11-29)
@@ -513,5 +519,6 @@ EGO_MIN_NAV_M = 0.3              # ego layouts: shortest drive (the recorded sce
                                  # counters, the G2 turns around with ~0.4-0.9 m of base travel; MIN_NAV_DISTANCE_M 1.5 m cannot hold)
 EGO_MIN_OBJECT_GAP_M = 0.03      # ego layouts: neighbour gap check (recorded spots kept; 12-06 cups stood 5 cm apart < OBJECT_GAP_M;
                                  # whether the fingers clear the neighbour is left to the s8 reference run)
-EGO_YAW_ALT_DEG = (90.0, -90.0)  # ego layouts: turns tried (30 % of the draws) when the recorded object heading cannot be grasped
-                                 # (12-06 cup 2: recorded / +-15..45 deg all plan:posture, +-90 deg plannable)
+EGO_YAW_ALT_DEG = (90.0, -90.0, 180.0)  # ego layouts: turns tried (30 % of the draws) when the recorded heading cannot be grasped
+                                 # (12-06 cup 2: recorded / +-15..45 deg all plan:posture, +-90 deg plannable; with the handle
+                                 # grasp its handle pointed to the back of the counter: 0/120 layouts, 180 deg added)

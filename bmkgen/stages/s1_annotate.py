@@ -507,7 +507,33 @@ def collider_boxes(st, root_path: str) -> list:
             if c.IsA(UsdGeom.Cube) and c.HasAPI(UsdPhysics.CollisionAPI)]
 
 
-def boxes_mesh(boxes):
+def kept_hulls(st, root_path: str) -> list:
+    """point arrays (root frame) of the provided mesh colliders s0 left enabled next to the cavity boxes
+    (project assets[].keep_colliders globs, e.g. the handle hulls of a cup)"""
+    from pxr import Usd, UsdGeom, UsdPhysics
+    root = st.GetPrimAtPath(root_path)
+    xc = UsdGeom.XformCache()
+    R = np.linalg.inv(np.asarray(xc.GetLocalToWorldTransform(root), dtype=float))
+    out = []
+    for c in Usd.PrimRange(root, Usd.TraverseInstanceProxies()):
+        if not (c.IsA(UsdGeom.Mesh) and c.HasAPI(UsdPhysics.CollisionAPI)) or "/bmkgen_colliders" in str(c.GetPath()):
+            continue
+        en = UsdPhysics.CollisionAPI(c).GetCollisionEnabledAttr().Get()
+        pts = c.GetAttribute("points").Get()
+        if en is False or not pts:
+            continue
+        M = np.asarray(xc.GetLocalToWorldTransform(c), dtype=float) @ R
+        v = np.c_[np.asarray(pts, float), np.ones(len(pts))] @ M
+        out.append(v[:, :3])
+    return out
+
+
+def hull_meshes(hulls) -> list:
+    import trimesh
+    return [trimesh.PointCloud(h).convex_hull for h in hulls if len(h) >= 4]
+
+
+def boxes_mesh(boxes, hulls=()):
     """one trimesh of the collider boxes (root frame)"""
     import trimesh
     ms = []
@@ -515,6 +541,7 @@ def boxes_mesh(boxes):
         b = trimesh.creation.box(extents=[1.0, 1.0, 1.0])
         b.apply_transform(np.asarray(M, float).T)          # USD row-vector matrix -> column-vector transform
         ms.append(b)
+    ms += hull_meshes(hulls)
     return trimesh.util.concatenate(ms)
 
 
@@ -526,7 +553,13 @@ def box_dist(pt, M) -> float:
     return float(np.linalg.norm(back[:3] - np.asarray(pt, float)))
 
 
-def grasp_on_colliders(g, boxes) -> bool:
+def _inside_hulls(hulls):
+    from scipy.spatial import Delaunay
+    ds = [Delaunay(h) for h in hulls if len(h) >= 4]
+    return lambda q: any(d.find_simplex(q) >= 0 for d in ds)
+
+
+def grasp_on_colliders(g, boxes, hulls=(), _ins=None) -> bool:
     """the collider boxes give the grasp what the mesh promised: along the closing line through pos the boxes span
     width_m (within -6 / +4 mm), centred on pos, and end inside the finger stroke on both sides. The measuring
     jug's grasps were all on its handle or at the handle root, which the cavity boxes do not cover; in the simulator
@@ -534,7 +567,8 @@ def grasp_on_colliders(g, boxes) -> bool:
     pos, cl, w = np.asarray(g.pos, float), np.asarray(g.closing, float), float(g.width_m)
     reach = w / 2 + rules.GRASP_COLLIDER_STROKE_M
     ts = np.arange(-reach, reach + 1e-9, 0.001)
-    occ = [t for t in ts if min(box_dist(pos + t * cl, M) for M in boxes) <= 1e-6]
+    ins = _ins or (_inside_hulls(hulls) if len(hulls) else (lambda q: False))
+    occ = [t for t in ts if (boxes and min(box_dist(pos + t * cl, M) for M in boxes) <= 1e-6) or ins(pos + t * cl)]
     if not occ:
         return False
     lo, hi = min(occ), max(occ)
@@ -543,6 +577,50 @@ def grasp_on_colliders(g, boxes) -> bool:
     span = hi - lo
     return (w - rules.GRASP_COLLIDER_TOL_M - 0.002 <= span <= w + rules.GRASP_COLLIDER_TOL_M
             and abs((lo + hi) / 2) <= rules.GRASP_COLLIDER_TOL_M)
+
+
+def clear_of_body(g, body_pts, hulls, ins, maxw):
+    """a grasp on a kept collider (handle) moved out along the pad width axis (approach x closing, away from the body)
+    until the finger pads (rules.G2_PAD_HALF_WIDTH_M) clear the body colliders by rules.HANDLE_PAD_CLEAR_M where the
+    jaws sweep (|closing| from the contact to the open jaw, +-3 cm along the approach). None when the moved grasp no
+    longer closes on the kept collider"""
+    if g.kind != "top":          # a horizontal pinch puts the fingertips ~4.5 cm past the bar, into the body (12-06 s1b)
+        return None
+    pos = np.asarray(g.pos, float)
+    # canonical top pinch: straight down, the jaw across the bar (perpendicular to the line from the body axis to it);
+    # the sampled axes lean a few degrees, which swings the open fingers 3 mm into the body
+    r = pos[:2] - body_pts[:, :2].mean(0)
+    if np.linalg.norm(r) < 1e-6:
+        return None
+    u = np.array([*(r / np.linalg.norm(r)), 0.0])
+    ap = np.array([0.0, 0.0, -1.0])
+    cl = np.cross(ap, u)
+    if float(cl @ np.asarray(g.closing, float)) < 0:
+        cl = -cl
+    d = body_pts - pos
+    c, a = np.abs(d @ cl), d @ ap
+    band = (c >= g.width_m / 2 - 0.001) & (c <= maxw / 2 + 0.01) & (np.abs(a) <= 0.03)
+    if not band.any():
+        return g
+    s = max(0.0, float((d[band] @ u).max()) + rules.G2_PAD_HALF_WIDTH_M + rules.HANDLE_PAD_CLEAR_M)
+    if s <= 1e-4:
+        return g
+    from dataclasses import replace
+    # the moved grasp sits nearer the edge of the (rounded) bar: it still needs the bar across the jaw, at least half
+    # the width it had, at the height (+-1.2 cm) where the closing line crosses most of it; the jaw width becomes that
+    reach = g.width_m / 2 + rules.GRASP_COLLIDER_STROKE_M
+    best = None
+    for dz in sorted(np.arange(-0.012, 0.01201, 0.002), key=abs):
+        q = pos + s * u + np.array([0.0, 0.0, dz])
+        o = [t for t in np.arange(-reach, reach + 1e-9, 0.001) if ins(q + t * cl)]
+        if o and (best is None or max(o) - min(o) > best[2] + 1e-9):
+            best = (q, o, max(o) - min(o))
+    if best is None or best[2] < g.width_m / 2:
+        return None
+    p2, occ = best[0], best[1]
+    mid = (max(occ) + min(occ)) / 2
+    return replace(g, pos=tuple((p2 + mid * cl).tolist()), approach=tuple(ap.tolist()), closing=tuple(cl.tolist()),
+                   width_m=round(float(max(occ) - min(occ)) + 0.001, 4))
 
 
 def _grasps(ctx, m: AssetMeta, st, vis, maxw, wsrc):
@@ -583,21 +661,40 @@ def _grasps(ctx, m: AssetMeta, st, vis, maxw, wsrc):
                             width_m=g["width_m"], kind=g["kind"], score=g["score"], source="code"))
         if m.collider == "boxes":         # s0 replaced the colliders by cavity boxes: grasps the boxes can hold
             boxes = collider_boxes(st, f"/{geom.safe_name(aid)}")
+            hulls = kept_hulls(st, f"/{geom.safe_name(aid)}")
+            ins = _inside_hulls(hulls) if hulls else None
             if boxes:
                 n0 = len(gs)
-                gs = [g for g in gs if grasp_on_colliders(g, boxes)]
+                gs = [g for g in gs if grasp_on_colliders(g, boxes, hulls, ins)]
                 # grasps sampled on the colliders themselves (wall / rim pinches), the mesh sampler found only the handle
-                for g in geom.antipodal_grasps(boxes_mesh(boxes), maxw, margin=rules.GRASP_MARGIN_M, com=com,
+                for g in geom.antipodal_grasps(boxes_mesh(boxes, hulls), maxw, margin=rules.GRASP_MARGIN_M, com=com,
                                                clear=rules.GRASP_FINGER_CLEAR_M, support_z=sup,
                                                support_clear=rules.GRASP_SUPPORT_CLEAR_M,
                                                n_samples=1000):
                     gg = Grasp(pos=tuple(g["pos"]), approach=tuple(g["approach"]), closing=tuple(g["closing"]),
                                width_m=g["width_m"], kind=g["kind"], score=g["score"], source="code:colliders")
-                    if grasp_on_colliders(gg, boxes):
+                    if grasp_on_colliders(gg, boxes, hulls, ins):
                         gs.append(gg)
-                gs = sorted(gs, key=lambda g: -g.score)[:24]
+                # kept provided colliders (a handle) were kept to be grasped: grasps centred inside them go first
+                # (12-06 cup: handle grasps score 0.83, wall pinches 0.86; the top 24 were all wall pinches)
+                on_kept = (lambda g: bool(ins(np.asarray(g.pos, float)))) if ins else (lambda g: False)
+                if ins:
+                    body_pts = np.asarray(boxes_mesh(boxes).sample(4000, seed=0))
+                    kept_gs = [clear_of_body(g, body_pts, hulls, ins, maxw) for g in gs if on_kept(g)]
+                    rest = [g for g in gs if not on_kept(g)]
+                    # s1b tests and the planners try grasps by score: the handle above every body / rim pinch
+                    top_s = max([g.score for g in rest], default=0.0)
+                    from dataclasses import replace as _rep
+                    kept_gs = [_rep(g, score=round(min(1.0, top_s + 0.01 * (len(kept_gs) - i)), 4))
+                               for i, g in enumerate(x for x in kept_gs if x is not None)]
+                    n_moved = len(kept_gs)
+                    gs = kept_gs + rest
+                    on_kept_ids = {id(g) for g in gs[:n_moved]}
+                    on_kept = lambda g: id(g) in on_kept_ids     # noqa: E731 (moved grasps may sit at the bar's edge)
+                gs = sorted(gs, key=lambda g: (not on_kept(g), -g.score))[:24]
                 m.notes.append(f"box colliders: {n0} mesh grasps -> {sum(g.source == 'code' for g in gs)} on the boxes, "
-                               f"+{sum(g.source == 'code:colliders' for g in gs)} sampled on the boxes")
+                               f"+{sum(g.source == 'code:colliders' for g in gs)} sampled on the boxes"
+                               + (f", {sum(on_kept(g) for g in gs)} on the kept colliders (first)" if ins else ""))
     m.grasps = gs
     m.source["grasps"] = "code"
     m.source["gripper_width"] = wsrc

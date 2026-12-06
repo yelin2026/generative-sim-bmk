@@ -505,6 +505,19 @@ def _run_isaac(ctx, entries: dict, rig: dict, cfg: dict) -> dict:
                                    "Isaac here (physics.local_fallback: true allows it)") from e
             ctx.log(f"[s1b] remote tests on {host} failed ({type(e).__name__}: {str(e)[:300]}); running locally")
             rr = None
+        if rr and any(r is None for r in rr):
+            # a chunk that gave nothing (12-06: one Kit died of "Out of resource descriptors" on mm-dev4, the other two
+            # finished) runs once more there, alone; the chunks that finished are kept
+            miss = [k for k, r in enumerate(rr) if r is None]
+            ctx.log(f"[s1b] remote tests on {host}: chunks {miss} gave no result; running them once more there")
+            try:
+                again = s1b_remote.run(ctx, [jobs[k] for k in miss],
+                                       {"host": host, "gpu_free_mb": int(cfg.get("gpu_free_mb", rules.PHYS_GPU_FREE_MB))},
+                                       ctx.log)
+                for k, r in zip(miss, again or []):
+                    rr[k] = r
+            except Exception as e:  # noqa: BLE001
+                ctx.log(f"[s1b] retry on {host} failed ({type(e).__name__}: {str(e)[:300]})")
         if rr and all(r is not None for r in rr):
             o, rig_out = {}, None
             for r in rr:
@@ -519,7 +532,7 @@ def _run_isaac(ctx, entries: dict, rig: dict, cfg: dict) -> dict:
         if rr:
             ctx.log(f"[s1b] remote tests on {host}: {sum(r is None for r in rr)} of {len(rr)} chunks gave no result; "
                     "running all locally")
-        if cfg.get("local_fallback", True) is False:
+        if not cfg.get("local_fallback", False):        # same default as above (off since 12-01)
             # physics.local_fallback: false = this machine must not run Isaac (a workstation whose GPU belongs to
             # others by day): fail the stage instead (12-01: a tunnel timeout sent s1b to the workstation GPU)
             raise RuntimeError(f"s1b_physics: remote tests on {host} failed and physics.local_fallback is false")
