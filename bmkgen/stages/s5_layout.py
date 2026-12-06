@@ -112,7 +112,8 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #                     of the project scene USD, as oracle_server --scene) >= DRIVE_SCENE_CLEAR_M / CARRY_SCENE_CLEAR_M;
 #                     a failing leg is re-planned (yaw profile, wider A* path) before the layout is rejected
 PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported": False, "verify_rounds": 3, "workers": 0,
-                 "verify_reserve": 1, "give_up_any": None,
+                 "verify_reserve": 1, "give_up_any": None, "plan_attempts_max": 8,
+                 "plan_carry_replans_max": 3,  # PLAN_ATTEMPTS_MAX / PLAN_CARRY_REPLANS_MAX
                  "drive_clearance": True, "irm": True, "host": "local", "verify_host": None, "verify_procs": 0,
                  "plan_timeout_s": None}
 IRM_TEMPLATES = ("pick_place", "fetch_from_shelf")
@@ -130,7 +131,10 @@ IRM_SPOT_TRIES = 6               # object / goal spots drawn per layout until on
 N_TRY_IRM = 30                   # draws per task with IRM stances (P(0 of 30) < 1e-3 at the 25 % worst kept-task rate)
 GIVE_UP_AFTER = 10               # ... and the task is given up after this many draws without an accepted layout
 GIVE_UP_ANY_MIN = 300            # any template: no accepted layout after max(this, GIVE_UP_ANY_SHARE x n_try) draws ->
-GIVE_UP_ANY_SHARE = 0.25         # the task is infeasible as set up; stop and report (12-06: HRI-1 ran 1500 draws for 0)
+GIVE_UP_ANY_SHARE = 0.5          # the task is infeasible as set up; stop and report (12-06: HRI-1 ran 1500 draws for 0)
+PLAN_ATTEMPTS_MAX = 8            # plan_check: host-expand attempts per draw (1 + replans), and carry replans per draw
+PLAN_CARRY_REPLANS_MAX = 3       # (12-06 diag, 23 projects: accepted draws needed <= 7 attempts / <= 3 carry replans;
+                                 # failed carry draws ran 8-11 attempts -> grs3 -46 %, plc3 -9 % plan time, none lost)
 VERIFY_RESERVE = 1               # with verify_expand: sample per_task + this many, verify all in one round, keep per_task
                                  # (12-04: grs3 / fine / liq3 / dfm2 needed 2-3 verify rounds of 70-250 s each)
 
@@ -1526,14 +1530,18 @@ def plan_check(w: World, task: TaskSpec, L: Layout) -> dict:
     opts = [(m, False) for m in genie_task.YAW_MODES] + [(m, True) for m in genie_task.YAW_MODES]
     tried, replans, secs = {}, [], []
     import time as _time
-    for attempt in range(rules.DRIVE_REPLAN_MAX + 1):
+    last = min(rules.DRIVE_REPLAN_MAX, int(w.cfg.get("plan_attempts_max") or PLAN_ATTEMPTS_MAX) - 1)
+    carry_max = int(w.cfg.get("plan_carry_replans_max", PLAN_CARRY_REPLANS_MAX))
+    for attempt in range(last + 1):
         t_a = _time.time()
         plan = reach_check.build_plans(task, {"L": L}, w.meta, w.metas(), w.rc)["L"]
         r = reach_check.host_check(w.card, plan, w.planner())
         secs.append(round(_time.time() - t_a, 2))
         if r["ok"]:
             r = _floor_drive_check(w, L, plan) or r
-        if r["ok"] or r.get("kind") not in ("drive", "carry") or attempt == rules.DRIVE_REPLAN_MAX:
+        if r["ok"] or r.get("kind") not in ("drive", "carry") or attempt == last:
+            break
+        if r.get("kind") == "carry" and sum(1 for x in replans if x["kind"] == "carry") >= carry_max:
             break
         # re-plan the leg(s) the sweep failed on: next yaw profile, then the same profiles on a wider A* path
         sites = [r.get("site")] if r.get("kind") == "drive" else (r.get("sites") or [])

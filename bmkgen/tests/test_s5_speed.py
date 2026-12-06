@@ -37,8 +37,8 @@ def test_infeasible_task_gives_up_early(monkeypatch):
     w = _W(n_try=2000)
     st = {"t0": _state()}
     S5._fill_parallel(w, st, ["t0"], 1, log=lambda m: None)
-    assert st["t0"]["tries"] == 500 and st["t0"]["done"]
-    assert st["t0"]["rej"].get("gave_up_no_layout_after_500") == 1
+    assert st["t0"]["tries"] == 1000 and st["t0"]["done"]
+    assert st["t0"]["rej"].get("gave_up_no_layout_after_1000") == 1
     st = {"t0": _state()}
     S5._fill_parallel(_W(n_try=2000, give_up_any=0), st, ["t0"], 1, log=lambda m: None)
     assert st["t0"]["tries"] == 2000                     # layout.give_up_any: 0 = never
