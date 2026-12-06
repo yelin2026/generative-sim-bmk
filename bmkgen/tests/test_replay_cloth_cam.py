@@ -78,3 +78,17 @@ def test_splat_floater_moves_the_camera():
     eye, target = cam.update(0.0, 0.0, 0.0, 0.1)
     assert sf.near_density([-back, side, up], target) > 0.5
     assert not sf.blocked(eye, target) and cam.place != 0
+
+
+def test_splat_floater_at_the_frame_edge_counts():
+    pytest = __import__("pytest")
+    pytest.importorskip("scipy")
+    eye, target = np.array([0.0, 0.0, 1.9]), np.array([3.0, 0.0, 0.85])
+    f = (target - eye) / np.linalg.norm(target - eye)
+    up = np.cross(np.cross(f, [0, 0, 1.0]), f)
+    up /= np.linalg.norm(up)
+    floater = eye + 0.8 * f + 0.45 * up                   # off the centre ray, inside the upper part of the frame
+    sf = SplatField(floater[None], [0.9], [0.2])
+    assert sf.near_density(eye, target) > 0.5
+    far = SplatField((eye + 0.8 * f + 2.0 * up)[None], [0.9], [0.1])     # outside the view
+    assert far.near_density(eye, target) < 0.5
