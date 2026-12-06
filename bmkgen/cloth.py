@@ -8,6 +8,10 @@ gripper by a velocity servo; opening releases them. The gripper colliders are sw
 
   assets     write_cloth_usd: a flat rectangular towel, regular triangle grid (rules: 1 cm, ~1100 nodes), Isaac 6 surface
              deformable on the mesh itself (rest shape = authored points), physics material + a textured look.
+             towel_texture: the look is a procedural terry-cloth texture (loops, hem bands) made for the towel's own
+             0..1 uv; ensure_asset() (s0, s6) (re)builds cloth.usda + proxy.usda + texture when missing or older than
+             ASSET_VERSION. (12-06: the hand-made towel_blue used another model's uv atlas as its texture: scattered
+             islands on a transparent sheet, rendered as torn black / white rags.)
              write_proxy_usd: a thin rigid box with the towel's footprint: what s0 / s1 / s5 see (size, placement);
              s6 swaps it for the cloth asset in the genie scene (genie_task, project asset key `cloth`).
   signals    judge inputs in WorldState.coverage (the bmk spec's coverage_le / residue predicates read them; a missing
@@ -18,6 +22,9 @@ gripper by a velocity servo; opening releases them. The gripper colliders are sw
                cloth.uncover    share of the target disc (container opening) with no cloth above it (mode cover; <= 0.3)
                cloth.pinned     grippers holding cloth nodes now (0 = released)
                cloth.lift       highest node above its start height, m (diagnostic: grasped and lifted)
+  recording  ClothRecorder: every node's world position at BMK_CLOTH_REC_HZ (10) into the judge hook's episode dir
+             (cloth_nodes.json / .bin, the fluid recording's layout), so bmkgen/render_replay.py can put the towel's
+             shape back per frame (a state-only replay restores rigid poses only: the towel stayed flat, 12-06)
   runtime    install() (sim_launch, BMK_CLOTH set by the layout's hook_env): StateReader.read appends the signals;
              ClothPinController uses the device the PhysX tensors live on (genie hard-codes cuda:0; on a multi-GPU host
              with physics on GPU k the pin crashed mixing cuda:0 and cuda:k tensors).
@@ -186,7 +193,113 @@ class Signals:
         return out
 
 
+REC_HZ = float(os.environ.get("BMK_CLOTH_REC_HZ", "10"))      # 0 = off
+REC_STEM = "cloth_nodes"
+REC_FORMAT = "bmk-cloth-rec/1"
+
+
+class ClothRecorder:
+    """cloth node positions (world, all nodes) every 1 / REC_HZ s, appended to the episode dir while it runs (a killed
+    episode keeps what it had): cloth_nodes.json (header: deformable prim, node count, origin = mean of the first
+    record, rate) + cloth_nodes.bin (records: float32 t + n * 3 float16 position - origin, m; read by
+    fluid.read_recording(dir, "cloth_nodes"))"""
+
+    def __init__(self, out_dir, prim: Optional[str], rate_hz: float = None):
+        self.dir, self.prim = Path(out_dir), prim
+        self.rate = REC_HZ if rate_hz is None else float(rate_hz)
+        self.f = self.n = self.origin = self.last = None
+
+    def add(self, t: float, P) -> None:
+        import numpy as np
+        P = np.asarray(P, np.float32)
+        if self.rate <= 0 or (self.last is not None and t - self.last < 1.0 / self.rate - 1e-6):
+            return
+        if self.f is None:
+            self.n = len(P)
+            self.origin = P.mean(0)
+            (self.dir / f"{REC_STEM}.json").write_text(json.dumps({
+                "format": REC_FORMAT, "prim": self.prim, "count": int(self.n), "n": int(self.n), "stride": 1,
+                "origin": [float(x) for x in self.origin], "rate_hz": self.rate,
+                "record": "float32 t + n*3 float16 (position - origin, m)"}))
+            self.f = open(self.dir / f"{REC_STEM}.bin", "ab")
+        if len(P) != self.n:
+            return
+        self.f.write(np.float32(t).tobytes() + (P - self.origin).astype(np.float16).tobytes())
+        self.f.flush()
+        self.last = t
+
+    def close(self) -> None:
+        if self.f:
+            self.f.close()
+            self.f = None
+
+
+_REC: Dict[str, object] = {}       # judge hook episode dir -> recorder (install(): start_callback sets "out")
+
+
 # ----------------------------------------------------------------------------- assets (pxr)
+ASSET_VERSION = 2               # bump when the towel asset changes: ensure_asset rebuilds older ones
+ASSET_STAMP = "bmkgen_cloth_asset.json"
+
+
+def towel_texture(path: str, color, size: int = 512, seed: int = 0) -> Path:
+    """terry-cloth look for the towel's 0..1 uv (u along x): the towel colour with fine loop noise and a weave,
+    a woven band near each short edge and a narrow hem all round"""
+    import numpy as np
+    from PIL import Image
+    rng = np.random.default_rng(seed)
+    n = int(size)
+    base = np.asarray(color, float)[:3]
+    loops = rng.normal(0.0, 1.0, (n, n))
+    k = np.array([1, 4, 6, 4, 1], float)
+    k /= k.sum()
+    for ax in (0, 1):                              # soften: ~2 px loops
+        loops = np.apply_along_axis(lambda r: np.convolve(r, k, mode="same"), ax, loops)
+    loops /= max(1e-6, loops.std())
+    v, u = np.mgrid[0:n, 0:n] / float(n)
+    weave = 0.5 + 0.5 * np.sin(2 * np.pi * u * n / 6) * np.sin(2 * np.pi * v * n / 6)
+    shade = 0.88 + 0.06 * loops + 0.05 * weave
+    band = ((u > 0.07) & (u < 0.13)) | ((u > 0.87) & (u < 0.93))
+    stripe = band & (np.sin(2 * np.pi * u * 160) > 0.2)
+    hem = (u < 0.015) | (u > 0.985) | (v < 0.02) | (v > 0.98)
+    shade = np.where(band, 0.80 + 0.03 * loops, shade)
+    shade = np.where(stripe, 0.68, shade)
+    shade = np.where(hem, 0.78 + 0.02 * loops, shade)
+    rgb = np.clip(base[None, None, :] * shade[..., None], 0, 1)
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray((rgb[::-1] * 255).astype(np.uint8), "RGB").save(out)     # row 0 = v 1 (image top)
+    return out
+
+
+def asset_current(cloth_usd: str) -> bool:
+    try:
+        return int(json.loads((Path(cloth_usd).parent / ASSET_STAMP).read_text()).get("version", 0)) >= ASSET_VERSION
+    except (OSError, ValueError):
+        return False
+
+
+def ensure_asset(cloth_usd: str, proxy_usd: Optional[str] = None, d: Optional[dict] = None) -> bool:
+    """build the towel asset (cloth.usda, proxy.usda, towel_diffuse.png) when missing or older than ASSET_VERSION.
+    Returns True when it (re)built. The physics (grid, rest shape, material) only depends on the spec."""
+    cu = Path(cloth_usd)
+    if cu.exists() and asset_current(str(cu)) and (proxy_usd is None or Path(proxy_usd).exists()):
+        return False
+    s = spec(d)
+    cu.parent.mkdir(parents=True, exist_ok=True)
+    tex = None
+    try:
+        tex = towel_texture(str(cu.parent / "towel_diffuse.png"), s["color"])
+    except Exception as e:  # noqa: BLE001 - no PIL: the towel colour without texture
+        print(f"[bmkgen] towel texture not made: {type(e).__name__}: {e}", flush=True)
+    write_cloth_usd(str(cu), s, texture=str(tex) if tex else None)
+    if proxy_usd:
+        write_proxy_usd(str(proxy_usd), s)
+    (cu.parent / ASSET_STAMP).write_text(json.dumps({"version": ASSET_VERSION, "spec": s,
+                                                     "by": "bmkgen/cloth.py ensure_asset"}, indent=1))
+    return True
+
+
 def write_cloth_usd(path: str, d: Optional[dict] = None, texture: Optional[str] = None) -> Path:
     """flat towel as an Isaac 6 surface deformable (attribute names / types as deformableUtils authors them)"""
     from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade, Vt
@@ -242,7 +355,8 @@ def write_cloth_usd(path: str, d: Optional[dict] = None, texture: Optional[str] 
     sh.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.9)
     if texture and Path(texture).exists():
         tex_name = "towel_diffuse" + Path(texture).suffix
-        shutil.copyfile(texture, out.parent / tex_name)
+        if Path(texture).resolve() != (out.parent / tex_name).resolve():
+            shutil.copyfile(texture, out.parent / tex_name)
         rd = UsdShade.Shader.Define(st, "/cloth/look/uv")
         rd.CreateIdAttr("UsdPrimvarReader_float2")
         rd.CreateInput("varname", Sdf.ValueTypeNames.Token).Set("st")
@@ -385,6 +499,14 @@ def install(cfg_json: Optional[str] = None) -> None:
             P = pos.detach().cpu().numpy()
             pinned = sum(1 for a in ("left", "right") if cp._arm_state[a]["idx"] is not None)
             s.coverage.update(sig[1].compute(P, s.objects, pinned))
+            out = _REC.get("out")
+            if out is not None and REC_HZ > 0:
+                rec = _REC.get("rec")
+                if rec is None or rec.dir != Path(out):
+                    if rec is not None:
+                        rec.close()
+                    rec = _REC["rec"] = ClothRecorder(out, getattr(cp, "_cloth_path", None))
+                rec.add(float(t), P)
             dump = os.environ.get("BMKGEN_CLOTH_DUMP")      # diagnostics: node positions every 2 sim s
             if dump and t + 1e-6 >= getattr(self, "_cloth_dump_t", 0.0):
                 import numpy as np
@@ -400,4 +522,17 @@ def install(cfg_json: Optional[str] = None) -> None:
 
     R.read = read
     R._bmkgen_cloth = True
+    try:                    # the judge hook's episode dir: the node recording goes there (ClothRecorder, replay videos)
+        H = gh.BmkJudgeHook
+        st0 = H.start_callback
+
+        def start_callback(self, *a, **k):
+            r = st0(self, *a, **k)
+            od = getattr(self, "out_dir", None)
+            if od is not None:
+                _REC["out"] = str(od)
+            return r
+        H.start_callback = start_callback
+    except Exception as e:  # noqa: BLE001 - recording is optional
+        print(f"[bmkgen] cloth recording off: {type(e).__name__}: {e}", flush=True)
     print(f"[bmkgen] cloth signals installed ({cfg.get('mode')})", flush=True)

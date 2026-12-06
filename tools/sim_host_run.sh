@@ -500,6 +500,25 @@ for mf in glob.glob(os.path.join(out, "artifacts/s0_ingest/*/meta.json")):
             if f.startswith(h.rstrip("/") + "/") and sub(c, c2p):
                 mdl.add(f"{h.rstrip('/')}\t{sub(c, c2p).rstrip('/')}\t{f[len(h):].lstrip('/')}")
                 break
+# bmkgen-made FEM towel assets (bmkgen/cloth.py ensure_asset) the genie scenes reference: the whole asset dir
+# (cloth.usda, texture, stamp), else the host renders / simulates whatever older copy its mirror has
+import re
+for f in files:
+    if not f.endswith("scene.usda"):
+        continue
+    try:
+        txt = open(f).read()
+    except OSError:
+        continue
+    for cp in set(re.findall(r"@([^@]*/bmkgen_cloth/[^@]*?)@", txt)):
+        ws = next((h.rstrip("/") + cp[len(c.rstrip("/")):] for h, c in pm if cp.startswith(c.rstrip("/") + "/")), cp)
+        for g in glob.glob(os.path.join(os.path.dirname(ws), "*")):
+            if not os.path.isfile(g):
+                continue
+            for h, c in pm:
+                if g.startswith(h.rstrip("/") + "/") and sub(c, c2p):
+                    mdl.add(f"{h.rstrip('/')}\t{sub(c, c2p).rstrip('/')}\t{g[len(h):].lstrip('/')}")
+                    break
 v["MDL_GROUPS"] = "\n".join(sorted(mdl))
 for k, x in v.items():
     print(f"{k}={shlex.quote(x)}")
@@ -583,7 +602,7 @@ if [ "${BMKGEN_SIM_NO_SYNC:-0}" != 1 ]; then
       proot=$(printf '%s\n' "$MDL_GROUPS" | awk -F'\t' -v r="$root" '$1 == r && !n++ {print $2}')
       printf '%s\n' "$MDL_GROUPS" | awk -F'\t' -v r="$root" '$1 == r {print $3}' > "/tmp/bmkgen_mdl_$ID.txt"
       "${RSYNC[@]}" -a -u -e "$RSH" --files-from="/tmp/bmkgen_mdl_$ID.txt" "$root/" "$P:$proot/"
-      log "synced $(wc -l < "/tmp/bmkgen_mdl_$ID.txt") OmniGibson MDL files next to base assets $root -> $proot"
+      log "synced $(wc -l < "/tmp/bmkgen_mdl_$ID.txt") OmniGibson MDL / towel asset files $root -> $proot"
       rm -f "/tmp/bmkgen_mdl_$ID.txt"
     done
   fi

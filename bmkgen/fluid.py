@@ -279,16 +279,17 @@ class FluidRecorder:
             self.f = None
 
 
-def read_recording(hook_dir):
-    """(header, times (k,), positions (k, n, 3) world m) of a hook dir's fluid recording, or None"""
+def read_recording(hook_dir, stem: str = "fluid_particles"):
+    """(header, times (k,), positions (k, n, 3) world m) of a hook dir's point recording <stem>.json / .bin, or None:
+    fluid_particles (FluidRecorder) or cloth_nodes (bmkgen/cloth.py ClothRecorder), same record layout"""
     import numpy as np
     from pathlib import Path
     d = Path(hook_dir)
-    if not (d / "fluid_particles.json").exists() or not (d / "fluid_particles.bin").exists():
+    if not (d / f"{stem}.json").exists() or not (d / f"{stem}.bin").exists():
         return None
-    head = json.loads((d / "fluid_particles.json").read_text())
+    head = json.loads((d / f"{stem}.json").read_text())
     n = int(head["n"])
-    raw = (d / "fluid_particles.bin").read_bytes()
+    raw = (d / f"{stem}.bin").read_bytes()
     size = 4 + n * 6
     k = len(raw) // size
     if k == 0:

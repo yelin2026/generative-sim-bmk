@@ -52,6 +52,10 @@ def run(ctx) -> dict:
     for a in ctx.p.assets:
         aid = a["id"]
         try:
+            if a.get("cloth"):         # FEM towel (bmkgen/cloth.py): the asset is made by code, rebuilt when outdated
+                from .. import cloth
+                if cloth.ensure_asset(ctx.local(a["cloth"]["usd"]), ctx.local(a["path"]), a["cloth"].get("spec")):
+                    ctx.log(f"[s0_ingest] {aid}: towel asset (re)built (bmkgen/cloth.py ensure_asset v{cloth.ASSET_VERSION})")
             m = ingest_one(ctx, a)
             res["assets"][aid] = {"size_m": [round(x, 4) for x in m.size_m], "mass_kg": round(m.mass_kg, 3),
                                   "collider": m.collider, "articulated": m.articulated}
