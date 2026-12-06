@@ -24,10 +24,12 @@ import os
 from pathlib import Path
 from typing import Optional
 
-POSE_VERSION = 1
+POSE_VERSION = 3               # 2: forearm lower + wrist levels the palm; 3: scaled to HEIGHT_M (G2 reach)
 STAMP = "bmkgen_pose.json"
+HEIGHT_M = 1.62                          # the posed person is scaled to this height (palm ~0.97 m: G2's top-grasp place
+                                         # reach; at 1.74 m the palm sat at 1.04-1.11 m, s5 0/8 'reach', 12-06)
 UPPER_DIR = (0.18, -0.20, -1.0)          # upper arm: hanging, slightly forward and out (clear of the chest; right arm, y mirrored)
-FORE_DIR = (1.0, 0.05, -0.16)            # forearm: forward, a little down
+FORE_DIR = (1.0, 0.05, -0.75)            # forearm: forward and down, the wrist levels the palm
 ELBOW_AT = 0.53                          # elbow along shoulder -> wrist
 
 
@@ -111,10 +113,11 @@ def harmonic_weights(W, tris, lm: dict, iters: int = 400):
     return w[inv]
 
 
-def deform(W, lm: dict, ang: Optional[float] = None, w_arm=None):
+def deform(W, lm: dict, ang: Optional[float] = None, w_arm=None, wrist: Optional[float] = None):
     """(posed points, arm mask, palm dict) for standing-frame points W; ang = the forearm twist (rad) solved on the
     visual mesh (None: solve it here from W's hand points; the collision hulls are too coarse for that); w_arm = arm
-    membership per point (harmonic_weights; None: a soft radius / side rule)"""
+    membership per point (harmonic_weights; None: a soft radius / side rule); wrist = the wrist extension (rad) that
+    levels the palm (solved with ang)"""
     np = _np()
     from scipy.spatial.transform import Rotation as R
     S, E, WR, TIP, sg = lm["shoulder"], lm["elbow"], lm["wrist"], lm["tip"], lm["sign"]
@@ -155,15 +158,35 @@ def deform(W, lm: dict, ang: Optional[float] = None, w_arm=None):
         q = np.stack([R.from_rotvec(rv * w).apply(v) for v, w in zip(q, w_el[idx])])
         q = np.stack([R.from_rotvec(f1 * ang * w).apply(v) for v, w in zip(q, w_tw[idx])])
         P[idx] = E1 + q
-    hand = P[arm & (t > tW + 0.02)]
+    # wrist: extend the hand about the lateral axis through the wrist so the palm faces up (the forearm points down)
+    WR1 = E1 + R2.apply(R1.apply(WR - E))
+    lat = np.cross(f1, [0.0, 0.0, 1.0])
+    lat = lat / np.linalg.norm(lat)
+    hsel = arm & (t > tW + 0.02)
+    if wrist is None:
+        hand = P[hsel]
+        if len(hand) < 10:
+            wrist = 0.0
+        else:
+            c = hand.mean(0)
+            ev, evec = np.linalg.eigh(np.cov((hand - c).T))
+            n = evec[:, 0] * (1 if evec[2, 0] > 0 else -1)
+            nq = n - (n @ lat) * lat
+            wrist = math.atan2(float(np.cross(nq, [0.0, 0.0, 1.0]) @ lat), float(nq[2]))
+    w_wr = _smooth(t, tW - 0.01, tW + 0.03) * w_arm
+    idx = np.where(w_wr > 0)[0]
+    if len(idx):
+        P[idx] = WR1 + np.stack([R.from_rotvec(lat * wrist * w).apply(v) for v, w in zip(P[idx] - WR1, w_wr[idx])])
+    hand = P[hsel]
     if len(hand) < 10:
-        return P, arm, {"twist": ang}
+        return P, arm, {"twist": ang, "wrist": wrist}
     c = hand.mean(0)
     ev, evec = np.linalg.eigh(np.cov((hand - c).T))
     n = evec[:, 0] * (1 if evec[2, 0] > 0 else -1)
     top = float(np.percentile(hand[:, 2], 85))
     palm = {"side": "right" if sg < 0 else "left", "palm": [round(float(c[0]), 4), round(float(c[1]), 4), round(top, 4)],
-            "normal": [round(float(v), 3) for v in n], "twist_deg": round(math.degrees(ang), 1), "twist": ang}
+            "normal": [round(float(v), 3) for v in n], "twist_deg": round(math.degrees(ang), 1),
+            "wrist_deg": round(math.degrees(wrist), 1), "twist": ang, "wrist": wrist}
     return P, arm, palm
 
 
@@ -186,6 +209,7 @@ def write_receiving(src_usda: str, out_usda: str, side: str = "right") -> dict:
     vp = vis[0].GetPath()
     Lv, Mv = data[vp]
     Wv = Lv @ Mv[:3, :3] + Mv[3, :3]
+    scale = HEIGHT_M / float(Wv[:, 2].max() - min(0.0, float(Wv[:, 2].min()))) if HEIGHT_M else 1.0
     lm = landmarks(Wv, side)
     mv = UsdGeom.Mesh(sst.GetPrimAtPath(vp))
     cnt, idx = np.asarray(mv.GetFaceVertexCountsAttr().Get()), np.asarray(mv.GetFaceVertexIndicesAttr().Get())
@@ -196,7 +220,9 @@ def write_receiving(src_usda: str, out_usda: str, side: str = "right") -> dict:
         tris += [(f[0], f[j], f[j + 1]) for j in range(1, c - 1)]
     wv = harmonic_weights(Wv, np.asarray(tris), lm)
     _, _, palm = deform(Wv, lm, None, wv)
-    ang = palm.pop("twist")
+    ang, wrist = palm.pop("twist"), palm.pop("wrist")
+    palm["palm"] = [round(v * scale, 4) for v in palm["palm"]]
+    palm["height_m"] = round(float(Wv[:, 2].max()) * scale, 3)
     from scipy.spatial import cKDTree
     tree = cKDTree(Wv)
     if out.exists():
@@ -211,8 +237,9 @@ def write_receiving(src_usda: str, out_usda: str, side: str = "right") -> dict:
     for path, (L, M) in data.items():
         W = L @ M[:3, :3] + M[3, :3]
         w = wv if path == vp else wv[tree.query(W)[1]]
-        P, arm, _ = deform(W, lm, ang, w)
-        if not (w_any := P is not None and np.abs(P - W).max() > 1e-6):
+        P, arm, _ = deform(W, lm, ang, w, wrist)
+        P = P * scale                                      # about the feet: the standing frame origin
+        if np.abs(P - W).max() < 1e-6:
             continue
         Mi = np.linalg.inv(M)
         Lp = P @ Mi[:3, :3] + Mi[3, :3]

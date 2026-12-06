@@ -34,6 +34,6 @@ def test_receiving_pose_holds_a_palm_out(tmp_path):
     assert human_pose.ensure(str(out), {"from": str(MANNEQUIN), "kind": "receive", "side": "right"})
     d = human_pose.palm_of(str(out))
     x, y, z = d["palm"]
-    assert 0.25 < x < 0.45 and -0.30 < y < -0.08 and 1.0 < z < 1.2     # in front, on the right, about elbow height
+    assert 0.2 < x < 0.4 and -0.30 < y < -0.08 and 0.9 < z < 1.05      # in front, on the right, below the elbow (G2 reach)
     assert d["normal"][2] > 0.9                                         # palm up
     assert not human_pose.ensure(str(out), {"from": str(MANNEQUIN)})    # current: no rebuild

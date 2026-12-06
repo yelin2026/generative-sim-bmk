@@ -2036,7 +2036,7 @@ def _s_carry(S, tp):
 
 HANDOVER_PALM_FWD_M = 0.35      # palm centre in front of the person's body axis   (an unposed person asset only:
 HANDOVER_PALM_Z_M = 0.95        # palm top above the floor                          a posed one gives its own palm)
-HANDOVER_ROBOT_D_M = (0.45, 0.70)   # robot base centre to the palm along the person's facing direction
+HANDOVER_ROBOT_D_M = (0.40, 0.55)   # robot base centre to the palm along the person's facing direction (IRM: a top-grasped object places up to ~0.55 m ahead at hand height ~1.05 m; 0.70 left the palm out of reach, 12-06)
 HANDOVER_ARM_Y_M = -0.20        # palm in the robot base frame: on the right arm's side
 HANDOVER_PERSON_R_M = 0.30      # floor clearance kept around the person's body axis
 HANDOVER_DIST_M = (1.5, 4.5)    # person from the grasp stance (a walk with the object)
