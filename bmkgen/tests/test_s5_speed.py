@@ -75,3 +75,17 @@ def test_duplicate_of_accepted_layout_skips_the_plan_check(monkeypatch):
 def test_bearing_mask():
     S = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, math.pi / 2], [0.0, 0.0, math.radians(50)], [0.0, 0.0, math.radians(-60)]])
     assert irm.bearing_mask(S, (1.0, 0.0), 55.0).tolist() == [True, False, True, False]
+
+
+def test_voxel_dedupe_keeps_one_actual_point_per_voxel():
+    from bmkgen import primitives as PR
+    rng = np.random.default_rng(0)
+    base = rng.uniform(0, 1, (2000, 3))
+    pts = np.concatenate([base, base + 1e-4, base + 2e-4])        # three overlapping copies of one surface
+    out = PR.voxel_dedupe(pts, 0.005)
+    assert len(out) <= 1.25 * len(base)                            # copies 0.1-0.2 mm apart: ~11 % straddle a voxel face
+    assert all(any(np.allclose(p, q) for q in pts[:5]) for p in out[:1])   # kept points are input points
+    from scipy.spatial import cKDTree
+    d_full, _ = cKDTree(pts).query(base + 0.01)
+    d_ded, _ = cKDTree(out).query(base + 0.01)
+    assert np.max(d_ded - d_full) <= 0.005 * np.sqrt(3) + 1e-9

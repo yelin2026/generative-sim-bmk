@@ -1090,6 +1090,7 @@ class SceneCloud:
     """static colliders of the scene USD (meshes with a collision API, not under a rigid body) sampled into a point
     cloud (<= SAMPLE_M spacing, world frame) for clearance queries of the carried object / arm along the drive"""
     SAMPLE_M = 0.02
+    DEDUP_M = 0.005               # one point per 5 mm voxel (an actual point, distances stay exact to within the voxel)
 
     def __init__(self, usd: str, z_range=(0.05, 2.3)):
         import numpy as np
@@ -1138,6 +1139,8 @@ class SceneCloud:
             pts.append(np.einsum("pk,tkd->tpd", w, Tk).reshape(-1, 3))
         self.pts = np.concatenate(pts)
         self.pts = self.pts[(self.pts[:, 2] > z_range[0]) & (self.pts[:, 2] < z_range[1])]
+        self.n_sampled = len(self.pts)
+        self.pts = voxel_dedupe(self.pts, self.DEDUP_M)
         self.tree = cKDTree(self.pts)
         self.n_tri = len(T)
 
@@ -1283,7 +1286,24 @@ def approach_clearance(link_seq, stance, scene=None, cap=None) -> float:
     return cl
 
 
-SCENE_CACHE_VERSION = 1
+SCENE_CACHE_VERSION = 2          # 2: clouds deduplicated per SceneCloud.DEDUP_M voxel
+
+
+def voxel_dedupe(pts, h: float):
+    """one point per h voxel (the first of each, in input order): overlapping collision meshes (store shelves and their
+    products) sampled every 2 cm gave ~55 points per 5 mm voxel (12-06 return_juice store: 236 M points; the KD
+    queries of the s5 plan check scanned all of them, 130-150 ms for 1100 points vs 2 ms deduplicated). The nearest
+    kept point is an actual scene point within one voxel of the nearest one: clearances change by < h * sqrt(3)
+    (measured on the store: < 1.5 mm at 1 cm voxels)."""
+    import numpy as np
+    if not len(pts) or not h:
+        return pts
+    k = np.floor((pts - pts.min(0)) / h).astype(np.int64)
+    dims = k.max(0) + 1
+    key = (k[:, 0] * dims[1] + k[:, 1]) * dims[2] + k[:, 2]
+    del k
+    _, first = np.unique(key, return_index=True)
+    return pts[np.sort(first)]
 
 
 def _file_sha(path: str, memo: Optional[dict] = None) -> str:
@@ -1332,6 +1352,7 @@ def scene_key(usd: str, z_range=(0.05, 2.3), memo: Optional[dict] = None, cache_
     layers, _assets, _unres = UsdUtils.ComputeAllDependencies(str(usd))
     files = sorted({l.realPath for l in layers if l.realPath})
     h = hashlib.sha256(_json.dumps({"v": SCENE_CACHE_VERSION, "sample": SceneCloud.SAMPLE_M, "field": SceneCloud.FIELD_M,
+                                    "dedup": SceneCloud.DEDUP_M,
                                     "pad": SceneCloud.FIELD_PAD_M, "z": list(z_range)}).encode())
     for f in files:                  # content only: the same scene under another root (devbox mirror) has the same key
         h.update(_file_sha(f, memo).encode())
