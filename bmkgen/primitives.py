@@ -85,6 +85,7 @@ GRASP_CLEAR_M = rules.GRASP_SUPPORT_CLEAR_M
 # carry targets in base_link (absolute), tried after the relative ones: the arm near the body, object beside the torso
 CARRY_ZONE_B = ((0.45, -0.30, 0.95), (0.50, -0.25, 1.00), (0.50, -0.20, 1.05), (0.40, -0.35, 0.90), (0.50, -0.30, 0.90))
 HANG_SLIDE_M = 0.06            # hang: the handle hole starts this far out along the rod (past its tip), then slides in
+HANG_RETREAT_M = (0.08, FINGER_TIP_M + 0.02)   # hang: lower release retreats tried (12-07: 0.10 up hit the shoulder limit)
 HANG_ABOVE_M = 0.04            # hang: and comes down to that start point from this much above it
 BRANCH_DQ_MAX = None          # plan.max_branch_dq (layout param, opt-in): grasp branches whose first posture is further
                               # than this from the current one [rad, max over the arm joints] are not tried (ego cups 12-06:
@@ -1970,7 +1971,7 @@ def approach_object_intrusion(link_seq, keep) -> float:
     return worst
 
 
-def _approach_route(arm, q, path, pre, Rc, keep, log=print, ckeep=None):
+def _approach_route(arm, q, path, pre, Rc, keep, log=print, ckeep=None, stance=None):
     """joint-space approach q -> pre-grasp (path[0]); when its open gripper sweeps through the target object, a hover
     route instead: joint-space to a point above the pre-grasp (APPROACH_HOVER_M), then straight down to the pre-grasp"""
     import numpy as np
@@ -1994,35 +1995,49 @@ def _approach_route(arm, q, path, pre, Rc, keep, log=print, ckeep=None):
             log(f"[primitives] approach: joint path {d:.3f} m into the object -> hover {h} m above the pre-grasp")
             return route + down
         err = f"approach hover {h}: {dh:.3f} m into the target object"
-    if APPROACH_LIFT_M:                # opt-in: lift the hand straight up first, then joint space to the pre-grasp
+    if APPROACH_LIFT_M:                # opt-in: alternative routes, each clear of the object AND of the static scene
+        def ok(route, tag):
+            L = [arm.link_points(x) for x in route]
+            dl = max(approach_object_intrusion(L, keep), approach_object_intrusion(L, ckeep))
+            if dl > 0:
+                return f"; {tag}: {dl:.3f} m into the target object"
+            if SCENE is not None and stance is not None:
+                cl = approach_clearance(L, stance, cap=approach_clear_m() + 0.05)
+                if cl < approach_clear_m():
+                    return f"; {tag}: {cl:.3f} m from the scene"
+            return None
+        cands = []
         p0, R0 = arm.fk(q)
-        for h in APPROACH_LIFT_M:
+        for h in APPROACH_LIFT_M:      # the hand straight up first (IK can fail near the hanging arm's singularity)
             try:
                 lift = arm.chain(q, [np.asarray(p0, float), np.asarray(p0, float) + [0, 0, h]], R0)
-                route = [np.asarray(q, float)] + lift + arm.interp(lift[-1], path[0])
+                cands.append((f"lift {h}", [np.asarray(q, float)] + lift + arm.interp(lift[-1], path[0])))
             except PlanError as e:
-                err += f"; lift {h}: {e}"[:120]
-                continue
-            dl = max(approach_object_intrusion([arm.link_points(x) for x in route], keep),
-                     approach_object_intrusion([arm.link_points(x) for x in route], ckeep))
-            if dl <= 0:
-                log(f"[primitives] approach: joint path {d:.3f} m into the object -> lift {h} m first")
-                return route
-            err += f"; lift {h}: {dl:.3f} m into the target object"
-        # staged joint space: shoulder + elbow first, then the wrist (or the other way): the straight joint path from the
-        # hanging arm sweeps the hand past the object at its height; no Cartesian IK needed (the hanging arm is near a
-        # singularity: 12-07 the straight lift did not converge)
+                err += f"; lift {h}: {str(e)[:60]}"
         idx = np.arange(len(q))[arm.sl]
-        for first in (idx[:4], idx[4:]):
+        for first in (idx[:4], idx[4:]):   # staged joint space: shoulder + elbow first, or the wrist first
             mid = np.asarray(q, float).copy()
             mid[first] = np.asarray(path[0], float)[first]
-            route = arm.interp(q, mid) + arm.interp(mid, path[0])
-            dl = max(approach_object_intrusion([arm.link_points(x) for x in route], keep),
-                     approach_object_intrusion([arm.link_points(x) for x in route], ckeep))
-            if dl <= 0:
-                log(f"[primitives] approach: joint path {d:.3f} m into the object -> staged (joints {list(first)} first)")
+            try:
+                cands.append((f"staged {int(first[0])}", arm.interp(q, mid) + arm.interp(mid, path[0])))
+            except PlanError as e:
+                err += f"; staged {int(first[0])}: {str(e)[:60]}"
+        for k, cz in enumerate(CARRY_ZONE_B):   # via a carry-zone posture (hand above the worktop, in front)
+            try:
+                qc = arm.solve(np.asarray(cz, float), Rc, np.asarray(path[0], float))
+            except Exception as e:  # noqa: BLE001 - IK failure: next via point
+                err += f"; via {k}: {str(e)[:40]}"
+                continue
+            try:
+                cands.append((f"via {k}", arm.interp(q, qc) + arm.interp(qc, path[0])))
+            except PlanError as e:
+                err += f"; via {k}: {str(e)[:60]}"
+        for tag, route in cands:
+            why = ok(route, tag)
+            if why is None:
+                log(f"[primitives] approach: joint path {d:.3f} m into the object -> {tag}")
                 return route
-            err += f"; staged {list(first)[:1]}: {dl:.3f} m into the target object"
+            err += why
     raise PlanError(err[:400])
 
 
@@ -2086,7 +2101,7 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
     import numpy as np
     out = []
     approach = _approach_route(arm, q, path, pre, Rc, object_keepout(gstep, stance), log=log,
-                               ckeep=container_keepout(gstep, stance))
+                               ckeep=container_keepout(gstep, stance), stance=stance)
     if SCENE is not None:              # the open gripper must not sweep through the table on the way (side reach class)
         cl = approach_clearance([arm.link_points(x) for x in approach], stance, cap=approach_clear_m() + 0.05)
         if cl < approach_clear_m():
@@ -2264,7 +2279,7 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
                 log(f"[primitives] hang {s.get('obj')}: hand turned {math.degrees(a_):+.1f} deg, rod along the loop axis")
                 out += [_jt(seg, "hang_above", slow=True), _jt(ins, "hang_in", slow=True)]
                 q, hand, Rc, off, psi_b = ins[-1], hand_f, Rp, off2, psi_b + a_
-                obj = dict(obj, off=off)
+                obj = dict(obj, off=off, hung=True)
             elif op == "pour":
                 segs, q, hand = _pour(arm, q, hand, Rc, s, gstep, stance, np.asarray(g, float))
                 pf = {"obj": gstep.get("obj"), "o_nom": list(map(float, o_nom)), "g": list(map(float, g)), "R": Rc.as_quat().tolist()}
@@ -2346,11 +2361,18 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
                 # the open fingertips rise above the released object's top (bottles: 0.10 m left them around the neck)
                 top_above = obj["size"][2] - obj["bottom_offset"] - off[2]          # object top above the hand
                 dz = max(s["retreat"], top_above + FINGER_TIP_M + rules.RELEASE_TIP_CLEAR_M)
-                try:
-                    ret = arm.chain(q, [hand, hand + [0, 0, dz]], Rc)
-                except PlanError:
-                    dz = s["retreat"]
-                    ret = arm.chain(q, [hand, hand + [0, 0, dz]], Rc)
+                # hung on a rod: the hand left the object turned about the vertical (hang), the shoulder may be near its
+                # limit; lower retreats that still lift the fingertips (FINGER_TIP_M below the centre) clear of the bar
+                ladder = [dz, s["retreat"]] + ([x for x in HANG_RETREAT_M if x < s["retreat"]] if obj.get("hung") else [])
+                ret = None
+                for dz in ladder:
+                    try:
+                        ret = arm.chain(q, [hand, hand + [0, 0, dz]], Rc)
+                        break
+                    except PlanError as e:
+                        err_r = e
+                if ret is None:
+                    raise err_r
                 out += [_grip("open", 3), _jt(ret, "release_retreat")]
                 q, hand = ret[-1], hand + [0, 0, dz]
             else:
