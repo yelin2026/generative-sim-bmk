@@ -30,9 +30,12 @@ state) are cut to HOLD_S.
 
 Views (side by side, title bar on top): "follow" = a camera behind and above the robot base looking past it
 (smoothed, so it does not swing with every base turn) and "head" = the robot's head camera (what a policy sees).
-The follow camera keeps clear of the background scene (Occluders: world boxes of the scene's meshes): when its eye
-sits in / next to a shelf, plant, wall ... or the line to the robot crosses one, it moves to the next clear
-placement of FOLLOW_PLACES (12-06: an eye inside a shelf's plant filled a third of the fine_stack video with blur).
+The follow camera keeps clear of the background scene: Occluders (world boxes of the scene's meshes: shelf, plant,
+wall ...) and SplatField (3D Gaussian splat backgrounds, ParticleField3DGaussianSplat: the opacity-weighted gaussian
+density in front of the lens). When its eye sits in / next to one or the near part of its line of sight crosses one,
+it moves to the next clear placement of FOLLOW_PLACES (12-06 fine_stack, kosmo_appliances: the default eye looked
+through a floater 0.6 m in front of the lens, a third of the frame was blur; the splats were captured from where a
+person stands, a camera 2 m up and behind the robot sees the reconstruction's empty-space gaussians up close).
 """
 from __future__ import annotations
 
@@ -63,6 +66,10 @@ FOLLOW_PLACES = [(2.3, 0.7, 1.9), (2.3, -0.7, 1.9), (1.8, 0.35, 2.1), (1.8, -0.3
 OCC_PAD = 0.25               # m: clearance kept around the eye and the line of sight
 OCC_NEAR_TARGET = 0.9        # m: the last part of the line of sight (robot, its table) may be crossed
 OCC_MAX_DIM = 4.0            # m: larger boxes (floor, walls, room shell, ceiling) are not occluders
+SPLAT_ROI_M = 10.0           # gaussians within this distance (xy) of the robot's start count
+SPLAT_MIN_OPACITY = 0.02
+SPLAT_NEAR_M = (0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5)   # sample points along the line of sight from the eye
+SPLAT_MAX_DENSITY = 0.5      # sum of opacity x gaussian falloff at a sample point (fine_stack L0: floater 3.4, clear 0)
 DEFAULTS = {"speed": 2.0, "fps": 15, "size": [480, 360]}   # ~2 MB per 90 s of video (8-GPU host -> workstation is slow)
 
 
@@ -227,13 +234,85 @@ class Occluders:
         return bool(np.any((tmax >= np.maximum(tmin, 0.0)) & (tmin <= u_end)))
 
 
+class SplatField:
+    """3D Gaussian splat background (ParticleField3DGaussianSplat prims): density(points) = sum over gaussians of
+    opacity x exp(-d^2 / 2 s^2), s = the gaussian's largest scale (capped 1.5 m), from KD-trees per scale band.
+    blocked(eye, target): the density at SPLAT_NEAR_M along the line of sight exceeds SPLAT_MAX_DENSITY"""
+
+    BANDS = ((0.0, 0.05), (0.05, 0.15), (0.15, 0.4), (0.4, 1.5))
+
+    def __init__(self, W, O, S):
+        import numpy as np
+        from scipy.spatial import cKDTree
+        W, O, S = (np.asarray(v, float) for v in (W, O, S))
+        self.n = len(W)
+        self.trees = []
+        for a, b in self.BANDS:
+            m = (S > a) & (S <= b) if a > 0 else (S <= b)
+            if m.any():
+                self.trees.append((cKDTree(W[m]), O[m], S[m], 3.0 * b))
+
+    def __len__(self):
+        return self.n
+
+    @classmethod
+    def from_stage(cls, stage, center_xy, roi: float = SPLAT_ROI_M) -> Optional["SplatField"]:
+        import numpy as np
+        from pxr import Usd, UsdGeom
+        Ws, Os, Ss = [], [], []
+        for prim in stage.Traverse():
+            if prim.GetTypeName() != "ParticleField3DGaussianSplat":
+                continue
+            if UsdGeom.Imageable(prim).ComputeVisibility() == UsdGeom.Tokens.invisible:
+                continue
+            P = np.asarray(prim.GetAttribute("positions").Get(), np.float32)
+            O = np.asarray(prim.GetAttribute("opacities").Get(), np.float32)
+            S = np.asarray(prim.GetAttribute("scales").Get(), np.float32)
+            if not len(P) or len(O) != len(P) or len(S) != len(P):
+                continue
+            M = np.asarray(UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default()), float)
+            W = P @ M[:3, :3] + M[3, :3]
+            s = S.max(1) * float(np.linalg.norm(M[:3, :3], axis=1).mean())
+            keep = (np.linalg.norm(W[:, :2] - np.asarray(center_xy, float)[None, :2], axis=1) < roi) & (O > SPLAT_MIN_OPACITY)
+            Ws.append(W[keep])
+            Os.append(O[keep])
+            Ss.append(np.minimum(s[keep], 1.5))
+        if not Ws or not sum(len(w) for w in Ws):
+            return None
+        return cls(np.concatenate(Ws), np.concatenate(Os), np.concatenate(Ss))
+
+    def density(self, pts):
+        import numpy as np
+        pts = np.asarray(pts, float).reshape(-1, 3)
+        out = np.zeros(len(pts))
+        for tr, o, s, r in self.trees:
+            for i, idx in enumerate(tr.query_ball_point(pts, r)):
+                if idx:
+                    d2 = ((tr.data[idx] - pts[i]) ** 2).sum(1)
+                    out[i] += float((o[idx] * np.exp(-0.5 * d2 / s[idx] ** 2)).sum())
+        return out
+
+    def near_density(self, eye, target) -> float:
+        import numpy as np
+        a, b = np.asarray(eye, float), np.asarray(target, float)
+        L = float(np.linalg.norm(b - a))
+        if L < 1e-6:
+            return float(self.density(a[None])[0])
+        u = (b - a) / L
+        pts = [a + u * k for k in SPLAT_NEAR_M if k < L - OCC_NEAR_TARGET or k == 0.0]
+        return float(self.density(np.array(pts)).max())
+
+    def blocked(self, eye, target) -> bool:
+        return self.near_density(eye, target) > SPLAT_MAX_DENSITY
+
+
 class FollowCam:
     """eye behind / beside / above the base, target ahead of it; exponential smoothing of the base pose; with
     Occluders the eye takes the first clear placement of FOLLOW_PLACES (kept while it stays clear) and glides to it"""
 
-    def __init__(self, occ: Optional[Occluders] = None):
+    def __init__(self, occ=None):
         self.p = None
-        self.occ = occ
+        self.occ = [o for o in (occ if isinstance(occ, (list, tuple)) else [occ]) if o is not None and len(o)]
         self.place = 0
         self.eye = None
         self.switches = 0
@@ -255,11 +334,14 @@ class FollowCam:
         n = math.hypot(c, s) or 1.0
         c, s = c / n, s / n
         target = [px + FOLLOW_AHEAD * c, py + FOLLOW_AHEAD * s, FOLLOW_LOOK_Z]
-        if self.occ is None or not len(self.occ):
+        if not self.occ:
             return self._eye(px, py, c, s, (FOLLOW_BACK, FOLLOW_SIDE, FOLLOW_UP)), target
-        if self.occ.blocked(self._eye(px, py, c, s, FOLLOW_PLACES[self.place]), target):
+
+        def blocked(e):
+            return any(o.blocked(e, target) for o in self.occ)
+        if blocked(self._eye(px, py, c, s, FOLLOW_PLACES[self.place])):
             for i, pl in enumerate(FOLLOW_PLACES):
-                if not self.occ.blocked(self._eye(px, py, c, s, pl), target):
+                if not blocked(self._eye(px, py, c, s, pl)):
                     if i != self.place:
                         self.switches += 1
                     self.place = i
@@ -402,6 +484,11 @@ class Replay:
         except Exception as ex:  # noqa: BLE001 - the camera then keeps its fixed placement
             print(f"[render_replay] occluders: {type(ex).__name__}: {ex}", flush=True)
             self.occ = None
+        try:
+            self.splats = SplatField.from_stage(stage, first["base_pos"][:2])
+        except Exception as ex:  # noqa: BLE001
+            print(f"[render_replay] gaussian splats: {type(ex).__name__}: {ex}", flush=True)
+            self.splats = None
         if not any(p.HasAPI(UsdLux.LightAPI) or p.IsA(UsdLux.DomeLight) for p in stage.Traverse()):
             UsdLux.DomeLight.Define(stage, "/bmkgen_light").CreateIntensityAttr(1000.0)
         UsdGeom.Camera.Define(stage, "/bmkgen_follow_cam").CreateFocalLengthAttr(14.0)
@@ -419,7 +506,7 @@ class Replay:
             a = rep.AnnotatorRegistry.get_annotator("rgb")
             a.attach([prod])
             self.ann[k] = a
-        self.follow = FollowCam(self.occ)
+        self.follow = FollowCam([self.occ, self.splats])
         self.size = (w, h)
 
     def apply(self, fr: dict, dt: float) -> float:
@@ -613,7 +700,8 @@ def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
         rec.update(views=list(rp.views), missing_objects=rp.missing, articulations=list(rp.arts), root_setup=rp.root_setup,
                    fluid=rp.fluid.info if rp.fluid is not None else None,
                    cloth=rp.cloth.info if rp.cloth is not None else None,
-                   occluders=len(rp.occ) if rp.occ is not None else None)
+                   occluders=len(rp.occ) if rp.occ is not None else None,
+                   splats=len(rp.splats) if rp.splats is not None else None)
         rp.apply(frames[0], period)
         rp.render(WARMUP_RENDERS)
         nv = len(rp.views)

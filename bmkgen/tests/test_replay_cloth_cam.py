@@ -2,7 +2,7 @@
 import numpy as np
 
 from bmkgen import cloth, fluid
-from bmkgen.render_replay import FOLLOW_PLACES, FollowCam, Occluders
+from bmkgen.render_replay import FOLLOW_PLACES, FollowCam, Occluders, SplatField
 
 
 def test_cloth_recording_round_trip(tmp_path):
@@ -59,3 +59,22 @@ def test_towel_asset_built_by_code(tmp_path):
     assert not cloth.ensure_asset(str(cu), str(pu))       # current: no rebuild
     (tmp_path / "towel" / cloth.ASSET_STAMP).write_text(json.dumps({"version": 1}))
     assert cloth.ensure_asset(str(cu), str(pu))
+
+
+def test_splat_floater_moves_the_camera():
+    pytest = __import__("pytest")
+    pytest.importorskip("scipy")
+    rng = np.random.default_rng(1)
+    back, side, up = FOLLOW_PLACES[0]
+    # a floater 0.6 m in front of the default eye (robot at the origin facing +x), plus sparse far background
+    floater = np.array([-back, side, up]) + np.array([0.55, -0.12, -0.2]) + rng.normal(0, 0.05, (50, 3))
+    far = rng.uniform([-8, -8, 0], [8, 8, 3], (2000, 3))
+    far = far[np.linalg.norm(far[:, :2], axis=1) > 5]
+    W = np.vstack([floater, far])
+    O = np.r_[np.full(len(floater), 0.8), np.full(len(far), 0.5)]
+    S = np.r_[np.full(len(floater), 0.12), np.full(len(far), 0.02)]
+    sf = SplatField(W, O, S)
+    cam = FollowCam([sf])
+    eye, target = cam.update(0.0, 0.0, 0.0, 0.1)
+    assert sf.near_density([-back, side, up], target) > 0.5
+    assert not sf.blocked(eye, target) and cam.place != 0
