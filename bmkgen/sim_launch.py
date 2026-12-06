@@ -406,6 +406,11 @@ def install_ext() -> None:
         fluid.install()
     except Exception as e:  # noqa: BLE001 - a card using them then fails to load: reported by the hook
         log(f"bmkgen predicates / fluid signals not installed: {type(e).__name__}: {e}")
+    try:
+        from bmkgen import hook_compat
+        hook_compat.install()              # held latch for old bmk mirrors (evaluate_sim_bmk 4128911 has it natively)
+    except Exception as e:  # noqa: BLE001
+        log(f"bmkgen hook compat not installed: {type(e).__name__}: {e}")
 
 
 def bmkgen_patches(mod) -> None:

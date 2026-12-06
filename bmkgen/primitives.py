@@ -772,6 +772,12 @@ def _plan_cloth(plan: dict, s: dict, stance, q0, home, log):
     return out, list(stance), np.asarray(tr[-1], float)
 
 
+# body grasp (round glass / carafe held around its body): a low fill only reaches the rim well past 90 deg; at the
+# 85 deg floor the reference solution poured nothing (12-06 clean-clone LIQ-1: wrist stopped at 86.7 deg on 3 of 3
+# layouts, in_src stayed 1.0). s5 keeps only stances that turn the container this far. Project tasks.pour.min_tilt_deg /
+# hold_pts still override.
+POUR_BODY_MIN_TILT_DEG = 100.0
+POUR_BODY_HOLD_PTS = 100
 POUR_BODY_DESCEND_DEG = 60.0  # body grasp: the lip reaches the mouth centre at this tilt (its bottom swings back / up)
 POUR_TABLE_CLEAR_M = 0.02     # body grasp: the source's lowest point stays this far above the table it stands on
 POUR_RIM_CLEAR_M = 0.015      # body grasp: pre-pour lip this far outside the receiver's outer radius
@@ -849,8 +855,9 @@ def pour_step(aid, hid, src_pl, dst_pl, assets, mode: str = "side") -> dict:
     return {"op": "pour", "obj": aid, "container": hid, "mouth": [c[0], c[1], dst_pl.xyz[2] + mouth],
             "lip_local": [round(v, 4) for v in lip], "spout_local": [round(d[0], 4), round(d[1], 4)],
             "obj_yaw": src_pl.yaw_deg, "obj_xyz": list(src_pl.xyz), "tilt_deg": POUR_TILT_DEG,
-            "min_tilt_deg": POUR_MIN_TILT_DEG, "descend_deg": desc, "clear": clear,
-            "pre_up": pre_up, "pre_back": pre_back, "hold_pts": POUR_HOLD_PTS, "body": body, "mode": mode,
+            "min_tilt_deg": POUR_BODY_MIN_TILT_DEG if mode == "body" else POUR_MIN_TILT_DEG, "descend_deg": desc, "clear": clear,
+            "pre_up": pre_up, "pre_back": pre_back, "hold_pts": POUR_BODY_HOLD_PTS if mode == "body" else POUR_HOLD_PTS,
+            "body": body, "mode": mode,
             "aabb_c": [round((lo[0] + hi[0]) / 2, 4), round((lo[1] + hi[1]) / 2, 4)]}
 
 
