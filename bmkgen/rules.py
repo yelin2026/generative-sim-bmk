@@ -541,6 +541,7 @@ EGO_APPROACH_CLEAR_M = 0.05     # ego layouts: bind.at.approach_clear_m (primiti
                                  # it and the right shoulder stalled 0.56 rad -> 2/3 never_grasped, the hover alt was blocked
                                  # by the shoulder limit
 EGO_APPROACH_LIFT_M = (0.15, 0.25)   # ego layouts: bind.at.approach_lift_m (primitives.APPROACH_LIFT_M), lift-first approach
+EGO_HANG_TURN_MAX_DEG = 65.0    # ego hang: bind.at.hang_turn_max_deg (12-07: -56 deg planned, -77/-86 deg release hit j1)
 EGO_YAW_ALT_DEG = (90.0, -90.0, 180.0)  # ego layouts: turns tried (30 % of the draws) when the recorded heading cannot be grasped
                                  # (12-06 cup 2: recorded / +-15..45 deg all plan:posture, +-90 deg plannable; with the handle
                                  # grasp its handle pointed to the back of the counter: 0/120 layouts, 180 deg added)

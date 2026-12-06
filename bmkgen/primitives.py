@@ -97,6 +97,9 @@ APPROACH_LIFT_M = None        # plan.approach_lift_m (layout param, opt-in): hei
                               # the joint path sweeps through the object and no hover route works: the hand first goes
                               # straight up from where it is, then joint space to the pre-grasp (ego hang 12-07: the arm
                               # starts at cup height, every hover above the handle pre-grasp hit the shoulder j1 limit)
+HANG_TURN_MAX_DEG = None      # plan.hang_turn_max_deg (layout param, opt-in): hang layouts whose hand turn about the vertical
+                              # (object loop axis onto the rod) exceeds this are rejected (ego hang 12-07: turns of 77-86
+                              # deg left the right shoulder at its limit, the release retreat could not lift; 56 deg planned)
 SCENE = None                  # SceneCloud of the static colliders (oracle_server --scene); None = no clearance checks
 # bimanual box lift (BIM capability, grasp2 .. release2): each hand pinches the rim of one of two opposite walls of an
 # open box from above (like the cart rim), both lift, the base strafes, both lower and open (_plan_bimanual)
@@ -620,7 +623,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             **({"posture": rc["posture"]} if rc.get("posture") is not None else {}),
             **({"max_branch_dq": float(layout.params["max_branch_dq"])} if layout.params.get("max_branch_dq") else {}),
             **({"approach_clear_m": float(layout.params["approach_clear_m"])} if layout.params.get("approach_clear_m") else {}),
-            **({"approach_lift_m": [float(x) for x in layout.params["approach_lift_m"]]} if layout.params.get("approach_lift_m") else {})}
+            **({"approach_lift_m": [float(x) for x in layout.params["approach_lift_m"]]} if layout.params.get("approach_lift_m") else {}),
+            **({"hang_turn_max_deg": float(layout.params["hang_turn_max_deg"])} if layout.params.get("hang_turn_max_deg") else {})}
 
 
 # ---------------------------------------------------------------- FEM cloth (bmkgen/cloth.py)
@@ -1768,7 +1772,8 @@ def _plan_push(arm, s, stance, q, log=print):
 def expand(plan: dict, log=print) -> List[dict]:
     """plan -> executor steps (drive / jt / grip). Raises PlanError when no grasp branch carries a block through."""
     import numpy as np
-    global BRANCH_DQ_MAX, APPROACH_CLEAR_M, APPROACH_LIFT_M
+    global BRANCH_DQ_MAX, APPROACH_CLEAR_M, APPROACH_LIFT_M, HANG_TURN_MAX_DEG
+    HANG_TURN_MAX_DEG = plan.get("hang_turn_max_deg")
     BRANCH_DQ_MAX = plan.get("max_branch_dq")
     APPROACH_CLEAR_M = plan.get("approach_clear_m")
     APPROACH_LIFT_M = plan.get("approach_lift_m")
@@ -2062,6 +2067,18 @@ def _hover_alt(arm, q, path, pre, Rc, keep, used, stance):
     return None
 
 
+def hang_turn(obj_yaw_deg, grasp_base_yaw_deg, base_yaw_deg, rod_dir) -> float:
+    """hang: the hand's turn about the vertical [rad] that lays the carried object's loop axis (its y) along the rod -
+    the smaller of the two (rod either way); same as the hang step of _try_block"""
+    psi_b = math.radians(float(obj_yaw_deg) - float(grasp_base_yaw_deg))
+    yb = math.radians(float(base_yaw_deg))
+    n = math.hypot(rod_dir[0], rod_dir[1]) or 1.0
+    dw = (rod_dir[0] / n, rod_dir[1] / n)
+    phi = math.atan2(-math.sin(yb) * dw[0] + math.cos(yb) * dw[1], math.cos(yb) * dw[0] + math.sin(yb) * dw[1])
+    wrap = lambda x: (x + math.pi) % (2 * math.pi) - math.pi  # noqa: E731
+    return min([wrap(phi - psi_b - math.pi / 2), wrap(phi - psi_b + math.pi / 2)], key=abs)
+
+
 def nominal_center(gstep, stance):
     """the executor's reference point of the grasped object (base frame): what the hook reports as its position = its
     AABB centre. For an asymmetric object (jug with a handle: 1 cm off its origin, gstep aabb_c) that centre, else the
@@ -2260,7 +2277,10 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
                 phi, th = math.atan2(d_b[1], d_b[0]), psi_b + math.pi / 2
                 wrap = lambda x: (x + math.pi) % (2 * math.pi) - math.pi  # noqa: E731
                 hole, err, done = np.asarray(s["hole"], float), None, None
-                for a_ in sorted([wrap(phi - th), wrap(phi - th + math.pi)], key=abs):
+                turns = sorted([wrap(phi - th), wrap(phi - th + math.pi)], key=abs)
+                if HANG_TURN_MAX_DEG and abs(math.degrees(turns[0])) > HANG_TURN_MAX_DEG:
+                    raise PlanError(f"hang: hand turn {math.degrees(turns[0]):.0f} deg > {HANG_TURN_MAX_DEG:g}")
+                for a_ in turns:
                     Rz = _R.from_euler("z", a_)
                     Rp, off2 = Rz * Rc, Rz.apply(off)
                     hand_f = P_b + off2 - _R.from_euler("z", psi_b + a_).apply(hole)

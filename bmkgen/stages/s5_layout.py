@@ -1042,7 +1042,7 @@ class Sampler:
         L.params["stance_source"] = "irm"
         if at:
             L.params["given"] = {k: at[k] for k in ("xy", "yaw", "goal_xy", "goal_z", "start", "still", "jitter_m", "min_nav_m",
-                                                         "min_object_gap_m", "yaw_alt_deg", "max_branch_dq", "approach_clear_m", "approach_lift_m", "source")
+                                                         "min_object_gap_m", "yaw_alt_deg", "max_branch_dq", "approach_clear_m", "approach_lift_m", "hang_turn_max_deg", "source")
                                  if k in at}
         if at.get("yaw") is not None:
             L.params["given"]["yaw_used"] = round(yaw, 2)
@@ -1054,6 +1054,8 @@ class Sampler:
             L.params["approach_clear_m"] = float(at["approach_clear_m"])
         if at.get("approach_lift_m"):                  # primitives.APPROACH_LIFT_M: lift-first approach
             L.params["approach_lift_m"] = [float(x) for x in at["approach_lift_m"]]
+        if at.get("hang_turn_max_deg"):                # primitives.HANG_TURN_MAX_DEG: small hand turn at the rod
+            L.params["hang_turn_max_deg"] = float(at["hang_turn_max_deg"])
         if given_start is not None:      # the recorded start can be near the object (ego: the person was 0.5 m from the
             L.params["nav_any_leg"] = True   # worktop): the carry leg is the navigation, as carry_nav
             L.params["given"]["start_used"] = [round(start[0], 4), round(start[1], 4), round(math.degrees(start[2]), 2)]

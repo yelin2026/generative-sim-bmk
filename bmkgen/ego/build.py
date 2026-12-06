@@ -268,7 +268,7 @@ def project_dict(name: str, ep, S: dict, sc: synth.EgoScene, plan: dict, scene_r
                          "at": {"xy": t["xy"], "yaw": t["yaw"], "goal_xy": h["point"][:2], "goal_z": round(hz, 4),
                                 "start": t["start"], "still": [x for x in t["still"] if len(x) == 4],
                                 "min_nav_m": rules.EGO_MIN_NAV_M, "min_object_gap_m": rules.EGO_MIN_OBJECT_GAP_M,
-                                "yaw_alt_deg": list(rules.EGO_YAW_ALT_DEG), "max_branch_dq": rules.EGO_MAX_BRANCH_DQ, "approach_clear_m": rules.EGO_APPROACH_CLEAR_M,
+                                "yaw_alt_deg": list(rules.EGO_YAW_ALT_DEG), "max_branch_dq": rules.EGO_MAX_BRANCH_DQ, "hang_turn_max_deg": rules.EGO_HANG_TURN_MAX_DEG, "approach_clear_m": rules.EGO_APPROACH_CLEAR_M,
                                 "approach_lift_m": list(rules.EGO_APPROACH_LIFT_M),
                                 "source": f"ego {ep.episode_id} frames {t['frames'][0]}-{t['frames'][1]}"}},
                 "name_zh": f"EGO.HANG 把{nz}挂到杯架挂钩上",

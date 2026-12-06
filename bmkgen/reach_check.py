@@ -454,6 +454,7 @@ class HostPlanner:
         from . import rules as _rules
         # plan.approach_clear_m (opt-in, primitives.APPROACH_CLEAR_M): same approach-vs-scene threshold as the real expand
         self.approach_clear = float(plan.get("approach_clear_m") or _rules.APPROACH_AXIS_SCENE_CLEAR_M)
+        self.hang_turn_max = plan.get("hang_turn_max_deg")
         steps = plan["steps"]
         stance = list(plan["start"])
         q = self.home.copy()
@@ -767,6 +768,11 @@ class HostPlanner:
             elif op == "push":                  # held-tool push: checked by primitives.expand (verify_expand)
                 continue
             elif op == "hang":                  # hang_on rod insertion: checked by primitives.expand (verify_expand)
+                tmax = getattr(self, "hang_turn_max", None)       # opt-in: the hand turn only (cheap, primitives.hang_turn)
+                if tmax:
+                    a = math.degrees(PR.hang_turn(gstep.get("yaw", 0.0), stance0[2], stance[2], s["dir"]))
+                    if abs(a) > tmax:
+                        return {"fail": {"ok": False, "error": f"hang: hand turn {a:.0f} deg > {tmax:g}", "kind": "ik"}}
                 continue
             elif op == "pour":
                 # primitives._pour: carry -> pre-pour pose (lip above the receiver). The tilt itself (wrist roll about
