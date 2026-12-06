@@ -297,6 +297,17 @@ def _box_mesh(stage, path, b: Box):
     m.CreateFaceVertexCountsAttr([3] * len(F))
     m.CreateFaceVertexIndicesAttr([i for f in F for i in f])
     m.CreateSubdivisionSchemeAttr("none")
+    # flat face normals (no normals -> RTX smoothed them across the box corners: one triangle per face rendered black,
+    # 12-06 replay videos) and double-sided
+    import numpy as _np
+    Vn = _np.asarray(V, float)
+    N = []
+    for f in F:
+        n = _np.cross(Vn[f[1]] - Vn[f[0]], Vn[f[2]] - Vn[f[0]])
+        N += [Gf.Vec3f(*(n / _np.linalg.norm(n)))] * 3
+    m.CreateNormalsAttr(Vt.Vec3fArray(N))
+    m.SetNormalsInterpolation(UsdGeom.Tokens.faceVarying)
+    m.CreateDoubleSidedAttr(True)
     m.CreateDisplayColorAttr([Gf.Vec3f(*b.color)])
     m.CreateExtentAttr([Gf.Vec3f(-hx, -hy, -hz), Gf.Vec3f(hx, hy, hz)])
     x = UsdGeom.Xformable(m)

@@ -13,7 +13,7 @@ path_map:
 - ['{assets_root}', /geniesim_assets]
 - ['{genie_sim}', /workspace]
 scene: {usd: '{assets_root}/background/ego/01M86JQFFRG8MJBDT9RQZNMQ3E/background.usda', genie_scene_dir: background/ego/01M86JQFFRG8MJBDT9RQZNMQ3E,
-  enable_collisions: true, sim_support: false, sha256: eb50aefa34957940}
+  enable_collisions: true, sim_support: false, sha256: f913a2d54cc10247}
 assets:
 - id: small_white_cup_1
   path: '{assets_root}/objects/ego/01M86JQFFRG8MJBDT9RQZNMQ3E/small_white_cup_1.usdz'
