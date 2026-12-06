@@ -70,6 +70,8 @@ SPLAT_ROI_M = 10.0           # gaussians within this distance (xy) of the robot'
 SPLAT_MIN_OPACITY = 0.02
 SPLAT_NEAR_M = (0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5)   # sample points along the line of sight from the eye
 SPLAT_MAX_DENSITY = 0.5      # sum of opacity x gaussian falloff at a sample point (fine_stack L0: floater 3.4, clear 0)
+FOLLOW_FOCAL_MM, FOLLOW_APERTURE_MM = 14.0, 20.955     # follow camera: focal length, horizontal aperture (USD default)
+FRUSTUM_RAYS = 0.85          # rays through the image centre, edges and corners at this fraction of the half field of view
 DEFAULTS = {"speed": 2.0, "fps": 15, "size": [480, 360]}   # ~2 MB per 90 s of video (8-GPU host -> workstation is slow)
 
 
@@ -292,14 +294,30 @@ class SplatField:
                     out[i] += float((o[idx] * np.exp(-0.5 * d2 / s[idx] ** 2)).sum())
         return out
 
-    def near_density(self, eye, target) -> float:
+    def near_density(self, eye, target, aspect: float = 4.0 / 3.0) -> float:
+        """largest density in the near part of the camera's view: SPLAT_NEAR_M along 9 rays (image centre, edge
+        midpoints, corners at FRUSTUM_RAYS of the half field of view; a floater at the frame's edge smears it too,
+        12-06 hri_handover L0), the centre ray stopping OCC_NEAR_TARGET before the target"""
         import numpy as np
         a, b = np.asarray(eye, float), np.asarray(target, float)
         L = float(np.linalg.norm(b - a))
         if L < 1e-6:
             return float(self.density(a[None])[0])
-        u = (b - a) / L
-        pts = [a + u * k for k in SPLAT_NEAR_M if k < L - OCC_NEAR_TARGET or k == 0.0]
+        f = (b - a) / L
+        r = np.cross(f, [0.0, 0.0, 1.0])
+        r = r / (np.linalg.norm(r) or 1.0)
+        u = np.cross(r, f)
+        th = FOLLOW_APERTURE_MM / 2 / FOLLOW_FOCAL_MM * FRUSTUM_RAYS
+        tv = th / aspect
+        pts = [a]
+        for i in (-1, 0, 1):
+            for j in (-1, 0, 1):
+                d = f + i * th * r + j * tv * u
+                d = d / np.linalg.norm(d)
+                for k in SPLAT_NEAR_M[1:]:
+                    if i == 0 and j == 0 and k >= L - OCC_NEAR_TARGET:
+                        continue
+                    pts.append(a + d * k)
         return float(self.density(np.array(pts)).max())
 
     def blocked(self, eye, target) -> bool:
@@ -317,6 +335,7 @@ class FollowCam:
         self.eye = None
         self.switches = 0
         self.blocked_frames = 0
+        self.cuts = 0
 
     def _eye(self, px, py, c, s, place):
         back, side, up = place
@@ -353,6 +372,9 @@ class FollowCam:
             self.eye = want
         else:
             self.eye = [e + (w - e) * a for e, w in zip(self.eye, want)]
+            if blocked(self.eye) and not blocked(want):       # gliding over would pass a floater / shelf: cut
+                self.eye = want
+                self.cuts += 1
         return list(self.eye), target
 
 
@@ -721,7 +743,7 @@ def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
                                        vcol)]))
         enc.close()
         enc = None
-        rec.update(cam_switches=rp.follow.switches, cam_blocked_frames=rp.follow.blocked_frames)
+        rec.update(cam_switches=rp.follow.switches, cam_blocked_frames=rp.follow.blocked_frames, cam_cuts=rp.follow.cuts)
         rec.update(ok=True, grip_err_max_m=round(max(errs), 4), grip_err_mean_m=round(sum(errs) / len(errs), 4),
                    wall_s=round(time.time() - t0, 1), video_s=round(len(frames) / fps, 1))
     except BaseException as ex:
