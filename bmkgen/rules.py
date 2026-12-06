@@ -491,3 +491,27 @@ EGO_MIN_SUPPORT_POINTS = 3        # fewer map points under it -> unsupported
 EGO_HUNG_TILT_DEG = 15.0          # an unsupported object tilted more than this rests on a hook, not on a surface
 EGO_HANDLE_VERTEX_PCT = 3.0       # handle = the 3 % of mesh vertices farthest from the body axis
 EGO_HANDLE_MIN_RADIUS_RATIO = 1.25   # ... only if they stick out >= 25 % beyond the body radius (else: no handle)
+
+# ego scene synthesis (bmkgen/ego/synth.py, 12-06 example: fused stereo scan 3.0 M points, 2 counters + clutter)
+EGO_SCENE_RES_M = 0.02          # support face occupancy grid (scan point spacing on the counters ~5 mm, holes behind clutter)
+EGO_SUPPORT_CLOSE_CELLS = 8     # support face closing (cells): bridges scan gaps up to ~2x8 cells (12-06 end counter: 20 cm gap)
+EGO_OBST_RES_M = 0.03           # clutter grid on a support
+EGO_OBST_MIN_PTS = 5            # scan points per clutter cell (single stray points are stereo noise)
+EGO_OBST_MIN_CELLS = 3          # clutter components smaller than this are dropped
+EGO_OBST_MIN_H_M = 0.02         # points this far above the support top count as clutter
+EGO_OBST_MAX_H_M = 1.0          # ... up to this height (higher = wall cabinets, not modelled)
+EGO_OBST_EXCLUDE_R_M = 0.09     # scan points this close (xy) to a tracked object's start / end pose are that object
+EGO_GOAL_GAP_M = 0.04           # goal spot clear of clutter boxes / other goals by this (beyond the object radius)
+EGO_FLOOR_MARGIN_M = 3.0        # floor slab beyond the supports and the walked path
+EGO_SCAN_VOXEL_M = 0.015        # backdrop point cloud voxel (12-06: 3.0 M -> ~0.4 M points)
+EGO_DOME_LIGHT = 800.0          # backdrop scene lights (the genie scenes ship their own)
+EGO_SUN_LIGHT = 1500.0
+EGO_G2_MAX_SUPPORT_TOP_M = 0.90  # ego build: supports above this are lowered for G2. 12-06 IRM sweep (fixed waist, top grasp of the
+                                 # 6 cm cup, robust stances within 55 deg of the heading, 3 recorded cup spots): top 0.80 m 3/4/9,
+                                 # 0.85 6/6/9, 0.90 3/4/7, 0.95 0/0/2, 1.00 0/0/0; recorded worktop 1.13 m: none
+EGO_MIN_NAV_M = 0.3              # ego layouts: shortest drive (the recorded scene decides; 12-06 cups: 1.55 m aisle between the two
+                                 # counters, the G2 turns around with ~0.4-0.9 m of base travel; MIN_NAV_DISTANCE_M 1.5 m cannot hold)
+EGO_MIN_OBJECT_GAP_M = 0.03      # ego layouts: neighbour gap check (recorded spots kept; 12-06 cups stood 5 cm apart < OBJECT_GAP_M;
+                                 # whether the fingers clear the neighbour is left to the s8 reference run)
+EGO_YAW_ALT_DEG = (90.0, -90.0)  # ego layouts: turns tried (30 % of the draws) when the recorded object heading cannot be grasped
+                                 # (12-06 cup 2: recorded / +-15..45 deg all plan:posture, +-90 deg plannable)

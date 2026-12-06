@@ -965,7 +965,11 @@ class Sampler:
         a = self.w.asset(aid)
         removed = self.w.scene_prims_of(aid)
         mobile = bool(self.t.requires_mobile)
-        q = dict(grid=w.grid, fp=w.fp, k=IRM_TOP, scene=w.scene(), walkable=w.on_main, scene_top=IRM_SCENE_TOP, robust=True)
+        at = self.b.get("at") or {}          # given layout (bind.at, ego input): recorded spot / goal / start / others
+        # a given spot cannot be redrawn: look past the IRM_TOP best stances (12-06 ego cups: the top 3 all reached
+        # sideways, beyond IRM_BEARING_MAX_DEG; square stances ranked 4th-12th)
+        q = dict(grid=w.grid, fp=w.fp, k=IRM_SCENE_TOP if at.get("xy") else IRM_TOP, scene=w.scene(), walkable=w.on_main,
+                 scene_top=IRM_SCENE_TOP, robust=True)
         reg_src = w.free_region(src, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M))
         reg_dst = w.free_region(dst, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M))
         if dst.kind == "shelf":
@@ -974,10 +978,10 @@ class Sampler:
         # onto a shelf layer under another layer: a level hand (a top-grasp hand + wrist does not fit under the layer)
         self._side_fwd = dst.kind == "shelf" and w.headroom(dst) < rules.SHELF_HEADROOM_M
         for _ in range(IRM_SPOT_TRIES):
-            p = _sample_point(self.rng, reg_src)
+            p = self._given_xy(at["xy"], at.get("jitter_m")) if at.get("xy") else _sample_point(self.rng, reg_src)
             if p is None:
                 raise SampleError(f"no free spot for {aid} on {src.name}")
-            yaw = float(self.rng.uniform(-180, 180))
+            yaw = self._given_yaw(at) if at.get("yaw") is not None else float(self.rng.uniform(-180, 180))
             z = w.plane_z(src, p) - a.lo[2] + 0.002
             tg = I.Target.from_grasp_step(w.grasp_step(aid, (p[0], p[1], z), yaw, side_fwd=self._side_fwd))
             hand_dz = tg.obj["bottom_offset"] + PR.RELEASE_DZ_M + tg.obj["off"][2]      # place: hand above the support
@@ -988,7 +992,7 @@ class Sampler:
                 pick1, st1 = self._irm_pick(c1, p)
                 region = reg_dst.difference(_pt(p).buffer(0.30)) if dst.name == src.name else reg_dst
                 for _ in range(IRM_SPOT_TRIES):
-                    g = _sample_point(self.rng, region)
+                    g = self._given_xy(at["goal_xy"], at.get("jitter_m")) if at.get("goal_xy") else _sample_point(self.rng, region)
                     if g is None:
                         raise SampleError(f"no goal spot on {dst.name}")
                     pt = I.Target(xyz=[g[0], g[1], dst.top_z + hand_dz], kind="place", classes_base=[pick1["classes"][0]])
@@ -1024,12 +1028,76 @@ class Sampler:
                  {"stance": _st(st2), "targets": [{"kind": "place", "obj": None, "xyz": [g[0], g[1], gz - a.lo[2] + 0.01], "approach": "top"}]}]
         if not mobile:
             sites = [{"stance": _st(st1), "targets": sites[0]["targets"] + sites[1]["targets"]}]
-        start = self.start_for(st1[:2]) if mobile else st1
+        given_start = self._given_start(at.get("start")) if mobile else None
+        start = (given_start or self.start_for(st1[:2])) if mobile else st1
+        plc += self._still({"src": src, "dst": dst}, at.get("still"))
         geo = {"goal_polygon": dst.polygon, "goal_top_z": dst.top_z, "goal_xy": [round(g[0], 4), round(g[1], 4)],
                "furniture": [src.polygon] + ([dst.polygon] if dst.name != src.name else [])}
         L = self._layout(start, plc, sites, geo, removed=removed, primary=plc[0].xyz[:2])
         L.params["stance_source"] = "irm"
+        if at:
+            L.params["given"] = {k: at[k] for k in ("xy", "yaw", "goal_xy", "start", "still", "jitter_m", "min_nav_m", "min_object_gap_m",
+                                                         "yaw_alt_deg", "source")
+                                 if k in at}
+        if at.get("yaw") is not None:
+            L.params["given"]["yaw_used"] = round(yaw, 2)
+        if at.get("min_object_gap_m") is not None:     # recorded neighbours closer than OBJECT_GAP_M (ego cups 12-06: 5 cm)
+            L.params["min_object_gap_m"] = float(at["min_object_gap_m"])
+        if given_start is not None:      # the recorded start can be near the object (ego: the person was 0.5 m from the
+            L.params["nav_any_leg"] = True   # worktop): the carry leg is the navigation, as carry_nav
+            L.params["given"]["start_used"] = [round(start[0], 4), round(start[1], 4), round(math.degrees(start[2]), 2)]
         return L
+
+    # ---------------------------------------------------------------- given layout (bind.at, e.g. ego input)
+    def _given_xy(self, xy, jitter=None):
+        """a given spot, moved by up to `jitter` m (uniform in the disk) so several layouts can differ"""
+        x, y = float(xy[0]), float(xy[1])
+        r = float(jitter or 0.0)
+        if r > 0:
+            a, d = float(self.rng.uniform(0, 2 * math.pi)), r * math.sqrt(float(self.rng.uniform(0, 1)))
+            x, y = x + d * math.cos(a), y + d * math.sin(a)
+        return (x, y)
+
+    GIVEN_YAW_ALT_P = 0.3         # probability a draw turns a given object by one of bind.at.yaw_alt_deg
+
+    def _given_yaw(self, at) -> float:
+        """the recorded yaw, or (GIVEN_YAW_ALT_P of the draws) turned about the vertical by one of at.yaw_alt_deg: an
+        object whose recorded heading no grasp fits (12-06 ego cup 2: handle along the approach, every rim pinch swept
+        the open gripper through the cup; turned 90 deg it plans)"""
+        alts = at.get("yaw_alt_deg") or []
+        if alts and float(self.rng.uniform(0, 1)) < self.GIVEN_YAW_ALT_P:
+            return float(at["yaw"]) + float(alts[int(self.rng.integers(len(alts)))])
+        return float(at["yaw"])
+
+    GIVEN_START_SHIFT_M = 0.8     # a given start too close to furniture moves along its heading line up to this
+
+    def _given_start(self, s):
+        """given robot start [x, y, yaw_deg] -> (x, y, yaw_rad): the nearest clear footprint on the heading line, back
+        first, then forward, in 5 cm steps (a person stands closer to a counter than the robot base can: ego input
+        12-06, 0.3 m from the worktop / with the back 0.2 m from the other counter), else None (sampled)"""
+        if not s:
+            return None
+        x, y, yaw = float(s[0]), float(s[1]), math.radians(float(s[2]))
+        for k in range(int(round(self.GIVEN_START_SHIFT_M / 0.05)) + 1):
+            for sg in ((-1, 1) if k else (1,)):
+                d = sg * 0.05 * k
+                xy = (x + d * math.cos(yaw), y + d * math.sin(yaw))
+                if self.w.grid.rect_clearance(xy, yaw, self.w.fp) >= rules.ROBOT_START_CLEARANCE_M:
+                    return (xy[0], xy[1], yaw)
+        return None
+
+    def _still(self, surfs: Dict[str, Surface], items) -> List[Placement]:
+        """other objects at given spots ([[asset id, x, y, yaw_deg, site = "src"], ...], site src / dst): in the scene,
+        not part of the task (ego input: the cups still waiting on the worktop / already put on the counter)"""
+        out = []
+        for it in items or []:
+            aid, x, y, yaw = it[:4]
+            s = surfs[it[4] if len(it) > 4 else "src"]
+            a = self.w.asset(aid)
+            z = self.w.plane_z(s, (x, y)) - a.lo[2] + 0.002
+            out.append(Placement(self.uprim(aid), aid, (round(float(x), 4), round(float(y), 4), round(z, 4)),
+                                 round(float(yaw), 2), s.name))
+        return out
 
     def _close_stance(self, g, st):
         """shelf place (layout.shelf_close_stance): the IRM stance moved along the line towards the goal until the base
@@ -1547,7 +1615,7 @@ def plan_check(w: World, task: TaskSpec, L: Layout) -> dict:
         nd["first_leg_m"] = legs[0]["length"] if legs[0].get("length") is not None else nd.get("first_leg_m")
         if L.params.get("nav_any_leg"):  # carry_nav: the carry leg is the navigation (as check_layout)
             nd["first_leg_m"] = max([g.get("length") or 0.0 for g in legs] or [0.0])
-        if ok and task.requires_mobile and (nd["first_leg_m"] or 0.0) < rules.MIN_NAV_DISTANCE_M:
+        if ok and task.requires_mobile and (nd["first_leg_m"] or 0.0) < _min_nav(L):
             ok, kind = False, "drive"
     return {"ok": bool(ok), "detail": {"model": "host_expand", "plannable": bool(r["ok"]), "kind": kind,
                                        "unsupported": unsupported, "error": r.get("error", "")[:300],
@@ -1618,6 +1686,12 @@ def _obstacle_grid(w: World, L: Layout):
     return w.grid.with_obstacles(rects) if rects else w.grid
 
 
+def _min_nav(L: Layout) -> float:
+    """shortest drive a mobile layout must have: MIN_NAV_DISTANCE_M, or a given layout's own (bind.at.min_nav_m: a
+    recorded scene can be smaller - 12-06 ego cups, 1.55 m aisle: the robot turns between the counters, ~0.5 m)"""
+    return float((L.params.get("given") or {}).get("min_nav_m", rules.MIN_NAV_DISTANCE_M))
+
+
 def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
     P = L.params
     plc = {p.prim: p for p in L.placements}
@@ -1671,9 +1745,9 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
     if L.params.get("nav_any_leg"):      # carry_nav: starts at the grasp stance, the longest leg is the navigation
         first = max([lg["length"] or 0.0 for lg in legs] or [0.0])
     if task.requires_mobile:
-        ok &= first >= rules.MIN_NAV_DISTANCE_M
+        ok &= first >= _min_nav(L)
     out["nav"] = {"ok": bool(ok), "detail": {"legs": legs, "first_leg_m": first,
-                                             **({"crossed": bool(crossed)} if L.params.get("must_cross") else {}), "min_required_m": rules.MIN_NAV_DISTANCE_M if task.requires_mobile else 0.0,
+                                             **({"crossed": bool(crossed)} if L.params.get("must_cross") else {}), "min_required_m": _min_nav(L) if task.requires_mobile else 0.0,
                                              "radius": w.nav_radius}}
 
     # ---------------- clearance

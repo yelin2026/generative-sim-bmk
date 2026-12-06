@@ -245,10 +245,37 @@ def _cent(poly):
     return sum(xs) / len(xs), sum(ys) / len(ys)
 
 
+SURFACE_AT_DZ_M = 0.05      # {at: [x, y, z]}: the surface top within this of z ...
+SURFACE_AT_DIST_M = 0.30    # ... and its outline within this of (x, y)
+
+
+def surface_at(at, surfaces) -> str:
+    """name of the surface under a point [x, y, z] (z = its top; s2 names are not known when the project is written,
+    e.g. a project generated from an ego recording)"""
+    from shapely.geometry import Point, Polygon
+    x, y, z = (float(v) for v in at)
+    best, bd = None, 9e9
+    for s in surfaces:
+        if abs(s.top_z - z) > SURFACE_AT_DZ_M or len(s.polygon) < 3:
+            continue
+        d = Polygon(s.polygon).distance(Point(x, y))
+        if d < bd:
+            best, bd = s, d
+    if best is None or bd > SURFACE_AT_DIST_M:
+        raise ValueError(f"no surface at {list(at)} (top within {SURFACE_AT_DZ_M} m, outline within {SURFACE_AT_DIST_M} m)")
+    return best.name
+
+
 def pick_surfaces(entry: dict, usable: List, used: Dict[str, int]):
-    """src / dst surface names for one project entry: given names, or auto = largest free area (least used first)"""
+    """src / dst surface names for one project entry: given names, {at: [x, y, z]} (the surface under that point), or
+    auto = largest free area (least used first)"""
+    all_usable = usable
     tables = [s for s in usable if s.kind == "table"]
     usable = tables or usable                   # tables (0.6-0.8 m) before counters: the oracle's proven heights
+    entry = dict(entry)
+    for k in ("src", "dst"):
+        if isinstance(entry.get(k), dict) and "at" in entry[k]:
+            entry[k] = surface_at(entry[k]["at"], all_usable)
     src = entry.get("src", "auto")
     if src == "auto":
         ranked = sorted(usable, key=lambda s: (used.get(s.name, 0), -_area(s.free_polygon or s.polygon)))

@@ -98,3 +98,50 @@ def test_example_episode():
     f = scene.analyse(ep, segs)
     assert 1.0 < f["start_support"]["height_above_floor_m"] < 1.25
     assert f["end_fixture"] and len(f["end_fixture"]["hooks"]) == 3
+
+
+# ---------------------------------------------------------------- scene synthesis (bmkgen/ego/synth.py)
+def _plane(rng, cx, cy, sx, sy, z, n):
+    return np.column_stack([rng.uniform(cx - sx / 2, cx + sx / 2, n), rng.uniform(cy - sy / 2, cy + sy / 2, n), np.full(n, z)])
+
+
+def test_synth_support_clutter_goals():
+    from bmkgen.ego import synth
+    rng = np.random.default_rng(0)
+    floor = -1.6
+    top = _plane(rng, 0.0, 0.0, 1.6, 0.6, -0.5, 20000)                       # counter top 1.1 m above the floor
+    top = top[~((np.abs(top[:, 0] - 0.3) < 0.1))]                           # a 20 cm unseen strip (scan gap)
+    box = np.column_stack([rng.uniform(-0.6, -0.4, 3000), rng.uniform(0.1, 0.25, 3000), rng.uniform(-0.48, -0.2, 3000)])
+    P = np.vstack([top, box])
+    sup = synth.fit_support(P, (0.0, 0.0), -0.5)
+    assert sup is not None
+    assert abs(sup["size_xy"][0] - 1.6) < 0.08 and abs(sup["size_xy"][1] - 0.6) < 0.08   # the gap is bridged
+    assert abs(sup["yaw_deg"]) < 2.0
+    sup.pop("_plane_mask")
+    cl = synth.clutter(P, sup, exclude_xy=[], name="t")
+    assert len(cl) == 1
+    c = cl[0]
+    assert abs(c["center"][0] + 0.5) < 0.05 and abs(c["size"][2] - 0.27) < 0.03
+    b = synth.Box("support_end", [0.0, 0.0, 0.55], [1.6, 0.6, 1.1], 0.0, [1, 1, 1], "support")
+    cb = synth.Box(c["name"], c["center"], c["size"], c["yaw_deg"], [0, 0, 0], "clutter")
+    g = synth.pick_goals(b, [cb], {"a": [-0.5, 0.17], "b": [-0.45, 0.1]}, radius=0.05)
+    from shapely.geometry import Point, Polygon
+    for k in ("a", "b"):
+        assert not Polygon(cb.corners_xy()).buffer(0.05).contains(Point(*g[k]))      # not on the clutter box
+        assert Polygon(b.corners_xy()).contains(Point(*g[k]))
+    from bmkgen import rules
+    assert np.linalg.norm(np.subtract(g["a"], g["b"])) >= 0.1 + rules.OBJECT_GAP_M          # kept apart (s5 gap rule)
+
+
+def test_surface_at():
+    from types import SimpleNamespace as N
+    from bmkgen import cap_tasks
+    sq = lambda x, y: [[x - 0.5, y - 0.3], [x + 0.5, y - 0.3], [x + 0.5, y + 0.3], [x - 0.5, y + 0.3]]  # noqa: E731
+    surfs = [N(name="A", top_z=1.13, polygon=sq(0, 0.6), kind="counter"), N(name="B", top_z=0.87, polygon=sq(0, -1.5), kind="counter")]
+    assert cap_tasks.surface_at([0.1, 0.5, 1.13], surfs) == "A"
+    assert cap_tasks.surface_at([0.0, -1.5, 0.87], surfs) == "B"
+    with pytest.raises(ValueError):
+        cap_tasks.surface_at([0.0, -1.5, 1.13], surfs)                    # right place, wrong height
+    src, dst = cap_tasks.pick_surfaces({"template": "place_on", "src": {"at": [0, 0.6, 1.13]}, "dst": {"at": [0, -1.5, 0.87]}},
+                                       surfs, {})
+    assert (src, dst) == ("A", "B")
