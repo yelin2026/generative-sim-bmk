@@ -169,6 +169,7 @@ def project_dict(name: str, ep, S: dict, sc: synth.EgoScene, plan: dict, scene_r
                                         "still": t["still"], "min_nav_m": rules.EGO_MIN_NAV_M,
                                         "min_object_gap_m": rules.EGO_MIN_OBJECT_GAP_M,
                                         "yaw_alt_deg": list(rules.EGO_YAW_ALT_DEG),
+                                        "max_branch_dq": rules.EGO_MAX_BRANCH_DQ,
                                         "source": f"ego {ep.episode_id} frames {t['frames'][0]}-{t['frames'][1]}"}},
             "name_zh": f"EGO.CARRY 把{nz}从台面搬到对面柜台",
             "zh": [f"把台面上{rz}那只{nz}拿到对面的柜台上放下"],

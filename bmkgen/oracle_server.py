@@ -445,6 +445,11 @@ def step(req):
         adv = st["n"] >= w["n"]
         info.update(grip=st["grip"], grip_q=S.get("gripper_states"),
                     touching=(tg.get("gripper_contacts") or {}).get(ARM))
+        if st["n"] == 1 and st["grasp_obj"]:      # grasp diagnosis: object / gripper ground truth when the jaws start to move
+            go = st["grasp_obj"]
+            info.update(diag={"obj_b": (tg.get("objects") or {}).get(go), "obj_R": (tg.get("objects_rot") or {}).get(go),
+                              "g_b": (tg.get("gripper_center") or {}).get(ARM), "g_R": (tg.get("gripper_rot") or {}).get(ARM),
+                              "grasp_off": None if st["grasp_off"] is None else list(map(float, np.ravel(st["grasp_off"])))})
         if w["grip"] != "closed":
             st["held_obj"], st["away"] = None, 0            # releasing on purpose
             st["miss"].disarm()
@@ -470,6 +475,8 @@ def step(req):
                                                -s * (v[0] - bp[0]) + c * (v[1] - bp[1]), v[2]])
                     ow0 = (st["obj0"] or {}).get(fx.get("obj"))
                     delta, ref = PR.descend_fix_delta(to_b(ow), None if ow0 is None else to_b(ow0), fx["o_nom"])
+                    info["fix_in"] = {"o_b": [round(float(v), 4) for v in to_b(ow)], "o0_b": None if ow0 is None else [round(float(v), 4) for v in to_b(ow0)],
+                                      "o_nom": [round(float(v), 4) for v in fx["o_nom"]], "delta_cm": [round(float(v) * 100, 2) for v in delta]}
                     if ref == "start":
                         info["fix_ref"] = "start"
                     if np.linalg.norm(delta) > 0.002:
@@ -507,6 +514,8 @@ def step(req):
             log(event="approach_stall", i=st["i"], jerr=jerr, back=len(done), alt=len(w["alt"]))
             adv = False
         info.update(name=w["name"], k=st["k"], jerr=jerr, hand_b=(tg.get("gripper_center") or {}).get(ARM))
+        info["base_now"] = [round(float(bp[0]), 4), round(float(bp[1]), 4), round(math.degrees(byaw), 2)]   # diag: base drift
+        info["base_cmd"] = (res.get("wheels") or {}).get("values", [None])[0]
         if len(q) == 14:                      # recorded arm joints: s8 posture check (bmkgen/posture.recorded_segments)
             info["q"] = [round(float(v), 4) for v in q]
     log(event="step", i=st["i"], kind=w["kind"], n=st["n"], **info)

@@ -181,3 +181,27 @@ def test_handle_grasp_clears_body():
     assert m.pos[0] <= 0.062
     assert s1.clear_of_body(Grasp(pos=(0.054, 0.0, 0.005), approach=(-1.0, 0.0, 0.0), closing=(0.0, 1.0, 0.0),
                                   width_m=0.017, kind="pinch", score=0.8, source="code"), P, [bar], ins, 0.0896) is None
+
+
+def test_max_branch_dq_skips_far_branches(monkeypatch):
+    """plan.max_branch_dq (ego layouts): grasp branches that start far from the current posture are not tried"""
+    import numpy as np
+    import pytest
+    from bmkgen import primitives as PR
+
+    class FakeArm:
+        sl = slice(0, 7)
+
+        def branches(self, g, Rc, pts, q0):
+            far = np.zeros(14)
+            far[0] = 3.5                      # the shoulder swing of the 12-06 cup plans
+            return [[far]]
+
+        def posture_cost(self, path):
+            return 0.0
+
+    monkeypatch.setattr(PR, "_grasp_candidates", lambda gstep, stance: [(np.zeros(3), None, np.zeros(3))])
+    block = [{"op": "grasp", "obj": "Cup"}]
+    monkeypatch.setattr(PR, "BRANCH_DQ_MAX", 2.8)
+    with pytest.raises(PR.PlanError, match="max_branch_dq"):
+        PR._plan_block(FakeArm(), block, (0.0, 0.0, 0.0), np.zeros(14), np.zeros(14), log=lambda m: None)

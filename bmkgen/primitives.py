@@ -84,6 +84,9 @@ FINGER_TIP_M = rules.FINGER_TIP_BELOW_CENTER_M
 GRASP_CLEAR_M = rules.GRASP_SUPPORT_CLEAR_M
 # carry targets in base_link (absolute), tried after the relative ones: the arm near the body, object beside the torso
 CARRY_ZONE_B = ((0.45, -0.30, 0.95), (0.50, -0.25, 1.00), (0.50, -0.20, 1.05), (0.40, -0.35, 0.90), (0.50, -0.30, 0.90))
+BRANCH_DQ_MAX = None          # plan.max_branch_dq (layout param, opt-in): grasp branches whose first posture is further
+                              # than this from the current one [rad, max over the arm joints] are not tried (ego cups 12-06:
+                              # a 3.6 rad shoulder swing to a far cup turned the base 25 deg and knocked cups over)
 SCENE = None                  # SceneCloud of the static colliders (oracle_server --scene); None = no clearance checks
 # bimanual box lift (BIM capability, grasp2 .. release2): each hand pinches the rim of one of two opposite walls of an
 # open box from above (like the cart rim), both lift, the base strafes, both lower and open (_plan_bimanual)
@@ -598,7 +601,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
     return {"task_id": task.task_id, "layout": layout.name, "template": task.template, "arm": rc["arm"],
             "ik_cfg": rc["ik_cfg"], "init_state": rc["init_state"], "start": start, "steps": steps,
             **({"spawn_body_state": rc["spawn_body_state"]} if rc.get("spawn_body_state") else {}),
-            **({"posture": rc["posture"]} if rc.get("posture") is not None else {})}
+            **({"posture": rc["posture"]} if rc.get("posture") is not None else {}),
+            **({"max_branch_dq": float(layout.params["max_branch_dq"])} if layout.params.get("max_branch_dq") else {})}
 
 
 # ---------------------------------------------------------------- FEM cloth (bmkgen/cloth.py)
@@ -1741,6 +1745,8 @@ def _plan_push(arm, s, stance, q, log=print):
 def expand(plan: dict, log=print) -> List[dict]:
     """plan -> executor steps (drive / jt / grip). Raises PlanError when no grasp branch carries a block through."""
     import numpy as np
+    global BRANCH_DQ_MAX
+    BRANCH_DQ_MAX = plan.get("max_branch_dq")
     st = plan["init_state"]
     home = np.array(st["init_arm"], float)
     arm = Arm(plan["arm"], st["body_state"], plan["ik_cfg"], plan.get("posture"))
@@ -1841,13 +1847,18 @@ def _plan_block(arm, block, stance0, q0, home, log):
                               "kind": "handle"}])
     else:
         gstep = g0
-    cands = []
+    cands, n_far = [], 0
     for g, Rc, pre in _grasp_candidates(gstep, stance0):
         for path in arm.branches(g, Rc, [pre], q0):
-            cands.append((float(np.abs(path[0][arm.sl] - q0[arm.sl]).max()) + arm.posture_cost(path), g, Rc, pre, path))
+            dq = float(np.abs(path[0][arm.sl] - q0[arm.sl]).max())
+            if BRANCH_DQ_MAX and dq > BRANCH_DQ_MAX:
+                n_far += 1
+                continue
+            cands.append((dq + arm.posture_cost(path), g, Rc, pre, path))
     cands.sort(key=lambda v: v[0])
     if not cands:
-        raise PlanError(f"no IK branch reaches the grasp of {gstep.get('obj')}")
+        raise PlanError(f"no IK branch reaches the grasp of {gstep.get('obj')}"
+                        + (f" ({n_far} branches beyond max_branch_dq {BRANCH_DQ_MAX:g} rad)" if n_far else ""))
     errs = []
     carrying = any(s["op"] == "navigate" for s in block) and g0["op"] == "grasp"
     for strict in ((True, False) if SCENE is not None and carrying else (False,)):

@@ -315,7 +315,9 @@ def _box_mesh(stage, path, b: Box):
     x.AddTranslateOp().Set(Gf.Vec3d(*b.center))
     x.AddRotateZOp().Set(float(b.yaw_deg))
     UsdPhysics.CollisionAPI.Apply(m.GetPrim())
-    UsdPhysics.MeshCollisionAPI.Apply(m.GetPrim()).CreateApproximationAttr("convexHull")
+    # floor: the exact triangles (12-06: as a convex hull the 8.5 x 9.4 x 0.05 m slab never let the G2 base settle -
+    # base yaw read +-10 deg between inferences, the base hold saturated, the hand landed 13 cm off the cup handle)
+    UsdPhysics.MeshCollisionAPI.Apply(m.GetPrim()).CreateApproximationAttr("none" if b.kind == "floor" else "convexHull")
     return m
 
 

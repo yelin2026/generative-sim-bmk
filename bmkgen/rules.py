@@ -519,6 +519,9 @@ EGO_MIN_NAV_M = 0.3              # ego layouts: shortest drive (the recorded sce
                                  # counters, the G2 turns around with ~0.4-0.9 m of base travel; MIN_NAV_DISTANCE_M 1.5 m cannot hold)
 EGO_MIN_OBJECT_GAP_M = 0.03      # ego layouts: neighbour gap check (recorded spots kept; 12-06 cups stood 5 cm apart < OBJECT_GAP_M;
                                  # whether the fingers clear the neighbour is left to the s8 reference run)
+EGO_MAX_BRANCH_DQ = 2.8          # ego layouts: bind.at.max_branch_dq (primitives.BRANCH_DQ_MAX). 12-06 cups: the plans
+                                 # that swung the right shoulder 3.5-3.6 rad to a cup 0.75 m away turned the base 25 deg
+                                 # (gripper 13 cm off the handle) and knocked cups off the worktop; direct plans were <= 2.6
 EGO_YAW_ALT_DEG = (90.0, -90.0, 180.0)  # ego layouts: turns tried (30 % of the draws) when the recorded heading cannot be grasped
                                  # (12-06 cup 2: recorded / +-15..45 deg all plan:posture, +-90 deg plannable; with the handle
                                  # grasp its handle pointed to the back of the counter: 0/120 layouts, 180 deg added)

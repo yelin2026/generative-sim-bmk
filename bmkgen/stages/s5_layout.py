@@ -1037,12 +1037,14 @@ class Sampler:
         L.params["stance_source"] = "irm"
         if at:
             L.params["given"] = {k: at[k] for k in ("xy", "yaw", "goal_xy", "start", "still", "jitter_m", "min_nav_m", "min_object_gap_m",
-                                                         "yaw_alt_deg", "source")
+                                                         "yaw_alt_deg", "max_branch_dq", "source")
                                  if k in at}
         if at.get("yaw") is not None:
             L.params["given"]["yaw_used"] = round(yaw, 2)
         if at.get("min_object_gap_m") is not None:     # recorded neighbours closer than OBJECT_GAP_M (ego cups 12-06: 5 cm)
             L.params["min_object_gap_m"] = float(at["min_object_gap_m"])
+        if at.get("max_branch_dq"):                    # primitives.BRANCH_DQ_MAX: no big arm swing to the grasp
+            L.params["max_branch_dq"] = float(at["max_branch_dq"])
         if given_start is not None:      # the recorded start can be near the object (ego: the person was 0.5 m from the
             L.params["nav_any_leg"] = True   # worktop): the carry leg is the navigation, as carry_nav
             L.params["given"]["start_used"] = [round(start[0], 4), round(start[1], 4), round(math.degrees(start[2]), 2)]
