@@ -89,6 +89,9 @@ HANG_ABOVE_M = 0.04            # hang: and comes down to that start point from t
 BRANCH_DQ_MAX = None          # plan.max_branch_dq (layout param, opt-in): grasp branches whose first posture is further
                               # than this from the current one [rad, max over the arm joints] are not tried (ego cups 12-06:
                               # a 3.6 rad shoulder swing to a far cup turned the base 25 deg and knocked cups over)
+APPROACH_CLEAR_M = None       # plan.approach_clear_m (layout param, opt-in): approach axis vs static scene clearance in
+                              # place of rules.APPROACH_AXIS_SCENE_CLEAR_M (ego hang 12-07: a plan 3.2 cm off the worktop
+                              # edge caught the gripper on it, the right shoulder stalled 0.56 rad, 2/3 never_grasped)
 SCENE = None                  # SceneCloud of the static colliders (oracle_server --scene); None = no clearance checks
 # bimanual box lift (BIM capability, grasp2 .. release2): each hand pinches the rim of one of two opposite walls of an
 # open box from above (like the cart rim), both lift, the base strafes, both lower and open (_plan_bimanual)
@@ -610,7 +613,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             "ik_cfg": rc["ik_cfg"], "init_state": rc["init_state"], "start": start, "steps": steps,
             **({"spawn_body_state": rc["spawn_body_state"]} if rc.get("spawn_body_state") else {}),
             **({"posture": rc["posture"]} if rc.get("posture") is not None else {}),
-            **({"max_branch_dq": float(layout.params["max_branch_dq"])} if layout.params.get("max_branch_dq") else {})}
+            **({"max_branch_dq": float(layout.params["max_branch_dq"])} if layout.params.get("max_branch_dq") else {}),
+            **({"approach_clear_m": float(layout.params["approach_clear_m"])} if layout.params.get("approach_clear_m") else {})}
 
 
 # ---------------------------------------------------------------- FEM cloth (bmkgen/cloth.py)
@@ -1275,6 +1279,11 @@ def approach_axis_points(L):
     return arm_capsules(np.asarray(L, float)[2:5])[0]
 
 
+def approach_clear_m() -> float:
+    """approach axis vs static scene threshold: plan.approach_clear_m (opt-in) else rules.APPROACH_AXIS_SCENE_CLEAR_M"""
+    return float(APPROACH_CLEAR_M or rules.APPROACH_AXIS_SCENE_CLEAR_M)
+
+
 def approach_clearance(link_seq, stance, scene=None, cap=None) -> float:
     """min distance of the wrist..gripper axis to the static scene over the arm postures of a joint-space approach
     (link_seq: link points per posture, Arm.link_points / HostPlanner.link_points) at base pose stance; inf without
@@ -1753,8 +1762,9 @@ def _plan_push(arm, s, stance, q, log=print):
 def expand(plan: dict, log=print) -> List[dict]:
     """plan -> executor steps (drive / jt / grip). Raises PlanError when no grasp branch carries a block through."""
     import numpy as np
-    global BRANCH_DQ_MAX
+    global BRANCH_DQ_MAX, APPROACH_CLEAR_M
     BRANCH_DQ_MAX = plan.get("max_branch_dq")
+    APPROACH_CLEAR_M = plan.get("approach_clear_m")
     st = plan["init_state"]
     home = np.array(st["init_arm"], float)
     arm = Arm(plan["arm"], st["body_state"], plan["ik_cfg"], plan.get("posture"))
@@ -1996,7 +2006,7 @@ def _hover_alt(arm, q, path, pre, Rc, keep, used, stance):
         L = [arm.link_points(x) for x in route]
         if approach_object_intrusion(L, keep) > 0:
             continue
-        if SCENE is not None and approach_clearance(L, stance, cap=rules.APPROACH_AXIS_SCENE_CLEAR_M + 0.05) < rules.APPROACH_AXIS_SCENE_CLEAR_M:
+        if SCENE is not None and approach_clearance(L, stance, cap=approach_clear_m() + 0.05) < approach_clear_m():
             continue
         return route
     return None
@@ -2043,9 +2053,9 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
     approach = _approach_route(arm, q, path, pre, Rc, object_keepout(gstep, stance), log=log,
                                ckeep=container_keepout(gstep, stance))
     if SCENE is not None:              # the open gripper must not sweep through the table on the way (side reach class)
-        cl = approach_clearance([arm.link_points(x) for x in approach], stance, cap=rules.APPROACH_AXIS_SCENE_CLEAR_M + 0.05)
-        if cl < rules.APPROACH_AXIS_SCENE_CLEAR_M:
-            raise PlanError(f"approach: wrist / gripper {cl:.3f} m from the scene < {rules.APPROACH_AXIS_SCENE_CLEAR_M}")
+        cl = approach_clearance([arm.link_points(x) for x in approach], stance, cap=approach_clear_m() + 0.05)
+        if cl < approach_clear_m():
+            raise PlanError(f"approach: wrist / gripper {cl:.3f} m from the scene < {approach_clear_m():g}")
     o_nom = nominal_center(gstep, stance)
     if gstep.get("preshape_w"):        # jaws pre-closed to this opening (handle beside a body: the open jaw hits it)
         out.append(_grip(jaw_q(gstep["preshape_w"]), 3))

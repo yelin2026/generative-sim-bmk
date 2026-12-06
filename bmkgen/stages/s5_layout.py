@@ -996,7 +996,9 @@ class Sampler:
                     if g is None:
                         raise SampleError(f"no goal spot on {dst.name}")
                     gz_hand = float(at["goal_z"]) if at.get("goal_z") is not None else dst.top_z + hand_dz   # hang: rod height
-                    pt = I.Target(xyz=[g[0], g[1], gz_hand], kind="place", classes_base=[pick1["classes"][0]])
+                    hf = _hang_frames(self.b)
+                    pt = I.Target(xyz=[g[0], g[1], gz_hand], kind="place", frames=hf) if hf else \
+                        I.Target(xyz=[g[0], g[1], gz_hand], kind="place", classes_base=[pick1["classes"][0]])
                     c2 = M.stances([pt], dfield=w.dfield(st1[:2], w.grid), **q)
                     if c2:
                         reach = float((self.w.ctx.p.raw.get("layout") or {}).get("place_reach_max_m", PLACE_REACH_MAX_M))
@@ -1027,6 +1029,8 @@ class Sampler:
         app = "side" if a.size[2] > 1.4 * max(a.size[:2]) else "top"
         sites = [{"stance": _st(st1), "targets": [{"kind": "grasp", "obj": prim, "local": [0, 0, 0], "approach": app}]},
                  {"stance": _st(st2), "targets": [{"kind": "place", "obj": None, "xyz": [g[0], g[1], gz - a.lo[2] + 0.01], "approach": "top"}]}]
+        if _hang_frames(self.b):           # hang: the hand at the rod, world-fixed frames (the hand turns to the rod)
+            sites[1]["targets"][0].update(hand_xyz=[g[0], g[1], float(at["goal_z"])], frames=_hang_frames(self.b))
         if not mobile:
             sites = [{"stance": _st(st1), "targets": sites[0]["targets"] + sites[1]["targets"]}]
         given_start = self._given_start(at.get("start")) if mobile else None
@@ -1038,7 +1042,7 @@ class Sampler:
         L.params["stance_source"] = "irm"
         if at:
             L.params["given"] = {k: at[k] for k in ("xy", "yaw", "goal_xy", "goal_z", "start", "still", "jitter_m", "min_nav_m",
-                                                         "min_object_gap_m", "yaw_alt_deg", "max_branch_dq", "source")
+                                                         "min_object_gap_m", "yaw_alt_deg", "max_branch_dq", "approach_clear_m", "source")
                                  if k in at}
         if at.get("yaw") is not None:
             L.params["given"]["yaw_used"] = round(yaw, 2)
@@ -1046,6 +1050,8 @@ class Sampler:
             L.params["min_object_gap_m"] = float(at["min_object_gap_m"])
         if at.get("max_branch_dq"):                    # primitives.BRANCH_DQ_MAX: no big arm swing to the grasp
             L.params["max_branch_dq"] = float(at["max_branch_dq"])
+        if at.get("approach_clear_m"):                 # primitives.APPROACH_CLEAR_M: approach farther from the worktop
+            L.params["approach_clear_m"] = float(at["approach_clear_m"])
         if given_start is not None:      # the recorded start can be near the object (ego: the person was 0.5 m from the
             L.params["nav_any_leg"] = True   # worktop): the carry leg is the navigation, as carry_nav
             L.params["given"]["start_used"] = [round(start[0], 4), round(start[1], 4), round(math.degrees(start[2]), 2)]
@@ -1546,6 +1552,10 @@ def _irm_reach(w: World, tg, plc, floor, st, p, perturb, gcls) -> Optional[dict]
             gcls.update(classes=sorted(set(gcls.get("classes", [])) | set(cls)),
                         hand_dz=t.obj["bottom_offset"] + PR.RELEASE_DZ_M + t.obj["off"][2], lo_z=float(w.asset(pl.asset_id).lo[2]))
         return {"ok": bool(cls), "arm": arm, "model": "irm", "classes": cls}
+    if tg.get("kind") == "place" and tg.get("obj") is None and tg.get("frames"):   # hang_on: world-fixed hand frames
+        t = I.Target(xyz=list(tg["hand_xyz"]), kind="place", frames=[tuple(f) for f in tg["frames"]])
+        cls = M.target_classes(t, stance)
+        return {"ok": bool(cls), "arm": arm, "model": "irm", "classes": cls}
     if tg.get("kind") == "place" and tg.get("obj") is None and gcls is not None:
         if not gcls.get("classes"):
             return {"ok": False, "arm": arm, "model": "irm", "classes": []}
@@ -1574,6 +1584,18 @@ def _reach_tg(w: World, tg, plc, floor, st, p, perturb, margin, gcls=None) -> di
         aid = plc[prim].asset_id if prim in plc else (floor.get(prim) or {}).get("asset_id")
         ap = w.grasp_approach(aid) or ap
     return reach(w.card, _to_base(st, p, w.base_z), ap, margin, arms=w.plan_arms)
+
+
+def _hang_frames(b: dict):
+    """hang_on (bind.hang): IRM hand frames at the rod - approach straight down, hand x across the rod (the closing
+    axis, hand y, along it: primitives hang turns the hand so), both signs; None for other tasks"""
+    hg = b.get("hang") if isinstance(b, dict) else None
+    if not isinstance(hg, dict) or not hg.get("dir"):
+        return None
+    n = hg["dir"]
+    L = math.hypot(n[0], n[1]) or 1.0
+    e = [n[1] / L, -n[0] / L, 0.0]
+    return [([0.0, 0.0, -1.0], e), ([0.0, 0.0, -1.0], [-e[0], -e[1], 0.0])]
 
 
 def plan_check(w: World, task: TaskSpec, L: Layout) -> dict:
