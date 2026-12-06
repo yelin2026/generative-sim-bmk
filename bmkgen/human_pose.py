@@ -24,7 +24,7 @@ import os
 from pathlib import Path
 from typing import Optional
 
-POSE_VERSION = 3               # 2: forearm lower + wrist levels the palm; 3: scaled to HEIGHT_M (G2 reach)
+POSE_VERSION = 4               # 2: forearm lower + wrist levels the palm; 3: scaled to HEIGHT_M (G2 reach); 4: body footprint
 STAMP = "bmkgen_pose.json"
 HEIGHT_M = 1.62                          # the posed person is scaled to this height (palm ~0.97 m: G2's top-grasp place
                                          # reach; at 1.74 m the palm sat at 1.04-1.11 m, s5 0/8 'reach', 12-06)
@@ -222,6 +222,12 @@ def write_receiving(src_usda: str, out_usda: str, side: str = "right") -> dict:
     _, _, palm = deform(Wv, lm, None, wv)
     ang, wrist = palm.pop("twist"), palm.pop("wrist")
     palm["palm"] = [round(v * scale, 4) for v in palm["palm"]]
+    # body footprint (torso + legs, without the held-out arm): the floor footprint the layout keeps the robot base off;
+    # the palm is where the robot reaches to (a box over the whole posed mesh kept the base 0.1 m short of the stance)
+    Pv, armv, _ = deform(Wv, lm, ang, wv, wrist)
+    body = Pv[(~armv) & (np.abs(Pv[:, 1]) < 0.24)] * scale
+    palm["body_lo"] = [round(float(v), 4) for v in body.min(0)]
+    palm["body_hi"] = [round(float(v), 4) for v in body.max(0)]
     palm["height_m"] = round(float(Wv[:, 2].max()) * scale, 3)
     from scipy.spatial import cKDTree
     tree = cKDTree(Wv)

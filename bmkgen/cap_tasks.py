@@ -2036,10 +2036,19 @@ def _s_carry(S, tp):
 
 HANDOVER_PALM_FWD_M = 0.35      # palm centre in front of the person's body axis   (an unposed person asset only:
 HANDOVER_PALM_Z_M = 0.95        # palm top above the floor                          a posed one gives its own palm)
-HANDOVER_ROBOT_D_M = (0.40, 0.55)   # robot base centre to the palm along the person's facing direction (IRM: a top-grasped object places up to ~0.55 m ahead at hand height ~1.05 m; 0.70 left the palm out of reach, 12-06)
+HANDOVER_ROBOT_D_M = (0.48, 0.64)   # robot base centre to the palm along the person's facing direction: within the IRM place range of a top-grasped object at palm ~0.97 m (<= ~0.66 m), clear of the held-out arm (0.40-0.55: plan:drive, the carried orange met the hand, 12-06)
 HANDOVER_ARM_Y_M = -0.20        # palm in the robot base frame: on the right arm's side
 HANDOVER_PERSON_R_M = 0.30      # floor clearance kept around the person's body axis
 HANDOVER_DIST_M = (1.5, 4.5)    # person from the grasp stance (a walk with the object)
+
+
+def _person_pose(w, pid: str):
+    from . import human_pose
+    try:
+        path = next(a.get("path") for a in (w.ctx.p.assets or []) if a.get("id") == pid)
+        return human_pose.palm_of(w.ctx.local(path)) if path else None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def handover_palm(w, pid: str) -> tuple:
@@ -2099,8 +2108,12 @@ def _s_handover(S, tp):
         raise S5.SampleError("no free floor for the person and a hand-over stance")
     st2 = (float(rxy[0]), float(rxy[1]), float(yaw_r))
     pprim = S.uprim(pid)
+    pose = _person_pose(w, pid)
+    flo, fhi = pa.lo.tolist(), pa.hi.tolist()
+    if pose and pose.get("body_lo"):          # posed person: torso + legs (the held-out hand is above the robot base)
+        flo, fhi = list(pose["body_lo"]), list(pose["body_hi"])
     floor = {pprim: {"asset_id": pid, "xy": [round(bxy[0], 4), round(bxy[1], 4)], "yaw_deg": round(math.degrees(yaw_p), 2),
-                     "z": round(w.meta.floor_z - pa.lo[2] + 0.002, 4), "lo": pa.lo.tolist(), "hi": pa.hi.tolist(),
+                     "z": round(w.meta.floor_z - pa.lo[2] + 0.002, 4), "lo": flo, "hi": fhi,
                      "fixed": True}}                                  # kinematic person: never moves
     hand = [round(float(palm[0]), 4), round(float(palm[1]), 4), round(w.meta.floor_z + pz, 4)]
     app = "side" if a.size[2] > 1.4 * max(a.size[:2]) else "top"
