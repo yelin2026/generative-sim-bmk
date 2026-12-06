@@ -92,6 +92,10 @@ BRANCH_DQ_MAX = None          # plan.max_branch_dq (layout param, opt-in): grasp
 APPROACH_CLEAR_M = None       # plan.approach_clear_m (layout param, opt-in): approach axis vs static scene clearance in
                               # place of rules.APPROACH_AXIS_SCENE_CLEAR_M (ego hang 12-07: a plan 3.2 cm off the worktop
                               # edge caught the gripper on it, the right shoulder stalled 0.56 rad, 2/3 never_grasped)
+APPROACH_LIFT_M = None        # plan.approach_lift_m (layout param, opt-in): heights [m] of a lift-first approach tried when
+                              # the joint path sweeps through the object and no hover route works: the hand first goes
+                              # straight up from where it is, then joint space to the pre-grasp (ego hang 12-07: the arm
+                              # starts at cup height, every hover above the handle pre-grasp hit the shoulder j1 limit)
 SCENE = None                  # SceneCloud of the static colliders (oracle_server --scene); None = no clearance checks
 # bimanual box lift (BIM capability, grasp2 .. release2): each hand pinches the rim of one of two opposite walls of an
 # open box from above (like the cart rim), both lift, the base strafes, both lower and open (_plan_bimanual)
@@ -614,7 +618,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             **({"spawn_body_state": rc["spawn_body_state"]} if rc.get("spawn_body_state") else {}),
             **({"posture": rc["posture"]} if rc.get("posture") is not None else {}),
             **({"max_branch_dq": float(layout.params["max_branch_dq"])} if layout.params.get("max_branch_dq") else {}),
-            **({"approach_clear_m": float(layout.params["approach_clear_m"])} if layout.params.get("approach_clear_m") else {})}
+            **({"approach_clear_m": float(layout.params["approach_clear_m"])} if layout.params.get("approach_clear_m") else {}),
+            **({"approach_lift_m": [float(x) for x in layout.params["approach_lift_m"]]} if layout.params.get("approach_lift_m") else {})}
 
 
 # ---------------------------------------------------------------- FEM cloth (bmkgen/cloth.py)
@@ -1762,9 +1767,10 @@ def _plan_push(arm, s, stance, q, log=print):
 def expand(plan: dict, log=print) -> List[dict]:
     """plan -> executor steps (drive / jt / grip). Raises PlanError when no grasp branch carries a block through."""
     import numpy as np
-    global BRANCH_DQ_MAX, APPROACH_CLEAR_M
+    global BRANCH_DQ_MAX, APPROACH_CLEAR_M, APPROACH_LIFT_M
     BRANCH_DQ_MAX = plan.get("max_branch_dq")
     APPROACH_CLEAR_M = plan.get("approach_clear_m")
+    APPROACH_LIFT_M = plan.get("approach_lift_m")
     st = plan["init_state"]
     home = np.array(st["init_arm"], float)
     arm = Arm(plan["arm"], st["body_state"], plan["ik_cfg"], plan.get("posture"))
@@ -1988,7 +1994,36 @@ def _approach_route(arm, q, path, pre, Rc, keep, log=print, ckeep=None):
             log(f"[primitives] approach: joint path {d:.3f} m into the object -> hover {h} m above the pre-grasp")
             return route + down
         err = f"approach hover {h}: {dh:.3f} m into the target object"
-    raise PlanError(err)
+    if APPROACH_LIFT_M:                # opt-in: lift the hand straight up first, then joint space to the pre-grasp
+        p0, R0 = arm.fk(q)
+        for h in APPROACH_LIFT_M:
+            try:
+                lift = arm.chain(q, [np.asarray(p0, float), np.asarray(p0, float) + [0, 0, h]], R0)
+                route = [np.asarray(q, float)] + lift + arm.interp(lift[-1], path[0])
+            except PlanError as e:
+                err += f"; lift {h}: {e}"[:120]
+                continue
+            dl = max(approach_object_intrusion([arm.link_points(x) for x in route], keep),
+                     approach_object_intrusion([arm.link_points(x) for x in route], ckeep))
+            if dl <= 0:
+                log(f"[primitives] approach: joint path {d:.3f} m into the object -> lift {h} m first")
+                return route
+            err += f"; lift {h}: {dl:.3f} m into the target object"
+        # staged joint space: shoulder + elbow first, then the wrist (or the other way): the straight joint path from the
+        # hanging arm sweeps the hand past the object at its height; no Cartesian IK needed (the hanging arm is near a
+        # singularity: 12-07 the straight lift did not converge)
+        idx = np.arange(len(q))[arm.sl]
+        for first in (idx[:4], idx[4:]):
+            mid = np.asarray(q, float).copy()
+            mid[first] = np.asarray(path[0], float)[first]
+            route = arm.interp(q, mid) + arm.interp(mid, path[0])
+            dl = max(approach_object_intrusion([arm.link_points(x) for x in route], keep),
+                     approach_object_intrusion([arm.link_points(x) for x in route], ckeep))
+            if dl <= 0:
+                log(f"[primitives] approach: joint path {d:.3f} m into the object -> staged (joints {list(first)} first)")
+                return route
+            err += f"; staged {list(first)[:1]}: {dl:.3f} m into the target object"
+    raise PlanError(err[:400])
 
 
 def _hover_alt(arm, q, path, pre, Rc, keep, used, stance):

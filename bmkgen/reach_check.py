@@ -451,6 +451,9 @@ class HostPlanner:
             return {"ok": False, "error": plan["error"], "kind": "build"}
         for T, _ in self._trackers.values():          # same retry perturbations for every plan (deterministic)
             T.rng = np.random.default_rng(0)
+        from . import rules as _rules
+        # plan.approach_clear_m (opt-in, primitives.APPROACH_CLEAR_M): same approach-vs-scene threshold as the real expand
+        self.approach_clear = float(plan.get("approach_clear_m") or _rules.APPROACH_AXIS_SCENE_CLEAR_M)
         steps = plan["steps"]
         stance = list(plan["start"])
         q = self.home.copy()
@@ -580,7 +583,7 @@ class HostPlanner:
                     "sweeps the open gripper through the object and no hover route works"}
         if self.scene is not None:      # approach sweep vs the static scene (primitives._try_block, side reach class)
             from . import rules
-            thr = rules.APPROACH_AXIS_SCENE_CLEAR_M
+            thr = getattr(self, "approach_clear", rules.APPROACH_AXIS_SCENE_CLEAR_M)
             live = np.nonzero(alive[idx])[0]
             if live.size:
                 L = np.stack([self.link_points(self.side, qa[live]) for qa in appr], 1)     # (rows, n, 5, 3)

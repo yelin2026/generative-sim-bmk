@@ -536,10 +536,11 @@ EGO_HANG_DAMPING = 3.0           # cup angular damping: 12-06 H2 undamped it swu
 EGO_MAX_BRANCH_DQ = 2.8          # ego layouts: bind.at.max_branch_dq (primitives.BRANCH_DQ_MAX). 12-06 cups: the plans
                                  # that swung the right shoulder 3.5-3.6 rad to a cup 0.75 m away turned the base 25 deg
                                  # (gripper 13 cm off the handle) and knocked cups off the worktop; direct plans were <= 2.6
-EGO_APPROACH_CLEAR_M = 0.07     # ego layouts: bind.at.approach_clear_m (primitives.APPROACH_CLEAR_M). 12-07 hang cup 2: the
+EGO_APPROACH_CLEAR_M = 0.05     # ego layouts: bind.at.approach_clear_m (primitives.APPROACH_CLEAR_M). 12-07 hang cup 2: the
                                  # approach axis passed 3.2 cm from the worktop edge (rule 0.03), the open gripper caught on
                                  # it and the right shoulder stalled 0.56 rad -> 2/3 never_grasped, the hover alt was blocked
                                  # by the shoulder limit
+EGO_APPROACH_LIFT_M = (0.15, 0.25)   # ego layouts: bind.at.approach_lift_m (primitives.APPROACH_LIFT_M), lift-first approach
 EGO_YAW_ALT_DEG = (90.0, -90.0, 180.0)  # ego layouts: turns tried (30 % of the draws) when the recorded heading cannot be grasped
                                  # (12-06 cup 2: recorded / +-15..45 deg all plan:posture, +-90 deg plannable; with the handle
                                  # grasp its handle pointed to the back of the counter: 0/120 layouts, 180 deg added)
