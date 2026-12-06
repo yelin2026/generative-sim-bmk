@@ -946,6 +946,8 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
                      "yaw": float(pl.yaw_deg), "roll": float((layout.params.get("lie") or {}).get(pl.prim, 0.0))})
         ce = next((x for x in p.assets if x["id"] == pl.asset_id), {}).get("cloth")
         if ce:                         # FEM towel: s0..s5 used the rigid proxy, genie gets the deformable (bmkgen/cloth.py)
+            from . import cloth as _cloth
+            _cloth.ensure_asset(ctx.local(ce["usd"]), None, ce.get("spec"))
             objs[-1]["cloth_usd"] = ctx.ctr(ce["usd"])
         else:
             try:

@@ -16,6 +16,9 @@ What is replayed (bmk hook files, evaluate_sim_bmk bmk/adapters):
   fluid_particles.json / .bin  (liquid tasks, bmkgen/fluid.py FluidRecorder): sampled particle positions at ~5 Hz;
                    the replay turns the isosurface off, draws the recorded particles as spheres (radius scaled by the
                    sampling) and puts them at the record nearest to each frame, so the video shows the liquid
+  cloth_nodes.json / .bin  (towel tasks, bmkgen/cloth.py ClothRecorder): every cloth node at ~10 Hz; the replay
+                   takes the deformable body off the towel mesh (no physics step moves it) and sets its points from the
+                   record nearest to each frame (authored point -> nearest node of the first record)
   snapshots.jsonl  1 Hz: robot base pose (z, quat), every dof (waist, head, wheels, passive gripper joints),
                    articulated scene objects (microwave door ...): linearly interpolated between snapshots, the 20 Hz
                    values override them
@@ -27,6 +30,12 @@ state) are cut to HOLD_S.
 
 Views (side by side, title bar on top): "follow" = a camera behind and above the robot base looking past it
 (smoothed, so it does not swing with every base turn) and "head" = the robot's head camera (what a policy sees).
+The follow camera keeps clear of the background scene: Occluders (world boxes of the scene's meshes: shelf, plant,
+wall ...) and SplatField (3D Gaussian splat backgrounds, ParticleField3DGaussianSplat: the opacity-weighted gaussian
+density in front of the lens). When its eye sits in / next to one or the near part of its line of sight crosses one,
+it moves to the next clear placement of FOLLOW_PLACES (12-06 fine_stack, kosmo_appliances: the default eye looked
+through a floater 0.6 m in front of the lens, a third of the frame was blur; the splats were captured from where a
+person stands, a camera 2 m up and behind the robot sees the reconstruction's empty-space gaussians up close).
 """
 from __future__ import annotations
 
@@ -52,6 +61,15 @@ RENDERS_PER_FRAME = 2        # the rgb annotator lags one render behind
 FOLLOW_BACK, FOLLOW_SIDE, FOLLOW_UP = 2.3, 0.7, 1.9   # m behind / to the side / above the base
 FOLLOW_AHEAD, FOLLOW_LOOK_Z = 0.7, 0.85                # look at a point this far in front of the base, at this height
 FOLLOW_SMOOTH_S = 0.8        # time constant of the follow camera (s)
+FOLLOW_PLACES = [(2.3, 0.7, 1.9), (2.3, -0.7, 1.9), (1.8, 0.35, 2.1), (1.8, -0.35, 2.1), (2.6, 0.0, 2.5),
+                 (1.3, 0.0, 2.3), (1.0, 0.5, 2.0), (1.0, -0.5, 2.0)]   # (back, side, up) tried in order
+OCC_PAD = 0.25               # m: clearance kept around the eye and the line of sight
+OCC_NEAR_TARGET = 0.9        # m: the last part of the line of sight (robot, its table) may be crossed
+OCC_MAX_DIM = 4.0            # m: larger boxes (floor, walls, room shell, ceiling) are not occluders
+SPLAT_ROI_M = 10.0           # gaussians within this distance (xy) of the robot's start count
+SPLAT_MIN_OPACITY = 0.02
+SPLAT_NEAR_M = (0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5)   # sample points along the line of sight from the eye
+SPLAT_MAX_DENSITY = 0.5      # sum of opacity x gaussian falloff at a sample point (fine_stack L0: floater 3.4, clear 0)
 DEFAULTS = {"speed": 2.0, "fps": 15, "size": [480, 360]}   # ~2 MB per 90 s of video (8-GPU host -> workstation is slow)
 
 
@@ -160,15 +178,154 @@ def frame_from_state(st: dict, track: SnapTrack) -> dict:
             "arts": track.articulations(t), "grip": grip, "closed": closed}
 
 
-class FollowCam:
-    """eye behind / beside / above the base, target ahead of it; exponential smoothing of the base pose"""
+class Occluders:
+    """axis-aligned world boxes of the background scene's meshes (furniture, shelves, plants ...); boxes larger than
+    OCC_MAX_DIM (floor, walls, room shell) and boxes holding the look-at point are left out"""
 
-    def __init__(self):
+    def __init__(self, lo, hi):
+        import numpy as np
+        self.lo = np.asarray(lo, float).reshape(-1, 3)
+        self.hi = np.asarray(hi, float).reshape(-1, 3)
+
+    def __len__(self):
+        return len(self.lo)
+
+    @classmethod
+    def from_stage(cls, stage, root: str = "/World", max_dim: float = OCC_MAX_DIM) -> "Occluders":
+        from pxr import Usd, UsdGeom
+        cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_, UsdGeom.Tokens.render],
+                                  useExtentsHint=True)
+        lo, hi = [], []
+        top = stage.GetPrimAtPath(root)
+        if not top or not top.IsValid():
+            return cls([], [])
+        for prim in Usd.PrimRange(top, Usd.TraverseInstanceProxies()):
+            if not prim.IsA(UsdGeom.Gprim):
+                continue
+            if UsdGeom.Imageable(prim).ComputeVisibility() == UsdGeom.Tokens.invisible:
+                continue
+            r = cache.ComputeWorldBound(prim).ComputeAlignedRange()
+            if r.IsEmpty():
+                continue
+            a, b = list(r.GetMin()), list(r.GetMax())
+            if max(b[i] - a[i] for i in range(3)) > max_dim:
+                continue
+            lo.append(a)
+            hi.append(b)
+        return cls(lo, hi)
+
+    def blocked(self, eye, target, pad: float = OCC_PAD, near_target: float = OCC_NEAR_TARGET) -> bool:
+        """the eye is inside / within pad of a box, or the line of sight (up to near_target before the target) crosses one"""
+        import numpy as np
+        if not len(self.lo):
+            return False
+        a, b = np.asarray(eye, float), np.asarray(target, float)
+        keep = ~np.all((self.lo <= b) & (b <= self.hi), axis=1)          # boxes around the target: its own table
+        lo, hi = self.lo[keep] - pad, self.hi[keep] + pad
+        L = float(np.linalg.norm(b - a))
+        if L < 1e-6:
+            return bool(np.any(np.all((lo <= a) & (a <= hi), axis=1)))
+        u_end = max(0.0, 1.0 - near_target / L)
+        d = b - a
+        d = np.where(np.abs(d) < 1e-9, 1e-9, d)
+        t1, t2 = (lo - a) / d, (hi - a) / d
+        tmin = np.minimum(t1, t2).max(axis=1)
+        tmax = np.maximum(t1, t2).min(axis=1)
+        return bool(np.any((tmax >= np.maximum(tmin, 0.0)) & (tmin <= u_end)))
+
+
+class SplatField:
+    """3D Gaussian splat background (ParticleField3DGaussianSplat prims): density(points) = sum over gaussians of
+    opacity x exp(-d^2 / 2 s^2), s = the gaussian's largest scale (capped 1.5 m), from KD-trees per scale band.
+    blocked(eye, target): the density at SPLAT_NEAR_M along the line of sight exceeds SPLAT_MAX_DENSITY"""
+
+    BANDS = ((0.0, 0.05), (0.05, 0.15), (0.15, 0.4), (0.4, 1.5))
+
+    def __init__(self, W, O, S):
+        import numpy as np
+        from scipy.spatial import cKDTree
+        W, O, S = (np.asarray(v, float) for v in (W, O, S))
+        self.n = len(W)
+        self.trees = []
+        for a, b in self.BANDS:
+            m = (S > a) & (S <= b) if a > 0 else (S <= b)
+            if m.any():
+                self.trees.append((cKDTree(W[m]), O[m], S[m], 3.0 * b))
+
+    def __len__(self):
+        return self.n
+
+    @classmethod
+    def from_stage(cls, stage, center_xy, roi: float = SPLAT_ROI_M) -> Optional["SplatField"]:
+        import numpy as np
+        from pxr import Usd, UsdGeom
+        Ws, Os, Ss = [], [], []
+        for prim in stage.Traverse():
+            if prim.GetTypeName() != "ParticleField3DGaussianSplat":
+                continue
+            if UsdGeom.Imageable(prim).ComputeVisibility() == UsdGeom.Tokens.invisible:
+                continue
+            P = np.asarray(prim.GetAttribute("positions").Get(), np.float32)
+            O = np.asarray(prim.GetAttribute("opacities").Get(), np.float32)
+            S = np.asarray(prim.GetAttribute("scales").Get(), np.float32)
+            if not len(P) or len(O) != len(P) or len(S) != len(P):
+                continue
+            M = np.asarray(UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default()), float)
+            W = P @ M[:3, :3] + M[3, :3]
+            s = S.max(1) * float(np.linalg.norm(M[:3, :3], axis=1).mean())
+            keep = (np.linalg.norm(W[:, :2] - np.asarray(center_xy, float)[None, :2], axis=1) < roi) & (O > SPLAT_MIN_OPACITY)
+            Ws.append(W[keep])
+            Os.append(O[keep])
+            Ss.append(np.minimum(s[keep], 1.5))
+        if not Ws or not sum(len(w) for w in Ws):
+            return None
+        return cls(np.concatenate(Ws), np.concatenate(Os), np.concatenate(Ss))
+
+    def density(self, pts):
+        import numpy as np
+        pts = np.asarray(pts, float).reshape(-1, 3)
+        out = np.zeros(len(pts))
+        for tr, o, s, r in self.trees:
+            for i, idx in enumerate(tr.query_ball_point(pts, r)):
+                if idx:
+                    d2 = ((tr.data[idx] - pts[i]) ** 2).sum(1)
+                    out[i] += float((o[idx] * np.exp(-0.5 * d2 / s[idx] ** 2)).sum())
+        return out
+
+    def near_density(self, eye, target) -> float:
+        import numpy as np
+        a, b = np.asarray(eye, float), np.asarray(target, float)
+        L = float(np.linalg.norm(b - a))
+        if L < 1e-6:
+            return float(self.density(a[None])[0])
+        u = (b - a) / L
+        pts = [a + u * k for k in SPLAT_NEAR_M if k < L - OCC_NEAR_TARGET or k == 0.0]
+        return float(self.density(np.array(pts)).max())
+
+    def blocked(self, eye, target) -> bool:
+        return self.near_density(eye, target) > SPLAT_MAX_DENSITY
+
+
+class FollowCam:
+    """eye behind / beside / above the base, target ahead of it; exponential smoothing of the base pose; with
+    Occluders the eye takes the first clear placement of FOLLOW_PLACES (kept while it stays clear) and glides to it"""
+
+    def __init__(self, occ=None):
         self.p = None
+        self.occ = [o for o in (occ if isinstance(occ, (list, tuple)) else [occ]) if o is not None and len(o)]
+        self.place = 0
+        self.eye = None
+        self.switches = 0
+        self.blocked_frames = 0
+
+    def _eye(self, px, py, c, s, place):
+        back, side, up = place
+        return [px - back * c - side * s, py - back * s + side * c, up]
 
     def update(self, x, y, yaw_deg, dt):
         if self.p is None:
             self.p = [x, y, math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))]
+            a = 1.0
         else:
             a = 1 - math.exp(-max(dt, 1e-3) / FOLLOW_SMOOTH_S)
             c, s = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
@@ -176,9 +333,27 @@ class FollowCam:
         px, py, c, s = self.p
         n = math.hypot(c, s) or 1.0
         c, s = c / n, s / n
-        eye = [px - FOLLOW_BACK * c - FOLLOW_SIDE * s, py - FOLLOW_BACK * s + FOLLOW_SIDE * c, FOLLOW_UP]
         target = [px + FOLLOW_AHEAD * c, py + FOLLOW_AHEAD * s, FOLLOW_LOOK_Z]
-        return eye, target
+        if not self.occ:
+            return self._eye(px, py, c, s, (FOLLOW_BACK, FOLLOW_SIDE, FOLLOW_UP)), target
+
+        def blocked(e):
+            return any(o.blocked(e, target) for o in self.occ)
+        if blocked(self._eye(px, py, c, s, FOLLOW_PLACES[self.place])):
+            for i, pl in enumerate(FOLLOW_PLACES):
+                if not blocked(self._eye(px, py, c, s, pl)):
+                    if i != self.place:
+                        self.switches += 1
+                    self.place = i
+                    break
+            else:
+                self.blocked_frames += 1
+        want = self._eye(px, py, c, s, FOLLOW_PLACES[self.place])
+        if self.eye is None:
+            self.eye = want
+        else:
+            self.eye = [e + (w - e) * a for e, w in zip(self.eye, want)]
+        return list(self.eye), target
 
 
 def task_inputs(task: str, genie_root: str = GENIE_ROOT, assets_root: str = ASSETS_ROOT) -> dict:
@@ -303,6 +478,17 @@ class Replay:
                 except Exception as ex:                          # an articulation genie set up differently: shown as authored
                     print(f"[render_replay] articulation {path}: {ex}", flush=True)
         self.fluid = FluidReplay.setup(stage, hook) if hook else None
+        self.cloth = ClothReplay.setup(stage, hook) if hook else None
+        try:
+            self.occ = Occluders.from_stage(stage, "/World")
+        except Exception as ex:  # noqa: BLE001 - the camera then keeps its fixed placement
+            print(f"[render_replay] occluders: {type(ex).__name__}: {ex}", flush=True)
+            self.occ = None
+        try:
+            self.splats = SplatField.from_stage(stage, first["base_pos"][:2])
+        except Exception as ex:  # noqa: BLE001
+            print(f"[render_replay] gaussian splats: {type(ex).__name__}: {ex}", flush=True)
+            self.splats = None
         if not any(p.HasAPI(UsdLux.LightAPI) or p.IsA(UsdLux.DomeLight) for p in stage.Traverse()):
             UsdLux.DomeLight.Define(stage, "/bmkgen_light").CreateIntensityAttr(1000.0)
         UsdGeom.Camera.Define(stage, "/bmkgen_follow_cam").CreateFocalLengthAttr(14.0)
@@ -320,7 +506,7 @@ class Replay:
             a = rep.AnnotatorRegistry.get_annotator("rgb")
             a.attach([prod])
             self.ann[k] = a
-        self.follow = FollowCam()
+        self.follow = FollowCam([self.occ, self.splats])
         self.size = (w, h)
 
     def apply(self, fr: dict, dt: float) -> float:
@@ -337,6 +523,8 @@ class Replay:
                 o.set_angular_velocity(np.zeros(3))
         if self.fluid is not None:
             self.fluid.apply(fr["t"])
+        if self.cloth is not None:
+            self.cloth.apply(fr["t"])
         for path, a in self.arts.items():
             if path in fr["arts"] and a.num_dof == len(fr["arts"][path]):
                 a.set_joint_positions(np.asarray(fr["arts"][path]))
@@ -427,6 +615,63 @@ class FluidReplay:
             self.k = k
 
 
+class ClothReplay:
+    """recorded towel (bmkgen/cloth.py ClothRecorder) put back on its mesh: the deformable body schemas come off (the
+    state-only replay takes no physics step, and the solver would own the points), each authored point follows its
+    nearest node of the first record, points = the record nearest to each frame's time in the mesh's local frame"""
+
+    def __init__(self, stage, head, times, pos):
+        import numpy as np
+        from pxr import Usd, UsdGeom
+        prim = stage.GetPrimAtPath(head["prim"])
+        for sch in list(prim.GetAppliedSchemas()):
+            if "Deformable" in sch:
+                prim.RemoveAppliedSchema(sch)
+        self.mesh = UsdGeom.Mesh(prim)
+        pts = np.asarray(self.mesh.GetPointsAttr().Get(), float)
+        M = np.asarray(UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default()), float)
+        W = pts @ M[:3, :3] + M[3, :3]
+        P0 = pos[0].astype(float)
+        if len(P0) == len(W) and float(np.abs(W - P0).max()) < 0.03:
+            self.idx = np.arange(len(W))
+        else:
+            self.idx = np.empty(len(W), int)
+            for i in range(0, len(W), 512):
+                d = ((W[i:i + 512, None, :] - P0[None, :, :]) ** 2).sum(-1)
+                self.idx[i:i + 512] = d.argmin(1)
+        err = float(np.sqrt(((W - P0[self.idx]) ** 2).sum(-1)).max())
+        Mi = np.linalg.inv(M)
+        self.R, self.o = Mi[:3, :3], Mi[3, :3]
+        self.times, self.pos, self.k = times, pos, -1
+        self.info = {"records": int(len(times)), "nodes": int(head["n"]), "points": int(len(W)),
+                     "map_err_m": round(err, 4), "t": [round(float(times[0]), 2), round(float(times[-1]), 2)]}
+
+    @classmethod
+    def setup(cls, stage, hook):
+        from . import fluid
+        try:
+            r = fluid.read_recording(hook, "cloth_nodes")
+            if r is None:
+                return None
+            head, times, pos = r
+            if not head.get("prim") or not stage.GetPrimAtPath(head["prim"]).IsValid():
+                print(f"[render_replay] cloth recording: no prim {head.get('prim')}", flush=True)
+                return None
+            return cls(stage, head, times, pos)
+        except Exception as ex:  # noqa: BLE001 - the video still renders, with the towel as authored
+            print(f"[render_replay] cloth recording unusable: {type(ex).__name__}: {ex}", flush=True)
+            return None
+
+    def apply(self, t: float) -> None:
+        import numpy as np
+        from pxr import Vt
+        k = int(np.clip(np.searchsorted(self.times, t + 1e-6) - 1, 0, len(self.times) - 1))
+        if k != self.k:
+            L = self.pos[k][self.idx].astype(float) @ self.R + self.o
+            self.mesh.GetPointsAttr().Set(Vt.Vec3fArray.FromNumpy(np.ascontiguousarray(L, np.float32)))
+            self.k = k
+
+
 def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
     """one episode in this process (starts Kit)"""
     import numpy as np
@@ -453,7 +698,10 @@ def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
         app.update()
         rp = Replay(inputs, meta, frames[0], size, hook=hook)
         rec.update(views=list(rp.views), missing_objects=rp.missing, articulations=list(rp.arts), root_setup=rp.root_setup,
-                   fluid=rp.fluid.info if rp.fluid is not None else None)
+                   fluid=rp.fluid.info if rp.fluid is not None else None,
+                   cloth=rp.cloth.info if rp.cloth is not None else None,
+                   occluders=len(rp.occ) if rp.occ is not None else None,
+                   splats=len(rp.splats) if rp.splats is not None else None)
         rp.apply(frames[0], period)
         rp.render(WARMUP_RENDERS)
         nv = len(rp.views)
@@ -473,6 +721,7 @@ def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
                                        vcol)]))
         enc.close()
         enc = None
+        rec.update(cam_switches=rp.follow.switches, cam_blocked_frames=rp.follow.blocked_frames)
         rec.update(ok=True, grip_err_max_m=round(max(errs), 4), grip_err_mean_m=round(sum(errs) / len(errs), 4),
                    wall_s=round(time.time() - t0, 1), video_s=round(len(frames) / fps, 1))
     except BaseException as ex:

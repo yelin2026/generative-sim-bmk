@@ -709,7 +709,7 @@ def _plan_cloth(plan: dict, s: dict, stance, q0, home, log):
     rng = np.random.default_rng(0)
     sel, errs = {}, []
     for sd in sides:
-        arm = Arm(sd, waist, plan["ik_cfg"])
+        arm = Arm(sd, waist, plan["ik_cfg"], plan.get("posture"))     # project robot.posture (false: filter off) like every other planner
         P = [np.array(_yaw_to_base(stance, ph["pts"][sd])) for ph in phases]
         done = False
         for yd in CLOTH_YAWS:
