@@ -120,6 +120,20 @@ def plan(task: TaskSpec, layout: Layout, assets: Dict[str, AssetMeta], scene: Op
     return out
 
 
+def add_routes(out: dict, layout: Layout) -> dict:
+    """s5 nav routes into the plan sites: site i gets the route of the i-th nav stance key (pick/place: src -> grasp,
+    dst -> place; nav: goal), [[x, y, yaw_deg], ...] ending at / near the site's stance (the oracle drives through it)"""
+    nav = layout.params.get("_nav") or {}
+    paths = nav.get("paths") or {}
+    keys = nav.get("site_keys") or list((nav.get("stances") or {}).keys()) or list(paths.keys())
+    for site, k in zip(out.get("sites") or [], keys):
+        r = paths.get(k)
+        if r:
+            site["route"] = [[round(float(v), 4) for v in w] for w in r]
+            site["route_key"] = k
+    return out
+
+
 def torso_hint(layout: Layout) -> Optional[dict]:
     """torso joints (rad, torso_joint1..4) the s5 plan check solved the grasp / place with (robots/r1pro_reach)"""
     d = ((layout.checks or {}).get("plan") or {}).get("detail") or {}
@@ -201,7 +215,7 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
                        {"task_id": task.task_id, "layout": layout.name, "stances": layout.params.get("_nav", {}).get("stances")})
     files.append(f)
     t_max_steps = int(round(task.t_max_s * R1.CONTROL_HZ))
-    pl_ = plan(task, layout, assets, scene)
+    pl_ = add_routes(plan(task, layout, assets, scene), layout)
     th = torso_hint(layout)
     if th and pl_.get("kind") == "pick_place":
         pl_["torso_hint"] = th
