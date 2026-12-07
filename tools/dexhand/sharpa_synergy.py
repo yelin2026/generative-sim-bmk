@@ -26,7 +26,7 @@ lo = np.array([lim[n][0] for n in free]) + 1e-3
 hi = np.array([lim[n][1] for n in free]) - 1e-3
 EXTRA = {P + "ring_MCP_FE": 1.3, P + "ring_PIP": 1.3, P + "ring_DIP": 0.9,
          P + "pinky_MCP_FE": 1.3, P + "pinky_PIP": 1.3, P + "pinky_DIP": 0.9, P + "pinky_CMC": 0.0}
-W_FIT = [0.10, 0.08, 0.06, 0.04, 0.02]
+W_FIT = [0.09, 0.075, 0.06, 0.04, 0.02]
 W_TAB = [round(v, 3) for v in np.linspace(0.11, 0.0, 23)]
 
 
@@ -81,11 +81,61 @@ def tips(x):     # kept for the report: contact points with the current c, a
 C_CUR = [np.zeros(3), np.array([0.0, -1.0, 0.0])]
 
 
+def _body_meshes():
+    """collision vertices of every hand link except the pads (link frame), subsampled"""
+    import trimesh
+    from sharpa_fk import T_of
+    out = {}
+    for l in root.findall("link"):
+        n = l.get("name")
+        if "elastomer" in n or "fingertip" in n or "flange" in n or "wrist" in n:
+            continue
+        pts = []
+        for c_ in l.findall("collision"):
+            m = c_.find("geometry/mesh")
+            if m is None:
+                continue
+            fn = m.get("filename")
+            fn = fn.split("/", 3)[-1] if fn.startswith("package://") else fn
+            v = np.asarray(trimesh.load(os.path.join(os.path.dirname(U), fn), force="mesh").vertices, float)
+            T = T_of(c_.find("origin"))
+            pts.append(v @ T[:3, :3].T + T[:3, 3])
+        if pts:
+            V = np.vstack(pts)
+            if len(V) > 120:
+                V = V[np.random.default_rng(0).choice(len(V), 120, replace=False)]
+            out[n] = V
+    return out
+
+
+BODY = _body_meshes()
+CLEAR_M = 0.004          # every non-pad hand point this far outside the object cylinder
+CLEAR_LEN_M = 0.05       # object cylinder half length along the centre x (an upright bottle in a side grasp)
+W_CLEAR = float(os.environ.get("SYN_W_CLEAR", "300"))
+
+
+def clearance(x, c, a):
+    """non-pad hand points in the centre frame (x = a x z, y = a, z = approach)"""
+    q = dict(EXTRA); q.update(dict(zip(free, x)))
+    o = fk(U, P + "hand_flange", q)
+    zc = np.array([0.0, 0.0, 1.0]) - a[2] * a
+    zc /= np.linalg.norm(zc)
+    xc = np.cross(a, zc)
+    Rm = np.vstack([xc, a, zc])
+    pts = np.vstack([(V @ o[k][:3, :3].T + o[k][:3, 3] - c) @ Rm.T for k, V in BODY.items() if k in o])
+    return pts
+
+
 def resid(x, c, a, w):
     C_CUR[0], C_CUR[1] = c, a
     t, i, m = contacts(x, c, a)
+    p = clearance(x, c, a)
+    # inside the cylinder of radius w/2 + CLEAR_M around the centre x axis, |x| < CLEAR_LEN_M: penetration depth
+    r = np.sqrt(p[:, 1] ** 2 + p[:, 2] ** 2)
+    pen = np.clip(w / 2 + CLEAR_M - r, 0, None) * (np.abs(p[:, 0]) < CLEAR_LEN_M)
+    pen = np.sort(pen)[-10:]
     return np.r_[(t - (c - a * w / 2)) * 100, ((i + m) / 2 - (c + a * w / 2)) * 100,
-                 (np.linalg.norm(i - m) - 0.022) * 30, (x - 0.4) * 0.02]
+                 (np.linalg.norm(i - m) - 0.022) * 30, pen * W_CLEAR, (x - 0.4) * 0.02]
 
 
 def axis(th, ph):
@@ -106,7 +156,10 @@ def solve(c, a, widths, x0=None, seeds=1):
         s = best
         x = s.x
         t, i, m = contacts(x, c, a)
-        e = max(np.linalg.norm(t - (c - a * w / 2)), np.linalg.norm((i + m) / 2 - (c + a * w / 2)))
+        p = clearance(x, c, a)
+        r = np.sqrt(p[:, 1] ** 2 + p[:, 2] ** 2)
+        pen = float(np.max(np.clip(w / 2 + CLEAR_M - r, 0, None) * (np.abs(p[:, 0]) < CLEAR_LEN_M)))
+        e = max(np.linalg.norm(t - (c - a * w / 2)), np.linalg.norm((i + m) / 2 - (c + a * w / 2)), pen)
         out.append(x.copy()); errs.append(e)
     return out, np.array(errs)
 
