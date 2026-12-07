@@ -196,13 +196,13 @@ class Robot:
                     c += max(0.0, pl[2] + r - (float(ceiling_z) - 0.03))
         return c
 
-    def ik_local(self, gtype, T_base, q_prev):
+    def ik_local(self, gtype, T_base, q_prev, with_torso=False):
         """continuation IK for straight tool moves: one seed (the previous joints), arm only, torso held, posture
         pulled to the previous joints -> no branch jumps (12-07 GRS-1 o4: random-seed IK every 1 cm jumped 1.2-1.8 rad
         and knocked the apple off the table)"""
         ch = self.chain(gtype)
-        q, pe, re = ch.ik(T_base, q0=q_prev, joints=self.arm, extra_search=None, mode="pose", w_rot=0.3,
-                          n_seeds=1, q_rest=q_prev)
+        q, pe, re = ch.ik(T_base, q0=q_prev, joints=self.arm + (self.torso[:3] if with_torso else []),
+                          extra_search=None, mode="pose", w_rot=0.3, n_seeds=1, q_rest=q_prev)
         return q, pe, math.degrees(re)
 
     def fk(self, gtype, q):
@@ -258,7 +258,7 @@ class Oracle:
         self.qcmd.update(q_to)
         return {"joint_names": keys, "q": rows}
 
-    def straight(self, obs, gtype, Tb_from, Tb_to, q0, max_jump=0.1):
+    def straight(self, obs, gtype, Tb_from, Tb_to, q0, max_jump=0.1, with_torso=False):
         """continuation IK every <= STEP_M along a straight tool move (base frame poses, orientation of Tb_to);
         a step whose joints move more than max_jump rad is split (up to 4 times)"""
         keys = self.rob.arm + self.rob.torso
@@ -276,8 +276,8 @@ class Oracle:
                     u = u_prev + (u_to - u_prev) * k_ / sub
                     T = Tb_to.copy()
                     T[:3, 3] = Tb_from[:3, 3] + (Tb_to[:3, 3] - Tb_from[:3, 3]) * u
-                    qn, pe, re = self.rob.ik_local(gtype, T, qq)
-                    jmp = max(abs(qn[k] - qq[k]) for k in self.rob.arm)
+                    qn, pe, re = self.rob.ik_local(gtype, T, qq, with_torso)
+                    jmp = max(abs(qn[k] - qq[k]) for k in self.rob.arm + (self.rob.torso if with_torso else []))
                     if jmp > max_jump and sub < 16:
                         ok = False
                         break
@@ -439,6 +439,8 @@ class Oracle:
         Tbi = np.linalg.inv(self.Tbase(obs))
         q_pre = b["path_b"][-1]
         back, wv = self.straight(obs, self.gt, Tbi @ Tp, Tbi @ Tv, q_pre)
+        if wv >= 0.01:                        # arm alone cannot: let the torso rise / lean back with it
+            back, wv = self.straight(obs, self.gt, Tbi @ Tp, Tbi @ Tv, q_pre, with_torso=True)
         out = [self.hand(self.gt, "pre", 0.3)]
         if back and wv < 0.01:
             out += self.joint_move(back[-1])
