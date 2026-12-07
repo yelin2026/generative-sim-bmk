@@ -79,6 +79,34 @@ try:
         print("[T2b]", json.dumps(row), flush=True)
     sc.stop()
     res["T2b"] = t2b
+    if os.environ.get("T3A_BOX"):
+        # T3a: a kinematic box of width T3A_BOX (m, along the closing axis = world y) at the pinch centre; close
+        # and record the drive, the follower tracking and the pad gap: a weak coupling shows as drive at closed
+        # with the fingers held back on the box (large tracking error), a missed pinch as gap < box width
+        bw = float(os.environ["T3A_BOX"])
+        sc = PT.Scene()
+        R, Tcg, pads = PT._robot(sc, rig, np.eye(3), np.array([0.0, 0.0, 1.0]))
+        sc.box("/World/T3Box", (0.0, 0.0, 1.0), (0.03, bw, 0.03), kinematic=True)
+        sc.start()
+        gr = PT._Gripper(sc, rig, R, Tcg, pads)
+        names = list(gr.robot.dof_names)
+        sc.step(int(0.5 / PT.DT))
+        t3 = []
+        for qd in (0.0, -0.3, -0.6, -0.909):
+            gr.set_finger(qd)
+            sc.step(int(0.8 / PT.DT))
+            q = np.asarray(gr.robot.get_joint_positions(), float).reshape(-1)
+            err = {j: round(float(q[names.index(j)]) - (g * float(q[gr.jd]) + o), 3)
+                   for j, g, o in zip(m["fit"]["joints"], m["fit"]["gear"], m["fit"]["offset"]) if j in names}
+            ps = gr.pad_state()
+            row = {"q_cmd": qd, "q_drive": round(float(q[gr.jd]), 3), "gap": round(ps[0]["inner"] + ps[1]["inner"], 4),
+                   "pad_inner": [round(ps[0]["inner"], 4), round(ps[1]["inner"], 4)],
+                   "pad_z": [[round(ps[k]["z0"], 4), round(ps[k]["z1"], 4)] for k in (0, 1)],
+                   "max_track_err": max(abs(v) for v in err.values()), "worst": max(err, key=lambda k: abs(err[k]))}
+            t3.append(row)
+            print("[T3a]", json.dumps(row), flush=True)
+        sc.stop()
+        res["T3a"] = t3
     rows = PT.rig_table(rig) if os.environ.get("T2_TABLE") else []
     res["T2"] = rows
     for r in rows:

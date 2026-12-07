@@ -51,7 +51,7 @@ HANDS = {
         "camera_list": ["/genie/head_link3/Head_Front_Camera", "/genie/hand_l_base_link/Left_Camera",
                         "/genie/hand_r_base_link/Right_Camera"],
         "kind": "dex_pinch",
-        "grip_force": 15.0,
+        "grip_force": 1.0,           # Wuji: the compliant mimic only stalls the drive on the object with a weak drive (T3a 12-07)
         "side_top_max_m": None,
     },
 }

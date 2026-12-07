@@ -32,6 +32,8 @@ SIDES = {"right": {"s": "r", "drive": "idx72_gripper_r_outer_joint1", "center_jo
 GRIP_Q_CLOSED = -0.909
 W_OPEN = 0.075
 MIMIC_HZ = float(os.environ.get("BUILD_MIMIC_HZ", "300"))
+DRIVE_MASS = float(os.environ.get("BUILD_DRIVE_MASS", "0.2"))
+DRIVE_I = float(os.environ.get("BUILD_DRIVE_I", "1e-3"))     # drive link inertia (the mimic stiffness scales with it)
 INIT_STATE = os.environ.get("BUILD_INIT_STATE", "0") == "1"
 HARD_LIMITS = os.environ.get("BUILD_HARD_LIMITS", "0") == "1"
 DRIVE = {"stiffness": 100.0, "damping": 20.0, "maxForce": 15.0}     # the 90d gripper drive (robot_full_body_collision)
@@ -108,7 +110,8 @@ def build_usd(out: Path, base_usd: Path, model: dict):
         # drive link + the 90d drive joint
         dl = stage.DefinePrim(f"/genie/gripper_{s}_drive_link", "Xform")
         UsdPhysics.RigidBodyAPI.Apply(dl)
-        ma = UsdPhysics.MassAPI.Apply(dl); ma.CreateMassAttr(0.02); ma.CreateDiagonalInertiaAttr(Gf.Vec3f(2e-6, 2e-6, 2e-6))
+        ma = UsdPhysics.MassAPI.Apply(dl); ma.CreateMassAttr(DRIVE_MASS)
+        ma.CreateDiagonalInertiaAttr(Gf.Vec3f(DRIVE_I, DRIVE_I, DRIVE_I))
         x = UsdGeom.Xformable(dl); x.ClearXformOpOrder(); x.AddTransformOp().Set(T_e0)
         dpath = f"/genie/joints/{cfg['drive']}"
         dj = UsdPhysics.RevoluteJoint.Define(stage, dpath)
