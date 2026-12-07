@@ -11,6 +11,13 @@ Steps (each logged; a failed step is recorded and the next one still runs when i
   v. version: the genie_sim / G2 control version (bmkgen/sim_version.py) of this acceptance and the one the newest
      earlier, not failed acceptance recorded
   1. s0..s6 on the workstation (s4 tasks, s5 layouts, s6 genie tasks)
+  k. keep (--keep-passed, default on; 12-05): layouts whose reference solution passed in an earlier acceptance
+     (ledger artifacts/accept_passed.json) are not run again when the layout itself (placements, stance, params, seed,
+     task bindings / card) and the genie_sim version are unchanged - even when the code changed. Their s8 summary
+     is restored; the batch runs only the other layouts, with oracle.enough = the passing layouts still missing per
+     task (sim_batch stops a task there and keeps the surplus layouts as reserves). s5 draws rules.LAYOUTS_SAMPLED
+     (8) layouts per task by default, so a failing layout is replaced without a new s5 round. --no-keep-passed runs
+     every layout as before. Picking (select / export) only counts s8 summaries of this acceptance (run or restored).
   r. regress (bmkgen/sim_regress.py; --regress auto = only when the version differs from the previous one): s7 + s8 on
      each kept task's probe layout with the new version, compared with the previous oracle results; a success-rate drop
      above --regress-max-drop / accept.regress.max_drop (default 0.2) stops the acceptance here (no batch, no s10/s11,
@@ -29,8 +36,12 @@ Steps (each logged; a failed step is recorded and the next one still runs when i
   e. export (with select on): bmkgen.cli export --max-layouts N (--per-task when the project keeps several tasks):
      the evaluation package(s) with only passing layouts; tasks with fewer than N passing layouts are listed in
      summary.txt as not deliverable (their package has fewer layouts)
-  5. videos: replay videos of the oracle episodes (per task 1 success + every failure) -> <out>/videos/index.html
-     (bmkgen/videos.py; --no-videos skips it; a render failure does not change the acceptance result)
+  6. report: bmkgen/bmk_report.py -> <out>/bmk_report/index.html (instruction, success / failure rules, a reference
+     video per BMK layout, install / run commands of the package), path appended to summary.txt
+  5. videos: replay videos of the BMK's own layouts (12-05: the successful reference episode of every picked layout;
+     until then 1 success + every failure of every layout, 7.4 h of the 27-BMK batch) -> <out>/videos/index.html
+     (bmkgen/videos.py; --videos-failures adds the failed episodes, --no-videos skips it; nothing is rendered when no
+     task has a passing layout; a render failure does not change the acceptance result)
 --detach starts itself with setsid nohup (survives the ssh session; SSH_AUTH_SOCK unset: the workstation's own key) and
 prints the log path. Resume after a reboot is the --resume command above; it is not installed as a cron / systemd entry.
 """
@@ -53,13 +64,97 @@ from . import sitecfg, state_tools
 REPO = Path(__file__).resolve().parents[1]
 # oracle settings of the acceptance batch (the former tools/accept_unattended.sh, 11-27), overridable by the project's accept.oracle
 ACCEPT_ORACLE = {"runs": 1, "null_policies": ["stand_still", "declare_done", "flail"], "gpu_free_mb": 9500, "port_base": 19440}
-STEPS = ["recover", "version", "workstation", "regress", "sim", "select", "freeze", "summary", "export", "videos"]
+STEPS = ["recover", "version", "workstation", "regress", "keep", "sim", "select", "freeze", "summary", "export", "videos", "report"]
 BMK_LAYOUTS = 5                      # layouts per BMK (accept --bmk-layouts / project accept.bmk_layouts)
 
 
 
 ACCEPT_YAML = "sim_accept.yaml"      # older runs wrote p110_accept.yaml
 BATCH_DIR = "batches"                # <out>/batches/<id>/ (older runs: <out>/p110_batch/<id>/)
+LEDGER = "accept_passed.json"        # <out>/artifacts/: layouts whose reference solution passed (keep step)
+SIG_KEYS = ("task_id", "robot_xy", "robot_yaw_deg", "placements", "stance_xy", "stance_yaw_deg", "params", "seed")
+SIG_MAN_KEYS = ("template", "bindings", "card_id", "contract", "arm", "instruction")
+
+
+def layout_sig(out: Path, e: dict) -> Optional[str]:
+    """what a passed reference solution depends on besides the code: the s5 layout (placements, stance, params, seed)
+    and the task as s6 built it (template, bindings, judge card); None when the layout file is missing"""
+    import hashlib
+    f = Path(out) / "artifacts" / "s5_layout" / e["task_id"] / f"{e['layout']}.json"
+    try:
+        L = json.loads(f.read_text())
+    except (OSError, ValueError):
+        return None
+    d = {"layout": {k: L.get(k) for k in SIG_KEYS}, "task": {k: e.get(k) for k in SIG_MAN_KEYS}}
+    return hashlib.sha256(json.dumps(d, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def _manifest(out: Path) -> list:
+    out = Path(out)
+    try:
+        man = json.loads((out / "manifest_g2m.json").read_text())
+    except (OSError, ValueError):
+        return []
+    kp = out / "artifacts" / "s5_layout" / "kept_tasks.json"
+    kept = set(json.loads(kp.read_text()).get("kept", [])) if kp.exists() else None
+    return [e for e in man if kept is None or e["task_id"] in kept]
+
+
+def load_ledger(out: Path) -> dict:
+    try:
+        return json.loads((Path(out) / "artifacts" / LEDGER).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def keep_passed(out: Path, sim_id) -> dict:
+    """{task: [layout, ...]} of the current manifest whose reference solution passed before with the same layout sig
+    and sim version; their s8 summary is written back (fresh mtime: this acceptance counts it)"""
+    out = Path(out)
+    led = load_ledger(out)
+    res = {}
+    for e in _manifest(out):
+        t, lay = e["task_id"], e["layout"]
+        r = (led.get(t) or {}).get(lay) if t != "_s9" else None
+        if not r or not r.get("ok") or r.get("sim") != sim_id or r.get("sig") != layout_sig(out, e):
+            continue
+        f = out / "artifacts" / "s8_oracle" / t / f"{lay}_summary.json"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(dict(r["s8"], kept_from=r.get("accept")), indent=1, ensure_ascii=False))
+        res.setdefault(t, []).append(lay)
+    return {t: sorted(v, key=_lay_idx) for t, v in res.items()}
+
+
+def update_ledger(out: Path, since: float, sim_id, accept: str, code: str = "") -> dict:
+    """record the s8 results of this acceptance (summaries written since `since`) of the current manifest: passed
+    layouts in, failed ones out; returns {"added": n, "removed": n}"""
+    out = Path(out)
+    led = load_ledger(out)
+    n_add = n_rm = 0
+    for e in _manifest(out):
+        t, lay = e["task_id"], e["layout"]
+        f = out / "artifacts" / "s8_oracle" / t / f"{lay}_summary.json"
+        try:
+            if f.stat().st_mtime < since:
+                continue
+            s = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if s.get("kept_from"):
+            continue
+        if s.get("ok"):
+            led.setdefault(t, {})[lay] = {"ok": True, "sig": layout_sig(out, e), "sim": sim_id, "accept": accept,
+                                          "code": code, "s8": s}
+            n_add += 1
+        elif lay in (led.get(t) or {}):
+            led[t].pop(lay)
+            n_rm += 1
+    p = out / "artifacts" / LEDGER
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(led, indent=1, ensure_ascii=False))
+    os.replace(tmp, p)
+    return {"added": n_add, "removed": n_rm}
 
 
 def accept_yaml(out: Path) -> Path:
@@ -123,17 +218,22 @@ def _lay_idx(lay: str) -> int:
     return int(m.group(1)) if m else -1
 
 
-def task_layouts(out: Path) -> dict:
-    """{kept task: {layout: s8 ok}} of the base layouts (L<i>) with an s8 summary"""
+def task_layouts(out: Path, since: Optional[float] = None) -> dict:
+    """{kept task: {layout: s8 ok}} of the base layouts (L<i>) with an s8 summary (since: only summaries written at or
+    after this time and of layouts in the current manifest = this acceptance's results; older ones may be of another
+    draw under the same layout name)"""
     art = Path(out) / "artifacts"
     kp = art / "s5_layout" / "kept_tasks.json"
     kept = json.loads(kp.read_text()).get("kept", []) if kp.exists() else []
+    cur = {(e["task_id"], e["layout"]) for e in _manifest(out)} if since is not None else set()
     res = {}
     for t in kept:
         lays = {}
         for f in glob.glob(str(art / "s8_oracle" / t / "L*_summary.json")):
             lay = Path(f).name[:-len("_summary.json")]
             if _lay_idx(lay) < 0:
+                continue
+            if since is not None and (Path(f).stat().st_mtime < since or (t, lay) not in cur):
                 continue
             try:
                 lays[lay] = bool(json.loads(Path(f).read_text()).get("ok"))
@@ -143,23 +243,29 @@ def task_layouts(out: Path) -> dict:
     return res
 
 
-def bmk_pick(out: Path, n: int) -> dict:
+def bmk_pick(out: Path, n: int, since: Optional[float] = None) -> dict:
     """{task: [layout, ...]}: the first n passing base layouts (L index order) of each kept task with a success"""
     picks = {}
-    for t, lays in task_layouts(out).items():
+    for t, lays in task_layouts(out, since).items():
         ok = [lay for lay, v in lays.items() if v][:n]
         if ok:
             picks[t] = ok
     return picks
 
 
-def s9_needs_pick(out: Path, n: int) -> bool:
+def s9_needs_pick(out: Path, n: int, since: Optional[float] = None) -> bool:
     """False when s9 is already ok for every task with a success and each of those ran only passing layouts (<= n):
     the acceptance's own s9 then is the BMK's s9"""
     art = Path(out) / "artifacts"
     rp = art / "s9_judge" / "report.json"
     rep = json.loads(rp.read_text()) if rp.exists() else {}
-    for t, lays in task_layouts(out).items():
+    if since is not None:
+        try:
+            if rp.stat().st_mtime < since:
+                return True            # s9 of an earlier acceptance
+        except OSError:
+            return True
+    for t, lays in task_layouts(out, since).items():
         if not any(lays.values()):
             continue
         r = rep.get(t) if isinstance(rep.get(t), dict) else {}
@@ -168,8 +274,10 @@ def s9_needs_pick(out: Path, n: int) -> bool:
     return False
 
 
-def summarize(out: Path) -> dict:
+def summarize(out: Path, since: Optional[float] = None) -> dict:
+    """since: only this acceptance's s8 summaries (run or kept, layouts of the current manifest)"""
     art = out / "artifacts"
+    cur = {(e["task_id"], e["layout"]) for e in _manifest(out)} if since is not None else set()
     kp = art / "s5_layout" / "kept_tasks.json"
     kept = json.loads(kp.read_text()).get("kept", []) if kp.exists() else []
     rep = json.loads((art / "s9_judge" / "report.json").read_text()) if (art / "s9_judge" / "report.json").exists() else {}
@@ -177,6 +285,8 @@ def summarize(out: Path) -> dict:
     for t in kept:
         sums = []
         for f in sorted(glob.glob(str(art / "s8_oracle" / t / "L*_summary.json"))):
+            if since is not None and (Path(f).stat().st_mtime < since or (t, Path(f).name.split("_")[0]) not in cur):
+                continue
             try:
                 sums.append(json.loads(Path(f).read_text()))
             except (OSError, ValueError):
@@ -223,6 +333,7 @@ class Accept:
         self.dir.mkdir(parents=True, exist_ok=True)
         self.status_f = self.dir / "status.json"
         self.status = json.loads(self.status_f.read_text()) if self.status_f.exists() else {"steps": {}}
+        self.status.setdefault("t0", time.time())      # s8 summaries written since then are this acceptance's
         self.logf = open(self.dir / "run.log", "a")
 
     def log(self, msg):
@@ -276,7 +387,59 @@ class Accept:
             rc = self.sh([py, "-m", "bmkgen.cli", "run", self.project, "--until", "s6_build", "--yes"])
         return rc
 
+    def _keep_on(self) -> bool:
+        return bool(getattr(self.a, "keep_passed", True)) and self._bmk_n() > 0
+
+    def _since(self) -> Optional[float]:
+        return self.status.get("t0") if self._keep_on() else None
+
+    def keep(self):
+        """layouts that passed before (ledger) are not run again; the batch gets the rest (see the module doc, step k)"""
+        if not self._keep_on():
+            self.log("keep: off (--no-keep-passed / --bmk-layouts 0): every layout runs")
+            return 0
+        if self.status["steps"].get("workstation", {}).get("rc") not in (0, None):
+            self.log("skipped: the workstation stages failed")
+            return 99
+        sim_id = (self.status.get("sim_version") or {}).get("id")
+        kept = keep_passed(self.out, sim_id)
+        n = self._bmk_n()
+        man = _manifest(self.out)
+        todo, enough = [], {}
+        for t in sorted({e["task_id"] for e in man}):
+            have = len(kept.get(t, []))
+            if have >= n:
+                continue
+            enough[t] = n - have
+            todo += [[t, e["layout"]] for e in man if e["task_id"] == t and e["layout"] not in kept.get(t, [])]
+        self.status.update(kept_passed=kept, keep_todo=todo, keep_enough=enough)
+        self.save()
+        self.log(f"keep: {sum(len(v) for v in kept.values())} layouts passed before and are unchanged ("
+                 + "; ".join(f"{t} {','.join(v)}" for t, v in kept.items()) + f"); to run: {len(todo)} layouts of "
+                 f"{len(enough)} tasks, enough {enough}")
+        return 0
+
+    def _apply_keep(self, y: Path):
+        """oracle.pick = the layouts still to run, oracle.enough = passing layouts still missing per task"""
+        if not self._keep_on() or "keep_todo" not in self.status:
+            return
+        import yaml
+        p = yaml.safe_load(y.read_text())
+        o = p.setdefault("oracle", {})
+        todo = self.status["keep_todo"]
+        if o.get("pick"):
+            todo = [x for x in todo if x in [list(v) for v in o["pick"]]]
+        elif o.get("layouts"):
+            todo = [x for x in todo if x[1] in o["layouts"]]
+        o.pop("layouts", None)
+        o["pick"], o["enough"] = todo, self.status["keep_enough"]
+        y.write_text("# written by bmkgen.cli accept (keep): layouts to run + oracle.enough\n" +
+                     yaml.safe_dump(p, sort_keys=False, allow_unicode=True))
+
     def sim(self):
+        if self._keep_on() and "keep_todo" in self.status and not self.status["keep_todo"]:
+            self.log("sim: nothing to run - every task has enough layouts that passed before")
+            return 0
         if self.status["steps"].get("workstation", {}).get("rc") not in (0, None):
             self.log("skipped: the workstation stages failed")
             return 99
@@ -288,8 +451,10 @@ class Accept:
             return 99
         if self.local:                    # no remote sim host: s7 / s8 / s9 through the project's isaac.cmd, every layout
             y = sim_project(self.project, self.out, local=True)
+            self._apply_keep(y)
             return self.sh([sys.executable, "-m", "bmkgen.cli", "run", y, "--only", "s7_physics", "s8_oracle", "s9_judge", "--yes"])
         y = sim_project(self.project, self.out)
+        self._apply_keep(y)
         cmd = [sys.executable, REPO / "tools" / "sim_batch.py", "run", y, "--stages", "s7", "s8", "s9",
                "--probe-max", self.a.probe_max, "--probe-continue", self.a.probe_continue,
                "--probe-first" if self.a.probe_first else "--no-probe-first",
@@ -320,7 +485,12 @@ class Accept:
         if rc not in (0, None):
             self.log(f"skipped: the sim step failed (exit {rc})")
             return 99
-        picks = bmk_pick(self.out, n)
+        since = self._since()
+        if since is not None:
+            code = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout.strip()
+            led = update_ledger(self.out, since, (self.status.get("sim_version") or {}).get("id"), self.dir.name, code)
+            self.log(f"ledger {LEDGER}: {led['added']} passed layouts recorded, {led['removed']} failed ones removed")
+        picks = bmk_pick(self.out, n, since)
         self.status["bmk_pick"] = picks
         self.save()
         short = {t: v for t, v in picks.items() if len(v) < n}
@@ -329,8 +499,13 @@ class Accept:
         if not picks:
             self.log("no task has a passing layout: nothing to judge")
             return 1
-        if not s9_needs_pick(self.out, n):
+        if not s9_needs_pick(self.out, n, since):
             self.log("s9 already ok on passing layouts only: no s9 rerun")
+            self._record_s9(picks)
+            return 0
+        if since is not None and self._s9_reusable(picks):
+            self.log("s9: every BMK layout was kept and s9 passed on exactly these layouts before (same sim version): "
+                     "no s9 rerun")
             return 0
         import yaml
         p = yaml.safe_load(accept_yaml(self.out).read_text())
@@ -344,8 +519,45 @@ class Accept:
         bd = str(self.out / BATCH_DIR / (time.strftime("%Y%m%d_%H%M%S") + "_bmk"))
         self.status["bmk_batch_dir"] = bd
         self.save()
-        return self.sh([sys.executable, REPO / "tools" / "sim_batch.py", "run", y, "--stages", "s9", "--no-probe-first",
-                        "--batch-dir", bd, *self._batch_opts()])
+        rc = self.sh([sys.executable, REPO / "tools" / "sim_batch.py", "run", y, "--stages", "s9", "--no-probe-first",
+                      "--batch-dir", bd, *self._batch_opts()])
+        if rc == 0:
+            self._record_s9(picks)
+        return rc
+
+    def _record_s9(self, picks: dict):
+        """ledger "_s9": per task the layouts s9 passed on (null policies all failed) and the sim version"""
+        if self._since() is None:
+            return
+        rp = self.out / "artifacts" / "s9_judge" / "report.json"
+        try:
+            rep = json.loads(rp.read_text())
+        except (OSError, ValueError):
+            return
+        led = load_ledger(self.out)
+        s9 = led.setdefault("_s9", {})
+        sim_id = (self.status.get("sim_version") or {}).get("id")
+        for t, v in picks.items():
+            r = rep.get(t) if isinstance(rep.get(t), dict) else {}
+            if r.get("ok"):
+                s9[t] = {"picks": list(v), "sim": sim_id, "accept": self.dir.name, "report": r}
+            else:
+                s9.pop(t, None)
+        p = self.out / "artifacts" / LEDGER
+        p.write_text(json.dumps(led, indent=1, ensure_ascii=False))
+
+    def _s9_reusable(self, picks: dict) -> bool:
+        """every picked layout was kept from the ledger (none ran now) and s9 passed on exactly these before"""
+        kept = self.status.get("kept_passed") or {}
+        s9 = load_ledger(self.out).get("_s9") or {}
+        sim_id = (self.status.get("sim_version") or {}).get("id")
+        for t, v in picks.items():
+            if not set(v) <= set(kept.get(t) or []):
+                return False
+            r = s9.get(t) or {}
+            if r.get("picks") != list(v) or r.get("sim") != sim_id:
+                return False
+        return bool(picks)
 
     def export(self):
         n = self._bmk_n()
@@ -355,9 +567,11 @@ class Accept:
         if self.status["steps"].get("select", {}).get("rc") not in (0, None):
             self.log("skipped: the select step failed (s9 on the BMK layouts)")
             return 99
-        picks = self.status.get("bmk_pick") or bmk_pick(self.out, n)
+        picks = self.status.get("bmk_pick") or bmk_pick(self.out, n, self._since())
         many = len(task_layouts(self.out)) > 1
-        rc = self.sh([sys.executable, "-m", "bmkgen.cli", "export", self.project, "--max-layouts", n,
+        pf = self.dir / "bmk_pick.json"
+        pf.write_text(json.dumps(picks, indent=1))
+        rc = self.sh([sys.executable, "-m", "bmkgen.cli", "export", self.project, "--max-layouts", n, "--pick", pf,
                       *(["--per-task"] if many else [])])
         rp = self.out / "artifacts" / "s9_judge" / "report.json"
         rep = json.loads(rp.read_text()) if rp.exists() else {}
@@ -378,10 +592,16 @@ class Accept:
             self.save()
             self.log(f"skipped: the sim step failed (exit {rc}); s10/s11 not run")
             return 99
+        picks = self.status.get("bmk_pick")
+        n = self._bmk_n() if picks is not None else 0
+        if picks is not None and n > 0 and not any(len(v) >= n for v in picks.values()):
+            # no deliverable BMK in this round: the variants (s10, 1-10 min) would be regenerated again next round
+            self.log(f"freeze: s10 skipped - no task has {n} passing layouts; s11 only")
+            return self.sh([sys.executable, "-m", "bmkgen.cli", "run", self.project, "--only", "s11_freeze", "--yes"])
         return self.sh([sys.executable, "-m", "bmkgen.cli", "run", self.project, "--only", "s10_variants", "s11_freeze", "--yes"])
 
     def summary(self):
-        s = summarize(self.out)
+        s = summarize(self.out, self._since())
         st = {k: v.get("rc") for k, v in self.status["steps"].items()}
         bsum = {}
         if self.status.get("batch_dir") and Path(self.status["batch_dir"], "summary.json").exists():
@@ -436,7 +656,17 @@ class Accept:
         if self.a.no_videos:
             self.log("videos: skipped (--no-videos)")
             return 0
-        rc = self.sh([sys.executable, "-m", "bmkgen.cli", "videos", self.project])
+        args = []
+        if not getattr(self.a, "videos_failures", False):
+            picks = self.status.get("bmk_pick")
+            if self._bmk_n() > 0 and not picks:
+                self.log("videos: skipped - no task has a passing layout (--videos-failures renders the failures)")
+                return 0
+            if picks:
+                pf = self.dir / "bmk_pick.json"
+                pf.write_text(json.dumps(picks, indent=1))
+                args = ["--pick", pf, "--no-failures", "--per-task", str(self._bmk_n())]   # every BMK layout (bmk_report)
+        rc = self.sh([sys.executable, "-m", "bmkgen.cli", "videos", self.project, *args])
         self._video_line(rc)
         return rc
 
@@ -465,6 +695,19 @@ class Accept:
             sj.write_text(json.dumps(s, indent=1, ensure_ascii=False))
         except (OSError, ValueError) as e:
             self.log(f"videos: could not update the summary ({e})")
+
+    def report(self):
+        """BMK report of this project's packages (bmkgen/bmk_report.py); never changes the acceptance result"""
+        rc = self.sh([sys.executable, "-m", "bmkgen.cli", "bmk-report", self.project])
+        line = (f"BMK report: {self.out / 'bmk_report' / 'index.html'}" if rc == 0 else
+                f"BMK report: FAILED (exit {rc}) - rerun: python -m bmkgen.cli bmk-report {self.project}")
+        self.log(line)
+        try:
+            with open(self.dir / "summary.txt", "a") as f:
+                f.write(line + "\n")
+        except OSError:
+            pass
+        return rc
 
     def version(self):
         from . import sim_version
@@ -618,6 +861,8 @@ class Accept:
 def add_args(ap):
     ap.add_argument("project")
     ap.add_argument("--no-videos", action="store_true", help="skip the last step (replay videos, bmkgen.cli videos)")
+    ap.add_argument("--videos-failures", action="store_true",
+                    help="videos of every layout: 1 success + every failure per task (default: the BMK's layouts only)")
     ap.add_argument("--bmk-layouts", type=int, default=None,
                     help="layouts per BMK: after the batch, s9 again on the first N passing layouts per task, t_max, "
                     "export --max-layouts N (default project accept.bmk_layouts or 5; 0 = off)")
@@ -647,6 +892,9 @@ def add_args(ap):
     ap.add_argument("--no-replica-check", action="store_true", help="skip the host-replica vs genie expand agreement")
     ap.add_argument("--allow-dirty-genie", action="store_true",
                     help="sim_batch --allow-dirty-genie: ship uncommitted changes of the genie_sim version paths")
+    ap.add_argument("--keep-passed", action=argparse.BooleanOptionalAction, default=True,
+                    help="do not run layouts again whose reference solution passed in an earlier acceptance and that are "
+                    "unchanged (ledger artifacts/accept_passed.json); stop a task once it has --bmk-layouts passing ones")
     ap.add_argument("--resume", action="store_true", help="continue the newest acceptance of this project")
     ap.add_argument("--detach", action="store_true", help="start detached (setsid nohup) and return")
     ap.add_argument("--stop", action="store_true",

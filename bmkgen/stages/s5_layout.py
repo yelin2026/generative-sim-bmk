@@ -60,7 +60,7 @@ from . import s1b_physics
 
 needs_isaac = False
 SIM_VERSION = True                  # the input hash includes the genie_sim / G2 control version (bmkgen/sim_version.py)
-PROJECT_KEYS: list = ["assets", "robot"]
+PROJECT_KEYS: list = ["assets", "robot", "layout"]   # layout: 12-05, its per_task / knobs changed nothing before
 CODE_DEPS: list = ["nav.py", "kin.py", "reach_check.py", "primitives.py", "genie_task.py", "irm.py", "cap_tasks.py", "posture.py"]
 
 PKG = Path(__file__).resolve().parents[1]
@@ -270,8 +270,9 @@ class World:
             pass
         # planner model (bmkgen/primitives.py expand): one arm, waist pinned at the init body_state
         self.cfg = dict(PLAN_DEFAULTS, **((getattr(ctx.p, "raw", None) or {}).get("layout") or {}))
-        if self.cfg.get("per_task"):     # layouts per task (project layout.per_task; default rules.LAYOUTS_PER_TASK = 5)
-            rules.LAYOUTS_PER_TASK = int(self.cfg["per_task"])
+        # layouts drawn per task: project layout.per_task, default rules.LAYOUTS_SAMPLED (8): the BMK takes the first
+        # accept.bmk_layouts (5) that pass s8, the rest are reserves the batch only runs when a layout fails (oracle.enough)
+        rules.LAYOUTS_PER_TASK = int(self.cfg.get("per_task") or rules.LAYOUTS_SAMPLED)
         if os.environ.get("BMKGEN_S5_VERIFY"):
             self.cfg["verify_expand"] = os.environ["BMKGEN_S5_VERIFY"] not in ("0", "false", "")
         self.rc, self.body_fixed, self.plan_arms = None, None, None
@@ -2131,7 +2132,8 @@ def run(ctx) -> dict:
     # a task without enough valid layouts is dropped (recorded), not a stage failure: downstream stages only use
     # tasks listed in kept_tasks.json; the stage fails only when no task survives or a negative control slips through
     # project layout.min_layouts: keep a task with fewer than per_task layouts (A-track BMKs need 2 of 3 drawn)
-    need = int(((getattr(ctx.p, "raw", None) or {}).get("layout") or {}).get("min_layouts", rules.LAYOUTS_PER_TASK))
+    need = int(((getattr(ctx.p, "raw", None) or {}).get("layout") or {}).get(
+        "min_layouts", min(rules.LAYOUTS_PER_TASK, rules.LAYOUTS_MIN_KEEP)))
     kept = [k for k, v in summary["tasks"].items() if v["accepted"] >= max(1, need)]
     dropped = {k: v.get("rejections", v.get("reasons", {})) for k, v in summary["tasks"].items() if k not in kept}
     (out / "kept_tasks.json").write_text(json.dumps({"kept": kept, "dropped": dropped}, indent=1, ensure_ascii=False))

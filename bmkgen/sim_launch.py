@@ -18,6 +18,10 @@ BMKGEN_IDLE_FILE=<path>  (early stop; needs BMK_SPEC + BMK_CARD_END)
   end (timeout / t_hold) - the verdict a full run of the idle remainder gives - and the episode ends through
   BMK_CARD_END. result.json gets "bmkgen_early_stop" {t, step, frames_extended, idle_t}.
   BMKGEN_IDLE_GRACE_S (default 1.0): sim seconds after the idle signal before the scene may count as static.
+  BMKGEN_IDLE_MAX_S (default 15; 0 = off): a scene that is still not static this many sim seconds after the idle signal
+  (fluid particles, a human idling, an object rocking) is fast-forwarded the same way from its last frame
+  ("forced": true in the note). Until 12-05 such episodes ran to t_max at sim speed: liq3 L5 604 sim-s = 50 min wall,
+  hri3 L3 242 sim-s = 10 min, while the oracle had stopped moving at 99 / 42 s.
 
 BMKGEN_PHYS_EPISODES=<json file>  (s8 physics-extreme oracle episodes)
   {"<episode index>": {"<object name>": {"mass_kg": .., "static_friction": .., "dynamic_friction": .., "restitution": ..}}}
@@ -129,6 +133,14 @@ def _viewport_off() -> None:
 
 
 # ----------------------------------------------------------------------------- early stop
+IDLE_MAX_S = 15.0       # BMKGEN_IDLE_MAX_S default: sim seconds after the idle signal before a non-static scene is cut
+
+
+def idle_cap(t: float, idle_t, idle_max: float) -> bool:
+    """True when a scene that is not static may still be fast-forwarded: idle_max (> 0) sim seconds after the idle signal"""
+    return idle_t is not None and idle_max > 0 and t >= idle_t + idle_max
+
+
 def patch_early_stop(idle_file: str) -> None:
     sys.path.insert(0, PKG_ROOT)
     from bmkgen import judge_replay as JR
@@ -136,6 +148,7 @@ def patch_early_stop(idle_file: str) -> None:
     from bmk.state import state_to_dict
 
     grace = float(os.environ.get("BMKGEN_IDLE_GRACE_S") or 1.0)
+    idle_max = float(os.environ.get("BMKGEN_IDLE_MAX_S") or IDLE_MAX_S)
     H = gh.BmkJudgeHook
     start0, end0 = H.start_callback, H.end_callback
 
@@ -167,16 +180,17 @@ def patch_early_stop(idle_file: str) -> None:
             if s.t < st["idle_t"] + grace or in_hold(j):
                 return done
             fl = list(frames)
-            if not JR.is_static(fl):
+            forced = not JR.is_static(fl)
+            if forced and not idle_cap(s.t, st["idle_t"], idle_max):
                 return done
             rate = JR.steps_per_s(fl, default=float(getattr(j, "control_hz", None) or 30.0))
             t0 = time.time()
             n = JR.static_extend(j, fl[-1], rate, float(self.spec.get("judge_hz", 20)), step=step0)
             st["stopped"] = {"t": round(s.t, 3), "step": s.step, "idle_t": round(st["idle_t"], 3),
                              "frames_extended": n, "steps_per_s": round(rate, 2), "end_reason": j.end_reason,
-                             "extend_wall_s": round(time.time() - t0, 2)}
-            log(f"early stop at t={s.t:.2f} step {s.step}: static scene, judge fast-forwarded {n} frames -> "
-                f"{j.end_reason}")
+                             "extend_wall_s": round(time.time() - t0, 2), "forced": forced}
+            log(f"early stop at t={s.t:.2f} step {s.step}: {'not static after ' + str(idle_max) + ' s idle (forced)' if forced else 'static scene'}, "
+                f"judge fast-forwarded {n} frames -> {j.end_reason}")
             return True
 
         j.step = step
@@ -196,7 +210,7 @@ def patch_early_stop(idle_file: str) -> None:
                 log(f"early-stop note not written: {type(e).__name__}: {e}")
 
     H.start_callback, H.end_callback = start_callback, end_callback
-    log(f"early stop: idle signal {idle_file}, grace {grace} s, static window {JR.STATIC_WINDOW_S} s")
+    log(f"early stop: idle signal {idle_file}, grace {grace} s, static window {JR.STATIC_WINDOW_S} s, idle cap {idle_max} s")
 
 
 # ----------------------------------------------------------------------------- several episodes per process

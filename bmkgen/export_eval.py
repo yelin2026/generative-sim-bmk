@@ -159,7 +159,7 @@ def _code_version(repo: Path) -> str:
 
 
 def build_per_task(project_path: str, select: str = "passed", variants: bool = False, dest: Optional[str] = None,
-                   tar: bool = True, log=print, max_layouts: Optional[int] = None) -> List[dict]:
+                   tar: bool = True, log=print, max_layouts: Optional[int] = None, pick: Optional[dict] = None) -> List[dict]:
     """one package per task (a task = one BMK with its own manifest, card and layouts); tasks with nothing to export
     are reported and skipped"""
     from .pipeline import Ctx, Project
@@ -169,17 +169,20 @@ def build_per_task(project_path: str, select: str = "passed", variants: bool = F
     infos = []
     for tid in sorted({e["task_id"] for e in man}):
         try:
-            infos.append(build(project_path, select, variants, str(base / tid), tar, log, task=tid, max_layouts=max_layouts))
+            infos.append(build(project_path, select, variants, str(base / tid), tar, log, task=tid, max_layouts=max_layouts,
+                               pick=pick))
         except RuntimeError as e:
             log(f"[export] {tid}: {e}")
     return infos
 
 
 def build(project_path: str, select: str = "passed", variants: bool = False, dest: Optional[str] = None,
-          tar: bool = True, log=print, task: Optional[str] = None, max_layouts: Optional[int] = None) -> dict:
+          tar: bool = True, log=print, task: Optional[str] = None, max_layouts: Optional[int] = None,
+          pick: Optional[dict] = None) -> dict:
     """write <out>/eval_package/ (+ <out>/eval_package_<project>.tar.gz); returns the BMK_PACKAGE.json content.
     task: only that task, packaged as project <project>__<task_id>; max_layouts: at most that many base layouts per task
-    (the first ones in manifest order that pass `select`)"""
+    (the first ones in manifest order that pass `select`); pick {task: [layout, ...]}: only these base layouts (accept's
+    select step: the layouts this acceptance ran or kept, so a stale passing summary of an older draw never ships)"""
     from .pipeline import Ctx, Project
     from .stages import s8_oracle as S8
     from . import rules
@@ -215,6 +218,9 @@ def build(project_path: str, select: str = "passed", variants: bool = False, des
     entries, skipped, stale = [], [], []
     for e in man:
         r = ref.get((e["task_id"], e["layout"]))
+        if pick is not None and "_s" not in e["layout"] and e["layout"] not in (pick.get(e["task_id"]) or []):
+            skipped.append(f"{e['task']} (not in the acceptance's pick)")
+            continue
         if select == "passed" and not (r and r["ok"]):
             skipped.append(f"{e['task']} (reference solution {'failed' if r else 'not run'})")
             continue

@@ -16,6 +16,7 @@
     python -m bmkgen.cli sim-version P.yaml                          # genie_sim / G2 control version (id, commit, dirty files)
     python -m bmkgen.cli replica-check P.yaml [--n 16] [--out f]     # s5 host planner replica vs genie expand agreement
     python -m bmkgen.cli videos P.yaml [--all] [--tasks ..]          # replay videos of the s8 episodes + videos/index.html
+    python -m bmkgen.cli bmk-report P.yaml [P2.yaml ..] [--dest DIR]   # what each BMK is: instruction, rules, videos, commands
     python -m bmkgen.cli export P.yaml [--select all] [--variants] [--install]   # evaluation package for evaluate_sim_bmk (bmkgen/export_eval.py)
 """
 import argparse
@@ -41,6 +42,9 @@ def main(argv=None):
     if argv[:1] == ["replica-check"]:            # bmkgen/sim_regress.py
         from . import sim_regress
         sys.exit(sim_regress.main(argv[1:]))
+    if argv[:1] == ["bmk-report"]:               # BMK report (bmkgen/bmk_report.py)
+        from . import bmk_report
+        sys.exit(bmk_report.main(argv[1:]))
     if argv[:1] == ["videos"]:                   # replay videos (bmkgen/videos.py, bmkgen/render_replay.py)
         from . import videos
         sys.exit(videos.main(argv[1:]))
@@ -76,6 +80,7 @@ def main(argv=None):
     x.add_argument("--no-tar", action="store_true")
     x.add_argument("--per-task", action="store_true", help="one package (= one BMK) per task")
     x.add_argument("--max-layouts", type=int, help="at most N base layouts per task (the first passing ones)")
+    x.add_argument("--pick", help="json file {task: [layout, ...]}: only these base layouts (written by accept)")
     x.add_argument("--install", action="store_true", help="install into this machine's evaluate_sim_bmk / genie_sim / assets")
     c = sub.add_parser("phys-compare")
     c.add_argument("project")
@@ -97,11 +102,13 @@ def main(argv=None):
         sys.exit(0)
     if a.cmd == "export":
         from . import export_eval
+        pick = json.loads(Path(a.pick).read_text()) if a.pick else None
         if a.per_task:
             infos = export_eval.build_per_task(a.project, select=a.select, variants=a.variants, dest=a.dest, tar=not a.no_tar,
-                                               max_layouts=a.max_layouts)
+                                               max_layouts=a.max_layouts, pick=pick)
             sys.exit(max([export_eval.install_local(a.project, i) for i in infos] or [0]) if a.install else (0 if infos else 1))
-        info = export_eval.build(a.project, select=a.select, variants=a.variants, dest=a.dest, tar=not a.no_tar, max_layouts=a.max_layouts)
+        info = export_eval.build(a.project, select=a.select, variants=a.variants, dest=a.dest, tar=not a.no_tar, max_layouts=a.max_layouts,
+                                 pick=pick)
         sys.exit(export_eval.install_local(a.project, info) if a.install else 0)
     if a.cmd == "phys-compare":
         from .phys_compare import compare

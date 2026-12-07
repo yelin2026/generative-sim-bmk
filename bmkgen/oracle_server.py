@@ -119,6 +119,7 @@ if a.policy == "oracle" or a.check:
 
 
 from bmkgen.grasp_miss import MissCheck, planned_offset  # noqa: E402
+from bmkgen.primitives import DriveStall  # noqa: E402
 from bmkgen.episode_plan import episode_policy  # noqa: E402
 
 
@@ -130,7 +131,8 @@ def cur_policy() -> str:
 def new_state():
     return {"i": 0, "n": 0, "jhold": None, "q0": None, "grip": a.open, "grip_other": a.open, "base_goal": None, "calls": 0,
             "claimed": False, "grasp_obj": None, "held_obj": None, "away": 0, "idle": False, "grasp_off": 0.0,
-            "obj0": None, "miss": MissCheck(a.abort_on_miss and a.policy == "oracle", a.closed, STEPS)}
+            "obj0": None, "miss": MissCheck(a.abort_on_miss and a.policy == "oracle", a.closed, STEPS),
+            "drive_stall": DriveStall()}
 
 
 st = new_state()
@@ -411,6 +413,11 @@ def step(req):
         arms(res, [st["jhold"]], n)
         res["wheels"] = {"values": [cmd] * n, "kind": "POSE_DELTA"}
         adv = (dist < w["tol"] and dyaw < math.radians(w.get("yaw_tol_deg", 2.0))) or st["n"] >= w.get("max_n", 80)
+        if st["n"] == 1:
+            st["drive_stall"].reset()
+        if not adv and st["drive_stall"].update(dist, math.degrees(dyaw)):
+            adv = True                   # no progress for DRIVE_STALL_CALLS inferences: as max_n, only sooner
+            log(event="drive_stall", i=st["i"], n=st["n"], dist_cm=round(dist * 100, 2), dyaw_deg=round(math.degrees(dyaw), 2))
         info.update(base=[round(float(bp[0]), 3), round(float(bp[1]), 3), round(math.degrees(byaw), 1)], goal=goal,
                     dist_cm=dist * 100, dyaw_deg=math.degrees(dyaw))
         if w.get("name") == "push":

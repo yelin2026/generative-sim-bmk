@@ -1,0 +1,40 @@
+# 9 类 x 3 BMK（12-04，主会话部分），每个 BMK 5 个 layout：ART-1 打开冰箱门（超市 + BEHAVIOR 冰箱 dszchb）
+name: nine_frg_g2m
+out: "{assets_root}/bmkgen_out/fastpath_test/nine_frg_g2m"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/store/return_juice/background.usda"
+  genie_scene_dir: background/sandbox/store/return_juice
+  genie_scene_usd: background/sandbox/store/return_juice/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_store_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: cola, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda"}
+  - {id: fridge_b, path: "{assets_root}/objects/behavior1k_dec/fridge/dszchb/usd/dszchb.usd",
+     provided: {annotation: {category: fridge, name_zh: 冰箱, aliases: [fridge, refrigerator]}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: [open_articulated]
+  require_mobile_share: 0.0
+  max_tasks: 1
+layout: {host: gpu4, per_task: 8, min_layouts: 5, n_try: 1500}
+physics: {host: gpu4}
+accept: {oracle: {port_base: 21300}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

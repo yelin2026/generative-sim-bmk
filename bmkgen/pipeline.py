@@ -197,10 +197,28 @@ def _code_closure(stage_file: Path, extra: List[str]) -> List[Path]:
     return sorted(seen, key=str)
 
 
+def _rules_defaults() -> dict:
+    """rules constants as rules.py defines them: stages set some at run time (s5: LAYOUTS_PER_TASK from the project's
+    layout.per_task), and a digest of the live values made the next process's key differ (12-05: s5 / s6 / s10 reran
+    every acceptance of a project with per_task). The project values are hashed through PROJECT_KEYS instead."""
+    global _RULES0
+    if _RULES0 is None:
+        import importlib.util
+        from . import rules
+        spec = importlib.util.spec_from_file_location("_bmkgen_rules_pristine", rules.__file__)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        _RULES0 = {k: v for k, v in vars(m).items() if k.isupper()}
+    return _RULES0
+
+
+_RULES0 = None
+
+
 def _rules_digest(files: List[Path]) -> str:
-    from . import rules
+    r0 = _rules_defaults()
     used = sorted({n for f in files for n in _RULES_REF.findall(f.read_text(errors="ignore"))})
-    return json.dumps({n: repr(getattr(rules, n, "<missing>")) for n in used}, sort_keys=True)
+    return json.dumps({n: repr(r0.get(n, "<missing>")) for n in used}, sort_keys=True)
 
 
 RUN_LOCATION_KEYS = ("host", "verify_host", "remote")   # where a stage runs (physics / layout host): results equal
