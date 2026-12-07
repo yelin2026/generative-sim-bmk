@@ -31,9 +31,9 @@ HANDS = {
         "card": "robot/G2_crsB_sharpa/robot_card.json",
         "model": "robot/G2_crsB_sharpa/hand_model.json",
         "links": {"right": {"base": "hand_r/right_hand_C_MC",
-                            "pads": ["hand_r/right_thumb_elastomer", "hand_r/right_index_elastomer"]},
+                            "pads": ["hand_r/right_thumb_DP", "hand_r/right_index_DP"]},
                   "left": {"base": "hand_l/left_hand_C_MC",
-                           "pads": ["hand_l/left_thumb_elastomer", "hand_l/left_index_elastomer"]}},
+                           "pads": ["hand_l/left_thumb_DP", "hand_l/left_index_DP"]}},
         "kind": "dex_pinch",
         "grip_force": 15.0,          # drive maxForce (90d gripper default 4: the mimic chain divides it over 13 joints)
     },

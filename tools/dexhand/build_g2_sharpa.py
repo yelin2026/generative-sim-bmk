@@ -45,12 +45,12 @@ SIDES = {"right": {"s": "r", "drive": "idx72_gripper_r_outer_joint1", "center_jo
          "left": {"s": "l", "drive": "idx32_gripper_l_outer_joint1", "center_joint": "idx52_gripper_l_center_joint",
                   "base_joint": "idx51_ee_l_joint"}}
 GRIP_Q_CLOSED = -0.909          # oracle_server --closed / genie gripper command fully closed
-WMAX_FIT = 0.10                 # widths fitted into the mimic coupling
+WMAX_FIT = 0.09                 # widths fitted into the mimic coupling
 MOUNT_Z_M = 0.0                 # hand flange on the arm flange (arm_*_end_link)
 DRIVE_LINK_MASS = 0.02
 
 
-W_OPEN = 0.10                   # pad gap at drive 0 (fully open); the hand's width <-> drive map is linear
+W_OPEN = 0.09                   # pad gap at drive 0 (fully open); the hand's width <-> drive map is linear
 
 
 def jaw_q(width: float) -> float:
@@ -234,6 +234,24 @@ def build_usd(out: Path, base_usd: Path, sharpa: Path, model: dict):
             jp.CreateAttribute("physxMimicJoint:rotX:offset", Sdf.ValueTypeNames.Float).Set(float(-math.degrees(o)))
             jp.CreateAttribute("drive:angular:physics:stiffness", Sdf.ValueTypeNames.Float).Set(0.0)
             jp.CreateAttribute("drive:angular:physics:damping", Sdf.ValueTypeNames.Float).Set(0.0)
+        # mimic range: the linear coupling leaves a few joints up to ~3 deg past their limit at the ends of the drive
+        # range (index MCP_AA open, thumb IP fully closed); a follower on its limit jams the drive -> widen to fit
+        hl = ET.parse(hand_urdf(sharpa, side)).getroot()
+        ulim = {j.get("name"): (float(j.find("limit").get("lower")), float(j.find("limit").get("upper")))
+                for j in hl.findall("joint") if j.get("type") == "revolute"}
+        qs = np.linspace(GRIP_Q_CLOSED, 0.0, 30)
+        for j, g, o in zip(m["fit"]["joints"], m["fit"]["gear"], m["fit"]["offset"]):
+            v = g * qs + o
+            lo_, hi_ = ulim[j]
+            if v.min() < lo_ or v.max() > hi_:
+                jp = stage.OverridePrim(f"{hp}/joints/{j}")
+                jp.CreateAttribute("physics:lowerLimit", Sdf.ValueTypeNames.Float).Set(math.degrees(min(lo_, v.min())) - 1.0)
+                jp.CreateAttribute("physics:upperLimit", Sdf.ValueTypeNames.Float).Set(math.degrees(max(hi_, v.max())) + 1.0)
+        # no self collision inside one hand (fingers are coupled; index / middle run within 1 mm of each other)
+        links = [p for p in stage.GetPrimAtPath(hp).GetChildren() if p.HasAPI(UsdPhysics.RigidBodyAPI)]
+        for p in links:
+            fp = UsdPhysics.FilteredPairsAPI.Apply(p)
+            fp.CreateFilteredPairsRel().SetTargets([q.GetPath() for q in links if q != p])
         for j, v in m["hold"].items():
             jp = stage.OverridePrim(f"{hp}/joints/{j}")
             jp.CreateAttribute("drive:angular:physics:targetPosition", Sdf.ValueTypeNames.Float).Set(math.degrees(v))

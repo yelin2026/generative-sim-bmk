@@ -30,37 +30,47 @@ W_FIT = [0.09, 0.075, 0.06, 0.04, 0.02]
 W_TAB = [round(v, 3) for v in np.linspace(0.11, 0.0, 23)]
 
 
+PAD_DP = os.environ.get("SYN_PAD_DP", "1") == "1"
+
+
 def _pad_meshes():
-    """collision vertices of the three pads (elastomer links), in their link frames"""
+    """{(pad group, link): collision vertices in the link frame}: per finger the distal phalanx and its elastomer
+    (the DP body reaches further in than the elastomer on the index; SYN_PAD_DP=0: elastomer only)"""
     import trimesh
     from sharpa_fk import T_of
     out = {}
     for l in root.findall("link"):
         n = l.get("name")
-        if n not in (P + "thumb_elastomer", P + "index_elastomer", P + "middle_elastomer"):
-            continue
-        pts = []
-        for c in l.findall("collision"):
-            m = c.find("geometry/mesh")
-            fn = m.get("filename")
-            fn = fn.split("/", 3)[-1] if fn.startswith("package://") else fn
-            v = np.asarray(trimesh.load(os.path.join(os.path.dirname(U), fn), force="mesh").vertices, float)
-            T = T_of(c.find("origin"))
-            pts.append(v @ T[:3, :3].T + T[:3, 3])
-        V = np.vstack(pts)
-        if len(V) > 300:
-            V = V[np.random.default_rng(0).choice(len(V), 300, replace=False)]
-        out[n] = V
+        for f in ("thumb", "index", "middle"):
+            if n in (P + f + "_elastomer",) or (PAD_DP and n == P + f + "_DP"):
+                pts = []
+                for c in l.findall("collision"):
+                    m = c.find("geometry/mesh")
+                    if m is None:
+                        continue
+                    fn = m.get("filename")
+                    fn = fn.split("/", 3)[-1] if fn.startswith("package://") else fn
+                    v = np.asarray(trimesh.load(os.path.join(os.path.dirname(U), fn), force="mesh").vertices, float)
+                    T = T_of(c.find("origin"))
+                    pts.append(v @ T[:3, :3].T + T[:3, 3])
+                V = np.vstack(pts)
+                if len(V) > 300:
+                    V = V[np.random.default_rng(0).choice(len(V), 300, replace=False)]
+                out[(P + f + "_elastomer", n)] = V
     return out
 
 
-PADS = _pad_meshes()
+PADS2 = _pad_meshes()
 
 
 def pad_points(x):
     q = dict(EXTRA); q.update(dict(zip(free, x)))
     o = fk(U, P + "hand_flange", q)
-    return {k: v @ o[k][:3, :3].T + o[k][:3, 3] for k, v in PADS.items()}
+    out = {}
+    for (g, ln), v in PADS2.items():
+        w = v @ o[ln][:3, :3].T + o[ln][:3, 3]
+        out[g] = np.vstack([out[g], w]) if g in out else w
+    return out
 
 
 def contacts(x, c, a):
@@ -88,7 +98,8 @@ def _body_meshes():
     out = {}
     for l in root.findall("link"):
         n = l.get("name")
-        if "elastomer" in n or "fingertip" in n or "flange" in n or "wrist" in n:
+        if "elastomer" in n or "fingertip" in n or "flange" in n or "wrist" in n or (
+                PAD_DP and any(n == P + f + "_DP" for f in ("thumb", "index", "middle"))):
             continue
         pts = []
         for c_ in l.findall("collision"):
@@ -109,9 +120,10 @@ def _body_meshes():
 
 
 BODY = _body_meshes()
-CLEAR_M = 0.004          # every non-pad hand point this far outside the object cylinder
+CLEAR_M = 0.002          # every non-pad hand point this far outside the object cylinder
 CLEAR_LEN_M = 0.05       # object cylinder half length along the centre x (an upright bottle in a side grasp)
 W_CLEAR = float(os.environ.get("SYN_W_CLEAR", "300"))
+SPHERE = os.environ.get("SYN_CLEAR", "sphere") == "sphere"   # sphere (fruit, a bottle's cross-section) | cylinder
 
 
 def clearance(x, c, a):
@@ -132,6 +144,8 @@ def resid(x, c, a, w):
     p = clearance(x, c, a)
     # inside the cylinder of radius w/2 + CLEAR_M around the centre x axis, |x| < CLEAR_LEN_M: penetration depth
     r = np.sqrt(p[:, 1] ** 2 + p[:, 2] ** 2)
+    if SPHERE:
+        r = np.linalg.norm(p, axis=1)
     pen = np.clip(w / 2 + CLEAR_M - r, 0, None) * (np.abs(p[:, 0]) < CLEAR_LEN_M)
     pen = np.sort(pen)[-10:]
     return np.r_[(t - (c - a * w / 2)) * 100, ((i + m) / 2 - (c + a * w / 2)) * 100,
@@ -157,7 +171,7 @@ def solve(c, a, widths, x0=None, seeds=1):
         x = s.x
         t, i, m = contacts(x, c, a)
         p = clearance(x, c, a)
-        r = np.sqrt(p[:, 1] ** 2 + p[:, 2] ** 2)
+        r = np.linalg.norm(p, axis=1) if SPHERE else np.sqrt(p[:, 1] ** 2 + p[:, 2] ** 2)
         pen = float(np.max(np.clip(w / 2 + CLEAR_M - r, 0, None) * (np.abs(p[:, 0]) < CLEAR_LEN_M)))
         e = max(np.linalg.norm(t - (c - a * w / 2)), np.linalg.norm((i + m) / 2 - (c + a * w / 2)), pen)
         out.append(x.copy()); errs.append(e)

@@ -61,7 +61,11 @@ def pad_meshes(urdf: str, side: str):
     out = {}
     for l in ET.parse(urdf).getroot().findall("link"):
         n = l.get("name")
-        if n not in (P + "thumb_elastomer", P + "index_elastomer", P + "middle_elastomer"):
+        grp = None
+        for f in ("thumb", "index", "middle"):
+            if n in (P + f + "_elastomer", P + f + "_DP"):      # the distal phalanx + its elastomer = one pad
+                grp = P + f + "_elastomer"
+        if grp is None:
             continue
         pts = []
         for c in l.findall("collision"):
@@ -73,7 +77,7 @@ def pad_meshes(urdf: str, side: str):
         V = np.vstack(pts)
         if len(V) > 300:
             V = V[np.random.default_rng(0).choice(len(V), 300, replace=False)]
-        out[n] = V
+        out[(grp, n)] = V
     _PADS[key] = out
     return out
 
@@ -85,9 +89,9 @@ def pad_contacts(urdf: str, side: str, q: dict, c, a):
     o = fk(urdf, P + "hand_flange", q)
     c, a = np.asarray(c, float), np.asarray(a, float)
     out = []
+    pm = pad_meshes(urdf, side)
     for n, sgn in ((P + "thumb_elastomer", 1), (P + "index_elastomer", -1), (P + "middle_elastomer", -1)):
-        V = pad_meshes(urdf, side)[n]
-        W = V @ o[n][:3, :3].T + o[n][:3, 3]
+        W = np.vstack([V @ o[ln][:3, :3].T + o[ln][:3, 3] for (g, ln), V in pm.items() if g == n])
         d = sgn * ((W - c) @ a)
         out.append(W[np.argsort(d)[-8:]].mean(0))
     return tuple(out)
