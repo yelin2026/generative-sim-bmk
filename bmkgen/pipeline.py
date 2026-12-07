@@ -374,7 +374,8 @@ def _run_stages(ctx, project_path, start, only, forced, until, yes):
     for name in STAGES[start:]:
         if only and name not in only:
             continue
-        if name in robot_presets.SIM_STAGES and robot_presets.level(ctx.p.robot) != "sim":
+        if (name in robot_presets.SIM_STAGES and robot_presets.level(ctx.p.robot) != "sim"
+                and not robot_presets.builds_here(ctx.p.robot, name)):
             why = robot_presets.why_kinematic(ctx.p.robot)
             ctx.review.add("pipeline.kinematic_only", "pipeline", why, blocking=False)
             ctx.log(f"[{name}] skipped: {why}")

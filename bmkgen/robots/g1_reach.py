@@ -279,8 +279,12 @@ def check(kin, plan, To, pelvis_z, jitter_m=0.04, max_cost=MAX_IK_COST):
     st_g = next(s for s in plan["sites"] if s["key"] == "grasp")["stance"]
     st_p = next(s for s in plan["sites"] if s["key"] == "place")["stance"]
     yaw = math.radians(st_g[2])
-    Tb = planar_T(st_g[0], st_g[1], yaw, pelvis_z)
-    out = {"model": "g1_oracle_ik", "max_cost": max_cost}
+    site_g = next(s for s in plan["sites"] if s["key"] == "grasp")
+    site_p = next(s for s in plan["sites"] if s["key"] == "place")
+    pz_g = float(site_g.get("pelvis_z", pelvis_z))           # squat height of the grasp / place (g1_task.pelvis_for)
+    pz_p = float(site_p.get("pelvis_z", pelvis_z))
+    Tb = planar_T(st_g[0], st_g[1], yaw, pz_g)
+    out = {"model": "g1_oracle_ik", "max_cost": max_cost, "pelvis_z": [round(pz_g, 3), round(pz_p, 3)]}
     best = plan_grasp(kin, plan, To, Tb, accept=max_cost)
     if best is None:
         return {**out, "ok": False, "kind": "no_grasp"}
@@ -292,7 +296,7 @@ def check(kin, plan, To, pelvis_z, jitter_m=0.04, max_cost=MAX_IK_COST):
     if jitter_m:
         c_, s_ = math.cos(yaw), math.sin(yaw)
         for dx, dy in ((jitter_m, 0), (-jitter_m, 0), (0, jitter_m), (0, -jitter_m)):
-            Tj = planar_T(st_g[0] + c_ * dx - s_ * dy, st_g[1] + s_ * dx + c_ * dy, yaw, pelvis_z)
+            Tj = planar_T(st_g[0] + c_ * dx - s_ * dy, st_g[1] + s_ * dx + c_ * dy, yaw, pz_g)
             bj = plan_grasp(kin, plan, To, Tj, accept=max_cost, prefer=(o["g"], o["flip"], w))
             jit.append(round(bj[0], 4) if bj else None)
             if sum(1 for v in jit if v is None or v > max_cost) > 1:
@@ -301,7 +305,7 @@ def check(kin, plan, To, pelvis_z, jitter_m=0.04, max_cost=MAX_IK_COST):
     n_bad = sum(1 for v in jit if v is None or v > max_cost)
     if n_bad > 1:                                   # one bad side is tolerated (the oracle re-stands and re-plans)
         return {**out, "ok": False, "kind": "grasp_margin"}
-    Tbp = planar_T(st_p[0], st_p[1], math.radians(st_p[2]), pelvis_z)
+    Tbp = planar_T(st_p[0], st_p[1], math.radians(st_p[2]), pz_p)
     Tpl = place_palm(plan, To, o["Tw"][0], Tb, Tbp)
     cp = ik_cost(kin, [np.linalg.inv(Tbp) @ Tpl], 0.0)
     out["place_cost"] = round(cp, 4)

@@ -107,3 +107,12 @@ def why_kinematic(robot: Dict[str, Any]) -> str:
         return ("no simulator backend for this robot (robot.sim not set; only G2 runs in genie_sim): the pipeline stops "
                 "after s5 (tasks, judge cards, layouts, reach maps). Set robot.sim to a backend that can run it")
     return f"simulator backend '{b}' is not implemented in this checkout yet: the pipeline stops after s5"
+
+
+# backends whose task files this checkout builds (s6) although its episodes run elsewhere: G1 task USDs are built by
+# s6 (robots/g1_task.py); the episodes (reference solution, null policies) run through tools/g1_accept.py
+BUILD_ONLY = {"g1_isaac": ("s6_build",)}
+
+
+def builds_here(robot: Dict[str, Any], stage: str) -> bool:
+    return stage in BUILD_ONLY.get(sim_backend(robot) or "", ())

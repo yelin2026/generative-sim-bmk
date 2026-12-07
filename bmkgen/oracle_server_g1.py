@@ -37,22 +37,40 @@ STAND_TOL = (0.05, math.radians(6))
 RAISE_X, RAISE_UP = 0.06, 0.06                # via point: palm at most this far in front of the pelvis, this much higher
 DRIFT_MAX, GRASP_TOL, GRASP_TRIES = 0.08, 0.035, 2   # abort a grasp on base drift / grip centre off the object; retries
 SIDE_YAWS = range(-60, 41, 10)                # side grasps: level palm (z up), yaw in the pelvis frame (K03 drinks)
-BASE_TRIES = 3
+BASE_TRIES = 4
 MAX_IK_COST = 0.015                           # K03: grasp plan residual above this missed / fell
 SERVO_GAIN = 0.0                              # per control step: measured palm error integrated into the command
 SERVO_CLIP = 0.08                             # (sub-test O3: the arm sags 6-7 cm below its IK pose when reaching out)
 RAISE_MIN_X = 0.22                            # via point: palm at least this far in front of the pelvis
+RAISE_BACK = 0.10                             # ... and this much closer than the pre-grasp (12-07: the K03 x <= 0.06 put
+                                              # the palm into the torso, the arm pushed the pelvis 12-17 cm away)
 SERVO_REACH_OK = 0.02                         # integrate the palm error only while the runner IK reaches the target
 DRIFT_TOL = 0.03                              # base drift from the stance after the waist turn that triggers a re-stand
 WAISTS = [0.0, math.radians(15), math.radians(-15)]
 SEEDS = [dict(shoulder_pitch_joint=0.2, shoulder_roll_joint=-0.2, elbow_joint=0.6),
          dict(shoulder_pitch_joint=-0.6, shoulder_roll_joint=-0.3, shoulder_yaw_joint=0.3, elbow_joint=0.0)]
-CARRY_POSE = [0.28, -0.18, 0.08]              # palm position (pelvis frame) while walking with the object
+CARRY_POSE = [0.20, -0.20, 0.18]              # palm position (pelvis frame) while walking with the object: close and
+                                              # high (0.28 ahead / 0.08 up hit the counter edge before the stance, 12-07)
 HOME_Q = [0.2, -0.2, 0.0, 0.6, 0.0, 0.0, 0.0]
 ARM_R = [f"right_{j}" for j in ("shoulder_pitch_joint", "shoulder_roll_joint", "shoulder_yaw_joint", "elbow_joint",
                                 "wrist_roll_joint", "wrist_pitch_joint", "wrist_yaw_joint")]
 DUR = {"abort": 1.2, "abort_home": 1.6, "waist": 1.4, "raise": 1.5, "pre": 2.0, "grasp": 1.5, "close": 1.2, "lift": 1.6, "carry": 1.8,
        "place_pre": 2.0, "place": 1.4, "release": 1.0, "up": 1.0, "home": 1.6}
+
+
+STAND_Z, SQUAT_BELOW, STAND_OK, POSTURE_S = 0.80, 0.75, 0.74, 6.0   # runner squat: base_height < 0.70 squats
+NAV_TOL = (0.05, math.radians(4))              # navigation goal (judge: 0.15 m, 10 deg)
+NAV_TRIES = 5
+
+
+def one_axis(e):
+    """stand-point correction along one axis only, the largest (tools/g1/cart_push_policy.one_axis: a small mixed
+    forward + sideways + turn goal left SONIC stepping in place for 45 s; pure forward / sideways / turn goals close)"""
+    lin = [abs(e[0]), abs(e[1]), abs(e[2]) * 0.3]
+    k = int(np.argmax(lin))
+    d = [0.0, 0.0, 0.0]
+    d[k] = float(e[k])
+    return d
 
 
 def qmat(w, x, y, z):
@@ -156,6 +174,32 @@ class Oracle:
         sv["cmd"] = Tw
         return {"ee": {"right": [T_to_pose7(np.linalg.inv(Tb) @ Tc)]}}
 
+    def q_rows(self, obs, T_pel, dur, waist=0.0):
+        """joint rows (right arm + waist) from the measured arm to the oracle IK solution of palm pose T_pel (pelvis
+        frame): the runner's ee IK starts from the current arm and stalled 8-24 cm off targets the oracle IK reaches
+        from its seeds (12-07 GRS-1 place / raise); returns (action, IK cost)"""
+        kin = self.armkin()
+        jn = list(obs["joint_names"])
+        q_now = {n: float(obs["q"][jn.index(n)]) for n in ARM_R + ["waist_yaw_joint"] if n in jn}
+        best = None
+        seeds = SEEDS + [{k[len("right_"):]: v for k, v in q_now.items() if k.startswith("right_")}]
+        for sd in seeds:
+            q = {j: 0.0 for j in kin.jp}
+            q["waist_yaw_joint"] = waist
+            q.update({f"right_{k}": v for k, v in sd.items()})
+            for _ in range(4):
+                q, pe, re = kin.ik("right", T_pel, q, iters=60, max_step=0.6)
+            c = pe + re / 300
+            if best is None or c < best[0] - 1e-4:
+                best = (c, q)
+        c, q = best
+        names = ARM_R + ["waist_yaw_joint"]
+        q0 = np.array([q_now.get(n, 0.0) for n in names])
+        q1 = np.array([float(q[n]) if n != "waist_yaw_joint" else waist for n in names])
+        n = max(1, int(round(dur * 25)))
+        rows = [(q0 + (q1 - q0) * 0.5 * (1 - math.cos(math.pi * (i + 1) / n))).tolist() for i in range(n)]
+        return {"joint_names": names, "q": rows}, c
+
     def obj_T(self, obs):
         return pose_T(obs["truth"]["objects"][self.p["obj"]])
 
@@ -247,18 +291,36 @@ class Oracle:
         if (math.hypot(g[0], g[1]) > STAND_TOL[0] or abs(g[2]) > STAND_TOL[1]) and self.base_tries < BASE_TRIES:
             self.base_tries += 1
             self.t_phase = float(obs["t"])
-            self.log(f"stand point off by {np.round(g, 3).tolist()}, base_goal again ({self.base_tries})")
+            d = g if math.hypot(g[0], g[1]) > 0.25 else one_axis(g)
+            self.log(f"stand point off by {np.round(g, 3).tolist()}, base_goal {np.round(d, 3).tolist()} ({self.base_tries})")
             self.stop_base = False
-            return {"base_goal": [float(v) for v in g]}
+            return {"base_goal": [float(v) for v in d]}
         self.base_tries = 0
-        self.log(f"at the {key} stance, residual {np.round(g, 3).tolist()}")
+        self.log(f"at the {key} stance, residual {np.round(g, 3).tolist()}", residual=[float(v) for v in g])
         self.nxt(obs, after)
         return self.enter(obs, after)
+
+    def site(self, key):
+        return next(s for s in self.p["sites"] if s["key"] == key)
 
     def enter(self, obs, phase):
         """the action that starts `phase`"""
         if phase == "walk_g":
             return self.walk_cmd(obs, "grasp")
+        if phase in ("squat_g", "squat_p"):
+            z = float(self.site("grasp" if phase == "squat_g" else "place").get("pelvis_z", STAND_Z))
+            if z >= SQUAT_BELOW:                  # standing height: nothing to do
+                nx = "plan_g" if phase == "squat_g" else "place_pre"
+                self.nxt(obs, nx)
+                return self.enter(obs, nx)
+            self.stop_base = True
+            self.squat_z = z
+            self.log(f"squat to pelvis {z:.3f} m")
+            return {"base_height": z, "gripper": [[0.0, 1.0 if phase == "squat_p" else 0.0]]}
+        if phase == "stand":
+            self.stop_base = True
+            self.log("stand up")
+            return {"base_height": STAND_Z}
         if phase == "walk_p":
             return self.walk_cmd(obs, "place")
         self.stop_base = True
@@ -280,9 +342,11 @@ class Oracle:
             Tv = self.plan_k["pre"].copy()
             Tb = self.base_T(obs)
             v_pel = np.linalg.inv(Tb) @ Tv
-            v_pel[0, 3] = min(v_pel[0, 3], RAISE_X)
+            v_pel[0, 3] = min(v_pel[0, 3], max(RAISE_MIN_X, v_pel[0, 3] - RAISE_BACK))
             v_pel[2, 3] += RAISE_UP
-            return {**self.servo_to(obs, Tb @ v_pel, DUR["raise"]), "gripper": [[0.0, 0.0]]}
+            act, c = self.q_rows(obs, v_pel, DUR["raise"], self.plan_k["waist"])
+            self.log(f"raise: via point (pelvis) {np.round(v_pel[:3, 3], 3).tolist()} IK cost {c:.4f}", cost=c)
+            return {**act, "gripper": [[0.0, 0.0]]}
         if phase in ("pre", "grasp", "lift"):
             return self.servo_to(obs, self.plan_k[phase], DUR[phase])
         if phase == "close":
@@ -310,12 +374,14 @@ class Oracle:
             Tpl[:3, 3] += d + np.array([0, 0, PLACE_ABOVE])
             Tab = Tpl.copy()
             Tab[2, 3] += 0.06
-            self.plan_k.update(place=Tpl, place_pre=Tab, up=Tab)
-            c = self.ik_cost([np.linalg.inv(Tb) @ Tpl], 0.0)
+            self.plan_k.update(place=Tpl, place_pre=Tab, up=Tab, Tb_place=Tb)
+            self.servo = None
+            act, c = self.q_rows(obs, np.linalg.inv(Tb) @ Tab, DUR["place_pre"])
             self.log(f"place: object {np.round(To[:3, 3], 3).tolist()} -> target {np.round(tgt, 3).tolist()}, IK cost {c:.4f}", cost=c)
-            return {**self.servo_to(obs, Tab, DUR["place_pre"]), "gripper": [[0.0, 1.0]]}
+            return {**act, "gripper": [[0.0, 1.0]]}
         if phase == "place":
-            return {**self.servo_to(obs, self.plan_k["place"], DUR["place"]), "gripper": [[0.0, 1.0]]}
+            act, c = self.q_rows(obs, np.linalg.inv(self.base_T(obs)) @ self.plan_k["place"], DUR["place"])
+            return {**act, "gripper": [[0.0, 1.0]]}
         if phase == "abort":                    # open, palm straight up 8 cm
             from tools.g1.arm_ik import pose7_to_T
             Tm = self.base_T(obs) @ pose7_to_T(np.asarray(obs["ee_pose"]["right"], dtype=float))
@@ -333,7 +399,8 @@ class Oracle:
         if phase == "release":
             return {"gripper": [[0.0, 0.0]]}
         if phase == "up":
-            return self.servo_to(obs, self.plan_k["up"], DUR["up"])
+            act, c = self.q_rows(obs, np.linalg.inv(self.base_T(obs)) @ self.plan_k["up"], DUR["up"])
+            return act
         if phase == "home":
             self.servo = None
             return {"joint_names": ARM_R, "q": [HOME_Q], "gripper": [[0.0, 0.0]]}
@@ -342,11 +409,62 @@ class Oracle:
     SEQ_G = ["waist", "raise", "pre", "grasp", "close", "lift", "carry"]
     SEQ_P = ["place_pre", "place", "release", "up", "home"]
 
+    def posture_step(self, obs, el):
+        """squat_g / squat_p / stand: wait until the pelvis is there (obs base_height) or POSTURE_S, then settle"""
+        z = obs.get("base_height")
+        if self.phase == "stand":
+            there = z is not None and float(z) >= STAND_OK
+        else:
+            there = z is not None and float(z) <= self.squat_z + 0.03
+        if not ((there and el > 1.0) or el > POSTURE_S):
+            return {}
+        self.log(f"{self.phase}: pelvis at {z} m after {el:.1f} s")
+        nx = {"squat_g": "plan_g", "squat_p": "place_pre", "stand": "carry"}[self.phase]
+        self.nxt(obs, nx)
+        return self.enter(obs, nx)
+
+    def nav_step(self, obs, el):
+        """navigation plan: nav_goal to the goal stance (path around obstacles, tools/g1/nav.py), then one-axis base_goal
+        corrections (cart_push_policy.one_axis: mixed small goals left SONIC stepping in place) until within NAV_TOL,
+        then stand still (explicit zero base_vel) and idle; the judge ends the episode"""
+        if self.phase == "start":
+            if el < 0.5:
+                return {"gripper": [[0.0, 0.0]]}
+            self.nxt(obs, "walk_n")
+            return self.walk_cmd(obs, "goal")
+        if self.phase == "walk_n":
+            if not (obs.get("goal_done") or obs.get("goal_blocked")) and el < 90.0:
+                return {}
+            if el < 0.5:
+                return {}
+            st = next(s for s in self.p["sites"] if s["key"] == "goal")["stance"]
+            g = self.rel_goal(obs, st)
+            if math.hypot(g[0], g[1]) > 0.6 and self.base_tries < BASE_TRIES:     # nav_goal stopped short: again
+                self.base_tries += 1
+                self.t_phase = float(obs["t"])
+                self.log(f"nav_goal ended {np.round(g, 3).tolist()} short, again ({self.base_tries})")
+                return self.walk_cmd(obs, "goal")
+            if (math.hypot(g[0], g[1]) > NAV_TOL[0] or abs(g[2]) > NAV_TOL[1]) and self.base_tries < NAV_TRIES:
+                self.base_tries += 1
+                self.t_phase = float(obs["t"])
+                d = one_axis(g)
+                self.log(f"goal off by {np.round(g, 3).tolist()}, one-axis base_goal {np.round(d, 3).tolist()} ({self.base_tries})")
+                return {"base_goal": d}
+            self.log(f"at the goal, residual {np.round(g, 3).tolist()}", residual=[float(v) for v in g])
+            self.stop_base = True
+            self.nxt(obs, "done")
+            return {"base_vel": [0.0, 0.0, 0.0]}
+        if self.phase == "done" and self.idle_file and not os.path.exists(self.idle_file):
+            open(self.idle_file, "w").write(self.phase)
+        return {}
+
     def step(self, obs):
         t = float(obs["t"])
         if self.t_phase is None:
             self.t_phase = t
         el = t - self.t_phase
+        if self.p.get("kind") == "nav":
+            return self.nav_step(obs, el)
         if self.phase == "start":
             if el < 0.5:
                 return {"gripper": [[0.0, 0.0]]}
@@ -356,13 +474,15 @@ class Oracle:
                 return self.enter(obs, "plan_g")
             self.nxt(obs, "walk_g")
             return self.enter(obs, "walk_g")
+        if self.phase in ("squat_g", "squat_p", "stand"):
+            return self.posture_step(obs, el)
         if self.phase == "walk_g":
-            r = self.walk_step(obs, el, "grasp", "plan_g")
+            r = self.walk_step(obs, el, "grasp", "squat_g")
             if self.phase == "waist" and self.base0 is None:
                 self.base0 = list(obs["base_pose"][:2])
             return r
         if self.phase == "walk_p":
-            return self.walk_step(obs, el, "place", "place_pre")
+            return self.walk_step(obs, el, "place", "squat_p")
         if self.phase in ("abort", "abort_home"):
             if el < DUR[self.phase]:
                 return self.servo_cmd(obs) if self.servo else {}
@@ -442,6 +562,10 @@ class Oracle:
                 if self.phase == "lift":
                     To = self.obj_T(obs)
                     self.log(f"lifted: object at {np.round(To[:3, 3], 3).tolist()}, gripper {obs.get('gripper')}")
+                    if nx == "carry" and getattr(self, "squat_z", None) is not None:
+                        self.squat_z = None
+                        self.nxt(obs, "stand")
+                        return self.enter(obs, "stand")
                 self.nxt(obs, nx)
                 return self.enter(obs, nx)
         if self.phase in ("done", "failed") and self.idle_file and not os.path.exists(self.idle_file):

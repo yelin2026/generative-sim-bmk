@@ -79,7 +79,26 @@ def write_task_usd(f: Path, physics_layer: str, objects_layer: str, background_c
     return f
 
 
-PLAN_TEMPLATES = ("pick_place",)     # templates bmkgen/oracle_server_g1.py executes
+PLAN_TEMPLATES = ("pick_place", "place_on", "place_slot", "shelf_to_cart", "cart_to_surface")   # oracle_server_g1.py
+# squat (runner action base_height, SONIC): pelvis heights the runner reaches (run_episode SQUAT_TABLE) and how far the
+# item centre must be above the pelvis for the level palm (oracle IK table 12-07: centre 0.10 above the pelvis reaches
+# 0.30-0.40 m ahead, 0.02 below does not)
+SQUAT_LEVELS = (0.640, 0.567, 0.519)
+ITEM_ABOVE_PELVIS_M = 0.07
+TOP_ABOVE_PELVIS_M = -0.03    # top grasp: grip centre down to this below the pelvis (IK table 12-07: -0.05 at
+                              # 0.30 m ahead costs 0-0.02, -0.10 costs 0.02-0.05)
+
+
+def pelvis_for(z_item: float, top: bool = False) -> float:
+    """pelvis height to work at for an item (grip centre) at z_item: standing if high enough, else the highest squat"""
+    need = TOP_ABOVE_PELVIS_M if top else ITEM_ABOVE_PELVIS_M
+    if z_item - G1.PELVIS_Z >= need:
+        return G1.PELVIS_Z
+    for z in SQUAT_LEVELS:
+        if z_item - z >= need:
+            return z
+    return SQUAT_LEVELS[-1]
+NAV_TEMPLATES = ("nav_point", "nav_goto", "nav_avoid")   # walk to the goal stance, stop facing the landmark
 
 
 def plan(task: TaskSpec, layout: Layout, assets: Dict[str, AssetMeta]) -> dict:
@@ -89,14 +108,35 @@ def plan(task: TaskSpec, layout: Layout, assets: Dict[str, AssetMeta]) -> dict:
     sites = layout.params.get("sites") or []
     out = {"task_id": task.task_id, "layout": layout.name, "template": task.template, "arm": "right",
            "start": [float(layout.robot_xy[0]), float(layout.robot_xy[1]), float(layout.robot_yaw_deg)], "steps": []}
+    if task.template in NAV_TEMPLATES:
+        geo = layout.params.get("geo") or {}
+        goal = geo.get("goal_stance") or (sites[0]["stance"] if sites else None)
+        if goal is None:
+            out["error"] = "navigation layout without a goal stance"
+            return out
+        out.update(kind="nav", sites=[{"key": "goal", "stance": [float(v) for v in goal]}])
+        return out
     if task.template not in PLAN_TEMPLATES:
         out["error"] = f"template {task.template}: not supported by the G1 reference solution yet"
         return out
     g = next((t for st in sites for t in st.get("targets", []) if t.get("kind") == "grasp"), None)
-    pl = next((t for st in sites for t in st.get("targets", []) if t.get("kind") == "place"), None)
+    pl = next((t for st in sites for t in st.get("targets", []) if t.get("kind") in ("place", "drop")), None)
     if g is None or pl is None or len(sites) < 2:
         out["error"] = "layout without a grasp site and a place site"
         return out
+    mode = "drop" if pl.get("kind") == "drop" else "place"
+    if mode == "drop":                     # container point (container frame) -> world: item origin released there
+        cpl = next(((x.xyz, x.yaw_deg) for x in layout.placements if x.prim == pl["obj"]), None)
+        fo = (layout.params.get("floor_objects") or {}).get(pl["obj"])     # s5: floor objects are not placements yet
+        if cpl is None and fo:
+            cpl = ((fo["xy"][0], fo["xy"][1], fo["z"]), fo.get("yaw_deg", 0.0))
+        if cpl is None:
+            out["error"] = f"drop target container {pl['obj']} not placed"
+            return out
+        (cx, cy, cz), cyaw = cpl
+        c, s_ = math.cos(math.radians(cyaw)), math.sin(math.radians(cyaw))
+        lx, ly, lz = pl["local"]
+        pl = dict(pl, xyz=[cx + c * lx - s_ * ly, cy + s_ * lx + c * ly, cz + lz])
     name = GT.obj_name(g["obj"])
     aid = next((x.asset_id for x in layout.placements if x.prim == g["obj"]), None)
     a = assets.get(aid)
@@ -107,7 +147,15 @@ def plan(task: TaskSpec, layout: Layout, assets: Dict[str, AssetMeta]) -> dict:
                         "width_m": float(x.width_m), "score": float(x.score)} for x in (a.grasps if a else [])
                        if x.width_m <= G1.DEX1["max_width_m"] - 0.01],
                sites=[{"key": "grasp", "stance": [float(v) for v in sites[0]["stance"]]},
-                      {"key": "place", "stance": [float(v) for v in sites[1]["stance"]], "xyz": [float(v) for v in pl["xyz"]]}])
+                      {"key": "place", "stance": [float(v) for v in sites[1]["stance"]], "xyz": [float(v) for v in pl["xyz"]],
+                       "mode": mode}])
+    gpl = next((x for x in layout.placements if x.prim == g["obj"]), None)
+    zc = float(gpl.xyz[2]) + float((list(a.com) if a else [0, 0, 0])[2]) if gpl else G1.PELVIS_Z + 0.1
+    top = task.template == "cart_to_surface"          # out of the cart basket: fingers down (side: level palm)
+    out["grasps"] = [x for x in out["grasps"] if (x["approach"][2] < -0.5) == top] or out["grasps"]
+    out["sites"][0]["pelvis_z"] = pelvis_for(zc + (float(a.size_m[2]) * 0.25 if top and a else 0.0), top)
+    out["sites"][1]["pelvis_z"] = pelvis_for(float(pl["xyz"][2]) + (float(a.com[2]) if a else 0.0))
+    out["grasp_mode"] = "top" if top else "side"
     if not out["grasps"]:
         out["error"] = f"{aid}: no grasp fits the Dex1 ({G1.DEX1['max_width_m']} m)"
     return out
@@ -168,7 +216,7 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
     return {"task": name, "task_id": task.task_id, "layout": layout.name, "template": task.template,
             "spec": task.card_yaml, "card_id": task.bindings.get("card_id"), "platform": r.get("platform", "g1_dex1"),
             "base": base, "bindings": GT.card_bindings(task, layout, scene, assets), "robot": list(start),
-            "arm": "right", "route": layout.params["_nav"]["paths"], "stances": layout.params["_nav"]["stances"],
+            "arm": "right", "route": (layout.params.get("_nav") or {}).get("paths"), "stances": (layout.params.get("_nav") or {}).get("stances"),
             "scene_usd": _rel_assets(ctx, str(f)), "instruction": instr_en, "instruction_zh": instr_zh,
             "t_max_steps": t_max_steps, "control_hz": ctl["control_hz"], "physics_hz": ctl["physics_hz"],
             "objects": objs, "plan": str(plan_path), "files": [str(x) for x in files]}

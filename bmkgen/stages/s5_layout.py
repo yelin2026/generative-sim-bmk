@@ -62,7 +62,7 @@ needs_isaac = False
 SIM_VERSION = True                  # the input hash includes the genie_sim / G2 control version (bmkgen/sim_version.py)
 PROJECT_KEYS: list = ["assets", "robot", "layout"]   # layout: 12-05, its per_task / knobs changed nothing before
 CODE_DEPS: list = ["nav.py", "kin.py", "reach_check.py", "primitives.py", "genie_task.py", "irm.py", "cap_tasks.py", "posture.py",
-                   "robots/g1_reach.py", "robots/g1_task.py", "robots/g1_arm_frames.json"]
+                   "robots/g1_reach.py", "robots/g1_task.py", "robots/g1_arm_frames.json", "robots/g1_layouts.py"]
 
 PKG = Path(__file__).resolve().parents[1]
 FIXTURE = PKG / "tests" / "fixtures" / "kosmo_tasks.json"
@@ -1575,6 +1575,9 @@ def g1_plan_check(w: World, task: TaskSpec, L: Layout) -> dict:
             return {"ok": bool(ok), "detail": {"model": "g1_oracle_ik", "plannable": False,
                                                "kind": "unsupported" if unsupported else "no_grasp",
                                                "unsupported": unsupported, "error": p["error"][:300]}}
+        if p.get("kind") == "nav":           # walk + stand: s5's nav checks (route, goal pose) are the whole plan
+            return {"ok": True, "detail": {"model": "g1_oracle_ik", "plannable": True, "kind": "nav", "unsupported": False,
+                                           "error": ""}}
         pl = next(x for x in L.placements if x.prim == p["obj_prim"])
         To = g1_reach.planar_T(pl.xyz[0], pl.xyz[1], math.radians(pl.yaw_deg), pl.xyz[2])
         if w._g1_kin is None:
@@ -1726,6 +1729,10 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
         st = (s["stance"][0], s["stance"][1], math.radians(s["stance"][2]))
         for tg in s["targets"]:
             p = _target_xyz(tg, plc, floor, stance=st)
+            if getattr(w, "plan_model", "g2") == "g1":     # the G1 plan check (oracle IK, squat heights) decides reach
+                det.append({"site": si, "kind": tg["kind"], "obj": tg.get("obj"), "xyz": [round(v, 3) for v in p],
+                            "ok": True, "model": "g1: plan check"})
+                continue
             r = _reach_tg(w, tg, plc, floor, st, p, None, rules.REACH_MARGIN_M, gcls)
             det.append({"site": si, "kind": tg["kind"], "obj": tg.get("obj"), "xyz": [round(v, 3) for v in p], **r})
             ok &= r["ok"]
@@ -1842,7 +1849,7 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
             for si, s in enumerate(sites):
                 st = (s["stance"][0], s["stance"][1], math.radians(s["stance"][2]))
                 for tg in s["targets"]:
-                    if tg.get("obj") != prim:
+                    if tg.get("obj") != prim or getattr(w, "plan_model", "g2") == "g1":   # G1: plan check jitter
                         continue
                     n += 1
                     p = _target_xyz(tg, plc, floor, (prim, np.array([px, py]), pyaw), stance=st)

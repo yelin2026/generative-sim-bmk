@@ -286,6 +286,9 @@ def sample(S):
     """s5_layout.Sampler -> Layout for a capability template"""
     tp = CAP_TEMPLATES[S.t.template]
     fn = globals()["_s_" + tp["sampler"]]
+    if (S.w.ctx.p.robot or {}).get("kind") == "g1":       # Unitree G1: no IRM, own stance rules (robots/g1_layouts.py)
+        from .robots import g1_layouts
+        fn = g1_layouts.SAMPLERS.get(tp["sampler"], fn)
     L = fn(S, tp)
     if tp["sampler"] in IRM_RESTANCE:
         L = _irm_restance(S, L)
