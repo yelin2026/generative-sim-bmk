@@ -108,6 +108,8 @@ PLACE_DROP_M = 0.15           # lower from the carry height before moving over t
 PLACE_ABOVE_M = 0.06          # last approach from above the release point
 RELEASE_DZ_M = 0.005          # object bottom above the surface at release
 RETREAT_M = rules.PRE_GRASP_BACK_M   # 0.10 vertical retreat after release
+HANDLE_RELEASE_RETREAT_M = 0.06   # door handle release: the arm is near its limit after the 70 deg arc (12-04 sub-test T1a
+                                  # on mk_a2_frg: 0.10 m 0/10 blocks, 0.05 m 4/10, 0.02 m 6/10); 6 cm clears a vertical bar
 ELBOW_ABS_Y_MIN = 0.17        # elbow (arm_*_link4) |y| in base_link: the torso is hit at 0.15
 JOINT_MARGIN = 0.05
 TOP_YAWS = (0.0, 90.0, 45.0, -45.0)
@@ -351,7 +353,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             out["shelf"] = dict(sh)
         cpl = next((c for c in layout.placements if c.prim == pl.support), None)
         cam = assets.get(cpl.asset_id) if cpl is not None and (aid, k) not in moved else None
-        if cam is not None:                             # resting in a container: the approach must clear it too
+        if cam is not None and "shelf" not in out:      # resting in a container: the approach must clear it too
+            # (not for a shelf front grasp inside an appliance: the fridge is no tote, its "rim" is 1.7 m up, 12-04)
             cxyz = list(cpl.xyz)
             fo = (layout.params.get("floor_objects") or {}).get(cpl.prim) or {}
             if cpl.support == "floor" and not fo.get("fixed"):   # free floor container (cart): it and its contents settle
@@ -566,7 +569,15 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                           "press": PRESS_DEPTH_M, "hover": PRESS_HOVER_M, "lift": PRESS_LIFT_M})
         elif prim == "release":
             plc_sh = next((x.get("shelf") for x in reversed(steps) if x["op"] in ("place", "place_in")), None)
-            if any(x["op"] == "upright" for x in steps):   # set down upright with a level hand: back off along its axis
+            g_lvl = next((x for x in reversed(steps) if x["op"] == "grasp"), {})
+            if plc_sh is None and (g_lvl.get("shelf") or g_lvl.get("side_fwd")):
+                # grasped with a level hand (shelf / appliance front grasp) and set down on an open surface: back off
+                # along the hand axis (a vertical retreat with a level hand ran the wrist into its limit, 12-04 cooler)
+                plc_sh = {"front_d": 0.0}
+            last_g = next((x["op"] for x in reversed(steps) if x["op"] in ("grasp", "grasp_handle", "hold")), None)
+            if last_g == "grasp_handle":     # door handle after the arc: short back-off along the gripper axis
+                steps.append({"op": "release", "retreat": HANDLE_RELEASE_RETREAT_M})
+            elif any(x["op"] == "upright" for x in steps):   # set down upright with a level hand: back off along its axis
                 steps.append({"op": "release", "retreat": UPRIGHT_RETREAT_M, "axis": True})
             elif plc_sh:                     # released on a shelf layer: back out along the gripper axis
                 steps.append({"op": "release", "retreat": float(plc_sh["front_d"]) + FINGER_TIP_M + SHELF_RELEASE_OUT_M,
@@ -1853,6 +1864,11 @@ def expand(plan: dict, log=print) -> List[dict]:
             j = next((k for k in range(i + 1, len(steps)) if steps[k]["op"] == "release"), len(steps) - 1)
             block, stance, q = _plan_block(arm, steps[i:j + 1], stance, q, home, log)
             out += block
+            if s["op"] == "grasp_handle" and j + 1 < len(steps):
+                # door opened and more to do: arm home first (the joint approach from the door posture swept the
+                # open gripper through the item inside the fridge, 12-04 cooler_pick); reach_check.run mirrors it
+                out.append(_jt(arm.interp(q, home), "arm_home"))
+                q = home.copy()
             i = j + 1
             continue
         if s["op"] == "retreat":
@@ -2771,13 +2787,22 @@ def bim_grip_candidates(step, stance) -> Dict[str, list]:
     return out
 
 
-def bim_place_point(gw, gstep, place, stance1):
+def bim_place_point(gw, gstep, place, stance1, stance0=None):
     """world grasp point of a hand -> that hand's release point in the base frame of stance1: the box origin goes from
-    gstep.xyz to place.target (xy; z: target support + bottom_offset + release_dz), the hand keeps its offset"""
+    gstep.xyz to place.target (xy; z: target support + bottom_offset + release_dz), the hand keeps its offset to the box.
+    The held box turns with the base: with stance0 (the grasp stance) the offset is rotated by the base yaw change
+    (bim_carry drives to another table; the strafe-only bim_box_lift has no yaw change, 12-04 every carry branch
+    failed IK because the hands were sent to the unrotated offsets)"""
     import numpy as np
-    d = np.asarray(place["target"][:2], float) - np.asarray(gstep["xyz"][:2], float)
+    o0 = np.asarray(gstep["xyz"][:2], float)
+    off = np.asarray(gw, float)[:2] - o0
+    if stance0 is not None:
+        d_yaw = math.radians(float(stance1[2]) - float(stance0[2]))
+        c, s_ = math.cos(d_yaw), math.sin(d_yaw)
+        off = np.array([c * off[0] - s_ * off[1], s_ * off[0] + c * off[1]])
     dz = float(place["target"][2]) - (float(gstep["xyz"][2]) - float(gstep["bottom_offset"])) + float(place.get("release_dz", RELEASE_DZ_M))
-    return np.array(_yaw_to_base(stance1, np.asarray(gw, float) + [d[0], d[1], dz]))
+    xy = np.asarray(place["target"][:2], float) + off
+    return np.array(_yaw_to_base(stance1, [xy[0], xy[1], float(gw[2]) + dz]))
 
 
 def bim_box_intrusion(L, step, stance, margin=BIM_BOX_CLEAR_M):
@@ -2834,7 +2859,7 @@ def _plan_bimanual(plan: dict, block: List[dict], stance0, q0, home, log):
     sel, errs = {}, []
     for sd, arm in arms.items():
         for g, Rc, pre, gw in cands[sd]:
-            gp = bim_place_point(gw, g0, place, stance1)
+            gp = bim_place_point(gw, g0, place, stance1, stance0)
             up, upp = g + [0, 0, lift], gp + [0, 0, lift]
             for path in arm.branches(g, Rc, [pre], q0, n=BIM_BRANCH_SEEDS):
                 try:

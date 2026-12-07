@@ -74,8 +74,8 @@ MW_HANDLE_SHIFT_M = (0.0, 0.10)
 FLOOR_ART_DRAWS = 400            # floor spots tried for a fridge-like asset
 FLOOR_ART_CLEAR_M = 0.03         # its footprint vs the static scene
 FLOOR_ART_BACK_PROBE_M = 0.20    # clearance of the footprint moved this far back: small = backed against a wall
-FLOOR_ART_HANDLE_X = (0.62, 0.80)  # handle in the robot base frame (right arm, G2): forward
-FLOOR_ART_HANDLE_Y = (-0.36, -0.20)  # ... and to the right
+FLOOR_ART_HANDLE_X = (0.82, 0.94)  # handle in the robot base frame (right arm, G2): forward (12-04 grid T1b on mk_a2_frg, door block with a 10 cm retreat: x 0.56-0.72 0/6, 0.80 4-7/8, 0.86-0.92 at y -0.28 8/8)
+FLOOR_ART_HANDLE_Y = (-0.32, -0.24)  # ... and to the right
 DRAWER_HANDLE_X = (0.66, 0.82)   # drawer handle in the robot base frame (right arm pulls straight back towards the base)
 DRAWER_HANDLE_Y = (-0.30, -0.12)
 DRAWER_PULL_M = 0.21             # oracle pull (cards judge DRAWER_OPEN_M 0.15); capped at 85 % of the joint travel  # stance shifted towards the handle side (away from the door swing)
@@ -1475,6 +1475,9 @@ def _irm_reach(w: World, tg, plc, floor, st, p, perturb, gcls) -> Optional[dict]
         lie = ((gcls or {}).get("lie") or {}).get(prim)
         if lie is not None:                                        # lying on its side (upright template)
             gst["lie"] = lie
+        sh = ((gcls or {}).get("shelf") or {}).get(prim)
+        if sh is not None and "shelf" not in gst:                  # inside an appliance (cooler_pick): the sampler shelf grasp
+            gst["shelf"] = sh
         t = I.Target.from_grasp_step(gst)
         cls = M.target_classes(t, stance)
         if gcls is not None and perturb is None and cls and prim in (gcls.get("turn") or []):
@@ -1652,7 +1655,8 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
     # ---------------- reach
     det, ok = [], True
     gcls: dict = {"side_fwd": list(L.params.get("side_fwd") or []), "lie": dict(L.params.get("lie") or {}),
-                  "turn": list(L.params.get("turn_upright") or [])}   # IRM: hand classes the grasp reached (the place keeps them)
+                  "turn": list(L.params.get("turn_upright") or []),
+                  "shelf": dict(L.params.get("shelf_grasp") or {})}   # IRM: hand classes the grasp reached (the place keeps them)
     for si, s in enumerate(sites):
         st = (s["stance"][0], s["stance"][1], math.radians(s["stance"][2]))
         for tg in s["targets"]:

@@ -1,0 +1,69 @@
+# Store GRASP.FROM_COOLER (2026-12-04): open the fridge, take the cola off its inner shelf, put it on the checkout counter.
+name: mk_a2_ck4_g2m
+out: "{assets_root}/bmkgen_out/mk_a2_ck4_g2m"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/store/return_juice/background.usda"
+  genie_scene_dir: background/sandbox/store/return_juice
+  genie_scene_usd: background/sandbox/store/return_juice/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_store_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: cola, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda"}
+  - {id: sprite, path: "{assets_root}/objects/genie/sprite/Aligned.usda",
+     provided: {annotation: {category: bottle, name_zh: 雪碧, aliases: [sprite bottle]}}}
+  - {id: apple, path: "{assets_root}/objects/access_fruit/apple/apple.usd",
+     provided: {annotation: {category: fruit, name_zh: 苹果, aliases: [apple]}}}
+  - {id: orange, path: "{assets_root}/objects/access_fruit/orange/orange.usd",
+     provided: {annotation: {category: fruit, name_zh: 橙子, aliases: [orange]}}}
+  - {id: basket, path: "{assets_root}/objects/open_world_doc_v1/shopping_basket/Aligned.usda",
+     provided: {annotation: {category: basket, name_zh: 购物篮, aliases: [shopping basket]}}}
+  - {id: can_b, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_002/Aligned.usda"}
+  - {id: can_c, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_003/Aligned.usda"}
+  - {id: storage_bin, path: "{assets_root}/objects/benchmark/storage_bin/benchmark_storage_bin_000/Aligned.usda",
+     provided: {annotation: {category: storage_bin, name_zh: 周转箱, aliases: [tote, storage bin]},
+                physics: {params: {mass_kg: 0.5, static_friction: 0.6, dynamic_friction: 0.5}}}}
+  - {id: trash_can, path: "{assets_root}/objects/benchmark/trash_can/benchmark_trash_can_015/Aligned.usda",
+     provided: {annotation: {category: trash_can, name_zh: 垃圾桶, aliases: [trash can, bin]}}}
+  - {id: box_small, path: "{assets_root}/objects/benchmark/box/benchmark_box_000/Aligned.usda"}
+  - {id: box_big, path: "{assets_root}/objects/benchmark/box/benchmark_box_001/Aligned.usda"}
+  - {id: shopping_cart, path: "{assets_root}/objects/benchmark/shopping_cart/benchmark_shopping_cart_000/Aligned.usda"}
+  - {id: trash_can2, path: "{assets_root}/objects/benchmark/trash_can/benchmark_trash_can_017/Aligned.usda",
+     provided: {annotation: {category: trash_can, name_zh: 垃圾桶, aliases: [trash can, bin]}}}
+  - {id: carton_b, path: "{assets_root}/objects/benchmark/carton/benchmark_carton_001/Aligned.usda",
+     provided: {annotation: {category: box, name_zh: 纸箱, aliases: [carton]}, physics: {params: {mass_kg: 0.6}}}}
+  # BEHAVIOR-1K fridge (stands in for the upright cooler, GRASP.COOLER_HANDLE): single door, vertical hinge
+  - {id: fridge_b, path: "{assets_root}/objects/behavior1k_dec/fridge/dszchb/usd/dszchb.usd",
+     provided: {annotation: {category: fridge, name_zh: 冰箱, aliases: [fridge, refrigerator]}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    # inner shelf of fridge_b (dszchb), fridge frame (origin = box centre, door side +x): shelf top z -0.11, usable
+    # x -0.07..0.26 (front edge 0.26), y -0.26..0.26 (12-04 up-face analysis of the asset mesh)
+    - {id: a2_grasp_cooler, template: cooler_pick, src: checkout_counter_main, dst: checkout_counter_main,
+       bind: {art: fridge_b, joint: j_link_0, obj: cola, inner: {z: -0.105, x: [0.10, 0.22], y: [-0.17, 0.17], front: 0.26, headroom: 0.38}},
+       name_zh: "GRASP.FROM_COOLER 从冷柜里取一件商品", zh: ["打开冰箱，把里面的可乐拿出来放到收银台上"], en: ["Open the fridge, take the cola out and put it on the checkout counter."]}
+layout: {host: gpu4, per_task: 4, min_layouts: 2, n_try: 1500}
+physics: {host: gpu4}
+accept: {oracle: {port_base: 24340}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+

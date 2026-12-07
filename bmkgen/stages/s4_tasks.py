@@ -712,7 +712,7 @@ def run_capability(ctx, assets, scene, card, cfg) -> dict:
         tp = C.CAP_TEMPLATES[t]
         b = dict(e.get("bind") or {})
         akeys = ("objs", "obj", "obj2", "container", "c1", "c2", "distractors", "pre", "blocker", "choices", "count_obj",
-                 "anchor", "tool", "cart", "person", "landmark", "others", "obstacles", "neighbors", "contents")
+                 "anchor", "tool", "cart", "person", "landmark", "others", "obstacles", "neighbors", "contents", "art")
         missing = sorted({x for k in akeys for x in (b.get(k) if isinstance(b.get(k), list) else [b.get(k)])
                           if isinstance(x, str) and x not in assets})
         if missing:

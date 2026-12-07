@@ -63,7 +63,8 @@ CAP_TEMPLATES: Dict[str, dict] = {
                      "skills": ["navigate(src)", "grasp2(obj)", "lift2(obj)", "navigate(dst)", "place2(obj, goal)", "release2(obj)"],
                      "desc": "open box wider than one gripper: both hands pinch opposite walls, lift, carry it sideways"},
     "bim_carry": {"caps": ["BIM", "MOB"], "sampler": "bim_carry", "card": "bimanual", "t_max": 300, "null": ["never_lifted"],
-                  "skills": ["navigate(src)", "grasp2(obj)", "lift2(obj)", "navigate(dst)", "place2(obj, goal)", "release2(obj)"],
+                  "skills": ["navigate(src)", "grasp2(obj)", "lift2(obj)", "navigate(via)", "navigate(dst)", "place2(obj, goal)",
+                             "release2(obj)"],
                   "mobile": True,
                   "desc": "NAV.CARRY_CARTON: both hands lift the carton on surface A, carry it >= 1.5 m to surface B and set "
                           "it down there (< BIM_CARRY_REACH_M of the marked spot, not tilted)"},
@@ -126,6 +127,23 @@ CAP_TEMPLATES: Dict[str, dict] = {
     "pick_lift": {"caps": ["DEX", "PER"], "sampler": "pick", "card": "pick", "t_max": 120, "null": ["never_grasped"],
                   "skills": ["navigate(src)", "grasp(obj)", "lift(obj)"],
                   "desc": "grasp the named item on the surface in front of the robot (distractors around it) and hold it up"},
+    "cooler_pick": {"caps": ["DEX", "MOB", "PLN"], "sampler": "cooler_pick", "card": "cooler_pick", "t_max": 420,
+                    "null": ["never_grasped"], "mobile": True,
+                    "skills": ["navigate(art)", "grasp(handle)", "follow_joint(joint, open)", "release(handle)",
+                               "navigate(src)", "grasp(obj)", "lift(obj)", "navigate(dst)", "place(obj, dst)", "release(obj)"],
+                    "desc": "GRASP.FROM_COOLER: open the fridge, take the item off its inner shelf and put it on the "
+                            "destination surface (outside the fridge, on the surface, released)"},
+    "cooler_place": {"caps": ["DEX", "MOB", "PLN"], "sampler": "cooler_place", "card": "cooler_place", "t_max": 420,
+                     "null": ["never_grasped"], "mobile": True,
+                     "skills": ["navigate(art)", "grasp(handle)", "follow_joint(joint, open)", "release(handle)",
+                                "navigate(src)", "grasp(obj)", "lift(obj)", "navigate(dst)", "place(obj, dst)", "release(obj)"],
+                     "desc": "PLACE.INTO_COOLER: open the fridge, take the item from the source surface and put it on the "
+                             "fridge's inner shelf (inside the fridge, released, upright)"},
+    "pull_front": {"caps": ["DEX", "SPA"], "sampler": "pull_front", "card": "pull_front", "t_max": 240,
+                   "null": ["never_moved", "not_at_front"],
+                   "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "place(obj, dst)", "release(obj)"],
+                   "desc": "GRASP.PULL_TO_FRONT: the item stands deep on a shelf layer; bring it to the front zone of the "
+                           "same layer (<= PULL_FRONT_ZONE_M from the aisle-side edge), upright, released"},
     "upright": {"caps": ["DEX", "PHY"], "sampler": "upright", "card": "upright", "t_max": 180, "null": ["never_grasped"],
                 "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "upright(obj)", "release(obj)"],
                 "desc": "GRASP.UPRIGHT_TOPPLED: the item lies on its side; pick it up, turn it upright and set it down "
@@ -1689,6 +1707,263 @@ def _s_place_on(S, tp):
     return L
 
 
+COOLER_PICK_DIST_M = (0.46, 0.64)   # cooler_pick: base centre to the fridge front face for the shelf grasp
+COOLER_PICK_LAT_M = (-0.35, -0.15)  # ... shifted this far along the fridge left axis: the right arm in line with the item (12-04 grid: -0.15..-0.35 reach)
+
+
+def _s_cooler_pick(S, tp):
+    """the fridge on the floor with its door stance (open_articulated floor fridge), the item on its inner shelf
+    (bind.inner, fridge frame), a stance in front of the opening that reaches the item with the shelf front grasp
+    (IRM lookup), and the destination spot + stance (IRM, the grasp's base-frame hand class)"""
+    np = _np()
+    S5 = _S5()
+    w, b = S.w, S.b
+    M = w.irm_map()
+    if M is None:
+        raise S5.SampleError("cooler_pick needs the IRM")
+    from . import irm as I, primitives as PR
+    L = S._open_articulated()
+    fprim, f = next(iter(L.params["floor_objects"].items()))
+    a, oa = w.asset(b["art"]), w.asset(b["obj"])
+    inner = b["inner"]
+    yaw = math.radians(f["yaw_deg"])
+    R = np.array([[math.cos(yaw), -math.sin(yaw)], [math.sin(yaw), math.cos(yaw)]])
+    org = np.asarray(f["xy"], float)
+    f_loc = np.asarray(a.front[:2], float)
+    out_w = R @ f_loc / max(1e-9, np.linalg.norm(f_loc))          # door normal (out of the fridge)
+    hinge = float(L.params["door"]["hinge_side"])
+    lat_w = np.array([-out_w[1], out_w[0]])
+    fl = f_loc / max(1e-9, float(np.linalg.norm(f_loc)))
+    corners = [(x, y) for x in (a.lo[0], a.hi[0]) for y in (a.lo[1], a.hi[1])]
+    # front plane offset along out_w (12-04: lo/hi stacked the wrong way put the front at the back -> stances inside)
+    front_face = float(np.dot(org, out_w)) + max(float(np.dot(c_, fl)) for c_ in corners)
+    cfp, coff = S5.rect_fp(np.asarray(f["lo"], float), np.asarray(f["hi"], float))
+    for _ in range(60):
+        xl = float(S.rng.uniform(*inner["x"]))
+        yl = float(S.rng.uniform(*inner["y"]))
+        p = org + R @ [xl, yl]
+        z = float(f["z"]) + float(inner["z"]) - float(oa.lo[2]) + 0.002
+        oyaw = float(S.rng.uniform(-180, 180))
+        step = w.grasp_step(b["obj"], (p[0], p[1], z), oyaw)
+        sh = {"in": [round(float(-out_w[0]), 4), round(float(-out_w[1]), 4)], "front_d": round(float(inner["front"]) - xl, 4),
+              "headroom": float(inner.get("headroom", 0.38))}
+        step["shelf"] = sh
+        tg = I.Target.from_grasp_step(step)
+        st2 = None
+        for _k in range(20):
+            d = float(S.rng.uniform(*COOLER_PICK_DIST_M))
+            lat = float(S.rng.uniform(*COOLER_PICK_LAT_M))
+            c = p + out_w * (front_face - float(np.dot(p, out_w)) + d) + lat_w * lat
+            yw = math.atan2(-out_w[1], -out_w[0])
+            if w.grid.rect_clearance(c, yw, w.fp) < rules.ROBOT_START_CLEARANCE_M:
+                continue
+            # the fridge is a floor object (not in the static grid): s5 clearance wants the base 5 cm off its box
+            if S5._rect_rect_dist(w.fp, c, yw, cfp, org + R @ coff, yaw) < rules.ROBOT_START_CLEARANCE_M + 0.01:
+                continue
+            if M.target_classes(tg, [c[0], c[1], math.degrees(yw)]):
+                st2 = (float(c[0]), float(c[1]), yw)
+                break
+        if st2 is None:
+            continue
+        # destination: an IRM stance at dst that places with the grasp's base-frame hand class
+        dst = S.surf("dst")
+        reg = w.free_region(dst, []).buffer(-(oa.radius + rules.PLACE_EDGE_MARGIN_M))
+        cls = M.target_classes(tg, [st2[0], st2[1], math.degrees(st2[2])])
+        hand_dz = tg.obj["bottom_offset"] + PR.RELEASE_DZ_M + tg.obj["off"][2]
+        st3 = g = None
+        for _k in range(30):
+            g = S5._sample_point(S.rng, reg)
+            if g is None:
+                break
+            pt = I.Target(xyz=[g[0], g[1], dst.top_z + hand_dz], kind="place", classes_base=[cls[0]])
+            c3 = M.stances([pt], grid=w.grid, fp=w.fp, k=S5.IRM_TOP, scene=w.scene(), walkable=w.on_main,
+                           scene_top=S5.IRM_SCENE_TOP)
+            if c3:
+                _, st3 = S._irm_pick(c3)
+                break
+        if st3 is None:
+            continue
+        pl = S5.Placement(S.uprim(b["obj"]), b["obj"], (round(p[0], 4), round(p[1], 4), round(z, 4)), round(oyaw, 2), fprim)
+        L.placements = list(L.placements) + [pl]
+        L.params["sites"] += [{"stance": S5._st(st2), "targets": [{"kind": "grasp", "obj": pl.prim, "local": [0, 0, 0],
+                                                                   "approach": "side"}]},
+                              {"stance": S5._st(st3), "targets": [{"kind": "place", "obj": None,
+                                                                   "xyz": [g[0], g[1], w.plane_z(dst, g) - oa.lo[2] + 0.01],
+                                                                   "approach": "side"}]}]
+        L.params["shelf_grasp"] = {pl.prim: sh}
+        L.params["targets"] = {"dst": [round(g[0], 4), round(g[1], 4), round(float(dst.top_z), 4)]}
+        L.params["geo"].update(goal_polygon=dst.polygon, goal_top_z=dst.top_z, goal_xy=[round(g[0], 4), round(g[1], 4)])
+        L.params["card_objs"] = {"obj": pl.prim, "art": fprim}
+        return L
+    raise S5.SampleError(f"no reachable item spot on the inner shelf of {b['art']}")
+
+
+def _cooler_frame(S, w, a, L):
+    """floor fridge of an _open_articulated layout -> (prim, floor dict, R, org, out_w, lat_w, front_face, (fp, centre))"""
+    np = _np()
+    S5 = _S5()
+    fprim, f = next(iter(L.params["floor_objects"].items()))
+    yaw = math.radians(f["yaw_deg"])
+    R = np.array([[math.cos(yaw), -math.sin(yaw)], [math.sin(yaw), math.cos(yaw)]])
+    org = np.asarray(f["xy"], float)
+    f_loc = np.asarray(a.front[:2], float)
+    fl = f_loc / max(1e-9, float(np.linalg.norm(f_loc)))
+    out_w = R @ fl
+    lat_w = np.array([-out_w[1], out_w[0]])
+    corners = [(x, y) for x in (a.lo[0], a.hi[0]) for y in (a.lo[1], a.hi[1])]
+    front_face = float(np.dot(org, out_w)) + max(float(np.dot(c_, fl)) for c_ in corners)
+    cfp, coff = S5.rect_fp(np.asarray(f["lo"], float), np.asarray(f["hi"], float))
+    return fprim, f, R, org, out_w, lat_w, front_face, (cfp, org + R @ coff, yaw)
+
+
+def _cooler_stance(S, w, p, out_w, lat_w, front_face, box, accept):
+    """a stance in front of the fridge opening (COOLER_PICK_DIST_M / _LAT_M from the item spot p) clear of the scene
+    and the fridge box for which accept(stance) holds, or None"""
+    np = _np()
+    S5 = _S5()
+    cfp, cc, cyaw = box
+    yw = math.atan2(-out_w[1], -out_w[0])
+    for _k in range(20):
+        d = float(S.rng.uniform(*COOLER_PICK_DIST_M))
+        lat = float(S.rng.uniform(*COOLER_PICK_LAT_M))
+        c = p + out_w * (front_face - float(np.dot(p, out_w)) + d) + lat_w * lat
+        if w.grid.rect_clearance(c, yw, w.fp) < rules.ROBOT_START_CLEARANCE_M:
+            continue
+        if S5._rect_rect_dist(w.fp, c, yw, cfp, cc, cyaw) < rules.ROBOT_START_CLEARANCE_M + 0.01:
+            continue
+        if accept([c[0], c[1], math.degrees(yw)]):
+            return (float(c[0]), float(c[1]), yw)
+    return None
+
+
+def _s_cooler_place(S, tp):
+    """the fridge on the floor with its door stance (open_articulated floor fridge), the item on the source surface
+    grasped level (side_fwd: it goes onto the inner shelf under the next one), its IRM stance, the goal spot on the
+    inner shelf (bind.inner, fridge frame) and a stance in front of the opening that places there with the grasp's
+    base-frame hand class"""
+    np = _np()
+    S5 = _S5()
+    w, b = S.w, S.b
+    M = w.irm_map()
+    if M is None:
+        raise S5.SampleError("cooler_place needs the IRM")
+    from . import irm as I, primitives as PR
+    L = S._open_articulated()
+    a, oa = w.asset(b["art"]), w.asset(b["obj"])
+    inner = b["inner"]
+    fprim, f, R, org, out_w, lat_w, front_face, box = _cooler_frame(S, w, a, L)
+    src = S.surf("src")
+    removed = w.scene_prims_of(b["obj"])
+    reg = w.free_region(src, removed).buffer(-(oa.radius + rules.PLACE_EDGE_MARGIN_M))
+    q = dict(grid=w.grid, fp=w.fp, k=S5.IRM_TOP, scene=w.scene(), walkable=w.on_main, scene_top=S5.IRM_SCENE_TOP, robust=True)
+    zs = float(f["z"]) + float(inner["z"])                     # inner shelf top (world)
+    for _ in range(40):
+        p = S5._sample_point(S.rng, reg)
+        if p is None:
+            raise S5.SampleError(f"no free spot for {b['obj']} on {src.name}")
+        oyaw = float(S.rng.uniform(-180, 180))
+        z = w.plane_z(src, p) - oa.lo[2] + 0.002
+        tg = I.Target.from_grasp_step(w.grasp_step(b["obj"], (p[0], p[1], z), oyaw, side_fwd=True))
+        c1 = M.stances([tg], **q)
+        if not c1:
+            continue
+        pick1, st1 = S._irm_pick(c1, p)
+        cls = pick1["classes"][0]
+        hand_dz = tg.obj["bottom_offset"] + PR.RELEASE_DZ_M + tg.obj["off"][2]
+        st2 = g = None
+        for _k in range(15):
+            xl = float(S.rng.uniform(*inner["x"]))
+            yl = float(S.rng.uniform(*inner["y"]))
+            g = org + R @ [xl, yl]
+            pt = I.Target(xyz=[g[0], g[1], zs + hand_dz], kind="place", classes_base=[cls])
+            st2 = _cooler_stance(S, w, g, out_w, lat_w, front_face, box, lambda st: bool(M.target_classes(pt, st)))
+            if st2 is not None:
+                break
+        if st2 is None:
+            continue
+        prim = S.uprim(b["obj"])
+        pl = S5.Placement(prim, b["obj"], (round(p[0], 4), round(p[1], 4), round(z, 4)), round(oyaw, 2), src.name)
+        L.placements = list(L.placements) + [pl]
+        L.params["sites"] += [{"stance": S5._st(st1), "targets": [{"kind": "grasp", "obj": prim, "local": [0, 0, 0],
+                                                                   "approach": "side"}]},
+                              {"stance": S5._st(st2), "targets": [{"kind": "place", "obj": None,
+                                                                   "xyz": [g[0], g[1], zs - oa.lo[2] + 0.01], "approach": "side"}]}]
+        L.params["side_fwd"] = [prim]
+        L.params["place_shelf"] = {"in": [round(float(-out_w[0]), 4), round(float(-out_w[1]), 4)],
+                                   "front_d": round(float(inner["front"]) - xl, 4), "headroom": float(inner.get("headroom", 0.38))}
+        L.params["targets"] = {"dst": [round(float(g[0]), 4), round(float(g[1]), 4), round(zs, 4)]}
+        L.params["geo"].update(goal_xy=[round(float(g[0]), 4), round(float(g[1]), 4)], goal_top_z=round(zs, 4))
+        L.params["card_objs"] = {"obj": prim, "art": fprim}
+        return L
+    raise S5.SampleError(f"no reachable spot on the inner shelf of {b['art']} for {b['obj']} from {src.name}")
+
+
+PULL_DEEP_M = 0.15        # pull_front: item centre at least this far behind the aisle-side edge at the start
+PULL_FRONT_M = 0.07       # pull_front: reference puts the item centre this far behind the edge
+PULL_FRONT_ZONE_M = 0.10  # pull_front: judge's front strip (from the edge into the layer)
+PULL_BEARING_MAX_DEG = 75.0  # pull_front: item bearing from the stance heading
+
+
+def _s_pull_front(S, tp):
+    """the item deep on a shelf layer under another layer; goal straight towards the aisle edge; one IRM stance that
+    reaches both the shelf front grasp and the front place (start = that stance)"""
+    S5 = _S5()
+    w, b = S.w, S.b
+    M = w.irm_map()
+    if M is None:
+        raise S5.SampleError("pull_front needs the IRM")
+    from . import irm as I, primitives as PR
+    src = S.surf("src")
+    aid = b["obj"]
+    a = w.asset(aid)
+    removed = w.scene_prims_of(aid)
+    region = w.free_region(src, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M))
+    front = S._front_strip(src, PULL_FRONT_ZONE_M)
+    for _ in range(60):
+        p = S5._sample_point(S.rng, region)
+        if p is None:
+            break
+        yaw = float(S.rng.uniform(-180, 180))
+        z = w.plane_z(src, p) - a.lo[2] + 0.002
+        step = w.grasp_step(aid, (p[0], p[1], z), yaw)
+        sh = step.get("shelf")
+        if not sh:
+            raise S5.SampleError(f"{src.name} is not a shelf layer under another layer")
+        if sh["front_d"] < PULL_DEEP_M:
+            continue
+        g = (p[0] + sh["in"][0] * -(sh["front_d"] - PULL_FRONT_M), p[1] + sh["in"][1] * -(sh["front_d"] - PULL_FRONT_M))
+        if not region.contains(S5._pt(g)) or not front.contains(S5._pt(g)):
+            continue
+        tg = I.Target.from_grasp_step(step)
+        hand_dz = tg.obj["bottom_offset"] + PR.RELEASE_DZ_M + tg.obj["off"][2]
+        pt = I.Target(xyz=[g[0], g[1], src.top_z + hand_dz], kind="place", frames=tg.frames)
+        cands = M.stances([tg, pt], grid=w.grid, fp=w.fp, k=S5.IRM_TOP, scene=w.scene(), walkable=w.on_main,
+                          scene_top=S5.IRM_SCENE_TOP, robust=True)
+        # one stance for the deep grasp and the front place: the right hand reaches forward-right, so allow the item up
+        # to PULL_BEARING_MAX_DEG off the heading (the s5 55 deg rule kept 1 of 1500 draws, mk_a2_pf 12-04)
+        def _bear(c):
+            x, y, yw = c["stance"]
+            return abs((math.degrees(math.atan2(p[1] - y, p[0] - x)) - yw + 180.0) % 360.0 - 180.0)
+        cands = [c for c in cands if _bear(c) <= PULL_BEARING_MAX_DEG]
+        if not cands:
+            continue
+        _, st = S._irm_pick(cands)
+        pl = S5.Placement(S.uprim(aid), aid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(yaw, 2), src.name)
+        poly = front if front.geom_type == "Polygon" else max(front.geoms, key=lambda q: q.distance(S5._pt(g)) == 0)
+        geo = _common_geo(S, src, st)
+        geo.update(goal_xy=[round(g[0], 4), round(g[1], 4)], goal_top_z=src.top_z,
+                   front_polygon=[[round(x, 4), round(y, 4)] for x, y in list(poly.exterior.coords)[:-1]])
+        L = S._layout(st, [pl], [{"stance": S5._st(st), "targets": [_grasp_tg(S, pl)]}], geo, removed=removed,
+                      primary=pl.xyz[:2])
+        L.params["targets"] = {"dst": [round(g[0], 4), round(g[1], 4), round(float(src.top_z), 4)]}
+        info = w.shelf_info((g[0], g[1]), float(src.top_z))
+        if info:
+            L.params["place_shelf"] = info
+        L.params["card_objs"] = {"obj": pl.prim}
+        return L
+    raise S5.SampleError(f"no deep spot with a reachable front goal on {src.name}")
+
+
 UPRIGHT_MAX_DEG = 10.0   # upright: item up axis to world up at the end
 UPRIGHT_HAND_FWD_DEG = 60.0   # upright: the level hand after the turn within this of the stance heading
 
@@ -2202,6 +2477,10 @@ def _s_bimanual(S, tp):
 
 
 BIM_CARRY_REACH_M = 0.15     # bim_carry: carton centre to the goal spot on surface B
+BIM_CARRY_FD_TOL_M = 0.06    # bim_carry: box ahead of the base at the release within this of the grasp
+BIM_CARRY_VIA_STEPS_M = (0.45, 0.55, 0.65, 0.75, 0.85, 0.95, 1.05)  # bim_carry: straight final approach from a via pose at the
+                             # goal heading this far before it (the first whose held-box footprint clears the scene)
+BIM_CARRY_VIA_BOX_CLEAR_M = 0.06  # ... held box at the via vs the scene cloud (drive clearance 0.04 + arms margin)
 BIM_CARRY_MIN_GAP_M = 0.8    # bim_carry: stances at least this far apart (the nav check wants a >= 1.5 m route)
 
 
@@ -2248,7 +2527,19 @@ def _s_bim_carry(S, tp):
     cands = w.stances(dst)
     if not cands:
         raise S5.SampleError(f"no stance at {dst.name}")
+    # the nearest stance ring only (a 0.94 m stance put the release point 1.1 m ahead, out of reach, 12-04)
+    dmin = min(float(q.get("dist", 9.0)) for q in cands)
+    cands = [q for q in cands if float(q.get("dist", 9.0)) <= dmin + 0.06]
+    fwd0 = np.array([math.cos(st[2]), math.sin(st[2])])
+    fd0 = float(np.dot(np.asarray(p) - np.asarray(st[:2]), fwd0))      # box ahead of the base at the grasp
     inner2 = w.free_region(dst, removed).buffer(-rules.PLACE_EDGE_MARGIN_M)
+    from . import primitives as PR
+    scene = w.scene()
+    sz = float(a.hi[2] - a.lo[2])
+    bc0 = np.asarray(p, float) + np.array([[math.cos(yaw), -math.sin(yaw)], [math.sin(yaw), math.cos(yaw)]]) @ ((np.asarray(a.lo[:2]) + np.asarray(a.hi[:2])) / 2)
+    zb0 = w.plane_z(src, p) + 0.002
+    box_pts = PR.bim_box_points({"size": [float(v) for v in (a.hi - a.lo)], "xyz": [bc0[0], bc0[1], zb0 + sz / 2],
+                                 "yaw": math.degrees(yaw), "bottom_offset": sz / 2}, [st[0], st[1], math.degrees(st[2])], PR.BIM_LIFT_M)
     g = None
     for _ in range(60):                   # the box keeps its yaw relative to the base; the planner lowers it to any
         q = cands[int(S.rng.integers(len(cands)))]      # point ahead (bim_place_point), so search forward like src
@@ -2259,7 +2550,27 @@ def _s_bim_carry(S, tp):
         fwd2 = np.array([math.cos(st2[2]), math.sin(st2[2])])
         lat2 = np.array([-fwd2[1], fwd2[0]])
         off = float(S.rng.uniform(-0.04, 0.04))
-        for fd in np.arange(BIM_FWD_M[0], BIM_FWD_M[1], 0.02):
+        # approach the goal stance straight: turn to the final heading before it (turning at the
+        # table swung the held box into the rack behind the destination table, 12-04)
+        # the via is far enough back that the held box (footprint at the via pose) clears the static scene: the
+        # strafe to the via passes the furniture next to the table (12-04 bc4: the tall shelf beside the west table)
+        via = None
+        for vd in BIM_CARRY_VIA_STEPS_M:
+            v = (st2[0] - fwd2[0] * vd, st2[1] - fwd2[1] * vd, st2[2])
+            if not w.on_main(v[:2]) or w.grid.rect_clearance(v[:2], v[2], w.fp) < rules.ROBOT_START_CLEARANCE_M:
+                break
+            # the held box (3-D side-face samples at the lifted height, the planner's bim_box_points) at the via for
+            # headings within 90 deg of the goal heading (30 deg steps): the drive arrives from behind and turns there
+            # (12-04 bc4: every yaw profile swept the tall shelf beside the table; the 2-D grid missed it)
+            poses = [[v[0], v[1], math.degrees(v[2]) + 30.0 * k] for k in range(-3, 4)]
+            ok = PR.sweep_clearance(box_pts, np.zeros(len(box_pts)), poses, scene=scene,
+                                    cap=BIM_CARRY_VIA_BOX_CLEAR_M + 0.05)[0] >= BIM_CARRY_VIA_BOX_CLEAR_M
+            if ok:
+                via = v
+                break
+        if via is None:
+            continue
+        for fd in np.arange(fd0 - BIM_CARRY_FD_TOL_M, fd0 + BIM_CARRY_FD_TOL_M + 1e-6, 0.02):   # hands keep ~their pose
             c = np.asarray(st2[:2]) + fwd2 * fd + lat2 * off
             if inner2.contains(S5.rect_poly(c, yaw + d, a.lo, a.hi)):
                 g = c
@@ -2272,7 +2583,8 @@ def _s_bim_carry(S, tp):
     plc = [S5.Placement(S.uprim(aid), aid, (round(float(p[0]), 4), round(float(p[1]), 4), round(float(z), 4)),
                         round(math.degrees(yaw), 2), src.name)]
     gz = w.plane_z(dst, g)
-    sites = [{"stance": S5._st(st), "targets": []}, {"stance": S5._st(st2), "targets": []}]
+    sites = [{"stance": S5._st(st), "targets": []}, {"stance": S5._st(via), "targets": []},
+             {"stance": S5._st(st2), "targets": []}]
     geo = _common_geo(S, src, st)
     geo.update(goal_xy=[round(float(g[0]), 4), round(float(g[1]), 4)])
     geo["furniture"] = [src.polygon, dst.polygon]
@@ -2656,6 +2968,53 @@ def card(spec, assets, n_roles: dict) -> dict:
         c.update(steps=steps, goal={"all": [{"step_ok": {"id": "stopped"}},
                                             {"not": {"ever": {"others_moved": {"exclude": [], "min_cm": 2.0}}}}]},
                  violations=["knock_over", "fallen"], failure_tags={**fails, **_common_fail(["$mark"])})
+        return c
+    if kind == "cooler_pick":
+        params = {"obj": _ref(cat(b["obj"])), "art": _ref(cat(b["art"])), "geo": {"type": "text"}}
+        placed = {"all": [{"on_polygon": {"obj": "$obj", "polygon": "$geo.goal_polygon", "top_z": "$geo.goal_top_z", "gap_cm": 2.0}},
+                          {"outside": {"a": "$obj", "b": "$art"}},
+                          {"released": {"obj": "$obj"}}, {"not": {"tilted": {"obj": "$obj", "min_deg": 30}}}]}
+        steps = [{"id": "grasp", "expr": {"all": [{"holding": {"obj": "$obj"}}, {"lifted": {"obj": "$obj", "min_cm": 2}}]}},
+                 {"id": "out", "expr": {"all": [{"holding": {"obj": "$obj"}}, {"outside": {"a": "$obj", "b": "$art"}}]}},
+                 {"id": "placed", "expr": placed, "hold_s": 1.0, "keep_until": "end"}]
+        fails = {"never_grasped": {"desc": "没从冰箱里拿到商品", "when": {"not": {"step_done": {"id": "grasp"}}}},
+                 "not_out": {"desc": "拿起了但没拿出冰箱", "when": {"all": [{"step_done": {"id": "grasp"}}, {"not": {"step_done": {"id": "out"}}}]}},
+                 "not_placed": {"desc": "拿出来了但没放到目标台面上",
+                                "when": {"all": [{"step_done": {"id": "out"}}, {"not": {"step_done": {"id": "placed"}}}]}},
+                 "object_on_floor": {"desc": "商品掉到地上", "when": {"event": {"type": "drop_outside"}}}}
+        c = _hdr(spec, "basic", params, ["$obj", "$art"], instr)
+        c["order"] = "sequential"
+        c.update(steps=steps, goal={"step_ok": {"id": "placed"}}, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj", "$art"])})
+        return c
+    if kind == "cooler_place":
+        params = {"obj": _ref(cat(b["obj"])), "art": _ref(cat(b["art"])), "geo": {"type": "text"}}
+        placed = {"all": [{"inside": {"a": "$obj", "b": "$art", "ratio": 0.9}},
+                          {"released": {"obj": "$obj"}}, {"not": {"tilted": {"obj": "$obj", "min_deg": 30}}}]}
+        steps = [{"id": "grasp", "expr": {"all": [{"holding": {"obj": "$obj"}}, {"lifted": {"obj": "$obj", "min_cm": 2}}]}},
+                 {"id": "placed", "expr": placed, "hold_s": 1.0, "keep_until": "end"}]
+        fails = {"never_grasped": {"desc": "没拿起商品", "when": {"not": {"step_done": {"id": "grasp"}}}},
+                 "not_placed": {"desc": "拿起了但没放进冰箱",
+                                "when": {"all": [{"step_done": {"id": "grasp"}}, {"not": {"step_done": {"id": "placed"}}}]}},
+                 "object_on_floor": {"desc": "商品掉到地上", "when": {"event": {"type": "drop_outside"}}}}
+        c = _hdr(spec, "basic", params, ["$obj", "$art"], instr)
+        c["order"] = "sequential"
+        c.update(steps=steps, goal={"step_ok": {"id": "placed"}}, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj", "$art"])})
+        return c
+    if kind == "pull_front":
+        params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}
+        at_front = {"all": [{"on_polygon": {"obj": "$obj", "polygon": "$geo.front_polygon", "top_z": "$geo.goal_top_z",
+                                            "gap_cm": 2.0}},
+                            {"released": {"obj": "$obj"}}, {"not": {"tilted": {"obj": "$obj", "min_deg": 20}}}]}
+        steps = [{"id": "moved", "expr": {"displaced": {"obj": "$obj", "min_cm": 5}}},
+                 {"id": "front", "expr": at_front, "hold_s": 1.0, "keep_until": "end"}]
+        fails = {"never_moved": {"desc": "货架深处的商品没被动过", "when": {"not": {"step_done": {"id": "moved"}}}},
+                 "not_at_front": {"desc": f"动过了，但最后不在货架前沿 {PULL_FRONT_ZONE_M * 100:g} cm 以内（或倒了、没松手）",
+                                  "when": {"all": [{"step_done": {"id": "moved"}}, {"not": {"step_done": {"id": "front"}}}]}},
+                 "tipped_over": {"desc": "商品倒了（倾斜 ≥ 30°）", "when": {"ever": {"tilted": {"obj": "$obj", "min_deg": 30}}}},
+                 "object_on_floor": {"desc": "商品掉到地上", "when": {"event": {"type": "drop_outside"}}}}
+        c = _hdr(spec, "basic", params, ["$obj"], instr)
+        c["order"] = "sequential"
+        c.update(steps=steps, goal={"step_ok": {"id": "front"}}, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj"])})
         return c
     if kind == "upright":
         params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}

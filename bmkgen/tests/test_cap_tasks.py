@@ -39,7 +39,7 @@ class _A:
 
 def _bind(t):
     b = {"objs": ["a", "b"], "obj": "a", "obj2": "b", "container": "c", "c1": "c", "c2": "c", "distractors": ["x"],
-         "pre": ["p"], "blocker": "x", "tool": "c", "anchor": "c", "cart": "c", "choices": ["a"], "landmark": "a", "card_id": "K40"}
+         "pre": ["p"], "blocker": "x", "tool": "c", "anchor": "c", "cart": "c", "choices": ["a"], "landmark": "a", "art": "c", "card_id": "K40"}
     if t == "rep_count_report":
         b = {"count_obj": "a", "count": [2, 4], "objs": ["b"], "card_id": "K40"}
     return b
