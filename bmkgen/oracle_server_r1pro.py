@@ -31,6 +31,7 @@ PRE_UP, LIFT, PLACE_PRE, PLACE_ABOVE, UP = 0.05, 0.12, 0.10, 0.015, 0.10
 STEP_M = 0.01                     # straight segments: IK every STEP_M
 CTRL_HZ = 30.0
 SPEED = {"arm": 0.9, "straight": 0.12}       # rad/s of the largest joint move, m/s of straight tool moves
+RETREAT = 0.10          # m back along the approach after a side release (before going up)
 CLOSE_S, RELEASE_S, HOLD_S = 1.2, 0.8, 0.5
 NAV_TOL = (0.03, 3.0)             # m, deg: base within this of a waypoint goes on
 NAV_V = 0.5                       # m/s: the runner limits too; rows are spaced at this speed
@@ -682,7 +683,9 @@ class Oracle:
             Rc = np.eye(3) + math.sin(ang) * K + (1 - math.cos(ang)) * K @ K
             To_des[:3, :3] = Rc @ To[:3, :3]
             self.log(f"place: object tilted {math.degrees(ang):.1f} deg in the hand, levelled")
-        To_des[:3, 3] = tgt + np.array([0, 0, lift_z + PLACE_ABOVE])
+        # site xyz is the s5 object pose at rest (origin, bottom offset already in): + lift_z released it 5-8 cm up
+        # (12-08 PLC-3 L1 can tipped from 8 cm, GRS-1 L1 apple)
+        To_des[:3, 3] = tgt + np.array([0, 0, PLACE_ABOVE])
         if site.get("mode") == "drop":
             To_des[2, 3] += 0.06
         Tt = self.tool_world(obs, self.gt)
@@ -730,13 +733,29 @@ class Oracle:
         a1, w1, qs = self.arm_path_from_actual(obs, Tt_des, PLACE_PRE)
         if a1:
             out.append(a1)
-        out.append(self.hand(self.gt, "open", RELEASE_S))
-        Tt_up = Tt_des.copy()
-        Tt_up[2, 3] += UP
+        # release to the pre-shape only (a full open swings the wrapped fingers sideways into slot neighbours: 12-08 PLC-2
+        # L0 CanC pushed 4.7 cm at the withdrawal), then back out along the approach before going up
+        out.append(self.hand(self.gt, "pre", RELEASE_S))
         qa = dict(self.qnow(obs))
         qa.update(qs[-1] if qs else {})
         Tbi = np.linalg.inv(self.Tbase(obs))
-        q2, w2 = self.straight(obs, self.gt, Tbi @ Tt_des, Tbi @ Tt_up, {k: qa[k] for k in self.rob.arm + self.rob.torso})
+        keys_ = self.rob.arm + self.rob.torso
+        T_from = Tt_des
+        appr = Tt_des[:3, 1]
+        q_from = {k: qa[k] for k in keys_}
+        w0 = 0.0
+        if abs(float(appr[2])) < 0.7:                 # side-ish approach: retreat horizontally first
+            Tt_back = Tt_des.copy()
+            Tt_back[:3, 3] -= RETREAT * unit(np.array([appr[0], appr[1], 0.0]))
+            q1, w0 = self.straight(obs, self.gt, Tbi @ Tt_des, Tbi @ Tt_back, q_from)
+            if q1 and w0 < 0.01:
+                out.append(self.emit_path([{k: q[k] for k in self.rob.arm} for q in q1], RETREAT))
+                T_from, q_from = Tt_back, {k: q1[-1][k] for k in keys_}
+            else:
+                self.log(f"place: horizontal retreat not reachable (worst {w0:.3f}), straight up")
+        Tt_up = T_from.copy()
+        Tt_up[2, 3] += UP
+        q2, w2 = self.straight(obs, self.gt, Tbi @ T_from, Tbi @ Tt_up, q_from)
         out.append(self.emit_path([{k: q[k] for k in self.rob.arm} for q in q2], UP))
         home = {k: v for k, v in self.home.items() if k in self.rob.arm + self.rob.torso}
         out.append(self.emit_joints(home))
