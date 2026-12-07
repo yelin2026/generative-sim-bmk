@@ -31,7 +31,9 @@ SIDES = {"right": {"s": "r", "drive": "idx72_gripper_r_outer_joint1", "center_jo
          "left": {"s": "l", "drive": "idx32_gripper_l_outer_joint1", "center_joint": "idx52_gripper_l_center_joint"}}
 GRIP_Q_CLOSED = -0.909
 W_OPEN = 0.075
-MIMIC_HZ = float(os.environ.get("BUILD_MIMIC_HZ", "30"))
+MIMIC_HZ = float(os.environ.get("BUILD_MIMIC_HZ", "300"))
+INIT_STATE = os.environ.get("BUILD_INIT_STATE", "0") == "1"
+HARD_LIMITS = os.environ.get("BUILD_HARD_LIMITS", "0") == "1"
 DRIVE = {"stiffness": 100.0, "damping": 20.0, "maxForce": 15.0}     # the 90d gripper drive (robot_full_body_collision)
 CAMERAS = ["/genie/head_link3/Head_Front_Camera", "/genie/hand_l_base_link/Left_Camera", "/genie/hand_r_base_link/Right_Camera"]
 OUT_DIR = os.environ.get("BUILD_OUT_DIR", "robot/G2_crsB_wuji_pinch")
@@ -144,7 +146,12 @@ def build_usd(out: Path, base_usd: Path, model: dict):
             jp.CreateAttribute("physxMimicJoint:rotX:referenceJointAxis", Sdf.ValueTypeNames.Token).Set("rotX")
             jp.CreateAttribute("physxMimicJoint:rotX:gearing", Sdf.ValueTypeNames.Float).Set(float(-g))
             jp.CreateAttribute("physxMimicJoint:rotX:offset", Sdf.ValueTypeNames.Float).Set(float(-math.degrees(o)))
-            if MIMIC_HZ > 0:      # compliant mimic: the hard coupling blew the Wuji hand up at the first step (12-07)
+            if INIT_STATE:        # start the follower where the coupling wants it at drive 0 (no first-step jump)
+                jp.CreateAttribute("state:angular:physics:position", Sdf.ValueTypeNames.Float).Set(float(math.degrees(o)))
+            if HARD_LIMITS:       # Wuji authors soft joint limits (physxLimit stiffness 1000): make them hard
+                jp.CreateAttribute("physxLimit:angular:stiffness", Sdf.ValueTypeNames.Float).Set(0.0)
+                jp.CreateAttribute("physxLimit:angular:damping", Sdf.ValueTypeNames.Float).Set(0.0)
+            if MIMIC_HZ > 0:      # compliant mimic: the hard coupling blew the Wuji hand up at the first step; 30 Hz was too soft to grip (fingers stopped, drive closed through), 300 Hz tracks within 0.001 rad (sub-tests 12-07)
                 jp.CreateAttribute("physxMimicJoint:rotX:naturalFrequency", Sdf.ValueTypeNames.Float).Set(MIMIC_HZ)
                 jp.CreateAttribute("physxMimicJoint:rotX:dampingRatio", Sdf.ValueTypeNames.Float).Set(1.0)
             jp.CreateAttribute("drive:angular:physics:stiffness", Sdf.ValueTypeNames.Float).Set(0.0)
