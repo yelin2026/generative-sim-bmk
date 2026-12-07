@@ -51,6 +51,7 @@ HANDS = {
         "camera_list": ["/genie/head_link3/Head_Front_Camera", "/genie/hand_l_base_link/Left_Camera",
                         "/genie/hand_r_base_link/Right_Camera"],
         "kind": "dex_pinch",
+        "grasp_push_mm": 25.0,       # C-grasp: thumb and fingers touch at different times (s1b toy box side grasp 19.2 mm, held, 0.02 mm slip)
         "grip_force": 1.0,           # Wuji: the compliant mimic only stalls the drive on the object with a weak drive (T3a 12-07)
         "side_top_max_m": None,
     },
@@ -134,7 +135,7 @@ def rig(name: str, usd: str, side: str = "right", force: Optional[float] = None)
             # thumb and fingers do not reach the object at the same instant (pinch, not a parallel linkage): the
             # closing push of a hand grasp is allowed up to 15 mm (jaw: rules.PHYS_GRASP_PUSH_MM 10; 12-07 s1b cola
             # top grasp 11.2 mm, then held with 0.7 mm slip)
-            "push_mm": 15.0}
+            "push_mm": float(h.get("grasp_push_mm", 15.0))}
 
 
 # ------------------------------------------------------------------------- planner geometry
