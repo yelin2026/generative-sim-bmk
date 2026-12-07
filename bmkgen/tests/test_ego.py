@@ -299,11 +299,13 @@ def test_fix_render_linear_once(tmp_path):
     assert st.GetPrimAtPath("/World/Light/sun").GetAttribute("inputs:intensity").Get() == rules.EGO_SUN_LIGHT
 
 
-def test_scan_points_on_boxes_dropped(tmp_path):
+def test_scan_points_on_boxes_dropped(tmp_path, monkeypatch):
     """backdrop points on a scene box (counter / floor surface) are dropped when written and by fix_render (old files)"""
     import numpy as np
     from pxr import Usd, UsdGeom, Vt
+    from bmkgen import rules
     from bmkgen.ego import synth
+    monkeypatch.setattr(rules, "EGO_SCAN_BACKDROP", True)
     S = synth.EgoScene(floor_z_slam=0.0, boxes=[synth.Box("floor", [0, 0, -0.025], [2, 2, 0.05], 0.0, [0.5, 0.5, 0.5], "floor"),
                                                synth.Box("support_end", [0.5, 0.0, 0.45], [0.6, 0.4, 0.9], 30.0, [0.8] * 3, "support")])
     pts = [[0, 0, 1.5, 1, 1, 1], [-0.5, 0.5, 0.01, 1, 1, 1], [0.5, 0.0, 0.91, 1, 1, 1], [0.5, 0.0, 1.2, 1, 1, 1]]
@@ -326,3 +328,24 @@ def test_scan_points_on_boxes_dropped(tmp_path):
     P = np.asarray(UsdGeom.Points(sc).GetPointsAttr().Get())
     assert np.allclose(sorted(P[:, 2]), [1.2, 1.5])
     assert len(UsdGeom.PrimvarsAPI(sc).GetPrimvar("displayColor").Get()) == 2
+
+
+def test_scan_backdrop_off_by_default(tmp_path):
+    """12-07: no backdrop points in new backgrounds; fix_render switches an old one off (prim kept, inactive)"""
+    import numpy as np
+    from pxr import Usd, UsdGeom, Vt
+    from bmkgen import rules
+    from bmkgen.ego import synth
+    assert rules.EGO_SCAN_BACKDROP is False
+    S = synth.EgoScene(floor_z_slam=0.0, boxes=[synth.Box("floor", [0, 0, -0.025], [2, 2, 0.05], 0.0, [0.5] * 3, "floor")])
+    S.scan = np.array([[0, 0, 1.5, 1, 1, 1]], np.float32)
+    p = tmp_path / "background.usda"
+    synth.write_usd(S, str(p))
+    st = Usd.Stage.Open(str(p))
+    assert not st.GetPrimAtPath("/World/Scan")
+    sc = UsdGeom.Points.Define(st, "/World/Scan")                 # an old background with the backdrop
+    sc.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(S.scan[:, :3].copy()))
+    st.GetRootLayer().Save()
+    assert synth.fix_render(str(p))["scan_shown"] is False
+    st = Usd.Stage.Open(str(p))
+    assert st.GetPrimAtPath("/World/Scan") and not st.GetPrimAtPath("/World/Scan").IsActive()

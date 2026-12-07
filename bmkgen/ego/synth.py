@@ -380,6 +380,8 @@ def fix_render(path: str) -> dict:
         lay.customLayerData = cd
     pruned = 0
     sc = st.GetPrimAtPath("/World/Scan")
+    if sc and sc.IsActive() and not rules.EGO_SCAN_BACKDROP:
+        sc.SetActive(False)                          # backdrop off (kept in the file, re-activate to see it)
     if sc and not cd.get(SCAN_PRUNED_KEY):
         pts = UsdGeom.Points(sc)
         P = np.asarray(pts.GetPointsAttr().Get(), np.float32)
@@ -396,7 +398,8 @@ def fix_render(path: str) -> dict:
         if a:
             a.Set(float(v))
     lay.Save()
-    return {"path": str(path), "converted_prims": n, "already_linear": done, "scan_pruned": pruned}
+    return {"path": str(path), "converted_prims": n, "already_linear": done, "scan_pruned": pruned,
+            "scan_shown": bool(sc and sc.IsActive())}
 
 
 def write_usd(S: EgoScene, path: str, scan: bool = True) -> None:
@@ -412,7 +415,7 @@ def write_usd(S: EgoScene, path: str, scan: bool = True) -> None:
     for b in S.boxes:
         _box_mesh(st, f"/World/Scene/{b.name}", b)
     scan_pts = None
-    if scan and S.scan is not None and len(S.scan):
+    if scan and rules.EGO_SCAN_BACKDROP and S.scan is not None and len(S.scan):
         scan_pts = S.scan[scan_off_boxes(S.scan, [(b.center, b.size, b.yaw_deg) for b in S.boxes])]
     if scan_pts is not None and len(scan_pts):
         p = UsdGeom.Points.Define(st, "/World/Scan")

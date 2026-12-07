@@ -510,6 +510,8 @@ EGO_OBST_EXCLUDE_R_M = 0.09     # scan points this close (xy) to a tracked objec
 EGO_GOAL_GAP_M = 0.04           # goal spot clear of clutter boxes / other goals by this (beyond the object radius)
 EGO_FLOOR_MARGIN_M = 3.0        # floor slab beyond the supports and the walked path
 EGO_SCAN_VOXEL_M = 0.015        # backdrop point cloud voxel (12-06: 3.0 M -> ~0.4 M points)
+EGO_SCAN_BACKDROP = False       # 12-07: the scan points left after the box prune (wall / cabinet fragments, plant, items on the
+                                # clutter boxes) still showed as balls in every view; off: the scene is the boxes only
 EGO_SCAN_BOX_MARGIN_M = 0.03    # backdrop points within this of a scene box (counter, floor, clutter) are dropped: the
                                 # box shows that surface already (12-07: ~70 % of the points, the "balls" on the counters)
 EGO_DOME_LIGHT = 400.0          # backdrop scene lights (the genie scenes ship their own); 12-07: 800 / 1500 with the
