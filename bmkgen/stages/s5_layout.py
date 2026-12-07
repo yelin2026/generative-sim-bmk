@@ -2054,6 +2054,9 @@ def run(ctx) -> dict:
         ctx.review.items.pop(k)
     w = World(ctx)
     tasks, src = load_tasks(ctx)
+    if os.environ.get("BMKGEN_S5_TASKS"):    # only these tasks (comma list; bmkgen/s5_doctor.py probes)
+        sel = {x.strip() for x in os.environ["BMKGEN_S5_TASKS"].split(",") if x.strip()}
+        tasks = [t for t in tasks if t.task_id in sel]
     ctx.log(f"[s5] {len(tasks)} tasks from {src}; reach model: {w.reach_model}; footprint {w.fp}")
     out = ctx.art / "s5_layout"
     skip = rejected_seeds(ctx, out)          # layouts later stages rejected (repair loop): never drawn again
@@ -2401,7 +2404,10 @@ def _fold(w: World, st: dict, d: dict):
             with open(os.environ["BMKGEN_S5_DIAG"], "a") as fh:
                 fh.write(json.dumps({"task": st["task"].task_id, "ok": L.checks["plan"]["ok"], "kind": dd.get("kind"),
                                      "error": dd.get("error", "")[:200], "secs": dd.get("secs"),
-                                     "replans": [(x["kind"], x["error"][:120]) for x in dd.get("replans") or []]}) + "\n")
+                                     "replans": [(x["kind"], x["error"][:120]) for x in dd.get("replans") or []],
+                                     "stance": [round(float(v), 2) for v in (L.stance_xy or L.robot_xy)[:2]],
+                                     "primary": [round(float(v), 2) for v in (L.params.get("primary_xy") or [])[:2]]})
+                         + "\n")
         if w.cfg.get("plan_check"):
             if not L.checks["plan"]["ok"]:
                 bump("plan")
