@@ -43,12 +43,12 @@ tasks:
     en:
     - Take the cola out of the shopping cart and put it on the checkout counter.
 layout:
-  host: gpu4b
+  host: gpu4
   per_task: 12
   min_layouts: 5
   n_try: 3000
 physics:
-  host: gpu4b
+  host: gpu4
 accept:
   oracle:
     port_base: 23850

@@ -51,14 +51,14 @@ tasks:
     en:
     - Take the toy box out of the shopping cart and put it on the shelf.
 layout:
-  host: gpu4b
+  host: gpu4
   per_task: 6
   min_layouts: 5
   n_try: 3000
   place_reach_max_m: 0.95
   verify_rounds: 6
 physics:
-  host: gpu4b
+  host: gpu4
 accept:
   oracle:
     port_base: 25150
