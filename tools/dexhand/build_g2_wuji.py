@@ -101,6 +101,21 @@ def build_usd(out: Path, base_usd: Path, model: dict):
     stage.SetMetadata("upAxis", "Z")
     layer.documentation = ("G2 crsB + Wuji hands (genie G2_crsB_wuji) as a pinch jaw for bmkgen (hand preset wuji), "
                            "built by create_bmk tools/dexhand/build_g2_wuji.py")
+    # genie's predictive chassis control needs the 90d robot's wheel parking (G2_crsB_wuji has none: 12-07 s8
+    # episodes stopped at start with "Predictive chassis pose control requires ... wheelParking:enabled=true")
+    src = Usd.Stage.Open(str(base_usd.parent.parent / "G2_crsB_90d" / "robot_full_body_collision.usda")).GetPrimAtPath("/genie")
+    g = stage.OverridePrim("/genie")
+    for at in src.GetAttributes():
+        n = at.GetName()
+        if not (n.startswith("wheelParking:") or n == "omni:scripting:scripts"):
+            continue
+        v = at.Get()
+        rel = lambda a_: Sdf.AssetPath(os.path.relpath(str(base_usd.parent.parent / "G2_crsB_90d" / a_.path.lstrip("./")), out.parent))
+        if isinstance(v, Sdf.AssetPath):
+            v = rel(v)
+        elif n == "omni:scripting:scripts":
+            v = Sdf.AssetPathArray([rel(x) for x in v])
+        g.CreateAttribute(n, at.GetTypeName()).Set(v)
     cache = UsdGeom.XformCache()
     T_g = cache.GetLocalToWorldTransform(base.GetPrimAtPath("/genie"))
     for side, cfg in SIDES.items():
