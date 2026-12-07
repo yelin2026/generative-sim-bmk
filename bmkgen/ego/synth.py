@@ -309,7 +309,7 @@ def _box_mesh(stage, path, b: Box):
     m.CreateNormalsAttr(Vt.Vec3fArray(N))
     m.SetNormalsInterpolation(UsdGeom.Tokens.faceVarying)
     m.CreateDoubleSidedAttr(True)
-    m.CreateDisplayColorAttr([Gf.Vec3f(*b.color)])
+    m.CreateDisplayColorAttr([Gf.Vec3f(*map(float, srgb_to_linear(b.color)))])   # colours are sRGB (scan / picked)
     m.CreateExtentAttr([Gf.Vec3f(-hx, -hy, -hz), Gf.Vec3f(hx, hy, hz)])
     x = UsdGeom.Xformable(m)
     x.AddTranslateOp().Set(Gf.Vec3d(*b.center))
@@ -321,10 +321,89 @@ def _box_mesh(stage, path, b: Box):
     return m
 
 
+def srgb_to_linear(c):
+    """camera / scan rgb (sRGB, 0..1) -> the linear values RTX expects in displayColor"""
+    c = np.asarray(c, np.float32)
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4).astype(np.float32)
+
+
+COLOR_SPACE_KEY = "bmkgen_display_color"        # root layer customData: "linear" once the colours are converted
+SCAN_PRUNED_KEY = "bmkgen_scan_pruned"            # root layer customData: True once the scan points on the boxes are dropped
+
+
+def scan_off_boxes(P: np.ndarray, boxes, margin: float = None) -> np.ndarray:
+    """mask of the backdrop points not within `margin` of a scene box ([(center, size, yaw_deg)], sim frame)"""
+    margin = rules.EGO_SCAN_BOX_MARGIN_M if margin is None else margin
+    keep = np.ones(len(P), bool)
+    for center, size, yaw in boxes:
+        c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+        d = P[:, :3] - np.asarray(center, float)
+        lx, ly = c * d[:, 0] + s * d[:, 1], -s * d[:, 0] + c * d[:, 1]
+        h = np.asarray(size, float) / 2 + margin
+        keep &= ~((np.abs(lx) < h[0]) & (np.abs(ly) < h[1]) & (np.abs(d[:, 2]) < h[2]))
+    return keep
+
+
+def _stage_boxes(st) -> list:
+    """(center, size, yaw_deg) of the /World/Scene box meshes written by _box_mesh"""
+    from pxr import UsdGeom
+    out = []
+    for prim in st.Traverse():
+        if not prim.IsA(UsdGeom.Mesh) or not str(prim.GetPath()).startswith("/World/Scene/"):
+            continue
+        ext = UsdGeom.Mesh(prim).GetExtentAttr().Get()
+        X = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(0)
+        t = X.ExtractTranslation()
+        r = X.ExtractRotationMatrix()
+        out.append(([t[0], t[1], t[2]], [float(ext[1][i] - ext[0][i]) for i in range(3)],
+                    math.degrees(math.atan2(r[0][1], r[0][0]))))
+    return out
+
+
+def fix_render(path: str) -> dict:
+    """re-light an already written background.usda (12-07, written before the linear colours): displayColor sRGB ->
+    linear, the EGO_*_LIGHT intensities, the backdrop points on the scene boxes dropped (scan_off_boxes); only the
+    look changes (colliders and poses stay as they are, so the built BMK stays valid). Idempotent (layer customData)"""
+    from pxr import Usd, UsdGeom, Vt
+    st = Usd.Stage.Open(str(path))
+    lay = st.GetRootLayer()
+    cd = dict(lay.customLayerData)
+    done = cd.get(COLOR_SPACE_KEY) == "linear"
+    n = 0
+    if not done:
+        for prim in st.Traverse():
+            pv = UsdGeom.PrimvarsAPI(prim).GetPrimvar("displayColor")
+            if pv and pv.HasAuthoredValue():
+                pv.Set(Vt.Vec3fArray.FromNumpy(np.ascontiguousarray(srgb_to_linear(np.asarray(pv.Get())))))
+                n += 1
+        cd[COLOR_SPACE_KEY] = "linear"
+        lay.customLayerData = cd
+    pruned = 0
+    sc = st.GetPrimAtPath("/World/Scan")
+    if sc and not cd.get(SCAN_PRUNED_KEY):
+        pts = UsdGeom.Points(sc)
+        P = np.asarray(pts.GetPointsAttr().Get(), np.float32)
+        pv = UsdGeom.PrimvarsAPI(sc).GetPrimvar("displayColor")
+        k = scan_off_boxes(P, _stage_boxes(st))
+        pts.GetPointsAttr().Set(Vt.Vec3fArray.FromNumpy(np.ascontiguousarray(P[k])))
+        if pv and len(pv.Get()) == len(P):
+            pv.Set(Vt.Vec3fArray.FromNumpy(np.ascontiguousarray(np.asarray(pv.Get(), np.float32)[k])))
+        pruned = int((~k).sum())
+        cd[SCAN_PRUNED_KEY] = True
+        lay.customLayerData = cd
+    for lp, v in (("/World/Light/dome", rules.EGO_DOME_LIGHT), ("/World/Light/sun", rules.EGO_SUN_LIGHT)):
+        a = st.GetPrimAtPath(lp).GetAttribute("inputs:intensity")
+        if a:
+            a.Set(float(v))
+    lay.Save()
+    return {"path": str(path), "converted_prims": n, "already_linear": done, "scan_pruned": pruned}
+
+
 def write_usd(S: EgoScene, path: str, scan: bool = True) -> None:
     """background.usda: /World/Scene/<box> static colliders, /World/Scan backdrop points, /World/Light"""
     from pxr import Gf, Sdf, Usd, UsdGeom, UsdLux, Vt
     st = Usd.Stage.CreateNew(str(path))
+    st.GetRootLayer().customLayerData = {COLOR_SPACE_KEY: "linear", SCAN_PRUNED_KEY: True}
     UsdGeom.SetStageUpAxis(st, UsdGeom.Tokens.z)
     UsdGeom.SetStageMetersPerUnit(st, 1.0)
     w = UsdGeom.Xform.Define(st, "/World")
@@ -332,14 +411,17 @@ def write_usd(S: EgoScene, path: str, scan: bool = True) -> None:
     UsdGeom.Scope.Define(st, "/World/Scene")
     for b in S.boxes:
         _box_mesh(st, f"/World/Scene/{b.name}", b)
+    scan_pts = None
     if scan and S.scan is not None and len(S.scan):
+        scan_pts = S.scan[scan_off_boxes(S.scan, [(b.center, b.size, b.yaw_deg) for b in S.boxes])]
+    if scan_pts is not None and len(scan_pts):
         p = UsdGeom.Points.Define(st, "/World/Scan")
-        p.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(np.ascontiguousarray(S.scan[:, :3])))
+        p.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(np.ascontiguousarray(scan_pts[:, :3])))
         p.CreateWidthsAttr(Vt.FloatArray([rules.EGO_SCAN_VOXEL_M * 1.2]))
         p.GetWidthsAttr().SetMetadata("interpolation", UsdGeom.Tokens.constant)
         pv = UsdGeom.PrimvarsAPI(p).CreatePrimvar("displayColor", Sdf.ValueTypeNames.Color3fArray, UsdGeom.Tokens.vertex)
-        pv.Set(Vt.Vec3fArray.FromNumpy(np.ascontiguousarray(S.scan[:, 3:6])))
-        lo, hi = S.scan[:, :3].min(axis=0), S.scan[:, :3].max(axis=0)
+        pv.Set(Vt.Vec3fArray.FromNumpy(np.ascontiguousarray(srgb_to_linear(scan_pts[:, 3:6]))))
+        lo, hi = scan_pts[:, :3].min(axis=0), scan_pts[:, :3].max(axis=0)
         p.CreateExtentAttr([Gf.Vec3f(*map(float, lo)), Gf.Vec3f(*map(float, hi))])
     UsdLux.DomeLight.Define(st, "/World/Light/dome").CreateIntensityAttr(rules.EGO_DOME_LIGHT)
     d = UsdLux.DistantLight.Define(st, "/World/Light/sun")

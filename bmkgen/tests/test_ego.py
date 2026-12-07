@@ -277,3 +277,52 @@ def test_hang_op_aligns_loop_axis_with_rod(monkeypatch):
     hole_w = obj_f + R.from_euler("z", a).apply(hole)
     assert np.allclose(hole_w, s["point"], atol=1e-9)
     assert [x["name"] for x in out if x.get("kind") == "jt"][-2:] == ["hang_above", "hang_in"]
+
+
+def test_fix_render_linear_once(tmp_path):
+    """fix_render: displayColor sRGB -> linear once (layer marker), lights set to the EGO_* values, nothing else"""
+    import numpy as np
+    from pxr import Usd
+    from bmkgen import rules
+    from bmkgen.ego import synth
+    S = synth.EgoScene(floor_z_slam=0.0, boxes=[synth.Box("floor", [0, 0, -0.025], [2, 2, 0.05], 0.0, [0.5, 0.5, 0.5], "floor")])
+    S.scan = np.array([[0, 0, 1, 0.8, 0.2, 0.0]], np.float32)
+    p = tmp_path / "background.usda"
+    synth.write_usd(S, str(p))
+    st = Usd.Stage.Open(str(p))
+    c = st.GetPrimAtPath("/World/Scene/floor").GetAttribute("primvars:displayColor").Get()[0]
+    assert abs(c[0] - 0.214) < 0.002                                          # 0.5 sRGB -> 0.214 linear
+    assert st.GetRootLayer().customLayerData[synth.COLOR_SPACE_KEY] == "linear"
+    assert synth.fix_render(str(p))["already_linear"]                         # new files are not converted twice
+    st = Usd.Stage.Open(str(p))
+    assert abs(st.GetPrimAtPath("/World/Scene/floor").GetAttribute("primvars:displayColor").Get()[0][0] - 0.214) < 0.002
+    assert st.GetPrimAtPath("/World/Light/sun").GetAttribute("inputs:intensity").Get() == rules.EGO_SUN_LIGHT
+
+
+def test_scan_points_on_boxes_dropped(tmp_path):
+    """backdrop points on a scene box (counter / floor surface) are dropped when written and by fix_render (old files)"""
+    import numpy as np
+    from pxr import Usd, UsdGeom, Vt
+    from bmkgen.ego import synth
+    S = synth.EgoScene(floor_z_slam=0.0, boxes=[synth.Box("floor", [0, 0, -0.025], [2, 2, 0.05], 0.0, [0.5, 0.5, 0.5], "floor"),
+                                               synth.Box("support_end", [0.5, 0.0, 0.45], [0.6, 0.4, 0.9], 30.0, [0.8] * 3, "support")])
+    pts = [[0, 0, 1.5, 1, 1, 1], [-0.5, 0.5, 0.01, 1, 1, 1], [0.5, 0.0, 0.91, 1, 1, 1], [0.5, 0.0, 1.2, 1, 1, 1]]
+    S.scan = np.array(pts, np.float32)
+    p = tmp_path / "background.usda"
+    synth.write_usd(S, str(p))
+    st = Usd.Stage.Open(str(p))
+    assert len(UsdGeom.Points(st.GetPrimAtPath("/World/Scan")).GetPointsAttr().Get()) == 2   # floor / counter top points out
+    # a background written before 12-07: all points, no markers -> fix_render drops them
+    sc = st.GetPrimAtPath("/World/Scan")
+    UsdGeom.Points(sc).GetPointsAttr().Set(Vt.Vec3fArray.FromNumpy(S.scan[:, :3].copy()))
+    UsdGeom.PrimvarsAPI(sc).GetPrimvar("displayColor").Set(Vt.Vec3fArray.FromNumpy(S.scan[:, 3:].copy()))
+    st.GetRootLayer().customLayerData = {}
+    st.GetRootLayer().Save()
+    r = synth.fix_render(str(p))
+    assert r["scan_pruned"] == 2 and not r["already_linear"]
+    assert synth.fix_render(str(p))["scan_pruned"] == 0
+    st = Usd.Stage.Open(str(p))
+    sc = st.GetPrimAtPath("/World/Scan")
+    P = np.asarray(UsdGeom.Points(sc).GetPointsAttr().Get())
+    assert np.allclose(sorted(P[:, 2]), [1.2, 1.5])
+    assert len(UsdGeom.PrimvarsAPI(sc).GetPrimvar("displayColor").Get()) == 2

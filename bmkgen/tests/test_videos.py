@@ -67,3 +67,21 @@ def test_select_one_success_per_task_plus_failures():
     sel = V.select(rows)
     assert [(r["task_id"], r["layout"]) for r in sel] == [("t1", "L0"), ("t1", "L2"), ("t2", "L0")]
     assert len(V.select(rows, failures=False)) == 2 and len(V.select(rows, all_=True)) == 6
+
+
+def test_hook_view_ego_hang_only(tmp_path):
+    """the fixed rack close-up comes only from an ego hang background (ego_scene.json with hooks next to it)"""
+    import json
+    bg = tmp_path / "background.usda"
+    assert R.hook_view(str(bg)) is None                                     # genie / kosmo scene: no extra view
+    (tmp_path / "ego_scene.json").write_text(json.dumps({"hooks": []}))
+    assert R.hook_view(str(bg)) is None                                     # ego carry version: no rods
+    hooks = [{"point": [x, -1.45, 1.0], "dir": [0.0, 1.0]} for x in (0.0, 0.12, 0.24)]
+    (tmp_path / "ego_scene.json").write_text(json.dumps({"hooks": hooks}))
+    v = R.hook_view(str(bg))
+    assert v["focal"] == R.HOOK_VIEW_FOCAL
+    assert abs(v["target"][0] - 0.12) < 1e-6 and v["target"][2] < 1.0      # rack centre, under the rods (hung cups)
+    assert v["eye"][1] > v["target"][1] and v["eye"][2] > v["target"][2]   # on the rod (aisle) side, above
+    for rx in (-0.5, 0.7):                                                  # the rack end away from the robot
+        v = R.hook_view(str(bg), [rx, -0.9])
+        assert (v["eye"][0] - 0.12) * (rx - 0.12) < 0
