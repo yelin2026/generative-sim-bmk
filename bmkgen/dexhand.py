@@ -196,5 +196,26 @@ def side_top_max() -> Optional[float]:
     return None if h is None else h.get("side_top_max_m")
 
 
+def side_rules() -> Optional[dict]:
+    """level side grasps with the active hand (None: the jaw gripper): the hand body is on the centre +x side, so x
+    points up; the object top at most top_max above the centre (if set); the centre at least min_above over the
+    support (the hand reaches |x_min| below the centre: hand_model tips)"""
+    h = HANDS.get(ACTIVE)
+    if h is None:
+        return None
+    t = _tips(ACTIVE)
+    x_min = min(r["x_min_m"] for r in t)
+    return {"up": True, "top_max": h.get("side_top_max_m"), "min_above": round(-x_min + 0.005, 4)}
+
+
+def top_min_height() -> Optional[float]:
+    """objects lower than this cannot be top-grasped by the active hand: the fingertips reach tip_below_center below
+    the pinch (Wuji 4.4 cm; 12-08 wuji_grs1 L0-L2: the fingers hit the table, the 4 cm block was missed)"""
+    h = HANDS.get(ACTIVE)
+    if h is None:
+        return None
+    return round(max(r["tip_below_center_m"] for r in _tips(ACTIVE)) + 0.01, 4)
+
+
 def activate_for_plan(plan: dict):
     activate((plan or {}).get("hand"))

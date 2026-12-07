@@ -1669,6 +1669,10 @@ def _grasp_candidates(step, stance):
         return _hand_side(out, size, sup)
     if gr.get("kind") == "top" or app[2] < -0.9:
         size = step.get("size") or [0.05, 0.05, 0.1]
+        from . import dexhand
+        hmin = dexhand.top_min_height()
+        if hmin is not None and sup is not None and float(size[2]) < hmin:
+            return []           # dexterous hand: fingertips would hit the support before the pads reach this object
         # round-object handling (forward shift, extra yaws, sphere height) only for a grasp at the object's axis: an
         # off-centre grasp is on a wall / rim (pen cup, rules.TOP_GRASP_CENTRED_FRAC) and rotating its closing axis put
         # an open finger onto the rim (feas3 pen cup 2026-11-29: 115 N on the rim, descend stalled, cup tipped)
@@ -1913,14 +1917,18 @@ def _hand_side(cands, size, sup):
     up to 2.8 cm inside it; s1b pushed it 30 cm away)"""
     import numpy as np
     from . import dexhand
-    lim = dexhand.side_top_max()
-    if lim is None:
+    rl = dexhand.side_rules()
+    if rl is None:
         return cands
     out = []
     for g, R_, p in cands:
         if R_.as_matrix()[2, 0] < 0.7:                 # centre x not pointing up: the hand body would sit in the object
             continue
-        dz = max(0.0, (sup + float(size[2]) - lim) - float(g[2])) if (sup is not None and size) else 0.0
+        dz = 0.0
+        if sup is not None and size and rl.get("top_max") is not None:
+            dz = max(dz, (sup + float(size[2]) - rl["top_max"]) - float(g[2]))
+        if sup is not None and rl.get("min_above") is not None:     # the hand below the centre clears the support
+            dz = max(dz, (sup + rl["min_above"]) - float(g[2]))
         out.append((g + np.array([0.0, 0.0, dz]), R_, p + np.array([0.0, 0.0, dz])))
     return out
 
