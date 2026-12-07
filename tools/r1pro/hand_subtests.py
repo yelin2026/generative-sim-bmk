@@ -19,6 +19,8 @@ ap.add_argument("--hand_kp", type=float, default=0.0, help="override hand kp N m
 ap.add_argument("--hand_mu", type=float, default=0.0, help="override hand friction (0 = as built)")
 ap.add_argument("--noise", type=float, nargs=2, default=[0.01, 10.0])
 ap.add_argument("--close_s", type=float, default=0.8); ap.add_argument("--lift_s", type=float, default=1.0)
+ap.add_argument("--carry", type=float, default=0.0, help="after the hold: carry-like motion (up 0.15 m, 45 deg yaw + 0.25 m sideways, back) at this hand speed m/s (0 = off)")
+ap.add_argument("--overclose", type=float, default=0.0, help="command the flexion joints this far (rad) past the closed pose (stronger squeeze with a P drive)")
 ap.add_argument("--thumb_lag", type=float, default=0.0, help="fraction of the close before the thumb starts (fingers first)")
 a = ap.parse_args()
 from isaacsim import SimulationApp
@@ -235,10 +237,31 @@ for oi, n in enumerate(NAMES):
     path_up, ok_up = [], True
     for k in range(1, 6):
         q, ok, _ = ik(q, p_grasp + (p_lift - p_grasp) * k / 5, Rh, iters=60); path_up.append(q); ok_up &= ok
-    ikinfo = {"pre": bool(ok1), "in": bool(ok_in), "up": bool(ok_up), "iters_pre": it1, "sec": round(time.time() - t0, 1),
+    path_carry, ok_c = [], True
+    if a.carry > 0:
+        pc = p_lift.copy(); Rc_ = Rh; wps = []
+        up = p_lift + np.array([0, 0, 0.15]); side = up + np.array([-0.10, 0.23, 0.0])
+        for k in range(1, 6): wps.append((p_lift + (up - p_lift) * k / 5, Rh))
+        for k in range(1, 11): wps.append((up + (side - up) * k / 10, R.from_euler("z", 45 * k / 10, degrees=True) * Rh))
+        for k in range(1, 11): wps.append((side + (up - side) * k / 10, R.from_euler("z", 45 * (10 - k) / 10, degrees=True) * Rh))
+        qc = path_up[-1]
+        for pp, rr in wps:
+            qc, ok, _ = ik(qc, pp, rr, iters=60); path_carry.append(qc); ok_c &= ok
+        carry_len = 0.15 + 2 * float(np.linalg.norm(side - up))
+    ikinfo = {"carry_ik": bool(ok_c), "pre": bool(ok1), "in": bool(ok_in), "up": bool(ok_up), "iters_pre": it1, "sec": round(time.time() - t0, 1),
               "torso": [round(float(q_pre[idx[j]]), 3) for j in IK_J[:3]]}
     print("[HS]", n, typ, mode, "width", round(width, 4), "depth", round(depth, 4), "height", round(height, 4), "tcp", np.round(tl, 4).tolist(), "ik", ikinfo, flush=True)
     seeds = []
+    if a.overclose > 0:
+        T = dict(T); cl = dict(T["closed"])
+        for j in H.JOINTS:
+            dlt = T["closed"][j] - T["open"][j]
+            if abs(dlt) > 1e-6 and "abd" not in j and "cmc_abd" not in j:
+                cl[j] = T["closed"][j] + math.copysign(a.overclose, dlt)
+        T["closed"] = cl
+    def obj_rel_rot():
+        _, Rl_ = l7_pose(); qo = RB[n].get_world_pose()[1]
+        return Rl_.inv() * R.from_quat([qo[1], qo[2], qo[3], qo[0]])
     for s, (dx, dy, dyaw) in enumerate(noise):
         qa = hand_q(q_pre, T["open"]); teleport(qa)
         place(n, xy, dyaw, (dx, dy)); step(qa, int(0.5 * HZ))
@@ -263,7 +286,9 @@ for oi, n in enumerate(NAMES):
         grip_closed = float(art.get_joint_positions()[idx[H.GRIP_JOINT]])
         def obj_l7():
             pl_, Rl_ = l7_pose(); return np.round(Rl_.inv().apply(np.array(RB[n].get_world_pose()[0]) - pl_), 4).tolist()
-        o_close = obj_l7()
+        o_close = obj_l7(); r_close = obj_rel_rot(); tilt = {"lift": 0.0, "hold": 0.0, "carry": 0.0}
+        def tilt_now():
+            return math.degrees((obj_rel_rot() * r_close.inv()).magnitude())
         vmax = wmax = 0.0
         def obs():
             global vmax, wmax
@@ -273,16 +298,25 @@ for oi, n in enumerate(NAMES):
         for i_ in range(nl):
             if i_ == nl // 4: z_early = float(RB[n].get_world_pose()[0][2])
             f = (i_ + 1) / nl; seq = [qg] + path_up; ff = f * (len(seq) - 1); k = min(int(ff), len(seq) - 2); u = ff - k
-            step(hand_q(seq[k] + (seq[k + 1] - seq[k]) * u, T["closed"])); obs()
+            step(hand_q(seq[k] + (seq[k + 1] - seq[k]) * u, T["closed"])); obs(); tilt["lift"] = max(tilt["lift"], tilt_now())
         z_lift = float(RB[n].get_world_pose()[0][2])
         qh = hand_q(path_up[-1], T["closed"])
         for i_ in range(int(a.hold * HZ)):
-            step(qh); obs()
+            step(qh); obs(); tilt["hold"] = max(tilt["hold"], tilt_now())
+        if path_carry:
+            seq = [path_up[-1]] + path_carry; nc = max(10, int(carry_len / a.carry * HZ))
+            for i_ in range(nc):
+                ff = (i_ + 1) / nc * (len(seq) - 1); k = min(int(ff), len(seq) - 2); u = ff - k
+                step(hand_q(seq[k] + (seq[k + 1] - seq[k]) * u, T["closed"])); obs(); tilt["carry"] = max(tilt["carry"], tilt_now())
+            qh = hand_q(path_carry[-1], T["closed"])
+            for i_ in range(int(1.0 * HZ)):
+                step(qh); obs(); tilt["carry"] = max(tilt["carry"], tilt_now())
         po = np.array(RB[n].get_world_pose()[0]); pl, Rl = l7_pose(); ptcp = pl + Rl.apply(tl)
         d_tcp = float(np.linalg.norm(po - ptcp)); z_end = float(po[2])
         ok = bool(z_end - z0 > 0.07 and d_tcp < 0.08 and vmax < 2.0 and wmax < 40.0)
+        if a.carry > 0: ok = ok and max(tilt.values()) < 5.0
         seeds.append({"seed": s, "noise": [round(dx, 4), round(dy, 4), round(dyaw, 1)], "ok": ok, "dz_lift": round(z_lift - z0, 4), "dz_lift25": round(z_early - z0, 4),
-                      "dz_end": round(z_end - z0, 4), "d_tcp": round(d_tcp, 4), "obj_l7_close": o_close, "obj_l7_end": obj_l7(), "vmax": round(vmax, 3), "wmax": round(wmax, 2),
+                      "dz_end": round(z_end - z0, 4), "d_tcp": round(d_tcp, 4), "obj_l7_close": o_close, "obj_l7_end": obj_l7(), "tilt": {k: round(v, 1) for k, v in tilt.items()}, "vmax": round(vmax, 3), "wmax": round(wmax, 2),
                       "grip_closed": round(grip_closed, 3), "grip_end": round(float(art.get_joint_positions()[idx[H.GRIP_JOINT]]), 3),
                       "hand_end": {j: round(float(art.get_joint_positions()[idx[j]]), 3) for j in H.JOINTS}})
         print("[HS]", n, "seed", s, {k: v for k, v in seeds[-1].items() if k != "hand_end"}, flush=True)
