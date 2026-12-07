@@ -34,7 +34,7 @@ GEOM = {
     # R1 Pro: chassis front 0.25 m ahead of base_link, right shoulder at (-0.08, -0.17) with the torso upright; the
     # torso leans / lowers the shoulder ~0.3 m forward. Base 0.30-0.45 m from the edge, item 0.42-0.66 m ahead of
     # base_link (0.1-0.3 m into the surface), 0.05-0.30 m right; r1pro_reach.check decides
-    "r1pro": {"ITEM_X": (0.42, 0.66), "EDGE_MIN_M": 0.30, "EDGE_MAX_M": 0.45, "ITEM_Y": (-0.30, -0.05),
+    "r1pro": {"ITEM_X": (0.42, 0.66), "EDGE_MIN_M": 0.29, "EDGE_MAX_M": 0.46, "ITEM_Y": (-0.30, -0.05),
               "DROP_ABOVE_RIM_M": 0.15, "CART_ITEM_X": (0.42, 0.66), "CART_SIDE_GAP_M": 0.10, "CART_WALL_M": 0.012},
 }
 

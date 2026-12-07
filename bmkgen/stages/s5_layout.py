@@ -320,7 +320,13 @@ class World:
             # R1 Pro + Wuji: arm + torso IK of the reference solution on the R1 Pro URDF (robots/r1pro_reach.check)
             self.plan_model = "r1pro"
             self.cfg.update(verify_expand=False, irm=False, drive_clearance=False)
-            ctx.log("[s5] plan check: R1 Pro arm + torso IK (robots/r1pro_reach.py)")
+            # stance ring from the R1 Pro samplers (robots/g1_layouts.GEOM["r1pro"]): the s3 reach maps let the torso lean
+            # unconstrained (top-grasp xmax ~1.2 m -> stances up to 1.04 m from the edge), which the plan check rejects
+            from ..robots import g1_layouts as _GL
+            _g = _GL.GEOM["r1pro"]
+            self.stance_dist = (round(self.fp.front + rules.ROBOT_START_CLEARANCE_M, 3), _g["EDGE_MAX_M"])
+            self.zone_r = (self.stance_dist[0] + 0.05, max(_g["ITEM_X"][1], self.stance_dist[0] + 0.10))
+            ctx.log(f"[s5] plan check: R1 Pro arm + torso IK (robots/r1pro_reach.py); stance to edge {self.stance_dist} m")
         elif self.reach_model == "kin" and self.card.root_prim != "/genie":
             # the plan check runs the reference-solution planner (bmkgen/primitives.py): G2 arms and genie robot config
             ctx.log(f"[s5] plan check off: the reference-solution planner models the G2 only ({self.card.robot_id})")
