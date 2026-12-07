@@ -43,8 +43,16 @@ OBJ = {
     # PLC-1 start: lying on its 7.3 x 9.7 face; 7.3 cm along the fingers (world x), 9.7 across the palm
     "toy_box_lying": ("nine_cart_plc1_g2m", "power", "top", 0.5, [[0, 1, 0], [0, 0, 1], [1, 0, 0]]),
     "toy_box_pinch": ("nine_cart_plc1_g2m", "pinch", "top", 0.75, (0, 0, 90)),   # small-item pinch, across 4.9 cm
+    # galax_plc1 (12-07): the box stands upright in the cart; "root": object far face at the finger roots
+    # (tcp z = MCP_Z + width/2) so the fingers wrap the far side face instead of pressing on the top
+    "box_top49":  ("nine_cart_plc1_g2m", "power", "top", 0.5, (0, 0, 0), "root"),    # fingers across the 4.9 cm side
+    "box_top73":  ("nine_cart_plc1_g2m", "power", "top", 0.5, (0, 0, 90), "root"),   # across the 7.3 cm side
+    "box_side73": ("nine_cart_plc1_g2m", "power", "side", 0.5, (0, 0, 90), "root"),  # palm on a 4.9 face, wrap 7.3
+    "box_side49": ("nine_cart_plc1_g2m", "power", "side", 0.5, (0, 0, 0), "root"),
+    "box_lying_root": ("nine_cart_plc1_g2m", "power", "top", 0.5, [[0, 1, 0], [0, 0, 1], [1, 0, 0]], "root"),
 }
 NAMES = a.objects or list(OBJ)
+AID = lambda n: "toy_box" if n.startswith(("toy_box", "box_")) else n
 # s1_annotate size_m / bottom_offset_m (workstation bmkgen_out/20261204, 12-07)
 S1_SIZE = {"apple": {"size_m": [0.0816, 0.081121, 0.076919], "bottom_offset_m": 0.035115},
            "cola": {"size_m": [0.064652, 0.064652, 0.115135], "bottom_offset_m": 0.057568},
@@ -90,7 +98,7 @@ if a.hand_mu > 0:
 OBJP, DIMS = {}, {}
 bbc = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_, UsdGeom.Tokens.render])
 for i, n in enumerate(NAMES):
-    d, *_ = OBJ[n]; aid = n.split("_pinch")[0].replace("_lying", "")
+    d, *_ = OBJ[n]; aid = AID(n)
     path = os.path.join(a.bmk, d, "artifacts", "s1b_physics", aid, "physics.usda")
     p = st.DefinePrim(f"/World/Obj_{n}", "Xform"); p.GetReferences().AddReference(path)
     x = UsdGeom.Xformable(p); x.ClearXformOpOrder()
@@ -99,7 +107,7 @@ for i, n in enumerate(NAMES):
     OBJP[n] = str(p.GetPath())
 for _ in range(3): app.update()
 for n in NAMES:                                  # object-frame box from s1 annotate: size_m, bottom_offset_m
-    d, *_ = OBJ[n]; aid = n.split("_pinch")[0].replace("_lying", "")
+    d, *_ = OBJ[n]; aid = AID(n)
     fj = os.path.join(a.bmk, d, "artifacts", "s1_annotate", aid + ".json")
     ann = json.load(open(fj)) if os.path.exists(fj) else S1_SIZE[aid]        # the CPFS mirror has no s1 json
     sz = np.array(ann["size_m"], float); bo = float(ann["bottom_offset_m"])
@@ -197,7 +205,7 @@ noise = [(rng.uniform(-1, 1) * a.noise[0], rng.uniform(-1, 1) * a.noise[0], rng.
 for oi, n in enumerate(NAMES):
     for j, m in enumerate(NAMES):
         park(m, j)
-    _, typ, mode, zf, _ = OBJ[n]; T = H.TYPES[typ]
+    _, typ, mode, zf, _, *zrule = OBJ[n]; T = H.TYPES[typ]
     xy = OBJ_XY[mode]
     ext = place(n, xy, 0.0); park(n, oi)                      # extents on the table (object frame rotated)
     # depth = extent along the approach (palm -> object centre), width = extent along the closing direction
@@ -207,6 +215,8 @@ for oi, n in enumerate(NAMES):
     height = float(ext[2])
     Rh = hand_frame(mode)
     tl = tcp_local(typ, depth, width)
+    if zrule and zrule[0] == "root":
+        tl[2] = -0.14 + width / 2
     centre = np.array([xy[0], xy[1], TABLE_TOP + height * zf])
     if mode == "top":
         centre[2] = TABLE_TOP + max(height - 0.02, height / 2) if typ == "pinch" else TABLE_TOP + height / 2

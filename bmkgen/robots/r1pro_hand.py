@@ -115,3 +115,35 @@ def write_runner_cfg(path: str) -> dict:
     with open(path, "w") as f:
         json.dump(cfg, f, indent=1)
     return cfg
+
+
+# ---- grasp rule per object (hand_subtests 12-07, 10 seeds, +-1 cm / +-10 deg) ----
+# round (near-square footprint): apple top 9/10 (nominal tcp z -0.13), cans side 10/10 each.
+# box (upright toy box 4.9 x 7.3 x 9.7): close across the NARROWEST horizontal side with the far face at the finger
+# roots (tcp z = MCP_Z + width/2) so the fingers wrap the far side face: top 9/10, side 9/10; across 7.3 cm: top 5/10,
+# side 5/10; nominal tcp z (fingers land on the top edge): side 1-6/10. Lying box (4.9 cm tall, across 7.3): 3-6/10.
+MCP_Z = -0.14             # finger roots (lower palm edge) in right_arm_link7 z
+ROUND_TOL = 0.10          # footprint |x - y| / max(x, y) below this = round (cans, fruit)
+TALL_RATIO = 1.3          # round object taller than this x its width -> side grasp (cans); else from the top
+
+
+def grasp_rule(size_m, shape: str = "") -> dict:
+    """grasp for an upright object of object-frame size (x, y, z) m (z up).
+    returns mode ("top": palm down, approach -z_world; "side": palm towards the object, approach horizontal),
+    width_axis (object axis the hand closes across = along the fingers, link7 z; 0 = x, 1 = y), depth_axis (object
+    axis along the approach), zf (grasp centre height / object height), type, width_m, depth_m, and tcp_xyz (link7)
+    for this object. shape "round" / "box" overrides the footprint test."""
+    sx, sy, sz = (float(v) for v in size_m)
+    rnd = shape == "round" or (shape != "box" and abs(sx - sy) / max(sx, sy, 1e-6) < ROUND_TOL)
+    w_ax = 0 if sx <= sy else 1                       # narrowest horizontal side
+    width = (sx, sy)[w_ax]
+    mode = "side" if (rnd and sz > TALL_RATIO * width) else "top"
+    depth_ax = 2 if mode == "top" else 1 - w_ax
+    depth = (sx, sy, sz)[depth_ax]
+    typ = "power" if width >= TYPES["power"]["min_width_m"] else "pinch"
+    tcp = tcp_for_width(typ, depth, width)
+    if typ == "power" and not rnd:
+        tcp[2] = MCP_Z + width / 2
+    return {"mode": mode, "type": typ, "width_axis": w_ax, "depth_axis": depth_ax, "zf": 0.5 if mode == "top" else 0.45,
+            "width_m": round(width, 4), "depth_m": round(depth, 4), "round": rnd,
+            "fits": width <= TYPES[typ]["max_width_m"], "tcp_xyz": [round(v, 4) for v in tcp]}
