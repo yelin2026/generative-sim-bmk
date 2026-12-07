@@ -19,7 +19,7 @@ task USD only references it under /World/Robot (an Xform at the start x, y, yaw)
   the world -> link7 pinned, the arm exploded)
 - hand drives: wuji-sim Isaac Lab values (Apache-2.0, (c) 2025 Wuji Technology; platforms/isaaclab.py,
   profiles/isaaclab.toml, model_overrides.toml): kp HAND_KP N m/rad, kd HAND_KD, per-joint armature and torque limit
-  (x HAND_EFFORT_SCALE, see hand_subtests.py results), friction material mu 0.7 on the hand colliders
+  (x HAND_EFFORT_SCALE = 2), friction mu 1.0 on the hand colliders (why: bmkgen/robots/r1pro_hand.py)
 - robot links without gravity (OmniGibson does the same for every link above the base: no gravity compensation),
   wheels without collision, contact report (threshold 0) on every robot rigid body
 - TCP Xforms under right_arm_link7: right_tcp (power grasp centre) and right_tcp_pinch (bmkgen/robots/r1pro_hand.py)
@@ -81,7 +81,7 @@ WUJI_JOINT = {
 HAND_KP = H.HAND_KP                                # N m/rad (wuji-sim pen-spin policy kp 3.0; demo 1.0)
 HAND_KD = H.HAND_KD                                # N m s/rad
 HAND_EFFORT_SCALE = H.HAND_EFFORT_SCALE            # x wuji-sim torque limits (why: hand_subtests.py results)
-HAND_MU = 0.7                                      # wuji-sim profiles/isaaclab.toml default material
+HAND_MU = H.HAND_MU                                 # finger friction (r1pro_hand.py: why 1.0, not wuji-sim's 0.7)
 
 
 def api(prim, name):

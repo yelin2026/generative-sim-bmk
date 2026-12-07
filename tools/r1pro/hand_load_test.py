@@ -12,6 +12,7 @@ ap.add_argument("--xy_yaw", type=float, nargs=3, default=[1.5, -0.7, 30.0])
 ap.add_argument("--no_hand", action="store_true", help="debug: deactivate the hand")
 ap.add_argument("--gain_scale", type=float, default=1.0, help="debug: scale every robot drive stiffness / damping")
 ap.add_argument("--no_ground", action="store_true")
+ap.add_argument("--probe", default="", help="JSON {name: {joint: rad}} extra hand poses for the T4 geometry dump")
 ap.add_argument("--body_kd_scale", type=float, default=1.0, help="debug: torso / arm damping x")
 ap.add_argument("--body_force_scale", type=float, default=1.0, help="debug: torso / arm max force x")
 ap.add_argument("--no_robot_collision", action="store_true", help="debug: every robot collider off")
@@ -166,6 +167,13 @@ for tname, T in getattr(H, "TYPES", {}).items():
             if k in idx: qq[idx[k]] = v
         art.set_joint_positions(qq); step(1, qq)
         geo[f"{tname}.{stage_}"] = {t: in_l7(TP[t].get_world_poses()[0][0]).round(4).tolist() for t in TIPS}
+for pname, hp in (json.loads(a.probe) if a.probe else {}).items():
+    qq = q4.copy()
+    for n in names:
+        if n.startswith("r_"): qq[idx[n]] = 0.0
+    for k, v in hp.items(): qq[idx[k]] = v
+    art.set_joint_positions(qq); step(1, qq)
+    geo["probe." + pname] = {t: in_l7(TP[t].get_world_poses()[0][0]).round(4).tolist() for t in TIPS[:2]}
 qz = q4.copy()
 for n in names:
     if n.startswith("r_"): qz[idx[n]] = 0.0

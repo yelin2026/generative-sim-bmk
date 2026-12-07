@@ -19,7 +19,11 @@ from typing import Dict
 # limits model_overrides.toml x HAND_EFFORT_SCALE)
 HAND_KP = 3.0
 HAND_KD = 0.075
-HAND_EFFORT_SCALE = 1.0
+# x2: with the wuji-sim torque limits (0.17-0.67 N m) the apple held 1/5, the lying toy box 4/5, the upright toy
+# box 1/5 (hand_subtests 12-07); x2 + finger friction 1.0: apple 8/10, cans 5/5. x3 no better on the box.
+HAND_EFFORT_SCALE = 2.0
+# finger friction: GalaxeaManipSim finger material 1.0 (robots/bimanual.py); wuji-sim's 0.7 is a scene default
+HAND_MU = 1.0
 
 FINGERS = ("index_finger", "middle_finger", "ring_finger", "pinky")
 JOINTS = ["r_thumb_cmc_flex", "r_thumb_cmc_abd", "r_thumb_mcp", "r_thumb_ip"] + [
@@ -49,37 +53,51 @@ PINCH = _pose((0.96, -0.45, 0.34, 0.31), {"index_finger": (0.7, 0.87, 0.64), "mi
 TYPES: Dict[str, dict] = {
     # wrap: object against the palm, four fingers round it, thumb opposed (cmc_abd -1.0 = across the palm)
     "power": {
+        # thumb already across (cmc_abd -1.0) while the hand comes in: tip beside the palm on the wrist side
+        # (x 0.07, y 0.087, z -0.074), clear of the object; the fist swings it onto the object.
+        # Tried 12-07 and dropped: thumb parked flat (cmc_abd 0): swept the cans out (0/5); thumb pulled back
+        # (cmc_flex -0.3) + object centre at the finger roots (z = -0.14 + w/2): apple 7/10 (this: 8/10)
         "open": _pose((0.0, -1.0, 0.0, 0.0), {f: (0, 0, 0) for f in FINGERS}),
         "pre": _pose((0.2, -1.0, 0.2, 0.2), {f: (0.3, 0.3, 0.2) for f in FINGERS}),
         "closed": FIST,
+        # nominal object centre (6.5 cm can; y from tcp_for_width); closing pulls the object ~3 cm towards the wrist
+        # (cans settle at x -0.021, y 0.058, z -0.10 in the closed hand)
         "tcp_xyz": [-0.03, 0.056, -0.13],
         "approach": [0.0, 1.0, 0.0],
-        "closing": [-1.0, 0.0, 0.0],
+        "closing": [0.0, 0.0, -1.0],          # thumb / thenar pocket (wrist side) -> fingertips; object long axis along x
         "max_width_m": 0.085,
         "min_width_m": 0.04,
         "pre_back_m": 0.20,
     },
-    # thumb-index tip pinch (wuji-sim pinch preset); the other fingers stay straight (out of the way above the object)
+    # thumb-index tip pinch (wuji-sim pinch preset) for thin small items; the other fingers stay straight
     "pinch": {
         "open": OPEN,
-        "pre": {j: 0.4 * PINCH[j] for j in JOINTS},
+        "pre": {j: (0.4 * PINCH[j] if j.startswith("r_index") else 0.0) for j in JOINTS},   # thumb stays open (out of the way)
         "closed": PINCH,
-        "tcp_xyz": [-0.0047, 0.0788, -0.155],     # thumb / index tips meet here (pinch closed, no object)
+        "tcp_xyz": [-0.0047, 0.0788, -0.155],     # thumb and index tips meet here (pinch closed, no object)
         "approach": [0.0, 1.0, 0.0],
         "closing": [-1.0, 0.0, 0.0],
-        "max_width_m": 0.05,
+        "max_width_m": 0.03,                      # NOT verified on an object (none of the nine tasks needs it)
         "min_width_m": 0.0,
         "pre_back_m": 0.20,
     },
 }
-GRIP_DELTA = 0.6          # placeholder, set from hand_subtests
+# hook: closed = r_index_finger_mcp_flex more than GRIP_DELTA above its lower limit (-1.047), i.e. > 0.453 rad.
+# open 0 (1.047 above), power pre 0.3 (1.347), pinch pre 0.28 (1.327); closed on the test objects 0.59-1.2 rad
+# (1.64-2.25 above; hand_subtests 12-07), closed empty 1.3 (power) / 0.7 (pinch)
+GRIP_DELTA = 1.5
 PALM_Y = 0.018            # palm front (collider) in right_arm_link7 y
 STANDOFF_M = 0.005        # palm stops this far before the object
 
 
-def tcp_for_width(typ: str, depth_m: float):
-    """TCP for an object whose extent along the approach is depth_m: power = object centre with the palm STANDOFF_M
-    in front of it (tcp_xyz is the 6.6 cm can); pinch = fixed thumb-index pinch point"""
+def tcp_for_width(typ: str, depth_m: float, width_m: float = 0.0):
+    """TCP (object grasp point) in right_arm_link7 for an object with extent depth_m along the approach and width_m
+    along the closing axis (z, finger direction).
+    power: object centre, palm STANDOFF_M in front of it (tcp_xyz is the 6.5 cm can); width_m only for the caller's
+    width check.
+    pinch: the point where the thumb and index tips meet (fixed). The wuji-sim pinch is tip to tip: the thumb comes
+    in along -x, the index tip curls in the y-z plane (x 0.017 -> -0.005), so it only holds thin items; a lateral
+    pinch of the 4.9 cm toy box (object beside the index) failed 0/5 (index missed or landed on the top, 12-07)."""
     t = list(TYPES[typ]["tcp_xyz"])
     if typ == "power":
         t[1] = PALM_Y + depth_m / 2 + STANDOFF_M
