@@ -38,6 +38,7 @@ CARRY_LOCAL = [0.40, -0.15, 1.05]  # tool point while driving, base_link frame (
                                   # over shelf / cart edges, near the body (12-07 o2: 0.25 m dragged the apple off)
 CARRY_TORSO = {"torso_joint1": 0.45, "torso_joint2": -0.4, "torso_joint3": 0.0, "torso_joint4": 0.0}  # OmniGibson high
 NAV_V_CARRY = 0.3
+VIA_UP, VIA_BACK = 0.20, 0.15
 
 
 def qmat(w, x, y, z):
@@ -121,6 +122,7 @@ class Robot:
         if q_free is not None:                      # plain IK from the caller's seed (tucked + plan torso hint)
             qf, pef, ref = self.ik(gtype, T_base, q_free)
             cands.append((qf, pef + math.radians(ref) * 0.3, pef))
+        self._support_z = support_z
         scored = []
         for q, c, pe_ in cands:
             pen = self.self_near(q) + self.ceiling_pen(q, T_base, ceiling_z)
@@ -170,6 +172,22 @@ class Robot:
 
     def ceiling_pen(self, q, T_base, ceiling_z):
         c = 0.0
+        if ceiling_z is not None and getattr(self, "_support_z", None) is not None:
+            # shelf front ~0.12 m in front of the target: the torso and upper arm stay out of the shelf volume
+            # (12-07 GRS-3 o5: the leaning chest hit the board above the low shelf, torso_joint3 pushed 0.79 rad)
+            if self.BODY_SPH is None:
+                self.self_near(q)
+            x_e = float(T_base[0, 3]) - 0.12
+            for l, o, r in self.BODY_SPH:
+                if l == "base_link":
+                    continue
+                pc = (self.sv.ch.link_pose(q, l) @ o)[:3]
+                if pc[2] + r > float(ceiling_z) - 0.03 and pc[0] + r > x_e:
+                    c += pc[0] + r - x_e
+            for l in ("right_arm_link2", "right_arm_link3", "right_arm_link4"):
+                pc = self.sv.ch.link_pose(q, l)[:3, 3]
+                if pc[2] + 0.06 > float(ceiling_z) - 0.03 and pc[0] + 0.06 > x_e:
+                    c += pc[0] + 0.06 - x_e
         if ceiling_z is not None:
             x_in = float(T_base[0, 3]) - 0.25
             for link, r in (("right_arm_link5", 0.05), ("right_arm_link6", 0.05), ("right_arm_link7", 0.08)):
@@ -411,7 +429,24 @@ class Oracle:
         if b["path_b"] is None:
             raise RuntimeError(f"no reachable grasp (best cost {b['cost']:.3f})")
         self.gplan = b
-        return [self.hand(self.gt, "pre", 0.3)] + self.joint_move(b["path_b"][-1])
+        Tg, Tp, Tl = b["Tw"]
+        ap = Tg[:3, 2]
+        Tv = Tp.copy()                        # via: above the pre-grasp (top) / further back (side), reached in joint
+        if b["mode"] == "top":                # space, then a straight move to the pre-grasp (12-07 o9: the joint move
+            Tv[2, 3] += VIA_UP                # straight to the pre-grasp knocked items in the cart / on the shelf)
+        else:
+            Tv[:3, 3] -= ap * VIA_BACK
+        Tbi = np.linalg.inv(self.Tbase(obs))
+        q_pre = b["path_b"][-1]
+        back, wv = self.straight(obs, self.gt, Tbi @ Tp, Tbi @ Tv, q_pre)
+        out = [self.hand(self.gt, "pre", 0.3)]
+        if back and wv < 0.01:
+            out += self.joint_move(back[-1])
+            out.append(self.emit_path(list(reversed(back))[1:] + [q_pre], float(np.linalg.norm(Tv[:3, 3] - Tp[:3, 3]))))
+        else:
+            self.log(f"via point not reachable (worst {wv:.3f}), joint move to the pre-grasp")
+            out += self.joint_move(q_pre)
+        return out
 
     def arm_path_from_actual(self, obs, T_to_world, dist):
         """closed loop: straight tool move from where the tool IS (actual joints, torso as measured) to T_to_world;
