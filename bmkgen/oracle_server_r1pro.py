@@ -301,6 +301,7 @@ class Oracle:
                 sub *= 2
             qs += us
             q, u_prev = qq, u_to
+        self.last_jump = jump
         if jump > max_jump:
             self.log(f"straight move: joint jump {jump:.3f} rad left after splitting")
         return qs, worst
@@ -444,7 +445,11 @@ class Oracle:
                 w_b = w_u = 9.9
             else:
                 path_b, w_b = self.straight(obs, gtype, Tbi @ Tg, Tbi @ Tp, qg)       # grasp -> pre (reversed later)
+                j_b = self.last_jump
                 path_u, w_u = self.straight(obs, gtype, Tbi @ Tg, Tbi @ Tl, qg)
+                # a branch jump left in the approach / lift swings the hand through the object (12-08 PLC-2 L2/L3)
+                w_b += 0.05 * max(0.0, j_b - 0.15)
+                w_u += 0.05 * max(0.0, self.last_jump - 0.15)
                 # shelf (board above known): strongly prefer the front approach (12-07 GRS-3: a 60 deg diagonal
                 # approach put the thumb / wrist into the shelf post)
                 cost = cost_g + w_b + w_u + 0.0001 * abs(yd - yaws[0]) + mode_pen
@@ -583,6 +588,11 @@ class Oracle:
         Tg, Tp, Tl = b["Tw"]
         out = []
         a1, w1, qs = self.arm_path_from_actual(obs, Tg, float(np.linalg.norm(Tg[:3, 3] - Tp[:3, 3])))
+        if self.last_jump > 0.3 and b.get("path_b"):
+            # closed loop landed on another IK branch: the planned (open-loop) straight-in is smoother than a flail
+            self.log(f"grasp in: closed-loop path jumps {self.last_jump:.2f} rad, using the planned path")
+            qs = [{k: q[k] for k in self.rob.arm} for q in reversed(b["path_b"])]
+            a1 = self.emit_path(qs, float(np.linalg.norm(Tg[:3, 3] - Tp[:3, 3])))
         if a1:
             out.append(a1)
         out.append(self.hand(self.gt, "closed", CLOSE_S))
@@ -735,7 +745,9 @@ class Oracle:
             out.append(a1)
         # release to the pre-shape only (a full open swings the wrapped fingers sideways into slot neighbours: 12-08 PLC-2
         # L0 CanC pushed 4.7 cm at the withdrawal), then back out along the approach before going up
-        out.append(self.hand(self.gt, "pre", RELEASE_S))
+        side_rel = abs(float(Tt_des[:3, 1][2])) < 0.7
+        # top release: full open (the curled pre-shape hooked the apple and flipped it on the way up: 12-08 GRS-1 L1)
+        out.append(self.hand(self.gt, "pre" if side_rel else "open", RELEASE_S))
         qa = dict(self.qnow(obs))
         qa.update(qs[-1] if qs else {})
         Tbi = np.linalg.inv(self.Tbase(obs))
@@ -744,7 +756,7 @@ class Oracle:
         appr = Tt_des[:3, 1]
         q_from = {k: qa[k] for k in keys_}
         w0 = 0.0
-        if abs(float(appr[2])) < 0.7:                 # side-ish approach: retreat horizontally first
+        if side_rel:                                  # side-ish approach: retreat horizontally first
             Tt_back = Tt_des.copy()
             Tt_back[:3, 3] -= RETREAT * unit(np.array([appr[0], appr[1], 0.0]))
             q1, w0 = self.straight(obs, self.gt, Tbi @ Tt_des, Tbi @ Tt_back, q_from)
@@ -756,7 +768,9 @@ class Oracle:
         Tt_up = T_from.copy()
         Tt_up[2, 3] += UP
         q2, w2 = self.straight(obs, self.gt, Tbi @ T_from, Tbi @ Tt_up, q_from)
-        out.append(self.emit_path([{k: q[k] for k in self.rob.arm} for q in q2], UP))
+        if not side_rel:                              # top release: let the fingers / thumb clear, then rise slowly
+            out.append(self.hand(self.gt, "open", 0.5))  # (12-08 GRS-1 L1: the thumb dragged the apple over on a fast rise)
+        out.append(self.emit_path([{k: q[k] for k in self.rob.arm} for q in q2], UP * (1.0 if side_rel else 3.0)))
         home = {k: v for k, v in self.home.items() if k in self.rob.arm + self.rob.torso}
         out.append(self.emit_joints(home))
         self.log(f"place in (closed loop): worst {w1:.4f} m, up worst {w2:.4f} m")
