@@ -293,6 +293,8 @@ def _hinge_local(usd: str, joint: str):
 
 def build_plan(task, layout, scene, assets, rc: dict) -> dict:
     """bind the task's skill list to the poses of one layout (see genie_task docstring for the Layout.params keys)"""
+    from . import dexhand
+    dexhand.activate(rc.get("hand"))
     from .genie_task import obj_name, placement_for, site_target, surface, task_bindings
     b = task_bindings(task, layout)
     from .genie_task import layout_nav
@@ -643,7 +645,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
     return {"task_id": task.task_id, "layout": layout.name, "template": task.template, "arm": rc["arm"],
             "ik_cfg": rc["ik_cfg"], "init_state": rc["init_state"], "start": start, "steps": steps,
             **({"spawn_body_state": rc["spawn_body_state"]} if rc.get("spawn_body_state") else {}),
-            **({"posture": rc["posture"]} if rc.get("posture") is not None else {})}
+            **({"posture": rc["posture"]} if rc.get("posture") is not None else {}),
+            **({"hand": rc["hand"]} if rc.get("hand") else {})}
 
 
 # ---------------------------------------------------------------- FEM cloth (bmkgen/cloth.py)
@@ -966,6 +969,9 @@ class Arm:
         s = "r" if side == "right" else "l"
         self.wc = WC(parse(urdf))
         self.e2c = WC(parse(urdf, f"arm_{s}_end_link", f"gripper_{s}_center_link")).transform({})
+        from . import dexhand
+        if dexhand.ACTIVE != "gripper":       # dexterous hand: its pinch centre (tools/dexhand/build_g2_sharpa.py)
+            self.e2c = np.array(dexhand.model(dexhand.ACTIVE)["sides"][side]["e2c"], float)
         self.elb = WC(parse(urdf, "base_link", f"arm_{s}_link4"))
         self.jn = [f"idx{6 if s == 'r' else 2}{k}_arm_{s}_joint{k}" for k in range(1, 8)]
         self.lo, self.hi = _urdf_limits(urdf, self.jn)
@@ -1012,9 +1018,9 @@ class Arm:
             urdf = str(self.sv.urdf_path)
             s = "r" if self.side == "right" else "l"
             self._lc = [WC(parse(urdf, "base_link", f"arm_{s}_{k}")) for k in ("link2", "link4", "link6", "end_link")]
-            self._lc.append(WC(parse(urdf, "base_link", f"gripper_{s}_center_link")))
         js = dict(zip(self.wc.actuated_joint_names, self.waist)); js.update(dict(zip(self.jn, np.asarray(q)[self.sl])))
-        return np.array([c.transform(js)[:3, 3] for c in self._lc])
+        Ts = [c.transform(js) for c in self._lc]
+        return np.array([T[:3, 3] for T in Ts] + [(Ts[-1] @ self.e2c)[:3, 3]])     # gripper centre = flange @ e2c
 
     def elbow_out(self, q):
         """signed distance of the elbow beyond ELBOW_ABS_Y_MIN on its own side (>= 0 is fine)"""
@@ -1814,6 +1820,8 @@ def _plan_push(arm, s, stance, q, log=print):
 def expand(plan: dict, log=print) -> List[dict]:
     """plan -> executor steps (drive / jt / grip). Raises PlanError when no grasp branch carries a block through."""
     import numpy as np
+    from . import dexhand
+    dexhand.activate_for_plan(plan)
     st = plan["init_state"]
     home = np.array(st["init_arm"], float)
     arm = Arm(plan["arm"], st["body_state"], plan["ik_cfg"], plan.get("posture"))
