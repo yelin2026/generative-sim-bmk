@@ -139,7 +139,7 @@ def launch_and_wait(job, host, gpu, port, video):
     return r
 
 
-CLI_HOST = os.environ.get("R1_CLI_HOST", "mm-dev4")
+CLI_HOST = os.environ.get("R1_CLI_HOST", "mm-dev8")
 
 
 def bmk_cli(*args):
