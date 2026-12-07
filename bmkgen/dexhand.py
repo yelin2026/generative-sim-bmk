@@ -35,7 +35,8 @@ HANDS = {
                   "left": {"base": "hand_l/left_hand_C_MC",
                            "pads": ["hand_l/left_thumb_DP", "hand_l/left_index_DP"]}},
         "kind": "dex_pinch",
-        "grip_force": 15.0,          # drive maxForce (90d gripper default 4: the mimic chain divides it over 13 joints)
+        "grip_force": 15.0,
+        "side_top_max_m": 0.02,      # level side grasp: object top at most this far above the centre (hand body above)          # drive maxForce (90d gripper default 4: the mimic chain divides it over 13 joints)
     },
 }
 
@@ -162,6 +163,12 @@ def activate(name: Optional[str]):
         return round(_qc * (1.0 - min(max(float(width), 0.0), _wo) / _wo), 4)
     PR.jaw_q = jaw_q
     ACTIVE = name
+
+
+def side_top_max() -> Optional[float]:
+    """active hand's limit for level side grasps (None: the jaw gripper, no limit)"""
+    h = HANDS.get(ACTIVE)
+    return None if h is None else h.get("side_top_max_m")
 
 
 def activate_for_plan(plan: dict):

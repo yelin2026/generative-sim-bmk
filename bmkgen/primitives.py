@@ -1649,7 +1649,7 @@ def _grasp_candidates(step, stance):
         pre_d = max(PRE_GRASP_M, r + rules.GRIPPER_OPEN_HALF_M + rules.APPROACH_OBJECT_CLEAR_M + FINGER_TIP_M + 0.01)
         for up in (1.0, -1.0):
             out.append((g, frame(a, [0.0, 0.0, up]), g - a * pre_d))
-        return out
+        return _hand_side(out, size, sup)
     if step.get("shelf") and step.get("op") == "grasp":
         # shelf front grasp: level hand along the shelf's inward direction (world -> base), fingers closing
         # horizontally across the object axis; pre-grasp with the fingertips outside the front edge
@@ -1666,7 +1666,7 @@ def _grasp_candidates(step, stance):
                     r + rules.GRIPPER_OPEN_HALF_M + rules.APPROACH_OBJECT_CLEAR_M + FINGER_TIP_M + 0.01)   # outside object_keepout
         for up in (1.0, -1.0):
             out.append((g, frame(a, [0.0, 0.0, up]), g - a * pre_d))
-        return out
+        return _hand_side(out, size, sup)
     if gr.get("kind") == "top" or app[2] < -0.9:
         size = step.get("size") or [0.05, 0.05, 0.1]
         # round-object handling (forward shift, extra yaws, sphere height) only for a grasp at the object's axis: an
@@ -1728,6 +1728,7 @@ def _grasp_candidates(step, stance):
             pre_d = max(PRE_GRASP_M, r + rules.GRIPPER_OPEN_HALF_M + rules.APPROACH_OBJECT_CLEAR_M + FINGER_TIP_M + 0.01)
         for flip in (1.0, -1.0):
             out.append((g, frame(app, flip * x), g - app * pre_d))
+        out = _hand_side(out, step.get("size"), sup)
     return out
 
 
@@ -1903,6 +1904,25 @@ def _jt(traj, name, slow=False, fix=None, tol=None):
 
 def _grip(g, n):
     return {"kind": "grip", "grip": g, "n": n}
+
+
+def _hand_side(cands, size, sup):
+    """dexterous hand (bmkgen/dexhand.py side_top_max_m): a level side grasp keeps the hand body (palm, finger roots,
+    all on the centre +x side) above the object -> only centre x up, and the object top at most side_top_max_m above
+    the centre (12-07 sharpa: an upright 6.5 cm bottle gripped at mid height had the palm and the index / middle roots
+    up to 2.8 cm inside it; s1b pushed it 30 cm away)"""
+    import numpy as np
+    from . import dexhand
+    lim = dexhand.side_top_max()
+    if lim is None:
+        return cands
+    out = []
+    for g, R_, p in cands:
+        if R_.as_matrix()[2, 0] < 0.7:                 # centre x not pointing up: the hand body would sit in the object
+            continue
+        dz = max(0.0, (sup + float(size[2]) - lim) - float(g[2])) if (sup is not None and size) else 0.0
+        out.append((g + np.array([0.0, 0.0, dz]), R_, p + np.array([0.0, 0.0, dz])))
+    return out
 
 
 def jaw_q(width: float) -> float:
