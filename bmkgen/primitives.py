@@ -2097,6 +2097,20 @@ POUR_SHIFT_ELBOW_SLACK_M = 0.015   # executor correction: elbow may come this mu
 POUR_SHIFT_JOINT_MARGIN = 0.01     # ... and joints this close to their limits (the plan keeps JOINT_MARGIN)
 
 
+def hang_hole_shift(ref, now, hole_b):
+    """executor hang fix: (d, swing_deg) - how far the planned hole point moved in the gripper frame since the grip
+    closed. ref / now = (object point, object Rotation, gripper centre, gripper Rotation) in a base frame (the object
+    point must be body-fixed); hole_b = planned hole point in ref's base frame. d in the gripper frame (pour_shift)"""
+    import numpy as np
+    p0, R0, g0, G0 = ref
+    p1, R1, g1, G1 = now
+    h0 = G0.inv().apply(np.asarray(hole_b, float) - g0)                  # planned hole, gripper frame
+    rel = (G1.inv() * R1) * (G0.inv() * R0).inv()                        # object motion in the gripper frame
+    c0, c1 = G0.inv().apply(np.asarray(p0) - g0), G1.inv().apply(np.asarray(p1) - g1)
+    d = c1 + rel.apply(h0 - c0) - h0
+    return d, float(np.degrees(rel.magnitude()))
+
+
 def pour_shift(arm, traj, d_hand):
     """the executor's in-hand correction of a pour trajectory: the jug sits d_hand (gripper frame) off where the plan put
     it, every hand pose moves by -R d_hand so the spout lands where planned (IK seeded along the trajectory). Margins
@@ -2138,6 +2152,7 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
     hand = np.asarray(g, float)
     off = np.asarray(g) - np.array(_yaw_to_base(stance, gstep["xyz"]))      # grasp point - object origin, grasp-stance base frame
     psi_b = math.radians(float(gstep.get("yaw", 0.0)) - float(stance[2]))   # object yaw in the (carried) base frame
+    stance0, psi_b0, Rc0 = list(stance), psi_b, Rc                          # at the grasp (hang_fix reference)
     obj = {"off": off, "size": gstep.get("size", [0.05, 0.05, 0.1]), "bottom_offset": gstep.get("bottom_offset", 0.05),
            "round": gstep.get("round")}
     for bi, s in enumerate(block[1:], 1):
@@ -2298,6 +2313,14 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
                 seg, ins, hand_f, Rp, off2, a_ = done
                 log(f"[primitives] hang {s.get('obj')}: hand turned {math.degrees(a_):+.1f} deg, rod along the loop axis")
                 out += [_jt(seg, "hang_above", slow=True), _jt(ins, "hang_in", slow=True)]
+                # executor (oracle_server.hang_fix): a pinch on a handle bar lets the object swing about the closing
+                # axis (12-07 ego cup 3: 10-35 deg, once 99 deg -> hole 3 cm low, missed the rod); measured in-hand
+                # motion since the grip closed -> both hang trajectories shifted so the hole lands where planned
+                hf = {"obj": gstep.get("obj"), "g": list(map(float, g)), "R": Rc0.as_quat().tolist(),
+                      "hole_b": list(map(float, np.array(_yaw_to_base(stance0, gstep["xyz"]))
+                                         + _R.from_euler("z", psi_b0).apply(hole)))}
+                out[-2]["hang_fix"] = hf
+                out[-1]["hang_fix"] = hf
                 q, hand, Rc, off, psi_b = ins[-1], hand_f, Rp, off2, psi_b + a_
                 obj = dict(obj, off=off, hung=True)
             elif op == "pour":

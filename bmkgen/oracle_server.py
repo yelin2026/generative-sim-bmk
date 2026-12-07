@@ -350,6 +350,45 @@ def pour_fix(w, tg, traj):
     return traj
 
 
+def inhand_pose(tg, obj):
+    """(object point p, object R, gripper centre g, gripper R), base frame, from the hook target file; the object
+    point is the AABB centre of its local bound = a body-fixed point (12-07: 0.0 mm residual over a 99 deg swing)"""
+    from scipy.spatial.transform import Rotation as R
+    o, oR = (tg.get("objects") or {}).get(obj), (tg.get("objects_rot") or {}).get(obj)
+    h, hR = (tg.get("gripper_center") or {}).get(ARM), (tg.get("gripper_rot") or {}).get(ARM)
+    if o is None or oR is None or h is None or hR is None:
+        return None
+    return (np.asarray(o, float), R.from_matrix(np.asarray(oR, float)), np.asarray(h, float), R.from_matrix(np.asarray(hR, float)))
+
+
+def hang_fix(w, tg, traj):
+    """hang trajectories (primitives hang op, step key hang_fix): where the handle hole sits in the gripper frame now vs
+    where the plan put it. Reference = the in-hand pose when the grip closed (st grip_ref) with the planned hole point
+    (hang_fix hole_b, grasp-stance base frame); the object's motion in the gripper frame since then moves the hole to
+    h1; the trajectory is shifted by h1 - h0 (gripper frame, primitives.pour_shift) so the hole lands on the rod"""
+    hf, ref, now = w["hang_fix"], st.get("grip_ref"), inhand_pose(tg, w["hang_fix"]["obj"])
+    if ref is None or now is None:
+        log(event="hang_fix_skip", ref=ref is not None, now=now is not None)
+        return traj
+    d, rot = PR.hang_hole_shift(ref, now, hf["hole_b"])
+    log(event="hang_fix", name=w["name"], swing_deg=round(rot, 1), d_cm=(d * 100).round(2).tolist())
+    if np.linalg.norm(d) < 0.003:
+        return traj
+    d = np.clip(d, -HANG_FIX_MAX_M, HANG_FIX_MAX_M)
+    for f in (1.0, 0.75, 0.5):          # a partial correction when the full one runs into the joint limits
+        try:
+            out = [list(map(float, q)) for q in PR.pour_shift(ARM_IK, traj, d * f)]
+            if f < 1.0:
+                log(event="hang_fix_partial", frac=f)
+            return out
+        except Exception as e:  # noqa: BLE001 - keep the planned trajectory
+            log(event="hang_fix_fail", frac=f, error=str(e)[:160])
+    return traj
+
+
+HANG_FIX_MAX_M = 0.06               # hang_fix correction cap per axis (99 deg swing about a 2 cm lever: ~3 cm)
+
+
 def step(req):
     global st, STEPS
     ep = req.get("params", {}).get("episode_idx")
@@ -450,6 +489,8 @@ def step(req):
             info.update(diag={"obj_b": (tg.get("objects") or {}).get(go), "obj_R": (tg.get("objects_rot") or {}).get(go),
                               "g_b": (tg.get("gripper_center") or {}).get(ARM), "g_R": (tg.get("gripper_rot") or {}).get(ARM),
                               "grasp_off": None if st["grasp_off"] is None else list(map(float, np.ravel(st["grasp_off"])))})
+        if adv and w["grip"] == "closed" and st["grasp_obj"]:
+            st["grip_ref"] = inhand_pose(tg, st["grasp_obj"])   # hang_fix reference (last closing grip wins)
         if w["grip"] != "closed":
             st["held_obj"], st["away"] = None, 0            # releasing on purpose
             st["miss"].disarm()
@@ -488,6 +529,8 @@ def step(req):
                             log(event="fix_fail", error=str(e)[:160])
             if w.get("pour_fix") and ARM_IK is not None:
                 st["traj"] = pour_fix(w, tg, st["traj"])
+            if w.get("hang_fix") and ARM_IK is not None:
+                st["traj"] = hang_fix(w, tg, st["traj"])
             if w["name"] in LIFT_NAMES:
                 skip = lift_start(st["traj"], tg)
                 if skip:
