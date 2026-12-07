@@ -42,10 +42,44 @@ Facts checked in Isaac (12-07):
 Helpers: `robot_inspect.py --usd <robot.usd> [--kp 1e4 --fix_root]` (load check), `finger_bbox.py` (TCP from the finger
 geometry).
 
-## Status (12-07)
+## End effectors
 
-- R1 Pro loads and holds still; every reference sample of the ego hang-cup L1 episode is reachable (IK <= 1 mm,
-  0.2 deg); the run follows the G2 base path, TCP tracking mostly 1-2 cm, 85 s episode in ~30 s wall.
-- Not lifting yet: on the approach the R1 wrist camera / fingers touch the worktop and push the cup (the G2 approach
-  path is not clear for the R1 wrist), and the L1 reference came from a G2 run with the 6.7 mm pinch offset (fixed in
-  the ego branch, 9f77e83): re-extract from a new G2 run.
+`robots/r1pro.json` -> `end_effectors`: `gripper` (default, the R1 parallel gripper) and `wuji_hand` (Wuji Hand 2.2
+right, github wuji-technology/wuji-description v2026.12.7, MIT; models under `$XROBOT_MODELS/wuji_hand2_2/`). Pick one
+with `--ee` in `plan_xrobot.py` and `run_xrobot.py` (a plan remembers its end effector; the run refuses another one).
+`wuji_hand`: the R1 gripper / wrist camera links are dropped, the hand is merged into the robot articulation (46 dofs,
+20 hand dofs). Thumb-index pinch; middle / ring / pinky stay curled into the palm (half-curled they hung below the pinch
+point and pushed the cup 1-5 cm on the way down).
+
+## Wuji hang-cup recipe (ego hang cup 3, L1; 12-07)
+
+```
+# 1. G2 retry segment (28 s -> first close) replaced by a clean approach: 8 cm above the grasp, straight down
+ref_clean_approach.py ref_L1v2.json ref_clean.json 28 6
+# 2. plan + a first run (the grasp is deterministic), then the cup-in-hand correction for the carry / hang
+plan_xrobot.py robots/r1pro.json ref_clean.json plan.json robots/scene_ego_hang_cup3_L1_hooks.json --ee wuji_hand
+run_xrobot.py ... --plan plan.json --ee wuji_hand --no_robot_gravity --no_wheel_collision --rest_z 0.896 --out run1
+ref_hang_correct.py ref_clean.json plan.json run1/states.jsonl ref_hang.json 46 2
+# 3. final plan with a second base offset for the hang phase, run
+plan_xrobot.py robots/r1pro.json ref_hang.json plan_hang.json robots/scene_ego_hang_cup3_L1_hooks.json --ee wuji_hand --split 60
+run_xrobot.py ... --plan plan_hang.json --ee wuji_hand --no_robot_gravity --no_wheel_collision --rest_z 0.896 --out hang
+```
+Result (mm-dev4 `sim/tmp/xrobot/wuji_v5/hang2`): grasped, lifted, carried 1.9 m with no robot-scene contact, hung;
+final cup 0.3 cm from the G2 final cup. `ref_grasp_test.py` makes the grasp sub-test reference (teleport 8 cm above the
+grasp, straight in, close, lift 10 cm).
+
+## Status / pitfalls (12-07)
+
+- **Fixed base**: the USD articulation root sits on the link `base_footprint_x`, which PhysX treats as a floating base;
+  the world joint did not hold it (only the wheels on the floor did: base 1.5-2 cm off). `run_xrobot.py` moves the
+  articulation root onto the world joint. Always run with `--no_robot_gravity --no_wheel_collision` (torso sag
+  ~0.03 rad; wheel-floor friction against the base joints): TCP tracking median 2.4 -> 0.3 cm. An empty stage is no
+  control experiment (another PhysicsScene, joints lag).
+- `plan_xrobot.py`: per sample up to 12 IK candidates (continued from every beam track + random seeds), beam Viterbi
+  over the episode (reachable > proxy-collision-free > small joint jumps), torso kept inside `torso_search`; `--split T`
+  searches a second base offset for the samples after T (blended over 4 s).
+- The R1 hand holds the cup 2.4 cm / 20 deg off the G2 grip: replaying the G2 hand path leaves the cup 5-8 cm off the
+  hook, hence `ref_hang_correct.py`.
+- `hung` judge: the L1 place worktop is 2.6 cm lower than the start one; pass `--rest_z` (cup z resting on the place
+  surface, 0.896 for L1) or a hung cup reads as not hung.
+- The gripper runs before these fixes (not lifting) were on the floating base; not re-run yet.
