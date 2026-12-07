@@ -1,0 +1,75 @@
+# 12-07 Wuji 灵巧手（genie G2_crsB_wuji，robot.hand: wuji）版，派生自 projects/dex_plc3.yaml；可乐 -> 积木玩具盒（Wuji 捏合开口约 6.5 cm）
+# PLC-3 灵巧手：购物车里的可乐放到收银台
+# 12-07 Wuji 灵巧手验证（bmkgen/dexhand.py, robot.hand: wuji），派生自 projects/nine_cart_plc3.yaml
+name: wuji_plc3_g2m
+out: '{assets_root}/bmkgen_out/20261207_wuji/wuji_plc3_g2m'
+path_map:
+- - '{assets_root}'
+  - /geniesim_assets
+- - '{genie_sim}'
+  - /workspace
+scene:
+  usd: '{assets_root}/background/sandbox/store/return_juice/background.usda'
+  genie_scene_dir: background/sandbox/store/return_juice
+  genie_scene_usd: background/sandbox/store/return_juice/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided:
+    scene_meta: '{assets_root}/bmkgen_out/mk_store_g2m/artifacts/s2_scene/scene_meta.json'
+assets:
+- id: shopping_cart
+  path: '{assets_root}/objects/benchmark/shopping_cart/benchmark_shopping_cart_000/Aligned.usda'
+- id: toy_box
+  path: '{assets_root}/objects/benchmark/box/benchmark_box_002/Aligned.usda'
+  provided:
+    annotation:
+      category: box
+      name_zh: 积木玩具盒
+      aliases:
+      - toy box
+      - building block box
+robot:
+  hand: wuji
+  id: g2_crsb_90d_wuji
+  platform: g2_crsb_90d
+  mobile: true
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+  - id: plc3_cart_to_checkout
+    template: cart_to_surface
+    src: checkout_counter_main
+    dst: checkout_counter_main
+    bind:
+      obj: toy_box
+      container: shopping_cart
+    name_zh: PLC-3 购物车→收银台：把购物车里的商品放到收银台上
+    zh:
+    - 把购物车里的积木玩具盒拿出来，放到收银台台面上
+    en:
+    - Take the toy box out of the shopping cart and put it on the checkout counter.
+layout:
+  host: gpu4b
+  per_task: 12
+  min_layouts: 5
+  n_try: 3000
+physics:
+  host: gpu4b
+accept:
+  oracle:
+    port_base: 25250
+llm:
+  enabled: true
+  backend: gemini
+  model: gemini-4-argon
+  fallback_models:
+  - gemini-4-hydrogen
+  effort: high
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: '{bmk_repo}'
+  bmk_mirror: '{bmk_mirror}'
+  genie_sim: '{genie_sim}'

@@ -21,6 +21,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--usd", required=True)
 ap.add_argument("--out", required=True)
 ap.add_argument("--side", default="right")
+ap.add_argument("--hand", default="sharpa")
 ap.add_argument("--force", type=float, default=15.0)
 a = ap.parse_args()
 os.makedirs(a.out, exist_ok=True)
@@ -31,11 +32,11 @@ from bmkgen import dexhand  # noqa: E402
 PT.start_app()
 res = {}
 try:
-    rig = dexhand.rig("sharpa", a.usd, a.side, a.force)
+    rig = dexhand.rig(a.hand, a.usd, a.side, a.force)
     res["rig"] = rig
     # T2b: finger joints vs the mimic model at a few drive angles (robot in air, PT._robot / _Gripper)
     import numpy as np
-    m = dexhand.model("sharpa")["sides"][a.side]
+    m = dexhand.model(a.hand)["sides"][a.side]
     sc = PT.Scene()
     R, Tcg, pads = PT._robot(sc, rig, np.eye(3), np.array([0.0, 0.0, 1.0]))
     sc.start()
@@ -66,8 +67,10 @@ try:
             T = np.eye(4); T[:3, :3] = PT.quat_mat(np.asarray(qq).reshape(4)); T[:3, 3] = np.asarray(p).reshape(3)
             return T
         Te = pose(f"arm_{s_}_end_link")
-        for lk in (f"hand_{s_}/{P_}hand_flange", f"gripper_{s_}_center_link", f"hand_{s_}/{P_}thumb_fingertip",
-                   f"hand_{s_}/{P_}index_fingertip"):
+        lks = ((f"hand_{s_}/{P_}hand_flange", f"gripper_{s_}_center_link", f"hand_{s_}/{P_}thumb_fingertip",
+                f"hand_{s_}/{P_}index_fingertip") if a.hand == "sharpa" else
+               (f"gripper_{s_}_center_link", f"hand_{s_}_thumb_link4", f"hand_{s_}_index_link4"))
+        for lk in lks:
             Tl = np.linalg.inv(Te) @ pose(lk)
             row["sim:" + lk.split("/")[-1]] = np.round(Tl[:3, 3], 4).tolist()
         if qd == 0.0:

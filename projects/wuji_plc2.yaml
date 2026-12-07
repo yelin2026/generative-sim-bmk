@@ -1,0 +1,80 @@
+# 12-07 Wuji 灵巧手（genie G2_crsB_wuji，robot.hand: wuji）版，派生自 projects/dex_plc2.yaml；可乐 -> 积木玩具盒（Wuji 捏合开口约 6.5 cm）
+# PLC-2 灵巧手：可乐放入货架槽位
+# 12-07 Wuji 灵巧手验证（bmkgen/dexhand.py, robot.hand: wuji），派生自 projects/nine_slot.yaml
+name: wuji_plc2_g2m
+out: '{assets_root}/bmkgen_out/20261207_wuji/wuji_plc2_g2m'
+path_map:
+- - '{assets_root}'
+  - /geniesim_assets
+- - '{genie_sim}'
+  - /workspace
+scene:
+  usd: '{assets_root}/background/sandbox/store/return_juice/background.usda'
+  genie_scene_dir: background/sandbox/store/return_juice
+  genie_scene_usd: background/sandbox/store/return_juice/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided:
+    scene_meta: '{assets_root}/bmkgen_out/mk_store_g2m/artifacts/s2_scene/scene_meta.json'
+assets:
+- id: can_b
+  path: '{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_002/Aligned.usda'
+- id: can_c
+  path: '{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_003/Aligned.usda'
+- id: toy_box
+  path: '{assets_root}/objects/benchmark/box/benchmark_box_002/Aligned.usda'
+  provided:
+    annotation:
+      category: box
+      name_zh: 积木玩具盒
+      aliases:
+      - toy box
+      - building block box
+robot:
+  hand: wuji
+  id: g2_crsb_90d_wuji
+  platform: g2_crsb_90d
+  mobile: true
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+  - id: plc_shelf_slot
+    template: place_slot
+    src: checkout_counter_main
+    dst: central_gondola_west_south_middle
+    bind:
+      obj: toy_box
+      neighbors:
+      - can_b
+      - can_c
+    name_zh: PLC-2 把商品放到货架指定货位
+    zh:
+    - 把积木玩具盒放到中间货架中层两瓶饮料中间的空位上
+    en:
+    - Put the toy box into the empty slot between the two bottles on the middle layer of the central gondola.
+layout:
+  host: gpu4b
+  per_task: 6
+  min_layouts: 5
+  n_try: 3000
+  place_reach_max_m: 0.95
+physics:
+  host: gpu4b
+accept:
+  oracle:
+    port_base: 25200
+llm:
+  enabled: true
+  backend: gemini
+  model: gemini-4-argon
+  fallback_models:
+  - gemini-4-hydrogen
+  effort: high
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: '{bmk_repo}'
+  bmk_mirror: '{bmk_mirror}'
+  genie_sim: '{genie_sim}'

@@ -35,8 +35,24 @@ HANDS = {
                   "left": {"base": "hand_l/left_hand_C_MC",
                            "pads": ["hand_l/left_thumb_DP", "hand_l/left_index_DP"]}},
         "kind": "dex_pinch",
+        "grip_force": 15.0,          # drive maxForce (90d gripper default 4: the mimic chain divides it over 13 joints)
+        "side_top_max_m": 0.02,      # level side grasp: object top at most this far above the centre (hand body above)
+    },
+    # genie's official G2 + Wuji hands (robot/G2_crsB_wuji), same pinch-jaw interface (tools/dexhand/build_g2_wuji.py)
+    "wuji": {
+        "robot_dir": "robot/G2_crsB_wuji_pinch",
+        "robot_cfg": "G2_crsB_90d_wuji_wbc.json",
+        "usd": "robot/G2_crsB_wuji_pinch/robot.usda",
+        "urdf": "robot/G2_crsB_wuji_pinch/G2_crsB_wuji_pinch.urdf",
+        "card": "robot/G2_crsB_wuji_pinch/robot_card.json",
+        "model": "robot/G2_crsB_wuji_pinch/hand_model.json",
+        "links": {"right": {"base": "hand_r_base_link", "pads": ["hand_r_thumb_link4", "hand_r_index_link4"]},
+                  "left": {"base": "hand_l_base_link", "pads": ["hand_l_thumb_link4", "hand_l_index_link4"]}},
+        "camera_list": ["/genie/head_link3/Head_Front_Camera", "/genie/hand_l_base_link/Left_Camera",
+                        "/genie/hand_r_base_link/Right_Camera"],
+        "kind": "dex_pinch",
         "grip_force": 15.0,
-        "side_top_max_m": 0.02,      # level side grasp: object top at most this far above the centre (hand body above)          # drive maxForce (90d gripper default 4: the mimic chain divides it over 13 joints)
+        "side_top_max_m": None,
     },
 }
 
@@ -66,8 +82,11 @@ def robot_defaults(name: str, assets: Optional[str] = None) -> dict:
     if h is None:
         return {}
     a = (assets or assets_root()).rstrip("/")
-    return {"robot_cfg": h["robot_cfg"], "usd": f"{a}/{h['usd']}", "urdf": f"{a}/{h['urdf']}",
-            "provided": {"card": f"{a}/{h['card']}"}}
+    out = {"robot_cfg": h["robot_cfg"], "usd": f"{a}/{h['usd']}", "urdf": f"{a}/{h['urdf']}",
+           "provided": {"card": f"{a}/{h['card']}"}}
+    if h.get("camera_list"):
+        out["camera_list"] = list(h["camera_list"])
+    return out
 
 
 def apply_to_robot(robot: dict, assets: Optional[str] = None) -> dict:
