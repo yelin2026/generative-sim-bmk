@@ -85,3 +85,12 @@ def test_hook_view_ego_hang_only(tmp_path):
     for rx in (-0.5, 0.7):                                                  # the rack end away from the robot
         v = R.hook_view(str(bg), [rx, -0.9])
         assert (v["eye"][0] - 0.12) * (rx - 0.12) < 0
+
+
+def test_ego_background_detected(tmp_path):
+    """ego scenes (ego_scene.json next to background.usda) get the sharper video settings, other scenes do not"""
+    bg = tmp_path / "background.usda"
+    assert not R.is_ego_background(str(bg))
+    (tmp_path / "ego_scene.json").write_text("{}")
+    assert R.is_ego_background(str(bg))
+    assert R.EGO_VIDEO["size"][0] >= 1280 and R.EGO_VIDEO["aa"] == 4

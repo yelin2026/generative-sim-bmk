@@ -604,6 +604,11 @@ HOOK_VIEW_OUT, HOOK_VIEW_SIDE, HOOK_VIEW_UP = 0.80, 0.35, 0.35   # m from the ra
 HOOK_VIEW_DROP = 0.06        # m: aim this far under the rods (the hung cups)
 
 
+def is_ego_background(background: str) -> bool:
+    """a background bmkgen/ego/build.py made (ego_scene.json next to it): flat boxes + scan points, small objects"""
+    return (Path(background).parent / "ego_scene.json").exists()
+
+
 def hook_view(background: str, robot_xy=None) -> Optional[dict]:
     """ego hang backgrounds (bmkgen/ego/build.py writes ego_scene.json with the hook rods next to background.usda): a
     fixed camera in front of / beside / above the rack looking at the rods, so the handle on the rod shows (12-07: the
@@ -627,7 +632,7 @@ def hook_view(background: str, robot_xy=None) -> Optional[dict]:
     return {"eye": eye.round(4).tolist(), "target": target.round(4).tolist(), "focal": HOOK_VIEW_FOCAL}
 
 
-HOOK_VIDEO = {"size": (960, 720), "aa": 4, "crf": 23}   # ego hang episodes (hook view): per view at least this size,
+EGO_VIDEO = {"size": (1280, 960), "aa": 4, "crf": 23}   # ego scenes (ego_scene.json next to the background): per view at least this size,
 # DLAA (native resolution; DLSS upscaled a 480 x 360 render and smeared the cup / rods), less compression (12-07)
 LIQUID_MIN_SIZE = (960, 720)            # per view, for episodes with a fluid recording
 
@@ -757,9 +762,9 @@ def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
     if extra is None:
         hv = hook_view(inputs["background"], frames[-1]["base_pos"][:2])
         extra = {"hook": hv} if hv else {}
-    if "hook" in extra:
-        size = [max(size[0], HOOK_VIDEO["size"][0]), max(size[1], HOOK_VIDEO["size"][1])]
-        ep = {"aa": HOOK_VIDEO["aa"], "crf": HOOK_VIDEO["crf"], **ep}
+    if is_ego_background(inputs["background"]):     # 12-07: 960 x 720 -> 1280 x 960 per view (user: sharper)
+        size = [max(size[0], EGO_VIDEO["size"][0]), max(size[1], EGO_VIDEO["size"][1])]
+        ep = {"aa": EGO_VIDEO["aa"], "crf": EGO_VIDEO["crf"], **ep}
     rec = {"hook": str(hook), "out": str(out), "task": task, "frames": len(frames), "speed": speed, "fps": fps,
            "sim_s": round(frames[-1]["t"] - frames[0]["t"], 2), "success": res.get("success"),
            "end_reason": res.get("end_reason"), "inputs": inputs, "read_s": round(time.time() - t0, 1)}
