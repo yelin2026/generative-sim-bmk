@@ -103,7 +103,8 @@ def build_usd(out: Path, base_usd: Path, model: dict):
                            "built by create_bmk tools/dexhand/build_g2_wuji.py")
     # genie's predictive chassis control needs the 90d robot's wheel parking (G2_crsB_wuji has none: 12-07 s8
     # episodes stopped at start with "Predictive chassis pose control requires ... wheelParking:enabled=true")
-    src = Usd.Stage.Open(str(base_usd.parent.parent / "G2_crsB_90d" / "robot_full_body_collision.usda")).GetPrimAtPath("/genie")
+    src_stage = Usd.Stage.Open(str(base_usd.parent.parent / "G2_crsB_90d" / "robot_full_body_collision.usda"))
+    src = src_stage.GetPrimAtPath("/genie")
     g = stage.OverridePrim("/genie")
     for at in src.GetAttributes():
         n = at.GetName()
