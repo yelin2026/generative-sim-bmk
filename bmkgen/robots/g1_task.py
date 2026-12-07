@@ -84,16 +84,24 @@ PLAN_TEMPLATES = ("pick_place", "place_on", "place_slot", "shelf_to_cart", "cart
 # item centre must be above the pelvis for the level palm (oracle IK table 12-07: centre 0.10 above the pelvis reaches
 # 0.30-0.40 m ahead, 0.02 below does not)
 SQUAT_LEVELS = (0.640, 0.567, 0.519)
-ITEM_ABOVE_PELVIS_M = 0.07
-TOP_ABOVE_PELVIS_M = -0.03    # top grasp: grip centre down to this below the pelvis (IK table 12-07: -0.05 at
+ITEM_ABOVE_PELVIS_M = 0.02      # side grasp from here up (the s5 plan check with jitter decides the reach)
+TOP_ABOVE_PELVIS_M = -0.07    # top grasp: grip centre down to this below the pelvis (IK table 12-07: -0.05 at
                               # 0.30 m ahead costs 0-0.02, -0.10 costs 0.02-0.05)
 
 
+SQUAT = False                 # 12-07 sub-tests sub_c1D / c2D / c3D: squatting (0.64 / 0.567 m), the pelvis drifted
+                              # 34-40 cm while the arm reached out (standing: 3-4 cm) -> the G1 reference solution
+                              # grasps and places standing only; lower items are rejected by s5 (plan error)
+
+
 def pelvis_for(z_item: float, top: bool = False) -> float:
-    """pelvis height to work at for an item (grip centre) at z_item: standing if high enough, else the highest squat"""
+    """pelvis height to work at for an item (grip centre) at z_item: standing if high enough, else the highest squat
+    (SQUAT) or None (too low for the standing G1)"""
     need = TOP_ABOVE_PELVIS_M if top else ITEM_ABOVE_PELVIS_M
     if z_item - G1.PELVIS_Z >= need:
         return G1.PELVIS_Z
+    if not SQUAT:
+        return None
     for z in SQUAT_LEVELS:
         if z_item - z >= need:
             return z
@@ -151,11 +159,17 @@ def plan(task: TaskSpec, layout: Layout, assets: Dict[str, AssetMeta]) -> dict:
                        "mode": mode}])
     gpl = next((x for x in layout.placements if x.prim == g["obj"]), None)
     zc = float(gpl.xyz[2]) + float((list(a.com) if a else [0, 0, 0])[2]) if gpl else G1.PELVIS_Z + 0.1
-    top = task.template == "cart_to_surface"          # out of the cart basket: fingers down (side: level palm)
+    # level palm (side grasp) when the item centre is high enough standing, else fingers down (top grasp)
+    top = zc - G1.PELVIS_Z < ITEM_ABOVE_PELVIS_M
     out["grasps"] = [x for x in out["grasps"] if (x["approach"][2] < -0.5) == top] or out["grasps"]
-    out["sites"][0]["pelvis_z"] = pelvis_for(zc + (float(a.size_m[2]) * 0.25 if top and a else 0.0), top)
-    out["sites"][1]["pelvis_z"] = pelvis_for(float(pl["xyz"][2]) + (float(a.com[2]) if a else 0.0))
+    out["sites"][0]["pelvis_z"] = pelvis_for(zc, top)
+    out["sites"][1]["pelvis_z"] = pelvis_for(float(pl["xyz"][2]) + (float(a.com[2]) if a else 0.0), top)
     out["grasp_mode"] = "top" if top else "side"
+    for k in (0, 1):
+        if out["sites"][k]["pelvis_z"] is None:
+            out["error"] = (f"{out['sites'][k]['key']} height {zc if k == 0 else pl['xyz'][2]:.3f} m: too low for the "
+                            f"standing G1 ({'top' if top else 'side'} grasp; squatting drifts, g1_task.SQUAT)")
+            return out
     if not out["grasps"]:
         out["error"] = f"{aid}: no grasp fits the Dex1 ({G1.DEX1['max_width_m']} m)"
     return out

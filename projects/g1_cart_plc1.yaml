@@ -18,15 +18,24 @@ assets:
   - {id: toy_box, path: "{assets_root}/objects/benchmark/box/benchmark_box_002/Aligned.usda",
      provided: {annotation: {category: box, name_zh: 积木玩具盒, aliases: [toy box, building block box]}}}
   - {id: shopping_cart, path: "{assets_root}/objects/benchmark/shopping_cart/benchmark_shopping_cart_000/Aligned.usda"}
+  - {id: carton_c, path: "{assets_root}/objects/benchmark/carton/benchmark_carton_003/Aligned.usda",
+     provided: {annotation: {category: box, name_zh: 纸箱, aliases: [carton]}, physics: {params: {mass_kg: 2.0}}}}
+  - {id: carton_b, path: "{assets_root}/objects/benchmark/carton/benchmark_carton_001/Aligned.usda",
+     provided: {annotation: {category: box, name_zh: 纸箱, aliases: [carton]}, physics: {params: {mass_kg: 3.0}}}}
 robot: {preset: g1}
+# G1 (12-07): the basket floor (0.47 m) is out of the standing G1's reach and squatting drifts 34-40 cm
+# (sub-tests sub_c3D): two cartons stacked in the basket (0.087 + 0.229 m) raise the item to ~0.79 m, side grasp
+# standing over the rim (0.73 m); top grasps into the basket were out of reach from the cart side (12-07 plc*_e)
 tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
     - {id: plc1_cart_to_shelf, template: cart_to_surface, src: north_wall_shelf_3_lower, dst: north_wall_shelf_3_lower,
-       bind: {obj: toy_box, container: shopping_cart, lie: true},
-       name_zh: "PLC-1 购物车→货架：把购物车里的商品放回货架层", zh: ["购物车里倒放着一个积木玩具盒，把它拿出来，立着放回面前的货架上"],
-       en: ["A toy box lies on its side in the shopping cart. Take it out and put it back upright on the shelf in front of you."]}
+       bind: {obj: toy_box, container: shopping_cart, riser: [carton_b, carton_c]},
+       name_zh: "PLC-1 购物车→货架：把购物车里的商品放回货架层", zh: ["购物车里有一个积木玩具盒，把它拿出来，立着放回面前的货架上"],
+       en: ["There is a toy box in the shopping cart. Take it out and put it back upright on the shelf in front of you."]}
+# G1: the box stands in the basket (G2 version: lying, turned upright in the hand; the G1 Dex1 reference solution has no
+# in-hand turn), top grasp out of the basket squatting, put upright on the shelf layer
 layout: {host: gpu4b, per_task: 6, min_layouts: 5, n_try: 3000, place_reach_max_m: 0.95, verify_rounds: 6}
 physics: {host: gpu4b}
 accept: {oracle: {port_base: 23500}}

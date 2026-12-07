@@ -17,6 +17,10 @@ assets:
   - {id: cola, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda"}
   - {id: shopping_cart, path: "{assets_root}/objects/benchmark/shopping_cart/benchmark_shopping_cart_000/Aligned.usda"}
 robot: {preset: g1}
+# G1 (12-07): the reference solution grasps standing only (SONIC squatting drifted 34-40 cm while the arm reached,
+# sub-tests sub_c1D / c2D / c3D), i.e. items with their centre >= ~0.85 m:
+# GRS-2 on G1: as G2 (wall shelf lower layer 0.836 m); the gondola middle layer (1.04 m, cola grasped at 1.10 m)
+# made the G1 fall in 5 of 6 episodes (12-07 batch)
 tasks:
   templates: []
   require_mobile_share: 0.0
@@ -26,7 +30,7 @@ tasks:
        en: ["Take the cola from the shelf and put it into the shopping cart next to you."]}
 # shelf_grasp_reach_max_m: accept 20261205_001714 - level shelf grasp approach stalled for every item 0.630-0.631 m ahead of
 # the base (L2 L3 L5), succeeded at 0.593-0.620 (L0 L1 L4 L6 L7)
-layout: {host: gpu4, per_task: 6, min_layouts: 5, n_try: 3000, shelf_grasp_reach_max_m: 0.625}
+layout: {host: gpu4, per_task: 10, min_layouts: 5, n_try: 3000, shelf_grasp_reach_max_m: 0.625}
 physics: {host: gpu4b}
 accept: {oracle: {port_base: 23300}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

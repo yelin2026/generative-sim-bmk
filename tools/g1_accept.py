@@ -106,7 +106,9 @@ def read_result(host, W):
 class Job:
     def __init__(self, ctx, e, policy, tag):
         self.ctx, self.e, self.policy, self.tag = ctx, e, policy, tag
-        self.W = run_dir(ctx, e["task"], tag)
+        # one fresh dir per attempt: a launch retried after an ssh error (rc 255) whose command did run must not wipe
+        # and restart the running episode (12-07: logs deleted, two episodes on one dir / port)
+        self.W = run_dir(ctx, e["task"], f"{tag}_{time.strftime('%m%d%H%M%S')}_{id(self) % 1000:03d}")
         self.res = None
 
 
@@ -117,8 +119,9 @@ def launch_and_wait(job, host, gpu, port, video):
     env = f"EVAL_CODE={EVAL_CODE} BMKGEN_CODE={BMKGEN_CODE} VIDEO={video} MAP_FROM={MAP_FROM} MAP_TO={MAP_TO}"
     for k, v in (job.ctx.p.raw.get("g1_episode_env") or {}).items():
         env += f" {k}={shlex.quote(str(v))}"
-    cmd = (f"rm -rf {W} && mkdir -p {W} && cd {W} && {env} setsid nohup bash {BMKGEN_CODE}/tools/g1_episode.sh "
-           f"{man} {job.e['task']} {W} {port} {job.policy} {gpu} > {W}/launch.log 2>&1 < /dev/null & echo ok")
+    cmd = (f"mkdir -p {os.path.dirname(W)} && if mkdir {W} 2>/dev/null; then cd {W} && {env} setsid nohup bash "
+           f"{BMKGEN_CODE}/tools/g1_episode.sh {man} {job.e['task']} {W} {port} {job.policy} {gpu} > {W}/launch.log 2>&1 "
+           f"< /dev/null & fi; echo ok")
     rc, out = sh(host, cmd)
     if "ok" not in out:
         return {"end_reason": "launch_failed", "detail": out[-300:]}
@@ -180,8 +183,12 @@ def cmd_run(a):
     slots = []
     for s in a.slots:
         host, gpus = s.split(":")
+        per = a.per_gpu
+        if "@" in gpus:
+            gpus, per = gpus.split("@")
+            per = int(per)
         for g in gpus.split(","):
-            for k in range(a.per_gpu):
+            for k in range(per):
                 slots.append((host, g))
     q = queue.Queue()
     store = {}
@@ -257,9 +264,22 @@ def cmd_run(a):
             ok = r.get("success") if job.policy == "oracle" else null_ok(e["template"], r, job.policy)
             log(f"[{host}:{gpu}#{i}] {ctx.p.name} {e['task']} {job.policy} -> {'OK' if ok else 'FAIL'} "
                 f"({r.get('end_reason')} {r.get('failure_tags')} steps {r.get('steps_used')} wall {r.get('wall_s')})")
+            crashed = r.get("end_reason") in ("no_result", "launch_failed", "wall_timeout")
+            if crashed:                       # Isaac died at start (devbox pid limit: many Kit starts at once): not a try
+                with LOCK:
+                    rs = runs_of(ctx, e)
+                    if job.policy == "oracle":
+                        rs["oracle"].remove(r)
+                    rs.setdefault("crashes", []).append(r)
+                    n_crash = len(rs["crashes"])
+                save(ctx)
+                if n_crash <= a.crash_retries:
+                    time.sleep(30)
+                    q.put(Job(ctx, e, job.policy, job.tag + "c"))
+                    continue
             if job.policy == "oracle":
                 tries = len(runs_of(ctx, e)["oracle"])
-                if not r.get("success") and tries < a.oracle_tries:
+                if not r.get("success") and tries < a.oracle_tries and not crashed:
                     q.put(Job(ctx, e, "oracle", f"oracle_{tries}"))
                 else:
                     with LOCK:
@@ -372,6 +392,7 @@ def main():
     r.add_argument("--slots", nargs="+", required=True, help="host:gpu,gpu ... (e.g. mm-dev4b:0,1,2,3)")
     r.add_argument("--per-gpu", type=int, default=2)
     r.add_argument("--oracle-tries", type=int, default=2)
+    r.add_argument("--crash-retries", type=int, default=4, help="episodes that crashed at start, per layout")
     r.add_argument("--tasks", default="", help="task ids (comma list)")
     r.add_argument("--layouts", default="", help="layout names (comma list)")
     r.add_argument("--video", type=int, default=0)

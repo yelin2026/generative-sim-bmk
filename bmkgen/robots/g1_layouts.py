@@ -40,18 +40,26 @@ def _ahead(st, x, y):
     return (st[0] + c * x - s * y, st[1] + s * x + c * y)
 
 
-def item_at_stance(S, surf, aid, removed, xr=ITEM_X, yr=ITEM_Y, taken=()):
+LOW_TOP_Z = 0.80               # surfaces below this: top grasp (item centre under the pelvis), stance closer
+LOW_ITEM_X = (0.25, 0.31)      # top grasp reach standing (IK table 12-07: 0.20-0.30 m at 0-5 cm under the pelvis)
+LOW_EDGE_MIN_M = 0.18          # a low table edge is under the hips: the pelvis can stand closer
+
+
+def item_at_stance(S, surf, aid, removed, xr=None, yr=ITEM_Y, taken=()):
     """(stance, xy) with the item at pelvis (x, y) in xr x yr, on the free part of surf"""
     S5 = _S5()
     w = S.w
     a = w.asset(aid)
+    low = float(surf.top_z) < LOW_TOP_Z
+    xr = xr or (LOW_ITEM_X if low else ITEM_X)
+    edge_min = LOW_EDGE_MIN_M if low else EDGE_MIN_M
     reg = w.free_region(surf, removed).buffer(-(a.radius + S5.rules.PLACE_EDGE_MARGIN_M))
     for q, rq in taken:
         reg = reg.difference(S5._pt(q).buffer(a.radius + rq + S5.rules.OBJECT_GAP_M))
     for _ in range(TRIES):
-        st = S.stance(surf, need_area=0.002, removed=removed, radius=a.radius)
+        st = S.stance(surf, need_area=0.0, removed=removed, radius=a.radius)   # free spot checked below (G1 x / y box)
         from shapely.geometry import Polygon
-        if S5._pt(st[:2]).distance(Polygon(surf.polygon)) < EDGE_MIN_M:
+        if S5._pt(st[:2]).distance(Polygon(surf.polygon)) < edge_min:
             continue
         for _ in range(12):
             p = _ahead(st, float(S.rng.uniform(*xr)), float(S.rng.uniform(*yr)))
@@ -152,6 +160,20 @@ def _cart_stance(S, fl, cid, q_local, grid, near_xy):
     return None if best is None else best[1]
 
 
+WALK_MAX_PLACE_M = 3.0         # cart -> surface: the grasp stance faces a long side of the cart (often the far one)
+WALK_MAX_M = 1.6               # geodesic walk between the grasp and the place stance (12-07 GRS-2 L1: 1.07 m apart,
+                               # 12.3 m around the cart, the robot fell on the way)
+
+
+def walk_m(S, grid, a, b):
+    """geodesic distance a -> b on grid (nav radius of the robot), inf if unreachable"""
+    D = S.w.dfield((float(a[0]), float(a[1])), grid)
+    i, j = grid.to_cell(b[:2])
+    if not (0 <= i < D.shape[0] and 0 <= j < D.shape[1]):
+        return math.inf
+    return float(D[i, j])
+
+
 def s_pick_cart(S, tp):
     """GRS shelf -> cart: item on the src layer in front of the grasp stance, the cart parked beside that stance, a
     second stance facing the basket (turn / step, <= CART_TURN_MAX_M away); the item is dropped from DROP_ABOVE_RIM_M
@@ -176,6 +198,8 @@ def s_pick_cart(S, tp):
             st2 = _cart_stance(S, fl, cid, q, grid, st[:2])
             if st2 is None or math.hypot(st2[0] - st[0], st2[1] - st[1]) > C.CART_TURN_MAX_M:
                 raise S5.SampleError("no stance facing the basket near the grasp stance")
+            if walk_m(S, grid, st, st2) > WALK_MAX_M:
+                raise S5.SampleError("basket stance too far to walk around the cart")
             break
         except S5.SampleError as e:
             err = e
@@ -194,7 +218,7 @@ def s_pick_cart(S, tp):
     return L
 
 
-CART_SIDE_GAP_M = 0.07         # robot footprint to the cart side it faces
+CART_SIDE_GAP_M = 0.12         # robot footprint to the cart side it faces (0.07: the stand stopped short, 12-07)
 CART_WALL_M = 0.012            # item to the basket wall next to the robot
 
 
@@ -210,7 +234,7 @@ def s_cart_place(S, tp):
     dst = S.surf("dst")
     aid, cid = b["obj"], b["container"]
     a, ca = w.asset(aid), w.asset(cid)
-    removed = sum((w.scene_prims_of(x) for x in set([aid, cid])), [])
+    removed = sum((w.scene_prims_of(x) for x in set([aid, cid] + list(b.get("riser") or []))), [])
     inner = ca.container_inner or {"lo": list(ca.lo), "hi": list(ca.hi)}
     ilo, ihi = np.asarray(inner["lo"], float), np.asarray(inner["hi"], float)
     half_out = max(abs(float(ca.lo[1])), abs(float(ca.hi[1])))
@@ -241,7 +265,7 @@ def s_cart_place(S, tp):
                 cand = (float(pel[0]), float(pel[1]), th)
                 if grid.rect_clearance(cand[:2], th, w.fp) < S5.rules.ROBOT_START_CLEARANCE_M or not w.on_main(cand[:2]):
                     continue
-                if math.hypot(cand[0] - st2[0], cand[1] - st2[1]) > C.CART_TURN_MAX_M:
+                if math.hypot(cand[0] - st2[0], cand[1] - st2[1]) > C.CART_TURN_MAX_M or walk_m(S, grid, st2, cand) > WALK_MAX_PLACE_M:
                     continue
                 st1, q = cand, (qx, qy, wq)
                 break
@@ -255,15 +279,41 @@ def s_cart_place(S, tp):
     qx, qy, wq = q
     cprim = S.uprim(cid)
     zi = float(fl["z"]) + float(ilo[2]) - float(a.lo[2]) + 0.005
+    support = cprim
+    risers = []
+    z_floor = float(fl["z"]) + float(ilo[2])
+    for k, rid in enumerate(b.get("riser") or []):          # stacked boxes, long side along the cart, against the wall
+        ra = w.asset(rid)                                     # next to the robot (its item rests on the top one)
+        ex, ey = float(ra.hi[0] - ra.lo[0]), float(ra.hi[1] - ra.lo[1])
+        ryaw = 0.0 if ex >= ey else 90.0                      # long side along the cart x
+        hx, hy = (max(ex, ey) / 2, min(ex, ey) / 2)
+        side = 1.0 if qy > 0 else -1.0
+        wall = min(abs(ilo[1]), abs(ihi[1]))
+        cy = side * max(0.0, wall - hy - 0.008)
+        cx = float(np.clip(qx, ilo[0] + hx + 0.01, ihi[0] - hx - 0.01))
+        cw = cxy + R @ [cx, cy]
+        rz = z_floor - float(ra.lo[2]) + 0.003
+        risers.append(S5.Placement(S.uprim(rid), rid, (round(float(cw[0]), 4), round(float(cw[1]), 4), round(rz, 4)),
+                                   round(fl["yaw_deg"] + ryaw, 2), support))
+        support = risers[-1].prim
+        z_floor = rz + float(ra.hi[2]) + 0.002
+        top_c, top_h = (cx, cy), (hx, hy)
+    if risers:                                                # item on the top box, on its robot-side half
+        side = 1.0 if qy > 0 else -1.0
+        qy = top_c[1] + side * max(0.0, top_h[1] - a.radius - 0.012)
+        qx = float(np.clip(qx, top_c[0] - top_h[0] + a.radius + 0.01, top_c[0] + top_h[0] - a.radius - 0.01))
+        wq = cxy + R @ [qx, qy]
+        zi = z_floor - float(a.lo[2]) + 0.003
     item = S5.Placement(S.uprim(aid), aid, (round(float(wq[0]), 4), round(float(wq[1]), 4), round(zi, 4)),
-                        round(float(S.rng.uniform(-180, 180)), 2), cprim)
+                        round(float(S.rng.uniform(-180, 180)), 2), support)
     gz = w.plane_z(dst, g)
     tg_g = {"kind": "grasp", "obj": item.prim, "local": [0, 0, 0], "approach": "top"}
     tg_p = {"kind": "place", "obj": None, "xyz": [float(g[0]), float(g[1]), float(gz - a.lo[2] + 0.01)], "approach": "top"}
     geo = {"goal_polygon": dst.polygon, "goal_top_z": dst.top_z, "goal_xy": [round(float(g[0]), 4), round(float(g[1]), 4)],
            "furniture": [dst.polygon]}
     sites = [{"stance": S5._st(st1), "targets": [tg_g]}, {"stance": S5._st(st2), "targets": [tg_p]}]
-    L = S._layout(S.start_for(st1[:2], grid=grid), [item], sites, geo, floor={cprim: fl}, removed=removed, primary=item.xyz[:2])
+    L = S._layout(S.start_for(st1[:2], grid=grid), [item] + risers, sites, geo, floor={cprim: fl}, removed=removed,
+                  primary=item.xyz[:2])
     L.params["stance_source"] = "g1"
     L.params["card_objs"] = {"obj": item.prim}
     L.params["diverse_xy"] = list(fl["xy"])
