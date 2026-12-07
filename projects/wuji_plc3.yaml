@@ -1,6 +1,7 @@
 # 12-07 Wuji 灵巧手（genie G2_crsB_wuji，robot.hand: wuji）版，派生自 projects/dex_plc3.yaml；可乐 -> 积木玩具盒（Wuji 捏合开口约 6.5 cm）
 # PLC-3 灵巧手：购物车里的可乐放到收银台
 # 12-07 Wuji 灵巧手验证（bmkgen/dexhand.py, robot.hand: wuji），派生自 projects/nine_cart_plc3.yaml
+# 12-08 00:00 积木玩具盒 -> 小积木（4 cm）：水平捏合的 Wuji 实测张开 54 mm，4.8 cm 的盒子放手时就被碰开
 name: wuji_plc3_g2m
 out: '{assets_root}/bmkgen_out/20261207_wuji/wuji_plc3_g2m'
 path_map:
@@ -20,15 +21,15 @@ scene:
 assets:
 - id: shopping_cart
   path: '{assets_root}/objects/benchmark/shopping_cart/benchmark_shopping_cart_000/Aligned.usda'
-- id: toy_box
-  path: '{assets_root}/objects/benchmark/box/benchmark_box_002/Aligned.usda'
+- id: block_s
+  path: '{assets_root}/objects/benchmark/building_blocks/benchmark_building_blocks_073/Aligned.usda'
   provided:
     annotation:
-      category: box
-      name_zh: 积木玩具盒
+      category: block
+      name_zh: 小积木
       aliases:
-      - toy box
-      - building block box
+      - small block
+      - toy block
 robot:
   hand: wuji
   id: g2_crsb_90d_wuji
@@ -43,13 +44,13 @@ tasks:
     src: checkout_counter_main
     dst: checkout_counter_main
     bind:
-      obj: toy_box
+      obj: block_s
       container: shopping_cart
     name_zh: PLC-3 购物车→收银台：把购物车里的商品放到收银台上
     zh:
-    - 把购物车里的积木玩具盒拿出来，放到收银台台面上
+    - 把购物车里的小积木拿出来，放到收银台台面上
     en:
-    - Take the toy box out of the shopping cart and put it on the checkout counter.
+    - Take the small block out of the shopping cart and put it on the checkout counter.
 layout:
   host: gpu4b
   per_task: 12
