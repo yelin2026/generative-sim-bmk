@@ -25,7 +25,7 @@ tasks:
        name_zh: "GRS-2 货架→购物车：从货架层上拿一瓶饮料放进购物车", zh: ["把货架上的可乐拿下来，放进旁边的购物车里"],
        en: ["Take the cola from the shelf and put it into the shopping cart next to you."]}
 layout: {host: gpu8b, per_task: 6, min_layouts: 5, n_try: 3000}
-physics: {host: gpu8b}
+physics: {host: gpu8b, local_fallback: false, workers: 1}   # never Isaac on the workstation; 1 Kit (mm-dev8 pid limit: 2 of 3 Kits aborted 12-07)
 accept: {oracle: {port_base: 24300}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:

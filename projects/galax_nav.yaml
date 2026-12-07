@@ -31,7 +31,7 @@ tasks:
     - {id: nav_turn, template: nav_goto, src: checkout_counter_main, bind: {landmark: cola, route: turn},
        name_zh: "NAV-2 转弯后到达目标", zh: ["绕过货架拐到收银台前，面朝台上的可乐停下"], en: ["Go around the shelves to the checkout counter and stop facing the cola."]}
 layout: {host: gpu8b, per_task: 6, min_layouts: 5, n_try: 2000}
-physics: {host: gpu8b}
+physics: {host: gpu8b, local_fallback: false, workers: 1}   # never Isaac on the workstation; 1 Kit (mm-dev8 pid limit: 2 of 3 Kits aborted 12-07)
 accept: {oracle: {port_base: 24000}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:

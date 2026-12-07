@@ -29,7 +29,7 @@ tasks:
     - {id: nav_avoid, template: nav_avoid, src: checkout_counter_main, bind: {landmark: cola, obstacles: [carton_a, carton_b]},
        name_zh: "NAV-3 避开障碍物到达目标", zh: ["走到收银台前，面朝台上的可乐停下；路上有纸箱，别碰到"], en: ["Go to the checkout counter and stop facing the cola; there are cartons in the aisle, do not touch them."]}
 layout: {host: gpu8b, per_task: 6, min_layouts: 5, n_try: 2000}
-physics: {host: gpu8b}
+physics: {host: gpu8b, local_fallback: false, workers: 1}   # never Isaac on the workstation; 1 Kit (mm-dev8 pid limit: 2 of 3 Kits aborted 12-07)
 accept: {oracle: {port_base: 24100}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:
