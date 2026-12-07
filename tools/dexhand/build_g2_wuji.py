@@ -117,6 +117,17 @@ def build_usd(out: Path, base_usd: Path, model: dict):
         elif n == "omni:scripting:scripts":
             v = Sdf.AssetPathArray([rel(x) for x in v])
         g.CreateAttribute(n, at.GetTypeName()).Set(v)
+    # ... and its chassis: G2_crsB_wuji is the table-top variant, its wheel joints are locked (limits 0..0, 1.7 Nm/deg
+    # drives); 12-08 wuji_grs1 s8: the base never moved. Copy the 90d wheel joint drives / limits.
+    for jp_ in src_stage.GetPrimAtPath("/genie/joints").GetChildren():
+        if "chassis" not in jp_.GetName() or not base.GetPrimAtPath(jp_.GetPath()).IsValid():
+            continue
+        dst = stage.OverridePrim(jp_.GetPath())
+        for at in jp_.GetAttributes():
+            n = at.GetName()
+            if (n.startswith(("drive:", "physxJoint:", "physxLimit:")) or n in ("physics:lowerLimit", "physics:upperLimit")) \
+                    and at.HasAuthoredValue():
+                dst.CreateAttribute(n, at.GetTypeName()).Set(at.Get())
     cache = UsdGeom.XformCache()
     T_g = cache.GetLocalToWorldTransform(base.GetPrimAtPath("/genie"))
     for side, cfg in SIDES.items():
