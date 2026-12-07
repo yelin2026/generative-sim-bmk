@@ -34,10 +34,12 @@ SPEED = {"arm": 0.9, "straight": 0.12}       # rad/s of the largest joint move, 
 CLOSE_S, RELEASE_S, HOLD_S = 1.2, 0.8, 0.5
 NAV_TOL = (0.03, 3.0)             # m, deg: base within this of a waypoint goes on
 NAV_V = 0.5                       # m/s: the runner limits too; rows are spaced at this speed
-CARRY_LOCAL = [0.40, -0.15, 1.05]  # tool point while driving, base_link frame (base_link is at the floor): high
+CARRY_LOCAL = [0.28, -0.18, 1.05]  # tool point while driving, base_link frame (base_link is at the floor): high, near the chassis front (12-08 GRS-3 L1:
+                                  # at 0.40 the can swept the shelf while turning in place)
                                   # over shelf / cart edges, near the body (12-07 o2: 0.25 m dragged the apple off)
 CARRY_TORSO = {"torso_joint1": 0.45, "torso_joint2": -0.4, "torso_joint3": 0.0, "torso_joint4": 0.0}  # OmniGibson high
-NAV_V_CARRY = 0.3
+NAV_V_CARRY = 0.2                 # m/s and deg/s with an object in the hand (12-08: the Wuji top grasp let the can /
+NAV_W_CARRY = 25.0                # apple slip out at 0.3 m/s, 60 deg/s: PLC-3 L1 b, GRS-1 accept)
 VIA_UP, VIA_BACK = 0.20, 0.15
 
 
@@ -122,17 +124,26 @@ class Robot:
         if q_free is not None:                      # plain IK from the caller's seed (tucked + plan torso hint)
             qf, pef, ref = self.ik(gtype, T_base, q_free)
             cands.append((qf, pef + math.radians(ref) * 0.3, pef))
+            if ceiling_z is not None:               # shelf: also from the squat poses (OmniGibson low / middle): the
+                for tp in ("low", "middle"):        # s5 knee rule keeps the knee behind the chassis, which leaves no
+                    seed = dict(q_free, **dict(zip(self.torso, R1.TORSO_POSES[tp])))   # low-shelf grasp (GRS-3)
+                    qf, pef, ref = self.ik(gtype, T_base, seed)
+                    cands.append((qf, pef + math.radians(ref) * 0.3, pef))
         self._support_z = support_z
         scored = []
         for q, c, pe_ in cands:
             pen = self.self_near(q) + self.ceiling_pen(q, T_base, ceiling_z)
             if support_z is not None:
-                pen += self.sv.body_low(self.sv.ch.vec(q), support_z, R1.FOOTPRINT_FB[0])
+                # what lies below the support starts at the shelf front (~0.12 m before the target) on a shelf, at the
+                # chassis front on a table / cart (GRS-3: the squat torso between chassis and shelf is free air)
+                front = float(T_base[0, 3]) - 0.12 if ceiling_z is not None else R1.FOOTPRINT_FB[0]
+                pen += self.sv.body_low(self.sv.ch.vec(q), support_z, front)
             scored.append((q, c + pen, pe_, pen))
         # the plain IK (seeded tucked + plan torso hint) when it is clean: its posture tracked without contacts in the
         # 12-07 o6 runs; the constrained solver's posture (o7) was blocked by the robot itself
-        if len(scored) > 1 and scored[1][2] < 0.005 and scored[1][3] < 1e-4:
-            return scored[1][:3]
+        clean = [x for x in scored[1:] if x[2] < 0.005 and x[3] < 1e-4]
+        if clean:
+            return min(clean, key=lambda x: x[1])[:3]
         return min(scored, key=lambda x: x[1])[:3]
 
     BODY_SPH = None
@@ -182,7 +193,7 @@ class Robot:
                 if l == "base_link":
                     continue
                 pc = (self.sv.ch.link_pose(q, l) @ o)[:3]
-                if pc[2] + r > float(ceiling_z) - 0.03 and pc[0] + r > x_e:
+                if pc[0] + r > x_e:                  # the shelf front is solid floor to top: no torso part past it
                     c += pc[0] + r - x_e
             for l in ("right_arm_link2", "right_arm_link3", "right_arm_link4"):
                 pc = self.sv.ch.link_pose(q, l)[:3, 3]
@@ -281,7 +292,7 @@ class Oracle:
                     if jmp > max_jump and sub < 16:
                         ok = False
                         break
-                    worst, jump = max(worst, pe), max(jump, jmp)
+                    worst, jump = max(worst, pe + math.radians(re) * 0.1), max(jump, jmp)   # 10 cm per rad
                     qq = qn
                     us.append({k: qn[k] for k in keys})
                 if ok:
@@ -313,7 +324,7 @@ class Oracle:
         q_to = dict(t[which])
         return self.emit_joints(q_to, speed=10.0, min_s=dur)
 
-    def base_rows(self, obs, stance, route=None, v=NAV_V):
+    def base_rows(self, obs, stance, route=None, v=NAV_V, w_deg=60.0):
         pts = [list(map(float, w)) for w in (route or [])] + [list(map(float, stance))]
         cur = list(obs["base_pose"])
         rows = []
@@ -322,7 +333,7 @@ class Oracle:
                 w = [w[0], w[1], math.degrees(math.atan2(w[1] - cur[1], w[0] - cur[0]))]
             d = math.hypot(w[0] - cur[0], w[1] - cur[1])
             dyaw = wrap_deg(w[2] - cur[2])
-            n = max(1, int(math.ceil(max(d / v, abs(dyaw) / 60.0) * CTRL_HZ)))
+            n = max(1, int(math.ceil(max(d / v, abs(dyaw) / w_deg) * CTRL_HZ)))
             for i in range(1, n + 1):
                 s = i / n
                 rows.append([cur[0] + (w[0] - cur[0]) * s, cur[1] + (w[1] - cur[1]) * s, cur[2] + dyaw * s])
@@ -357,20 +368,45 @@ class Oracle:
         T = H.TYPES[gtype]
         byaw = math.atan2(Tb[1, 0], Tb[0, 0])
         centre = np.array([To[0, 3] + com[0], To[1, 3] + com[1], bottom + sz[2] * float(rule["zf"])])
+        tcp_w = np.asarray(rule["tcp_xyz"], float)
+        cont = self.container(obs, To[:3, 3])
+        if cont is not None and mode != "top":
+            # in a cart: only from above (a side approach goes through the basket wall; 12-07 PLC-3 o4-o6)
+            mode = "top"
+            depth = float(sz[2])
+            centre[2] = bottom + sz[2] * 0.5
+            tcp_w = np.asarray(H.tcp_for_width(gtype, depth, width), float)
         if mode == "top" and not rule.get("round"):
             ax = To[:3, rule["width_axis"]]          # fingers along the object's narrow axis
             a0 = math.degrees(math.atan2(ax[1], ax[0]) - byaw)
-            yaws = [a0 + d for d in (0, 180, 10, -10, 190, 170)]
+            yaws = [a0 + d for d in ((0, 180, 10, -10, 190, 170) if cont is None else
+                                     (0, 180, 10, -10, 190, 170, 20, -20, 200, 160, 30, -30, 210, 150))]
         elif mode == "top":
-            yaws = [0, 20, -20, 40, -40, 60, -60, 90]
+            yaws = [0, 20, -20, 40, -40, 60, -60, 90] if cont is None else list(range(0, 360, 15))
         else:
             yaws = [0, 15, -15, 30, -30, 45, 60, 90, 120]    # front first (12-07 GRS-2 o1: from the side the hand swept the shelf)
-        tcp_w = np.asarray(rule["tcp_xyz"], float)
         tcp0 = np.asarray(T["tcp_xyz"], float)
         q0 = {k: v for k, v in self.qnow(obs).items() if k in self.rob.arm + self.rob.torso}
         q0.update(self.torso_hint("grasp"))
         best = None
-        for yd in yaws:
+        ceil0 = next((st.get("ceiling_z") for st in self.p.get("sites", []) if st.get("key") == "grasp"), None)
+        cands = [(mode, yd, centre, tcp_w, float(T.get("pre_back_m", 0.2)), 0.0) for yd in yaws]
+        alt_top = False
+        low_shelf = ceil0 is not None and float(ceil0) - (bottom + sz[2] * 0.5) < 0.41   # clearance board - can centre: GRS-3 0.39, GRS-2 0.43
+        if low_shelf and mode == "side" and rule.get("round"):
+            # upright can on a shelf: also from above, pre-grasp kept under the board (12-08 GRS-3: the diagonal side
+            # approach put the thumb / wrist into the shelf post); preferred when reachable
+            c_top = centre.copy()
+            c_top[2] = bottom + sz[2] * 0.5
+            # palm + wrist rise ~0.2 m above the grasp centre: keep the pre-grasp that far under the board
+            pre_top = max(0.05, min(0.2, float(ceil0) - 0.30 - float(c_top[2])))
+            tw = np.asarray(H.tcp_for_width(gtype, float(sz[2]), width), float)
+            # side stays first choice when it comes in nearly straight (GRS-2 side yaw 30 succeeded in sim); a side
+            # approach of 45 deg or more is ranked behind the top grasp
+            cands = [(m_, y_, c_, t_, p_, 0.01 if abs(y_) >= 45 else 0.0) for m_, y_, c_, t_, p_, _ in cands] + \
+                    [("top", yd, c_top, tw, pre_top, 0.004) for yd in range(0, 360, 30)]
+            alt_top = True
+        for mode, yd, centre, tcp_w, pre_back, mode_pen in cands:
             a = byaw + math.radians(yd)
             if mode == "top":
                 ap = np.array([0, 0, -1.0])
@@ -386,13 +422,19 @@ class Oracle:
             Tg[:3, :3] = Rg
             Tg[:3, 3] = centre + R7 @ (tcp0 - tcp_w)                     # chain TCP (tcp0) where tcp_w meets the centre
             Tp = Tg.copy()
-            Tp[:3, 3] = Tg[:3, 3] - ap * float(T.get("pre_back_m", 0.2)) + (np.array([0, 0, PRE_UP]) if mode == "side" else 0)
+            Tp[:3, 3] = Tg[:3, 3] - ap * pre_back + (np.array([0, 0, PRE_UP]) if mode == "side" else 0)
             Tl = Tg.copy()
             Tl[2, 3] += LIFT
             # grasp pose first (arm + torso searched), then the approach / lift paths by continuation IK from it with
             # that torso (12-07 o5: pre first, then a torso-held straight-in fell 10-28 cm short on GRS-2/3, PLC-1/2)
-            ceil = next((st.get("ceiling_z") for st in self.p.get("sites", []) if st.get("key") == "grasp"), None)
+            ceil = ceil0
+            wall = self.wall_pen(cont, centre, fing, ap) if cont is not None else 0.0
+            if wall > 0.02:
+                continue
             qg, cost_g, pe_g = self.rob.ik_safe(gtype, Tbi @ Tg, support_z=bottom, ceiling_z=ceil, q_free=q0)
+            cost_g += wall
+            if cont is not None:
+                cost_g += self.arm_wall_pen(cont, qg, Tb)
             re_g = 0.0
             if cost_g > 0.015:
                 pe_g = max(pe_g, cost_g)
@@ -402,15 +444,78 @@ class Oracle:
             else:
                 path_b, w_b = self.straight(obs, gtype, Tbi @ Tg, Tbi @ Tp, qg)       # grasp -> pre (reversed later)
                 path_u, w_u = self.straight(obs, gtype, Tbi @ Tg, Tbi @ Tl, qg)
-                cost = cost_g + w_b + w_u + 0.0001 * abs(yd - yaws[0])
+                # shelf (board above known): strongly prefer the front approach (12-07 GRS-3: a 60 deg diagonal
+                # approach put the thumb / wrist into the shelf post)
+                cost = cost_g + w_b + w_u + 0.0001 * abs(yd - yaws[0]) + mode_pen
             if best is None or cost < best["cost"]:
                 best = {"cost": cost, "yaw": yd, "type": gtype, "mode": mode, "Tw": (Tg, Tp, Tl), "qg": qg,
                         "path_b": path_b, "path_u": path_u, "err": [round(w_b, 4), round(pe_g, 4), round(w_u, 4)]}
-            if cost < 0.006:
+            if cost < 0.006 and not (alt_top and mode == "side" and abs(yd) >= 45):
                 break
+        if best is None:
+            raise RuntimeError("no grasp direction keeps the fingers inside the container")
         self.log(f"grasp plan: {best['mode']} {best['type']} yaw {best['yaw']} cost {best['cost']:.4f} "
                  f"pos err pre/grasp/lift {best['err']} width {width:.3f} depth {depth:.3f}", cost=best["cost"])
         return best
+
+    def container(self, obs, p_obj):
+        """the cart the object stands in: (centre xy, yaw, half extents) from ground truth + its s1 annotation, or None"""
+        objs = (obs.get("truth") or {}).get("objects") or {}
+        name = next((n for n in objs if "cart" in n.lower() and n != self.p.get("obj")), None)
+        if name is None:
+            return None
+        if not hasattr(self, "_cart_size"):
+            self._cart_size = None
+            import glob
+            out = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(self.p.get("_path", "")))))
+            for f in glob.glob(os.path.join(out, "artifacts", "s1_annotate", "*.json")):
+                try:
+                    d = json.load(open(f))
+                except Exception:   # noqa: BLE001
+                    continue
+                if str(d.get("category", "")).lower() in ("cart", "shopping_cart") and d.get("size_m"):
+                    self._cart_size = d["size_m"]
+                    break
+        if self._cart_size is None:
+            return None
+        c = objs[name]
+        yaw = math.atan2(2 * (c[3] * c[6] + c[4] * c[5]), 1 - 2 * (c[5] ** 2 + c[6] ** 2))
+        hx, hy = self._cart_size[0] / 2, self._cart_size[1] / 2
+        d = np.asarray(p_obj[:2]) - np.asarray(c[:2])
+        lx, ly = math.cos(-yaw) * d[0] - math.sin(-yaw) * d[1], math.sin(-yaw) * d[0] + math.cos(-yaw) * d[1]
+        if abs(lx) > hx or abs(ly) > hy:
+            return None
+        return (np.asarray(c[:2], float), yaw, hx, hy, float(c[2]) + self._cart_size[2] / 2)
+
+    def wall_pen(self, cont, centre, fing, ap, margin=0.04):
+        """how far the hand (fingertips 10 cm along the fingers, heel 5 cm back, palm sides 4.5 cm) reaches past the
+        basket walls (cart footprint shrunk by margin); 12-07 PLC-1: the fingers pushed the box against the wall"""
+        c, yaw, hx, hy = cont[:4]
+        side = np.cross(ap, fing)
+        pts = [centre + fing * 0.10, centre - fing * 0.05, centre + side * 0.045, centre - side * 0.045,
+               centre + fing * 0.10 + side * 0.04, centre + fing * 0.10 - side * 0.04]
+        pen = 0.0
+        for p in pts:
+            d = p[:2] - c
+            lx = math.cos(-yaw) * d[0] - math.sin(-yaw) * d[1]
+            ly = math.sin(-yaw) * d[0] + math.cos(-yaw) * d[1]
+            pen += max(0.0, abs(lx) - (hx - margin)) + max(0.0, abs(ly) - (hy - margin))
+        return pen
+
+    def arm_wall_pen(self, cont, q, Tb, margin=0.03):
+        """wrist / forearm (links 5-7) below the basket rim must be inside the basket (12-07 PLC-1 / PLC-3: the wrist
+        went through the cart side wall, the box was pushed over)"""
+        c, yaw, hx, hy, rim = cont
+        pen = 0.0
+        for l in ("right_arm_link5", "right_arm_link6", "right_arm_link7"):
+            p = (Tb @ self.rob.sv.ch.link_pose(dict(self.rob.q_rest, **q), l))[:3, 3]
+            if p[2] > rim + 0.03:
+                continue
+            d = p[:2] - c
+            lx = math.cos(-yaw) * d[0] - math.sin(-yaw) * d[1]
+            ly = math.sin(-yaw) * d[0] + math.cos(-yaw) * d[1]
+            pen += max(0.0, abs(lx) - (hx - margin)) + max(0.0, abs(ly) - (hy - margin))
+        return pen
 
     # ------------------------------------------------------------------ sequence
     def build(self, obs):
@@ -432,8 +537,13 @@ class Oracle:
         Tg, Tp, Tl = b["Tw"]
         ap = Tg[:3, 2]
         Tv = Tp.copy()                        # via: above the pre-grasp (top) / further back (side), reached in joint
-        if b["mode"] == "top":                # space, then a straight move to the pre-grasp (12-07 o9: the joint move
-            Tv[2, 3] += VIA_UP                # straight to the pre-grasp knocked items in the cart / on the shelf)
+        ceil_g = next((st.get("ceiling_z") for st in self.p.get("sites", []) if st.get("key") == "grasp"), None)
+        if b["mode"] == "top" and ceil_g is None:   # space, then a straight move to the pre-grasp (12-07 o9: the joint
+            Tv[2, 3] += VIA_UP                # move straight to the pre-grasp knocked items in the cart / on the shelf)
+        elif b["mode"] == "top":              # under a shelf board: back out horizontally towards the robot (12-08
+            d = Tb_now = self.Tbase(obs)[:3, 3] - Tp[:3, 3]   # GRS-3 b: a via 0.2 m up hit the board)
+            d[2] = 0.0
+            Tv[:3, 3] += d / max(1e-6, np.linalg.norm(d)) * VIA_BACK
         else:
             Tv[:3, 3] -= ap * VIA_BACK
         Tbi = np.linalg.inv(self.Tbase(obs))
@@ -492,10 +602,22 @@ class Oracle:
         Tbi = np.linalg.inv(self.Tbase(obs))
         Tc0 = Tbi @ Tt
         Tc = Tc0.copy()
-        Tc[0, 3] = min(Tc0[0, 3], max(CARRY_LOCAL[0], Tc0[0, 3] - 0.25))
+        # carry height: over the destination surface (12-08 PLC-3: the can at 0.83-0.94 m hit the 0.95 m counter edge)
+        place = next((st for st in self.p.get("sites", []) if st.get("key") == "place"), None)
+        sz = self.p.get("size_m") or [0.06, 0.06, 0.1]
+        z_need = (float(place["xyz"][2]) + float(sz[2]) + 0.12) if place and place.get("xyz") else 0.0
+        Tc[2, 3] = max(Tc[2, 3], z_need)
+        Tc[0, 3] = min(Tc0[0, 3], max(CARRY_LOCAL[0], Tc0[0, 3] - 0.30))
         Tc[1, 3] = Tc0[1, 3] + float(np.clip(CARRY_LOCAL[1] - Tc0[1, 3], -0.2, 0.2))
-        Tc[2, 3] = max(Tc0[2, 3], min(CARRY_LOCAL[2], Tc0[2, 3] + 0.25))
-        path, w = self.straight(obs, self.gt, Tc0, Tc, self.arm_q())
+        Tc[2, 3] = max(Tc[2, 3], Tc0[2, 3], min(CARRY_LOCAL[2], Tc0[2, 3] + 0.25))
+        # first straight up (torso may help: 12-08 PLC-3 L1 the arm alone left the can 16 cm too low, it hit the cart
+        # rim when the base turned), then towards the body
+        Tup = Tc0.copy()
+        Tup[2, 3] = Tc[2, 3]
+        path1, w1 = self.straight(obs, self.gt, Tc0, Tup, self.arm_q(), with_torso=True)
+        qmid = path1[-1] if path1 else self.arm_q()
+        path2, w2 = self.straight(obs, self.gt, Tup, Tc, qmid, with_torso=True)
+        path, w = path1 + path2, max(w1, w2)
         good = []
         for q in path:                                 # keep the reachable prefix
             T = self.rob.fk(self.gt, q)
@@ -543,11 +665,18 @@ class Oracle:
         To = self.obj_T(obs)
         tgt = np.asarray(site["xyz"], float)
         lift_z = float(self.p.get("bottom_offset_m") or 0.0)
+        for level in (True, False):
+            out = self._place_plan(obs, site, To, tgt, lift_z, level)
+            if out is not None or not level:
+                return out or []
+        return []
+
+    def _place_plan(self, obs, site, To, tgt, lift_z, level):
         To_des = To.copy()
         z0 = getattr(self, "z_start", np.array([0, 0, 1.0]))   # object z axis (world) before the grasp
         z = To[:3, 2]
         ang = math.acos(max(-1.0, min(1.0, float(z @ z0))))
-        if ang > math.radians(3):                       # tilted in the hand: back to its start tilt (GRS-1 o3 tipped_over)
+        if level and ang > math.radians(3):                       # tilted in the hand: back to its start tilt (GRS-1 o3 tipped_over)
             ax = unit(np.cross(z, z0))
             K = np.array([[0, -ax[2], ax[1]], [ax[2], 0, -ax[0]], [-ax[1], ax[0], 0]])
             Rc = np.eye(3) + math.sin(ang) * K + (1 - math.cos(ang)) * K @ K
@@ -577,8 +706,19 @@ class Oracle:
             if pe + w < 0.01:
                 break
         _, q_des, back, pe, w = best
+        if level and pe + w > 0.02:
+            self.log(f"place: levelled hand pose not reachable ({pe + w:.3f}), placing as held")
+            return None
         q_des = {k: q_des[k] for k in keys}
-        out = self.joint_move(back[-1])
+        # holding the object: a straight tool move (orientation kept, torso allowed) from where the hand is to the
+        # pre-place; the READY via swung the can out of the hand (12-08 PLC-2 dev a)
+        T_now = Tbi @ Tt
+        path, wp = self.straight(obs, self.gt, T_now, Tbi @ Tt_pre, self.arm_q(), with_torso=True)
+        if path and wp < 0.01:
+            out = [self.emit_path(path, float(np.linalg.norm(T_now[:3, 3] - (Tbi @ Tt_pre)[:3, 3])) * 1.5)]
+        else:
+            self.log(f"place: straight to the pre-place not reachable (worst {wp:.3f}), direct joint move")
+            out = [self.emit_joints(back[-1])]
         self.place_T = (Tt_des, Tt_pre)
         self.plan_steps.insert(self.k, ("place_in", None))
         self.log(f"place: pre IK err {pe:.4f} m, down worst {w:.4f}, target {np.round(tgt, 3).tolist()}")
@@ -659,7 +799,7 @@ class Oracle:
                 if not carrying and not getattr(self, "_tucked", False):
                     self.queue.append(self.tuck())
                     self._tucked = True
-                rows = self.base_rows(obs, st, route, NAV_V_CARRY if carrying else NAV_V)
+                rows = self.base_rows(obs, st, route, NAV_V_CARRY if carrying else NAV_V, NAV_W_CARRY if carrying else 60.0)
                 rows += [rows[-1]] * int(0.5 * CTRL_HZ)
                 self.queue.append({"base": rows})
                 continue
@@ -708,6 +848,7 @@ def main():
     ap.add_argument("--log", default="")
     a = ap.parse_args()
     plan = json.load(open(a.plan))
+    plan["_path"] = os.path.abspath(a.plan)
     if plan.get("error") and a.policy == "oracle":
         print(f"[ORACLE] plan error: {plan['error']}", flush=True)
         sys.exit(2)
