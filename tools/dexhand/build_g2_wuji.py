@@ -30,7 +30,7 @@ from hand_specs import ASSETS, GENIE_CFG, spec  # noqa: E402
 SIDES = {"right": {"s": "r", "drive": "idx72_gripper_r_outer_joint1", "center_joint": "idx92_gripper_r_center_joint"},
          "left": {"s": "l", "drive": "idx32_gripper_l_outer_joint1", "center_joint": "idx52_gripper_l_center_joint"}}
 GRIP_Q_CLOSED = -0.909
-W_OPEN = 0.075
+W_OPEN = 0.06
 MIMIC_HZ = float(os.environ.get("BUILD_MIMIC_HZ", "300"))
 DRIVE_MASS = float(os.environ.get("BUILD_DRIVE_MASS", "0.2"))
 DRIVE_I = float(os.environ.get("BUILD_DRIVE_I", "1e-3"))     # drive link inertia (the mimic stiffness scales with it)
