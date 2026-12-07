@@ -4,6 +4,7 @@ Project file:
     robot: {preset: g2}            default (no `robot:` section at all means the same): Agibot G2 mobile, crsB 90d gripper
     robot: {preset: g1}            Unitree G1 29 DoF + Dex1 two-finger hands, walking (GEAR-SONIC, unitree_g1_loco)
     robot: {preset: g1, base: fixed}   G1 with the pelvis fixed at the stance (table-top manipulation only)
+    robot: {preset: r1pro}         Galaxea R1 Pro (holonomic base, 4-joint torso) + Wuji Hand 2.2 on the right arm
     robot: {id: my_arm, urdf: ..., usd: ..., provided: ...}   your own robot (see docs/USAGE.md "新机器人")
 Keys written next to `preset` override the preset's. A robot section without `preset` is used as written (the
 project files written before presets existed name every G2 key and are unchanged by this module).
@@ -15,9 +16,10 @@ Capability levels (`level()`):
 Simulator backends (`sim_backend()`):
     genie       genie_sim (Agibot robots; `platform` + `robot_cfg` name the genie robot config)
     g1_isaac    evaluate_sim_bmk tools/g1/run_episode.py (plain Isaac Sim + unitree_g1_loco)
+    r1pro_isaac evaluate_sim_bmk tools/r1pro/run_episode.py (plain Isaac Sim, base on virtual joints; docs/R1PRO.md)
     None        none known -> kinematic
 A robot section picks its backend with `sim: genie | g1_isaac | none`; without it G2 (platform g2_*) -> genie,
-the g1 preset -> g1_isaac, anything else -> none.
+the g1 preset -> g1_isaac, the r1pro preset -> r1pro_isaac, anything else -> none.
 
 This file is orchestration (bmkgen/pipeline.py _NOT_INPUTS): the expanded robot section is a hashed project key of
 the stages that use it, so a preset change still reruns what depends on it.
@@ -51,7 +53,20 @@ G1 = {
     "mobile": True,
 }
 
-PRESETS: Dict[str, Dict[str, Any]] = {"g2": G2, "g1": G1}
+R1PRO = {
+    "id": "r1pro_wuji",
+    "kind": "r1pro",
+    "platform": "r1pro_wuji",
+    "sim": "r1pro_isaac",
+    # combined R1 Pro + Wuji USD (tools/r1pro/build_r1pro_wuji.py); kinematics: the R1 Pro URDF + the Wuji TCP on
+    # right_arm_link7 (bmkgen/robots/r1pro.py)
+    "usd": "{assets_root}/robot/galaxea_r1pro/r1pro_wuji.usda",
+    "urdf": "{assets_root}/robot/galaxea_r1pro/r1pro/urdf/r1pro_original_mirror.urdf",
+    "end_effector": "wuji_hand",
+    "mobile": True,
+}
+
+PRESETS: Dict[str, Dict[str, Any]] = {"g2": G2, "g1": G1, "r1pro": R1PRO}
 DEFAULT_PRESET = "g2"
 SIM_STAGES = ("s6_build", "s7_physics", "s8_oracle", "s9_judge", "s10_variants", "s11_freeze")
 IMPLEMENTED_BACKENDS = ("genie",)     # g1_isaac: being added (docs/G1_PLAN.md); until then G1 runs as kinematic
@@ -75,7 +90,7 @@ def expand(robot: Optional[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def kind(robot: Dict[str, Any]) -> str:
-    """g2 | g1 | generic (from the section; s3 also recognises a G2 by its URDF joints)"""
+    """g2 | g1 | r1pro | generic (from the section; s3 also recognises a G2 by its URDF joints)"""
     k = robot.get("kind")
     if k:
         return k
@@ -93,6 +108,8 @@ def sim_backend(robot: Dict[str, Any]) -> Optional[str]:
         return "genie"
     if k == "g1":
         return "g1_isaac"
+    if k == "r1pro":
+        return "r1pro_isaac"
     return None
 
 
@@ -111,7 +128,8 @@ def why_kinematic(robot: Dict[str, Any]) -> str:
 
 # backends whose task files this checkout builds (s6) although its episodes run elsewhere: G1 task USDs are built by
 # s6 (robots/g1_task.py); the episodes (reference solution, null policies) run through tools/g1_accept.py
-BUILD_ONLY = {"g1_isaac": ("s6_build",)}
+# the R1 Pro the same way (robots/r1pro_task.py; episodes through tools/r1_accept.py)
+BUILD_ONLY = {"g1_isaac": ("s6_build",), "r1pro_isaac": ("s6_build",)}
 
 
 def builds_here(robot: Dict[str, Any], stage: str) -> bool:

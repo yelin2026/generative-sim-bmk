@@ -62,7 +62,8 @@ needs_isaac = False
 SIM_VERSION = True                  # the input hash includes the genie_sim / G2 control version (bmkgen/sim_version.py)
 PROJECT_KEYS: list = ["assets", "robot", "layout"]   # layout: 12-05, its per_task / knobs changed nothing before
 CODE_DEPS: list = ["nav.py", "kin.py", "reach_check.py", "primitives.py", "genie_task.py", "irm.py", "cap_tasks.py", "posture.py",
-                   "robots/g1_reach.py", "robots/g1_task.py", "robots/g1_arm_frames.json", "robots/g1_layouts.py"]
+                   "robots/g1_reach.py", "robots/g1_task.py", "robots/g1_arm_frames.json", "robots/g1_layouts.py",
+                   "robots/r1pro.py", "robots/r1pro_reach.py", "robots/r1pro_task.py"]
 
 PKG = Path(__file__).resolve().parents[1]
 FIXTURE = PKG / "tests" / "fixtures" / "kosmo_tasks.json"
@@ -315,6 +316,11 @@ class World:
             self.plan_model = "g1"
             self.cfg.update(verify_expand=False, irm=False, drive_clearance=False)
             ctx.log("[s5] plan check: G1 reference-solution reach model (robots/g1_reach.py)")
+        elif self.card is not None and (getattr(ctx.p, "robot", None) or {}).get("kind") == "r1pro":
+            # R1 Pro + Wuji: arm + torso IK of the reference solution on the R1 Pro URDF (robots/r1pro_reach.check)
+            self.plan_model = "r1pro"
+            self.cfg.update(verify_expand=False, irm=False, drive_clearance=False)
+            ctx.log("[s5] plan check: R1 Pro arm + torso IK (robots/r1pro_reach.py)")
         elif self.reach_model == "kin" and self.card.root_prim != "/genie":
             # the plan check runs the reference-solution planner (bmkgen/primitives.py): G2 arms and genie robot config
             ctx.log(f"[s5] plan check off: the reference-solution planner models the G2 only ({self.card.robot_id})")
@@ -1589,12 +1595,38 @@ def g1_plan_check(w: World, task: TaskSpec, L: Layout) -> dict:
     return {"ok": bool(r["ok"]), "detail": {**r, "plannable": bool(r["ok"]), "unsupported": False, "error": ""}}
 
 
+def r1pro_plan_check(w: World, task: TaskSpec, L: Layout) -> dict:
+    """R1 Pro: grasp / place reach with arm + torso IK at the s5 stances (robots/r1pro_reach.check). detail.kind:
+    grasp_reach, grasp_body, grasp_margin, place_reach, no_grasp, unsupported, crash"""
+    from ..robots import r1pro_reach, r1pro_task
+    try:
+        p = r1pro_task.plan(task, L, w.metas(), w.meta)
+        if p.get("error"):
+            unsupported = task.template not in r1pro_task.PLAN_TEMPLATES
+            ok = unsupported and not w.cfg.get("reject_unsupported")
+            return {"ok": bool(ok), "detail": {"model": "r1pro_arm_torso_ik", "plannable": False,
+                                               "kind": "unsupported" if unsupported else "no_grasp",
+                                               "unsupported": unsupported, "error": p["error"][:300]}}
+        if p.get("kind") == "nav":
+            return {"ok": True, "detail": {"model": "r1pro_arm_torso_ik", "plannable": True, "kind": "nav",
+                                           "unsupported": False, "error": ""}}
+        pl = next(x for x in L.placements if x.prim == p["obj_prim"])
+        To = r1pro_reach.planar_T(pl.xyz[0], pl.xyz[1], math.radians(pl.yaw_deg), pl.xyz[2])
+        r = r1pro_reach.check(w.card.urdf, p, To, jitter_m=float(w.cfg.get("r1pro_jitter_m", r1pro_reach.JITTER_M)))
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "detail": {"model": "r1pro_arm_torso_ik", "plannable": False, "kind": "crash",
+                                        "unsupported": False, "error": f"{type(e).__name__}: {e}"[:300]}}
+    return {"ok": bool(r["ok"]), "detail": {**r, "plannable": bool(r["ok"]), "unsupported": False, "error": ""}}
+
+
 def plan_check(w: World, task: TaskSpec, L: Layout) -> dict:
     """reference-solution feasibility: primitives.build_plan on the layout (needs L.checks.nav legs), then the host
     replica of primitives.expand (reach_check.HostPlanner). detail.kind: "ik" (layout problem), "build" /
     "unsupported" (template / planner limitation the layout cannot fix), "crash"."""
     if getattr(w, "plan_model", "g2") == "g1":
         return g1_plan_check(w, task, L)
+    if getattr(w, "plan_model", "g2") == "r1pro":
+        return r1pro_plan_check(w, task, L)
     from .. import genie_task, reach_check
     legs = ((L.checks.get("nav") or {}).get("detail") or {}).get("legs") or []
     keys = genie_task.layout_nav(task, L).get("site_keys") or []
@@ -1729,9 +1761,9 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
         st = (s["stance"][0], s["stance"][1], math.radians(s["stance"][2]))
         for tg in s["targets"]:
             p = _target_xyz(tg, plc, floor, stance=st)
-            if getattr(w, "plan_model", "g2") == "g1":     # the G1 plan check (oracle IK, squat heights) decides reach
+            if getattr(w, "plan_model", "g2") in ("g1", "r1pro"):     # their plan check (oracle IK) decides reach
                 det.append({"site": si, "kind": tg["kind"], "obj": tg.get("obj"), "xyz": [round(v, 3) for v in p],
-                            "ok": True, "model": "g1: plan check"})
+                            "ok": True, "model": f"{w.plan_model}: plan check"})
                 continue
             r = _reach_tg(w, tg, plc, floor, st, p, None, rules.REACH_MARGIN_M, gcls)
             det.append({"site": si, "kind": tg["kind"], "obj": tg.get("obj"), "xyz": [round(v, 3) for v in p], **r})
@@ -1849,7 +1881,7 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
             for si, s in enumerate(sites):
                 st = (s["stance"][0], s["stance"][1], math.radians(s["stance"][2]))
                 for tg in s["targets"]:
-                    if tg.get("obj") != prim or getattr(w, "plan_model", "g2") == "g1":   # G1: plan check jitter
+                    if tg.get("obj") != prim or getattr(w, "plan_model", "g2") in ("g1", "r1pro"):   # plan check jitter
                         continue
                     n += 1
                     p = _target_xyz(tg, plc, floor, (prim, np.array([px, py]), pyaw), stance=st)
