@@ -349,6 +349,7 @@ def run_doctor(proj: dict, proj_path: Path, src_out: Path, task: str, ask: Calla
             ev["plan_failures"] = diag_evidence(diag_lines)
         for rnd in range(1, rounds + 1):
             prompt = json.dumps({"evidence": ev, "probed": hist, "per_round": per_round,
+                                 "task_changes_allowed": "task" in cat,
                                  "goal": f"at least {target} accepted layouts in a probe"}, ensure_ascii=False,
                                 default=str)
             ans = ask(SYSTEM, prompt, SCHEMA) or {}
@@ -381,7 +382,7 @@ def run_doctor(proj: dict, proj_path: Path, src_out: Path, task: str, ask: Calla
                 break
     probes = [h for h in hist if "accepted" in h]
     base = next((h for h in probes if h["name"] == "baseline"), None)
-    best = max((h for h in probes if h.get("patch")), key=score, default=None)
+    best = max((h for h in probes if h.get("patch") and h.get("accepted", 0) > 0), key=score, default=None)
     res = {"task": task, "baseline": base, "best": best, "diagnoses": diagnoses, "probes": probes,
            "solved": bool(best and best.get("accepted", 0) >= target and score(best) > score(base or {})),
            "quality_patch": bool(best and best.get("patch", {}).get("posture")),
