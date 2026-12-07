@@ -256,6 +256,17 @@ def author_solver(stage, root_path: str, s: dict) -> List[str]:
                  None if s.get("rest_offset") is None else float(s["rest_offset"]))
             n += 1
         done.append(f"offsets on {n} colliders" + (f" ({skipped} instanced skipped)" if skipped else ""))
+    if s.get("torsional_patch_m") is not None:
+        # contact patch radius for torsional friction (PhysX default 0 = none): a pinched handle otherwise spins
+        # freely about the closing axis (12-07 ego hang cups: 10-35 deg swing in transit, ~25 % dropped at the lift)
+        r = float(s["torsional_patch_m"])
+        n = 0
+        for p in prims:
+            if p.HasAPI(UsdPhysics.CollisionAPI) and not p.IsInstanceProxy():
+                setv(p, "PhysxCollisionAPI", "physxCollision:torsionalPatchRadius", F, r)
+                setv(p, "PhysxCollisionAPI", "physxCollision:minTorsionalPatchRadius", F, r)
+                n += 1
+        done.append(f"torsional patch {r} m on {n} colliders")
     return done
 
 

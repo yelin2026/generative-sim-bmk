@@ -441,6 +441,9 @@ def estimate(ctx, m: AssetMeta, rig: dict) -> dict:
     if pa.get("angular_damping") is not None:
         solver["angular_damping"] = float(pa["angular_damping"])
         notes.append(f"angular damping {solver['angular_damping']} (project)")
+    if pa.get("torsional_patch_m") is not None:      # project assets[].torsional_patch_m (opt-in, phys_ranges.author_solver)
+        solver["torsional_patch_m"] = float(pa["torsional_patch_m"])
+        notes.append(f"torsional patch {solver['torsional_patch_m']} m (project)")
     # a container's grasp test only reports: its failure must not move the mass / friction of a basket the tasks
     # put things into (12-01: the plate's rim pinch failed and calibration doubled its friction to 0.9)
     report_only = ["grasp_hold", "carry"] if m.container_inner and "grasp_hold" in tests else []

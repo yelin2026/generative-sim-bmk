@@ -41,6 +41,10 @@ RANK_ZH = {1: [""], 2: ["左边的", "右边的"], 3: ["最左边的", "中间�
 RANK_EN = {1: [""], 2: ["left ", "right "], 3: ["leftmost ", "middle ", "rightmost "]}
 
 
+# hang cups (handle pinch): contact patch radius for torsional friction, ~ a rubber pad's patch on a 15 mm handle bar
+# (PhysX default 0: the pinched cup swung about the closing axis, 12-07)
+EGO_TORSIONAL_PATCH_M = 0.005
+
 def _yaw(T) -> float:
     return math.degrees(math.atan2(T[1, 0], T[0, 0]))
 
@@ -241,6 +245,7 @@ def project_dict(name: str, ep, S: dict, sc: synth.EgoScene, plan: dict, scene_r
         if version == "hang":           # the delivered colliders as they are (the cavity boxes fill the handle hole)
             a["keep_colliders"] = True
             a["angular_damping"] = rules.EGO_HANG_DAMPING
+            a["torsional_patch_m"] = EGO_TORSIONAL_PATCH_M
             ann["grasps"] = [{"pos": list(rules.EGO_HANG_GRASP), "approach": [0.0, 0.0, -1.0], "closing": [0.0, 1.0, 0.0],
                               "width_m": 0.015, "kind": "top", "score": 1.0, "source": "ego:hang"}]
         elif kc:

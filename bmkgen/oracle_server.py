@@ -489,8 +489,12 @@ def step(req):
             info.update(diag={"obj_b": (tg.get("objects") or {}).get(go), "obj_R": (tg.get("objects_rot") or {}).get(go),
                               "g_b": (tg.get("gripper_center") or {}).get(ARM), "g_R": (tg.get("gripper_rot") or {}).get(ARM),
                               "grasp_off": None if st["grasp_off"] is None else list(map(float, np.ravel(st["grasp_off"])))})
-        if adv and w["grip"] == "closed" and st["grasp_obj"]:
-            st["grip_ref"] = inhand_pose(tg, st["grasp_obj"])   # hang_fix reference (last closing grip wins)
+        if w["grip"] != "closed":
+            st["grip_ref"] = None
+        elif adv and st["grasp_obj"] and st.get("grip_ref") is None:
+            # hang_fix reference: the in-hand pose once the closing grip waypoint is done; later closed-grip holds
+            # (carry) must not move it (12-07: re-taken before the hang, the measured swing was always 0)
+            st["grip_ref"] = inhand_pose(tg, st["grasp_obj"])
         if w["grip"] != "closed":
             st["held_obj"], st["away"] = None, 0            # releasing on purpose
             st["miss"].disarm()
