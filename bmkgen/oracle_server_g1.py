@@ -61,11 +61,14 @@ JOINT_GRASP = os.environ.get("ORACLE_JOINT_GRASP", "1") == "1"
 REGRASP_MAX = 2
 TOP_RAISE = os.environ.get("ORACLE_TOP_RAISE", "direct")   # via | direct | ee (top grasps, sub-tests T1 / T2)
 TOP_RAISE_S = 3.0
+ITEM_AT = (0.37, -0.12)                       # item in the pelvis frame after a re-stand (K03 DRINK_AHEAD / RIGHT_SHIFT)
+ITEM_RESTANDS = 2
+BACK_M = 0.15
 PLACE_PRE_UP = 0.15
 SLOW = float(os.environ.get("ORACLE_SLOW", "1.0"))          # arm phase durations x this (sub-test B / C, 12-07)
 RAISE_UP = float(os.environ.get("ORACLE_RAISE_UP", str(RAISE_UP)))   # via point height over the pre-grasp
 DUR = {"abort": 1.2, "abort_home": 1.6, "waist": 1.4, "raise": 1.5, "pre": 2.0, "grasp": 1.5, "close": 1.2, "lift": 1.6, "carry": 1.8,
-       "place_pre": 2.5, "place": 2.5, "release": 1.0, "up": 1.0, "home": 1.6}
+       "place_pre": 2.5, "place": 2.5, "release": 1.0, "up": 1.0, "back": 1.5, "home": 2.0}
 DUR = {k: (v * SLOW if k in ("waist", "raise", "pre", "grasp", "lift", "carry", "place_pre", "place", "up", "home") else v)
        for k, v in DUR.items()}
 
@@ -78,7 +81,7 @@ NAV_TRIES = 5
 def one_axis(e):
     """stand-point correction along one axis only, the largest (tools/g1/cart_push_policy.one_axis: a small mixed
     forward + sideways + turn goal left SONIC stepping in place for 45 s; pure forward / sideways / turn goals close)"""
-    lin = [abs(e[0]), abs(e[1]), abs(e[2]) * 0.3]
+    lin = [abs(e[0]), abs(e[1]), abs(e[2]) * 0.6]
     k = int(np.argmax(lin))
     d = [0.0, 0.0, 0.0]
     d[k] = float(e[k])
@@ -356,6 +359,21 @@ class Oracle:
         if phase == "plan_g":
             self.servo = None
             c = self.plan_grasp(obs)
+            if c > MAX_IK_COST and getattr(self, "item_restands", 0) < ITEM_RESTANDS:
+                # out of reach from where SONIC put the pelvis (5-10 cm / 8 deg off the stance, 12-07 batch 4: 22-34
+                # plans per project): stand relative to the item instead (K03 grasp_stand), the item at ITEM_AT
+                self.item_restands = getattr(self, "item_restands", 0) + 1
+                To = self.obj_T(obs)
+                yaw = self.yaw(obs)
+                c_, s_ = math.cos(yaw), math.sin(yaw)
+                gx = To[0, 3] - (c_ * ITEM_AT[0] - s_ * ITEM_AT[1])
+                gy = To[1, 3] - (s_ * ITEM_AT[0] + c_ * ITEM_AT[1])
+                g = self.rel_goal(obs, [gx, gy, math.degrees(yaw)])
+                self.log(f"IK cost {c:.4f} > {MAX_IK_COST}: re-stand relative to the item, base_goal {np.round(g, 3).tolist()} "
+                         f"({self.item_restands}/{ITEM_RESTANDS})", cost=c)
+                self.stop_base = False
+                self.nxt(obs, "restand")
+                return {"base_goal": [float(v) for v in g]}
             if c > MAX_IK_COST:                     # out of reach from here: back off and re-stand (counts as a retry)
                 self.log(f"IK cost {c:.4f} > {MAX_IK_COST}: grasp out of reach from this stand, retry", cost=c)
                 self.nxt(obs, "abort_back")
@@ -445,13 +463,19 @@ class Oracle:
         if phase == "up":
             act, c = self.q_rows(obs, np.linalg.inv(self.base_T(obs)) @ self.plan_k["up"], DUR["up"])
             return act
+        if phase == "back":                     # palm straight back towards the body before the arm goes home: the
+            from tools.g1.arm_ik import pose7_to_T   # joint move home swept through the placed item / its neighbours
+            Tp = pose7_to_T(np.asarray(obs["ee_pose"]["right"], dtype=float))   # (12-07 PLC-2: knock_over after home)
+            Tp[0, 3] = max(RAISE_MIN_X - 0.04, Tp[0, 3] - BACK_M)
+            act, c = self.q_rows(obs, Tp, DUR["back"])
+            return act
         if phase == "home":
             self.servo = None
             return {"joint_names": ARM_R, "q": [HOME_Q], "gripper": [[0.0, 0.0]]}
         return {}
 
     SEQ_G = ["waist", "raise", "pre", "grasp", "close", "lift", "carry"]
-    SEQ_P = ["place_pre", "place", "release", "up", "home"]
+    SEQ_P = ["place_pre", "place", "release", "up", "back", "home"]
 
     def posture_step(self, obs, el):
         """squat_g / squat_p / stand: wait until the pelvis is there (obs base_height) or POSTURE_S, then settle"""
@@ -561,10 +585,8 @@ class Oracle:
             if el < 0.8:
                 return {}
             self.stop_base = True
-            c = self.plan_grasp(obs)
-            self.log(f"re-planned after re-stand: IK cost {c:.4f}")
-            self.nxt(obs, "raise")
-            return self.enter(obs, "raise")
+            self.nxt(obs, "plan_g")
+            return self.enter(obs, "plan_g")
         seq_g = {"grasp": self.SEQ_G[:-1], "reach": ["waist", "raise", "pre", "grasp"]}.get(self.mode, self.SEQ_G)
         after_g = "done" if self.mode in ("grasp", "reach") else "walk_p"
         for seq, after in ((seq_g, after_g), (self.SEQ_P, "done")):

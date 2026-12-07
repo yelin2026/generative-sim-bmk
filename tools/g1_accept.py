@@ -320,7 +320,10 @@ def report(ctx, man, apply_tmax=False):
                                      "runs": [{k: r.get(k) for k in ("success", "end_reason", "failure_tags", "steps_used",
                                                                      "wall_s", "run_dir", "first_failed_step")} for r in rs["oracle"]]}
         for pol, r in (rs.get("nulls") or {}).items():
-            t["nulls"][pol] = {"layout": e["layout"], "ok": null_ok(e["template"], r, pol),
+            ok = null_ok(e["template"], r, pol)
+            if ok is None and (t["nulls"].get(pol) or {}).get("ok") is not None:
+                continue                      # a judged result (any layout) wins over a run that crashed
+            t["nulls"][pol] = {"layout": e["layout"], "ok": ok,
                                **{k: r.get(k) for k in ("success", "end_reason", "failure_tags", "run_dir")}}
     out = {}
     for tid, t in tasks.items():

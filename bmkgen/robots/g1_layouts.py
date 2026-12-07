@@ -23,6 +23,8 @@ DROP_ABOVE_RIM_M = 0.20        # into the cart: held item origin this far above 
 CART_ITEM_X = (0.33, 0.42)     # basket drop point ahead of the pelvis at the cart stance
 BASKET_X = (0.24, 0.32)        # cart_to_surface: item in the basket ahead of the pelvis (top grasp, squatting)
 TRIES = 40
+SLOT_GAP_G1_M = 0.09           # place_slot: free space each side of the item (G2 0.05; the G1 stands 5-10 cm / 8 deg off
+                               # and knocked the neighbours in 14 of 20 places, 12-07 batch 4)
 
 
 def _S5():
@@ -127,7 +129,7 @@ def s_place_slot(S, tp):
     out = []
     for k, (nid, side) in enumerate(zip(b["neighbors"], (1.0, -1.0))):
         a = w.asset(nid)
-        q = g + side * (ra + C.SLOT_GAP_M + a.radius) * lat
+        q = g + side * (ra + SLOT_GAP_G1_M + a.radius) * lat
         if not reg.buffer(-(a.radius + 0.01)).contains(S5._pt(q)):
             raise S5.SampleError(f"no room for neighbour {nid} beside the slot on {dst.name}")
         z = w.plane_z(dst, q) - a.lo[2] + 0.002
