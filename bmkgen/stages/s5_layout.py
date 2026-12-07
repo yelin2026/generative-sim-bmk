@@ -113,14 +113,18 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #                     a failing leg is re-planned (yaw profile, wider A* path) before the layout is rejected
 #   plan_mode_prior   once a task has accepted layouts, each drive / carry leg starts with the yaw profile the accepted
 #                     layouts ended with at that site (most common first, then the default order), and a draw gets at
-#                     most plan_prior_attempts host-expand attempts (12-07 profile: failed plan checks are 95-99 % of s5
+#                     most plan_prior_attempts host-expand attempts once the prior is confident: >= plan_prior_min_acc
+#                     accepted layouts and at every re-planned site the top profile >= plan_prior_share of them
+#                     (12-07 A/B: an unconditional cap 2 lost grs3 layouts 5/6 -> 2/6, whose carry replans end on mixed
+#                     profiles after 1-4 attempts) (12-07 profile: failed plan checks are 95-99 % of s5
 #                     CPU, replans 58-78 %; slot accepted draws all needed 4-5 attempts and ended turn_first / follow,
 #                     plc3 accepted draws all passed at attempt 1)
 PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported": False, "verify_rounds": 3, "workers": 0,
                  "verify_reserve": 1, "give_up_any": None, "plan_attempts_max": 8,
                  "plan_carry_replans_max": 3,  # PLAN_ATTEMPTS_MAX / PLAN_CARRY_REPLANS_MAX
                  "drive_clearance": True, "irm": True, "host": "local", "verify_host": None, "verify_procs": 0,
-                 "plan_timeout_s": None, "plan_mode_prior": False, "plan_prior_attempts": 2}
+                 "plan_timeout_s": None, "plan_mode_prior": False, "plan_prior_attempts": 2,
+                 "plan_prior_min_acc": 3, "plan_prior_share": 0.75}
 IRM_TEMPLATES = ("pick_place", "fetch_from_shelf")
 IRM_TOP = 3                      # the sampler picks one of the best IRM_TOP stances at random (layout diversity)
 IRM_SCENE_TOP = 12               # stances ranked by the IRM that get the scene-clearance test per query
@@ -1528,9 +1532,10 @@ def _reach_tg(w: World, tg, plc, floor, st, p, perturb, margin, gcls=None) -> di
     return reach(w.card, _to_base(st, p, w.base_z), ap, margin, arms=w.plan_arms)
 
 
-def _mode_prior(acc: List[Layout]) -> Optional[dict]:
-    """layout.plan_mode_prior: {"n": accepted layouts, "sites": {site key: [[yaw mode, wide], ...] most common first}}
-    from the yaw profile each accepted layout's legs ended with (a site never re-planned kept the default profile)"""
+def _mode_prior(acc: List[Layout], min_acc: int = 3, share: float = 0.75) -> Optional[dict]:
+    """layout.plan_mode_prior: {"n": accepted layouts, "sites": {site key: [[yaw mode, wide], ...] most common first},
+    "confident": >= min_acc layouts and each site's top profile >= share of them} from the yaw profile each accepted
+    layout's legs ended with (a site never re-planned kept the default profile)"""
     if not acc:
         return None
     from .. import genie_task
@@ -1545,11 +1550,12 @@ def _mode_prior(acc: List[Layout]) -> Optional[dict]:
                     last[k] = tuple(x["to"])
         for k, to in last.items():
             cnt.setdefault(k, {})[to] = cnt.setdefault(k, {}).get(to, 0) + 1
-    sites = {}
+    sites, top = {}, 1.0
     for k, c in cnt.items():
         c[default] = c.get(default, 0) + len(acc) - sum(c.values())
         sites[k] = [list(m) for m, n in sorted(c.items(), key=lambda x: -x[1]) if n > 0]
-    return {"n": len(acc), "sites": sites}
+        top = min(top, max(c.values()) / len(acc))
+    return {"n": len(acc), "sites": sites, "confident": len(acc) >= min_acc and top >= share}
 
 
 def plan_check(w: World, task: TaskSpec, L: Layout, prior: Optional[dict] = None) -> dict:
@@ -1566,8 +1572,9 @@ def plan_check(w: World, task: TaskSpec, L: Layout, prior: Optional[dict] = None
     import time as _time
     last = min(rules.DRIVE_REPLAN_MAX, int(w.cfg.get("plan_attempts_max") or PLAN_ATTEMPTS_MAX) - 1)
     order_of = {}                         # site key -> yaw profiles in try order (plan_mode_prior: accepted first)
-    if prior:
+    if prior and prior.get("confident"):
         last = min(last, max(1, int(w.cfg.get("plan_prior_attempts") or 2)) - 1)
+    if prior:
         for k, ms in (prior.get("sites") or {}).items():
             first = [tuple(m) for m in ms if tuple(m) in opts]
             order_of[k] = first + [o for o in opts if o not in first]
@@ -2473,7 +2480,9 @@ def _draw_job(job):
 
 
 def _prior_of(w: World, st: dict) -> Optional[dict]:
-    return _mode_prior(st["acc"]) if w.cfg.get("plan_check") and w.cfg.get("plan_mode_prior") else None
+    if not (w.cfg.get("plan_check") and w.cfg.get("plan_mode_prior")):
+        return None
+    return _mode_prior(st["acc"], int(w.cfg.get("plan_prior_min_acc", 3)), float(w.cfg.get("plan_prior_share", 0.75)))
 
 
 def _fill_parallel(w: World, states: Dict[str, dict], ids: List[str], workers: int, log=print):

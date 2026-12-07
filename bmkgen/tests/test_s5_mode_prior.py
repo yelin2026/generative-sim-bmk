@@ -20,6 +20,16 @@ def test_mode_prior_counts_final_profile_per_site():
     assert p["sites"]["src"][0] in (["blend", False], ["turn_first", False])
     assert len(p["sites"]["src"]) == 2
     assert S5._mode_prior([]) is None
+    assert not p["confident"]                       # dst: follow 2/3 < 0.75
+    assert S5._mode_prior(acc, share=0.6)["confident"]
+    assert not S5._mode_prior(acc[:2], min_acc=3, share=0.5)["confident"]
+
+
+def test_not_confident_prior_reorders_without_cap(monkeypatch):
+    L, task, calls = _setup(monkeypatch, {"src": "turn_last", "dst": "blend"})
+    prior = {"n": 1, "sites": {"src": [["follow", False]]}, "confident": False}
+    r = S5.plan_check(_W(plan_prior_attempts=2), task, L, prior)
+    assert [c[0] for c in calls] == ["follow", "blend", "turn_first", "turn_last"] and r["ok"]
 
 
 class _W:
@@ -73,7 +83,7 @@ def test_prior_starts_legs_on_accepted_profile(monkeypatch):
 
 def test_prior_caps_attempts_and_falls_back_to_default_order(monkeypatch):
     L, task, calls = _setup(monkeypatch, {"src": "turn_last", "dst": "blend"})
-    prior = {"n": 1, "sites": {"src": [["follow", False]]}}
+    prior = {"n": 3, "sites": {"src": [["follow", False]]}, "confident": True}
     r = S5.plan_check(_W(plan_prior_attempts=3), task, L, prior)
     # follow (prior) -> blend -> turn_first: 3 attempts, turn_last never reached
     assert [c[0] for c in calls] == ["follow", "blend", "turn_first"] and not r["ok"]
