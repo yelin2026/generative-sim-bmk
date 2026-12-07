@@ -24,7 +24,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from . import provided
+from . import provided, robot_presets
 from .llm import DEFAULT_MODELS, LLM
 from .llm import settings as llm_settings
 from .review import Review
@@ -71,7 +71,8 @@ class Project:
             d = yaml.safe_load(text)
         except ImportError:
             d = json.loads(text)
-        from . import sitecfg
+        from . import robot_presets, sitecfg
+        d["robot"] = robot_presets.expand(d.get("robot"))    # robot.preset g2 (default) / g1 filled in
         d = sitecfg.expand_project(d)    # {genie_sim} {assets_root} {bmk_repo} {bmk_mirror} {home} + path_map / external defaults
         base = Path(path).resolve().parent
         d.setdefault("out", str(base / "out" / d["name"]))   # project paths stay host paths; Ctx.local() maps them
@@ -148,7 +149,7 @@ class Ctx:
 
 
 _NOT_INPUTS = {"pipeline.py", "cli.py", "llm.py", "provided.py", "review.py", "s1b_remote.py", "s5_remote.py",
-               "sitecfg.py"}   # orchestration / LLM + remote-run transport (answers cached by prompt; remote results = local) + where things are (site), not stage logic
+               "sitecfg.py", "robot_presets.py"}   # orchestration / LLM + remote-run transport (answers cached by prompt; remote results = local) + where things are (site), not stage logic
 _RULES_REF = re.compile(r"\b(?:rules|RULES)\.([A-Z][A-Z0-9_]*)")
 _REL_IMPORT = re.compile(r"^\s*from\s+(\.+)([\w.]*)\s+import\s+([\w, ()]+)", re.M)
 _ABS_IMPORT = re.compile(r"^\s*from\s+bmkgen(?:\.([\w.]+))?\s+import\s+([\w, ()]+)", re.M)
@@ -373,6 +374,16 @@ def _run_stages(ctx, project_path, start, only, forced, until, yes):
     for name in STAGES[start:]:
         if only and name not in only:
             continue
+        if name in robot_presets.SIM_STAGES and robot_presets.level(ctx.p.robot) != "sim":
+            why = robot_presets.why_kinematic(ctx.p.robot)
+            ctx.review.add("pipeline.kinematic_only", "pipeline", why, blocking=False)
+            ctx.log(f"[{name}] skipped: {why}")
+            ctx.state[name] = {"status": "skipped_kinematic", "reason": why}
+            ctx.save_state()
+            ctx.review.save()
+            summary[name] = "skipped_kinematic"
+            stopped_at = "kinematic_only"
+            break
         mod = importlib.import_module(f"bmkgen.stages.{name}")
         t0 = time.time()
         in_hash = _hash_inputs(ctx, mod, name)

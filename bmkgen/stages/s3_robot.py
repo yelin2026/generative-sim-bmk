@@ -37,6 +37,7 @@ import numpy as np
 from .. import kin, rules
 from .. import shared_cache
 from .. import provided as _provided_mod
+from ..robots import g1 as G1
 from ..schema import *  # noqa: F401,F403
 
 needs_isaac = False
@@ -301,6 +302,21 @@ def _cameras(urdf: kin.URDF, robot_cfg: str) -> list:
         link, name = prim.split("/")[2], prim.split("/")[-1]
         out.append({"name": name.replace("_Camera", ""), "prim": prim, "link": link, "resolution": res[:2],
                     "hz": res[2] if len(res) > 2 else None, "source": "provided"})
+    return out
+
+
+def _g1_cameras(ctx, r) -> list:
+    """G1 cameras from the evaluate_sim_bmk interface file (configs/g1_interface.yaml)"""
+    try:
+        import yaml
+        cams = yaml.safe_load(Path(ctx.local(r.get("interface", ""))).read_text()).get("cameras", {})
+    except Exception:
+        return []
+    out = []
+    for name, c in cams.items():
+        c = dict(cams[c["same_as"]], **{k: v for k, v in c.items() if k != "same_as"}) if "same_as" in c else c
+        out.append({"name": name, "prim": c.get("prim", ""), "link": c.get("parent_link"), "resolution": [c.get("width"), c.get("height")],
+                    "depth": bool(c.get("depth")), "default_on": bool(c.get("default_on")), "source": "provided"})
     return out
 
 
@@ -628,16 +644,18 @@ def run(ctx) -> dict:
     r = ctx.p.robot
     out = ctx.path(STAGE, "robot_card.json").parent
     gs_root = ctx.p.external.get("genie_sim", "")
-    urdf_path = ctx.local(r["urdf"])
+    g1 = r.get("kind") == "g1"
+    urdf_path = ctx.local(r.get("urdf") or (str(G1.URDF) if g1 else ""))
     urdf = kin.URDF(urdf_path, search_roots=[ctx.local(gs_root) + "/source"] if gs_root else [])
-    g2 = _is_g2(urdf)
-    prof = _g2_profile(ctx, urdf) if g2 else _generic_profile(ctx, urdf)
+    g2 = not g1 and _is_g2(urdf)
+    prof = _g2_profile(ctx, urdf) if g2 else G1.profile(urdf) if g1 else _generic_profile(ctx, urdf)
     if not prof["arms"]:
         return {"ok": False, "reason": "no arm chain found (see review item s3_robot.arms)"}
-    ctx.log(f"[{STAGE}] {'G2 profile' if g2 else 'generic profile'}: arms {[a['name'] for a in prof['arms']]}, "
+    ctx.log(f"[{STAGE}] {'G2 profile' if g2 else 'G1 profile' if g1 else 'generic profile'}: arms {[a['name'] for a in prof['arms']]}, "
             f"{len(prof['arms'][0]['joints'])} joints per chain")
 
-    card = RobotCard(robot_id=r.get("id", urdf.name), usd=r.get("usd", ""), urdf=r["urdf"], root_prim="/genie" if g2 else "/World/Robot")
+    card = RobotCard(robot_id=r.get("id", urdf.name), usd=r.get("usd", ""), urdf=r.get("urdf") or (G1.URDF_REF if g1 else urdf_path),
+                     root_prim="/genie" if g2 else "/World/Robot")
     src = card.source
     # ---- base
     fp = _footprint(urdf, prof)
@@ -647,6 +665,24 @@ def run(ctx) -> dict:
     card.base_height_m = round(fp.get("base_height", 0.0), 4)
     card.footprint_radius_m = round(fp.get("radius", 0.25), 3)
     src.update(mobile="provided", base="code", base_height_m="code", footprint_radius_m="code")
+    for k in ("base_height_m", "footprint_radius_m"):        # own robots: values the URDF cannot tell (mount height)
+        if r.get(k) is not None:
+            setattr(card, k, float(r[k]))
+            src[k] = "provided"
+    if g1:                                                  # measured G1 values (bmkgen/robots/g1.py)
+        floating = r.get("base", "floating") != "fixed"
+        card.mobile = bool(r.get("mobile", True)) and floating
+        card.base = "legged_policy" if floating else "fixed"
+        card.base_height_m = float(r.get("base_height_m", G1.PELVIS_Z))
+        card.footprint_radius_m = float(r.get("footprint_radius_m", G1.FOOTPRINT_RADIUS_M))
+        src.update(mobile="code", base="code", base_height_m="code", footprint_radius_m="code")
+    elif r.get("base"):
+        card.base, src["base"] = str(r["base"]), "provided"
+    if not g2 and not g1 and r.get("base_height_m") is None and not prof["wheel_links"]:
+        ctx.review.add(f"{STAGE}.mount_height", STAGE, "Height of the robot base_link above the floor is unknown (no wheels in "
+                       "the URDF; reach maps assume 0 m): set robot.base_height_m (a table-top arm: the table height)",
+                       proposed=0.0, source="default")
+        card.todo.append("base_height_m")
     if usd_z is not None and abs(usd_z - card.base_height_m) > 0.005:
         ctx.review.add(f"{STAGE}.base_height", STAGE, f"base_link height from the wheels {card.base_height_m} m differs from the "
                        f"USD root translate {usd_z} m: which one does the simulator use?", proposed=usd_z, source="code")
@@ -659,6 +695,12 @@ def run(ctx) -> dict:
     # ---- grippers
     gw_all = {}
     for side, g in prof["grippers"].items():
+        if g1:                                              # no finger meshes in the kinematic URDF: measured Dex1
+            card.grippers[side] = Gripper(kind=G1.DEX1["kind"], joints=g["joints"], max_width_m=G1.DEX1["max_width_m"],
+                                          min_width_m=G1.DEX1["min_width_m"], max_force_n=G1.DEX1["max_force_n"],
+                                          finger_length_m=G1.DEX1["finger_length_m"], source="measured (bmkgen/robots/g1.py)")
+            gw_all[side] = {"max_width_m": G1.DEX1["max_width_m"], "pads": [], "command": g.get("command"), "measure": {}}
+            continue
         w = _gripper_widths(urdf, g)
         mx = w.get("open_q", {}).get("width")
         mn = w.get("closed_q", {}).get("width", 0.0)
@@ -688,11 +730,16 @@ def run(ctx) -> dict:
         "platform": r.get("platform"), "robot_cfg": r.get("robot_cfg"),
         "base": {"footprint": fp, "usd_root_z": usd_z},
     }
+    if g1:
+        card.control = dict(G1.control(r.get("base", "floating")), init_state=prof.get("init", {}),
+                            platform=r.get("platform"), gripper_command={s: G1.DEX1["command"] for s in prof["grippers"]})
     src["control"] = "code"
-    card.cameras = _cameras(urdf, r.get("robot_cfg", "")) if g2 else []
+    card.cameras = _cameras(urdf, r.get("robot_cfg", "")) if g2 else _g1_cameras(ctx, r) if g1 else []
     src["cameras"] = "provided" if card.cameras else "default"
     # ---- FK check vs genie
-    fkc = fk_check_genie(ctx, urdf, prof["arms"]) if g2 else {"ok": None, "reason": "no reference FK for this robot"}
+    fkc = fk_check_genie(ctx, urdf, prof["arms"]) if g2 else {"ok": None, "reason": (
+        "G1 URDF built from the USD PhysX joint frames (Agent2FootAct make_g1_urdf.py); not re-checked here "
+        "(the same chain in kosmo/g1_kin.py is 2-10 mm from PhysX)") if g1 else "no reference FK for this robot"}
     (out / "fk_check.json").write_text(json.dumps(fkc, indent=1))
     if fkc.get("ok") is not True:
         ctx.review.add(f"{STAGE}.fk_check", STAGE, "FK of the URDF chain was not confirmed against the simulator's FK",
@@ -727,6 +774,8 @@ def run(ctx) -> dict:
     # ---- spec sheet
     gw = {"max_width_m": card.grippers[card.arms[0].name].max_width_m} if card.grippers else {}
     card.spec_sheet = spec_sheet(ctx, card, gw)
+    if g1:                                                  # measured G1 stance footprint (nav.footprint_from_card)
+        card.spec_sheet["footprint_m"] = list(G1.FOOTPRINT_M)
     src["spec_sheet"] = "llm" if card.spec_sheet.get("status") == "ok" else "default"
     (out / "spec_sheet.json").write_text(json.dumps(card.spec_sheet, ensure_ascii=False, indent=1))
     card.todo = sorted(set(card.todo))

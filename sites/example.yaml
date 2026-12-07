@@ -7,6 +7,7 @@ paths:
   assets_root: "{home}/codes/genie_sim_assets"
   bmk_repo: "{repo}/evaluate_sim_bmk"   # submodule (git clone --recurse-submodules)
   bmk_mirror: "{genie_sim}/output/evaluate_sim_bmk"
+  g1_loco: "{repo}/evaluate_sim_bmk/unitree_g1_loco"      # Unitree G1 locomotion (robot.preset g1); or e.g. ~/g1_loco_share/g1_loco_20261130
   curobo_python: "{home}/venvs/curobo_bmk/bin/python"     # optional; missing = CPU fallback
 container:
   name: geniesim4                                         # docker container running the genie_sim / Isaac Sim 6.2 image

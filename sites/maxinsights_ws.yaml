@@ -8,6 +8,7 @@ paths:
   assets_root: /home/yelin/codes/genie_sim_assets           # genie_sim assets (= /geniesim_assets in the container)
   bmk_repo: "{repo}/evaluate_sim_bmk"                # evaluate_sim_bmk submodule (bmk spec, judge hook, runner)
   bmk_mirror: "{genie_sim}/output/evaluate_sim_bmk"     # the copy the container runs
+  g1_loco: "{repo}/evaluate_sim_bmk/unitree_g1_loco"   # Unitree G1 locomotion (robot.preset g1): nested submodule
   curobo_python: /home/yelin/codes/venvs/curobo_bmk/bin/python   # optional cuRobo venv (requirements-curobo.txt)
   scene_cache: ~/.cache/bmkgen/scene_cloud
 container:                                                  # local Isaac Sim 6.2 (tools/run_in_isaac.sh)

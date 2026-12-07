@@ -34,6 +34,14 @@ import numpy as np
 
 from . import rules
 
+PKG_PREFIX = "bmkgen:"          # robot files shipped in the package (bmkgen/robots/*): valid on every host the code runs on
+
+
+def resolve(path) -> str:
+    """'bmkgen:robots/g1_dex1.urdf' -> <this package>/robots/g1_dex1.urdf; any other path unchanged"""
+    s = str(path)
+    return str(Path(__file__).resolve().parent / s[len(PKG_PREFIX):]) if s.startswith(PKG_PREFIX) else s
+
 
 # ----------------------------------------------------------------------------- small math
 def rpy_matrix(rpy) -> np.ndarray:
@@ -94,7 +102,7 @@ class URDF:
     """minimal URDF reader: joints (origin, axis, limits) and link geometry (meshes / primitives)"""
 
     def __init__(self, path, package_dirs: Optional[Dict[str, str]] = None, search_roots: Sequence[str] = ()):
-        self.path = Path(path)
+        self.path = Path(resolve(path))
         self.root = ET.parse(self.path).getroot()
         self.name = self.root.get("name", "")
         self.package_dirs = dict(package_dirs or {})
