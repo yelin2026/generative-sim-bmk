@@ -112,6 +112,8 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #                     of the project scene USD, as oracle_server --scene) >= DRIVE_SCENE_CLEAR_M / CARRY_SCENE_CLEAR_M;
 #                     a failing leg is re-planned (yaw profile, wider A* path) before the layout is rejected
 PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported": False, "verify_rounds": 3, "workers": 0,
+                 "verify_reserve": 1, "give_up_any": None, "plan_attempts_max": 8,
+                 "plan_carry_replans_max": 3,  # PLAN_ATTEMPTS_MAX / PLAN_CARRY_REPLANS_MAX
                  "drive_clearance": True, "irm": True, "host": "local", "verify_host": None, "verify_procs": 0,
                  "plan_timeout_s": None}
 IRM_TEMPLATES = ("pick_place", "fetch_from_shelf")
@@ -128,6 +130,13 @@ PLACE_REACH_MAX_M = 0.74         # place_on onto a shelf layer: goal to base cen
 IRM_SPOT_TRIES = 6               # object / goal spots drawn per layout until one has an IRM stance
 N_TRY_IRM = 30                   # draws per task with IRM stances (P(0 of 30) < 1e-3 at the 25 % worst kept-task rate)
 GIVE_UP_AFTER = 10               # ... and the task is given up after this many draws without an accepted layout
+GIVE_UP_ANY_MIN = 300            # any template: no accepted layout after max(this, GIVE_UP_ANY_SHARE x n_try) draws ->
+GIVE_UP_ANY_SHARE = 0.5          # the task is infeasible as set up; stop and report (12-06: HRI-1 ran 1500 draws for 0)
+PLAN_ATTEMPTS_MAX = 8            # plan_check: host-expand attempts per draw (1 + replans), and carry replans per draw
+PLAN_CARRY_REPLANS_MAX = 3       # (12-06 diag, 23 projects: accepted draws needed <= 7 attempts / <= 3 carry replans;
+                                 # failed carry draws ran 8-11 attempts -> grs3 -46 %, plc3 -9 % plan time, none lost)
+VERIFY_RESERVE = 1               # with verify_expand: sample per_task + this many, verify all in one round, keep per_task
+                                 # (12-04: grs3 / fine / liq3 / dfm2 needed 2-3 verify rounds of 70-250 s each)
 
 # FALLBACK reach model, used only while bmkgen/kin.py has no `reachable` (another stage writes it); same interface.
 FALLBACK_R = (0.35, 0.75)        # horizontal distance from the base centre
@@ -940,6 +949,11 @@ class Sampler:
 
     _fetch_from_shelf = _pick_place
 
+    def bearing(self, xy) -> tuple:
+        """(xy, max deg) for irm.stances(bearing=...): the _irm_pick bearing limit, applied before the IRM ranking"""
+        return ((float(xy[0]), float(xy[1])),
+                float((self.w.ctx.p.raw.get("layout") or {}).get("irm_bearing_max_deg", IRM_BEARING_MAX_DEG)))
+
     def _irm_pick(self, cands, target_xy=None, max_dist=None):
         if target_xy is not None and max_dist is not None:
             cands = [c for c in cands if math.hypot(target_xy[0] - c["stance"][0], target_xy[1] - c["stance"][1]) <= max_dist]
@@ -982,7 +996,7 @@ class Sampler:
             tg = I.Target.from_grasp_step(w.grasp_step(aid, (p[0], p[1], z), yaw, side_fwd=self._side_fwd))
             hand_dz = tg.obj["bottom_offset"] + PR.RELEASE_DZ_M + tg.obj["off"][2]      # place: hand above the support
             if mobile:
-                c1 = M.stances([tg], **q)
+                c1 = M.stances([tg], bearing=self.bearing(p), **q)
                 if not c1:
                     continue
                 pick1, st1 = self._irm_pick(c1, p)
@@ -992,7 +1006,7 @@ class Sampler:
                     if g is None:
                         raise SampleError(f"no goal spot on {dst.name}")
                     pt = I.Target(xyz=[g[0], g[1], dst.top_z + hand_dz], kind="place", classes_base=[pick1["classes"][0]])
-                    c2 = M.stances([pt], dfield=w.dfield(st1[:2], w.grid), **q)
+                    c2 = M.stances([pt], dfield=w.dfield(st1[:2], w.grid), bearing=self.bearing(g), **q)
                     if c2:
                         reach = float((self.w.ctx.p.raw.get("layout") or {}).get("place_reach_max_m", PLACE_REACH_MAX_M))
                         _, st2 = self._irm_pick(c2, g, reach if dst.kind == "shelf" else None)
@@ -1007,7 +1021,7 @@ class Sampler:
                 if g is None:
                     continue
                 pt = I.Target(xyz=[g[0], g[1], dst.top_z + hand_dz], kind="place", frames=tg.frames)
-                c1 = M.stances([tg, pt], **q)
+                c1 = M.stances([tg, pt], bearing=self.bearing(p), **q)
                 if c1:
                     _, st1 = self._irm_pick(c1, p)
                     st2 = st1
@@ -1514,13 +1528,20 @@ def plan_check(w: World, task: TaskSpec, L: Layout) -> dict:
     keys = genie_task.layout_nav(task, L).get("site_keys") or []
     leg_of = {k: next((g for g in legs if g.get("to") == i + 1), None) for i, k in enumerate(keys)}
     opts = [(m, False) for m in genie_task.YAW_MODES] + [(m, True) for m in genie_task.YAW_MODES]
-    tried, replans = {}, []
-    for attempt in range(rules.DRIVE_REPLAN_MAX + 1):
+    tried, replans, secs = {}, [], []
+    import time as _time
+    last = min(rules.DRIVE_REPLAN_MAX, int(w.cfg.get("plan_attempts_max") or PLAN_ATTEMPTS_MAX) - 1)
+    carry_max = int(w.cfg.get("plan_carry_replans_max", PLAN_CARRY_REPLANS_MAX))
+    for attempt in range(last + 1):
+        t_a = _time.time()
         plan = reach_check.build_plans(task, {"L": L}, w.meta, w.metas(), w.rc)["L"]
         r = reach_check.host_check(w.card, plan, w.planner())
+        secs.append(round(_time.time() - t_a, 2))
         if r["ok"]:
             r = _floor_drive_check(w, L, plan) or r
-        if r["ok"] or r.get("kind") not in ("drive", "carry") or attempt == rules.DRIVE_REPLAN_MAX:
+        if r["ok"] or r.get("kind") not in ("drive", "carry") or attempt == last:
+            break
+        if r.get("kind") == "carry" and sum(1 for x in replans if x["kind"] == "carry") >= carry_max:
             break
         # re-plan the leg(s) the sweep failed on: next yaw profile, then the same profiles on a wider A* path
         sites = [r.get("site")] if r.get("kind") == "drive" else (r.get("sites") or [])
@@ -1551,7 +1572,7 @@ def plan_check(w: World, task: TaskSpec, L: Layout) -> dict:
             ok, kind = False, "drive"
     return {"ok": bool(ok), "detail": {"model": "host_expand", "plannable": bool(r["ok"]), "kind": kind,
                                        "unsupported": unsupported, "error": r.get("error", "")[:300],
-                                       "drives": r.get("drives") or [], "replans": replans}}
+                                       "drives": r.get("drives") or [], "replans": replans, "secs": secs}}
 
 
 def _floor_drive_check(w: World, L: Layout, plan: dict):
@@ -2068,6 +2089,10 @@ def run(ctx) -> dict:
         t1 = time.time()
         timing["verify"] = _verify_rounds(ctx, w, states)
         timing["verify_s"] = round(time.time() - t1, 1)
+    for st in states.values():               # the verify reserve: keep per_task (in acceptance order)
+        if len(st["acc"]) > rules.LAYOUTS_PER_TASK:
+            st["rej"]["reserve_unused"] = st["rej"].get("reserve_unused", 0) + len(st["acc"]) - rules.LAYOUTS_PER_TASK
+            st["acc"] = st["acc"][:rules.LAYOUTS_PER_TASK]
     summary["timing"] = timing
     for t in tasks:
         st = states[t.task_id]
@@ -2262,20 +2287,62 @@ def _seed(st: dict, k: int) -> int:
     return buf[k]
 
 
+def want_layouts(w: World) -> int:
+    """layouts sampled per task: per_task, plus the verify reserve when the genie verify runs (all verified in one
+    round, the first per_task that pass are kept)"""
+    res = 0
+    if w.cfg.get("plan_check") and w.cfg.get("verify_expand"):
+        r = w.cfg.get("verify_reserve")
+        res = VERIFY_RESERVE if r is None else int(r)
+    return rules.LAYOUTS_PER_TASK + max(0, res)
+
+
+def give_up_any(w: World, n_try: int) -> Optional[int]:
+    """draws without an accepted layout after which any task is given up (layout.give_up_any; 0 = never)"""
+    g = w.cfg.get("give_up_any")
+    if g is not None:
+        return int(g) or None
+    return max(GIVE_UP_ANY_MIN, int(GIVE_UP_ANY_SHARE * n_try))
+
+
 def _settled(w: World, st: dict) -> bool:
     """no further draw is folded into this task (and mark it done when it gives up); _fill's loop condition"""
     n_try, give_up = _task_limits(w, st)
-    if st["done"] or len(st["acc"]) >= rules.LAYOUTS_PER_TASK or st["tries"] >= n_try:
+    if st["done"] or len(st["acc"]) >= st.get("want", want_layouts(w)) or st["tries"] >= n_try:
         return True
     if give_up and st["tries"] >= give_up and not st["acc"]:
         st["rej"][f"gave_up_after_{give_up}"] = st["rej"].get(f"gave_up_after_{give_up}", 0) + 1
         st["done"] = True
         return True
+    ga = give_up_any(w, n_try)
+    if ga and st["tries"] >= ga and not st["acc"] and not st.get("tries_cap"):
+        st["rej"][f"gave_up_no_layout_after_{ga}"] = st["rej"].get(f"gave_up_no_layout_after_{ga}", 0) + 1
+        st["done"] = True
+        return True
     return False
 
 
-def _draw(w: World, t: TaskSpec, seed: int, skip) -> dict:
-    """one draw of a task: sample, static checks, plan check - a pure function of (task, seed, World)"""
+def _sim_key(L: Layout) -> dict:
+    """what _similar compares (sent to the sampling workers instead of the layouts)"""
+    return {"primary_xy": L.params.get("primary_xy"), "stance_xy": L.stance_xy, "robot_xy": L.robot_xy,
+            "diverse_xy": L.params.get("diverse_xy")}
+
+
+def _similar_keys(a: dict, b: dict) -> bool:
+    pa, pb = a["primary_xy"], b["primary_xy"]
+    d1 = math.dist(pa, pb) if pa and pb else 9
+    d2 = math.dist(a["stance_xy"], b["stance_xy"])
+    d3 = math.dist(a["robot_xy"], b["robot_xy"])
+    ea, eb = a.get("diverse_xy"), b.get("diverse_xy")
+    if ea and eb and math.dist(ea, eb) >= DIVERSE_EXTRA_M:
+        return False
+    return d1 < DIVERSE_M and d2 < DIVERSE_M and d3 < 0.3
+
+
+def _draw(w: World, t: TaskSpec, seed: int, skip, acc_keys=None) -> dict:
+    """one draw of a task: sample, static checks, plan check - a pure function of (task, seed, World). acc_keys: the
+    task's accepted layouts when the draw was issued (_sim_key): a draw similar to one of them is a duplicate when it
+    is folded (accepted layouts only grow), so its plan check is skipped (12-04 dfm2: 137 of 173 draws duplicates)"""
     try:
         L = Sampler(w, t, np.random.default_rng(seed)).sample()
     except SampleError as e:
@@ -2290,7 +2357,9 @@ def _draw(w: World, t: TaskSpec, seed: int, skip) -> dict:
     bad = [c for c in CHECK_ORDER if not checks[c]["ok"]]
     if bad:
         return {"kind": "bad", "bad": bad}
-    if w.cfg.get("plan_check"):          # computed even if the fold finds a duplicate (then unused)
+    if acc_keys and any(_similar_keys(_sim_key(L), k) for k in acc_keys):
+        return {"kind": "ok", "L": L, "dup": True}
+    if w.cfg.get("plan_check"):          # computed even if the fold finds a duplicate drawn later (then unused)
         checks["plan"] = plan_check(w, t, L)
     return {"kind": "ok", "L": L}
 
@@ -2318,9 +2387,15 @@ def _fold(w: World, st: dict, d: dict):
             bump(f"any:{c}")
     else:
         L = d["L"]
-        if any(_similar(L, a) for a in acc):
+        if d.get("dup") or any(_similar(L, a) for a in acc):
             bump("duplicate")
             return
+        if os.environ.get("BMKGEN_S5_DIAG") and (L.checks.get("plan") or {}).get("detail"):
+            dd = L.checks["plan"]["detail"]
+            with open(os.environ["BMKGEN_S5_DIAG"], "a") as fh:
+                fh.write(json.dumps({"task": st["task"].task_id, "ok": L.checks["plan"]["ok"], "kind": dd.get("kind"),
+                                     "error": dd.get("error", "")[:200], "secs": dd.get("secs"),
+                                     "replans": [(x["kind"], x["error"][:120]) for x in dd.get("replans") or []]}) + "\n")
         if w.cfg.get("plan_check"):
             if not L.checks["plan"]["ok"]:
                 bump("plan")
@@ -2332,8 +2407,8 @@ def _fold(w: World, st: dict, d: dict):
 
 
 def _draw_job(job):
-    tid, seed, skip = job
-    return _draw(_POOL_W, _POOL_T[tid], seed, skip)
+    tid, seed, skip, keys = job
+    return _draw(_POOL_W, _POOL_T[tid], seed, skip, keys)
 
 
 def _fill_parallel(w: World, states: Dict[str, dict], ids: List[str], workers: int, log=print):
@@ -2346,7 +2421,7 @@ def _fill_parallel(w: World, states: Dict[str, dict], ids: List[str], workers: i
         for tid in ids:
             st = states[tid]
             while not _settled(w, st):
-                _fold(w, st, _draw(w, st["task"], _seed(st, 0), st.get("skip")))
+                _fold(w, st, _draw(w, st["task"], _seed(st, 0), st.get("skip"), [_sim_key(a) for a in st["acc"]]))
         return
     from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
     import multiprocessing as mp
@@ -2366,7 +2441,7 @@ def _fill_parallel(w: World, states: Dict[str, dict], ids: List[str], workers: i
                     n_try, _ = _task_limits(w, st)
                     while len(fut_of) < cap and issued[tid] < per and st["tries"] + issued[tid] < n_try:
                         k = issued[tid]
-                        f = ex.submit(_draw_job, (tid, _seed(st, k), st.get("skip")))
+                        f = ex.submit(_draw_job, (tid, _seed(st, k), st.get("skip"), [_sim_key(a) for a in st["acc"]]))
                         fut_of[f] = (tid, k)
                         issued[tid] += 1
                 if not fut_of:
@@ -2458,7 +2533,8 @@ def _verify_rounds(ctx, w: World, states: Dict[str, dict]) -> List[dict]:
                 st["rej"]["verify_expand"] = st["rej"].get("verify_expand", 0) + 1
                 if r.get("kind") == "posture":            # bmkgen/posture.py: only non-human reference postures
                     st["rej"]["verify_expand:posture"] = st["rej"].get("verify_expand:posture", 0) + 1
-                refill.add(tid)
+                if len(st["acc"]) < rules.LAYOUTS_PER_TASK:   # the verify reserve covers the rest (want_layouts)
+                    refill.add(tid)
         log.append({"round": rnd, "verified": len(where), "failed": n_bad})
         ctx.log(f"[s5] verify round {rnd}: {len(where) - n_bad}/{len(where)} plannable in genie; resampling {len(refill)} tasks")
         if not refill:

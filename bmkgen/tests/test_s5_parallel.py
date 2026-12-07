@@ -21,7 +21,7 @@ class _W:
         return None
 
 
-def _fake_draw(w, t, seed, skip):
+def _fake_draw(w, t, seed, skip, acc_keys=None):
     """deterministic in (task, seed): every outcome kind the fold distinguishes"""
     r = np.random.default_rng(seed)
     u = r.random()

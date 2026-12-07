@@ -49,7 +49,7 @@ tasks:
     name_zh: "LIQ-2 壶倒咖啡"
     zh: ["用咖啡壶往咖啡杯里倒咖啡"]
     en: ["Pour coffee from the carafe into the coffee cup."]
-layout: {host: gpu4, per_task: 8, min_layouts: 5, n_try: 3000}
+layout: {host: gpu4, per_task: 6, min_layouts: 5, n_try: 3000}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 21570}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

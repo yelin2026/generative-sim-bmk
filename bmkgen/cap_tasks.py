@@ -307,11 +307,11 @@ def _irm_restance(S, L):
     # k: more than IRM_TOP, so the bearing filter of _irm_pick (<= IRM_BEARING_MAX_DEG) has candidates left; it still
     # picks among the best IRM_TOP of those (12-05 lng_indirect on bar_inner_low_counter: k=IRM_TOP -> 41 % of draws
     # "no IRM stance with the target within 55 deg", s5 0/8 in 1500 tries)
+    gxy = next((t.xyz[:2] for t in tg if t.kind == "grasp"), None)
     cands = M.stances(tg, grid=w.grid, fp=w.fp, k=S5.IRM_SCENE_TOP, scene=w.scene(), walkable=w.on_main,
-                      scene_top=S5.IRM_SCENE_TOP, robust=True)
+                      scene_top=S5.IRM_SCENE_TOP, robust=True, bearing=S.bearing(gxy) if gxy is not None else None)
     if not cands:
         raise S5.SampleError("no IRM stance for all grasps")
-    gxy = next((t.xyz[:2] for t in tg if t.kind == "grasp"), None)
     _, st = S._irm_pick(cands, gxy)
     s5st = S5._st(st)
     moved_start = (abs(L.robot_xy[0] - L.stance_xy[0]) < 1e-6 and abs(L.robot_xy[1] - L.stance_xy[1]) < 1e-6)
@@ -962,7 +962,7 @@ def _irm_place_and_stance(S, src, aid, removed, tries=40, kind="grasp"):
             hand_dz = tg.obj["bottom_offset"] + PR.RELEASE_DZ_M + tg.obj["off"][2]
             tg = I.Target(xyz=[p[0], p[1], src.top_z + hand_dz], kind="place", frames=tg.frames)
         cands = M.stances([tg], grid=w.grid, fp=w.fp, k=S5.IRM_TOP, scene=w.scene(), walkable=w.on_main,
-                          scene_top=S5.IRM_SCENE_TOP, robust=True)
+                          scene_top=S5.IRM_SCENE_TOP, robust=True, bearing=S.bearing(p))
         if cands:
             _, st = S._irm_pick(cands, p)
             pl = S5.Placement(S.uprim(aid), aid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(yaw, 2), src.name)
@@ -1390,7 +1390,7 @@ def _second_stance(S, st1, pt, grid, target_xy):
     """IRM stance for place target pt (hand classes of the grasp at st1) on a grid with the cart, close to st1"""
     S5 = _S5()
     M = S.w.irm_map()
-    c2 = M.stances([pt], dfield=S.w.dfield(st1[:2], grid), **_irm_q(S, grid))
+    c2 = M.stances([pt], dfield=S.w.dfield(st1[:2], grid), bearing=S.bearing(target_xy), **_irm_q(S, grid))
     c2 = [c for c in c2 if math.hypot(c["stance"][0] - st1[0], c["stance"][1] - st1[1]) <= CART_TURN_MAX_M]
     if not c2:
         raise S5.SampleError("no second IRM stance near the first")
@@ -1501,7 +1501,7 @@ def _s_cart_place_lie(S, tp):
         tgp = I.Target.from_grasp_step(gp)
         hand_dz = tgp.obj["bottom_offset"] + PR.RELEASE_DZ_M + tgp.obj["off"][2]
         pt = I.Target(xyz=[g[0], g[1], dst.top_z + hand_dz], kind="place", classes_base=tgp.classes_base)
-        cands = M.stances([pt], **_irm_q(S, robust=False))
+        cands = M.stances([pt], bearing=S.bearing(g), **_irm_q(S, robust=False))
         if not cands:
             why = "no IRM level-hand place stance"
             continue
@@ -1599,7 +1599,7 @@ def _s_cart_place(S, tp):
         tgp = I.Target.from_grasp_step(w.grasp_step(aid, (g[0], g[1], z), yaw))
         hand_dz = tgp.obj["bottom_offset"] + PR.RELEASE_DZ_M + tgp.obj["off"][2]
         pt = I.Target(xyz=[g[0], g[1], dst.top_z + hand_dz], kind="place", frames=tgp.frames)
-        cands = M.stances([pt], **_irm_q(S, robust=False))
+        cands = M.stances([pt], bearing=S.bearing(g), **_irm_q(S, robust=False))
         if not cands:
             why = "no IRM place stance"
             continue
@@ -1725,7 +1725,7 @@ def _s_upright(S, tp):
         step["lie"] = roll
         tg = I.Target.from_grasp_step(step)
         cands = M.stances([tg], grid=w.grid, fp=w.fp, k=S5.IRM_TOP, scene=w.scene(), walkable=w.on_main,
-                          scene_top=S5.IRM_SCENE_TOP, robust=True)
+                          scene_top=S5.IRM_SCENE_TOP, robust=True, bearing=S.bearing(p))
         if not cands:
             continue
         _, st = S._irm_pick(cands, p)
@@ -1807,7 +1807,7 @@ def _s_screw(S, tp):
         tg1 = I.Target.from_grasp_step(w.grasp_step(tid, t_xyz, 0.0))
         tg2 = I.Target.from_grasp_step(w.grasp_step(tid, (sx, sy, z + FRC_SCREW_LOCAL[2]), 0.0))
         cands = M.stances([tg1, tg2], grid=w.grid, fp=w.fp, k=S5.IRM_TOP, scene=w.scene(), walkable=w.on_main,
-                          scene_top=S5.IRM_SCENE_TOP, robust=True)
+                          scene_top=S5.IRM_SCENE_TOP, robust=True, bearing=S.bearing(p))
         if not cands:
             continue
         _, st = S._irm_pick(cands, p)

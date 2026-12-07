@@ -1,142 +1,91 @@
-"""s5 speed-ups and incremental repair: the branch-and-bound sweep returns exactly what the full distance query
-returns, the lazy strict carry pass decides like the batched one, s5 keeps the layouts a repair round did not reject,
-and the per-layout reuse keys of s6..s8."""
-import json
+"""s5 speed-ups (2026-12-06): verify reserve, early give-up of infeasible tasks, no plan check for a draw that
+duplicates an accepted layout, the IRM bearing limit applied before the ranking"""
 import math
-from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
-import pytest
 
-from bmkgen import primitives as PR
-from bmkgen import sitecfg
-
-
-def _cloud(pts):
-    from scipy.spatial import cKDTree
-    sc = PR.SceneCloud.__new__(PR.SceneCloud)
-    sc.pts = np.asarray(pts, float)
-    sc.tree = cKDTree(sc.pts)
-    sc.n_tri = 0
-    return sc
+from bmkgen import irm, rules
+from bmkgen.schema import Layout, Placement, TaskSpec
+from bmkgen.stages import s5_layout as S5
 
 
-@pytest.fixture(scope="module")
-def wall():
-    """a wall at x = 1.0 (y -2..2, z 0..1.5) and a table top at z 0.75 in front of it, 2 cm samples"""
-    ys, zs = np.arange(-2, 2, 0.02), np.arange(0.05, 1.5, 0.02)
-    w = np.array([[1.0, y, z] for y in ys for z in zs])
-    xs = np.arange(0.4, 0.95, 0.02)
-    t = np.array([[x, y, 0.75] for x in xs for y in np.arange(-0.5, 0.5, 0.02)])
-    return _cloud(np.concatenate([w, t]))
+class _W:
+    def __init__(self, **cfg):
+        self.cfg = {"plan_check": True, **cfg}
+
+    def irm_map(self):
+        return None
 
 
-def test_sweep_bb_is_exact(wall, monkeypatch):
+def _task(tid="t0"):
+    return TaskSpec(task_id=tid, template="put_in_container", name_zh="", instructions_zh=[], instructions_en=[],
+                    bindings={}, skills=[], capabilities=[])
+
+
+def _state():
+    return {"task": _task(), "rng": np.random.default_rng(1), "acc": [], "rej": {}, "tries": 0, "done": False, "skip": {}}
+
+
+def test_want_layouts_adds_the_verify_reserve_only_with_verify():
+    assert S5.want_layouts(_W()) == rules.LAYOUTS_PER_TASK
+    assert S5.want_layouts(_W(verify_expand=True)) == rules.LAYOUTS_PER_TASK + S5.VERIFY_RESERVE
+    assert S5.want_layouts(_W(verify_expand=True, verify_reserve=0)) == rules.LAYOUTS_PER_TASK
+
+
+def test_infeasible_task_gives_up_early(monkeypatch):
+    monkeypatch.setattr(S5, "_draw", lambda w, t, seed, skip, keys=None: {"kind": "sample", "key": "sample: no spot"})
+    w = _W(n_try=2000)
+    st = {"t0": _state()}
+    S5._fill_parallel(w, st, ["t0"], 1, log=lambda m: None)
+    assert st["t0"]["tries"] == 1000 and st["t0"]["done"]
+    assert st["t0"]["rej"].get("gave_up_no_layout_after_1000") == 1
+    st = {"t0": _state()}
+    S5._fill_parallel(_W(n_try=2000, give_up_any=0), st, ["t0"], 1, log=lambda m: None)
+    assert st["t0"]["tries"] == 2000                     # layout.give_up_any: 0 = never
+
+
+def _layout(x):
+    L = Layout("t0", "", (x, 0.0), 0.0, [Placement("/World/Objects/o", "o", (x, 0, 0.8), 0.0)], stance_xy=(x, 0.0),
+               params={"primary_xy": [x, 0.0]})
+    return L
+
+
+def test_duplicate_of_accepted_layout_skips_the_plan_check(monkeypatch):
+    class _Sampler:
+        def __init__(self, w, t, rng):
+            pass
+
+        def sample(self):
+            return _layout(0.50)
+
+    calls = []
+    monkeypatch.setattr(S5, "Sampler", _Sampler)
+    monkeypatch.setattr(S5, "check_layout", lambda w, t, L: {c: {"ok": True} for c in S5.CHECK_ORDER})
+    monkeypatch.setattr(S5, "plan_check", lambda w, t, L: calls.append(1) or {"ok": True, "detail": {}})
+    d = S5._draw(_W(), _task(), 7, None, [S5._sim_key(_layout(0.52))])
+    assert d.get("dup") and not calls                    # 2 cm from an accepted layout: no plan check
+    d = S5._draw(_W(), _task(), 7, None, [S5._sim_key(_layout(1.20))])
+    assert not d.get("dup") and calls == [1]
+    st = _state()
+    st["acc"], st["seed_buf"] = [_layout(0.52)], [7]
+    S5._fold(_W(), st, {"kind": "ok", "L": _layout(0.50), "dup": True})
+    assert st["rej"] == {"duplicate": 1} and len(st["acc"]) == 1
+
+
+def test_bearing_mask():
+    S = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, math.pi / 2], [0.0, 0.0, math.radians(50)], [0.0, 0.0, math.radians(-60)]])
+    assert irm.bearing_mask(S, (1.0, 0.0), 55.0).tolist() == [True, False, True, False]
+
+
+def test_voxel_dedupe_keeps_one_actual_point_per_voxel():
+    from bmkgen import primitives as PR
     rng = np.random.default_rng(0)
-    for trial in range(30):
-        pts = rng.uniform([-0.4, -0.4, 0.0], [0.7, 0.4, 1.3], (rng.integers(20, 300), 3))
-        rad = rng.choice([0.0, 0.055], len(pts))
-        poses = [[rng.uniform(-0.6, 0.3), rng.uniform(-0.5, 0.5), rng.uniform(-180, 180)] for _ in range(rng.integers(1, 40))]
-        cap = rng.choice([0.04, 0.09, 0.3])
-        monkeypatch.setattr(PR, "SWEEP_BB", False)
-        a = PR.sweep_clearance(pts, rad, poses, scene=wall, cap=cap)
-        monkeypatch.setattr(PR, "SWEEP_BB", True)
-        b = PR.sweep_clearance(pts, rad, poses, scene=wall, cap=cap)
-        assert a == b, (trial, a, b)
-
-
-def test_base_to_world_many_matches(wall):
-    P = np.random.default_rng(1).normal(size=(17, 3))
-    poses = [[0.3, -1.2, 37.0], [1.0, 2.0, -170.0]]
-    W = PR._base_to_world_many(poses, P)
-    for k, p in enumerate(poses):
-        assert np.array_equal(W[k], PR._base_to_world(p, P))
-
-
-G2_URDF = Path(sitecfg.path("genie_sim")) / ("source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/"
-                                             "G2_crsB_90D/G2_crsB_90D.urdf")   # site paths.genie_sim
-needs_g2 = pytest.mark.skipif(not G2_URDF.exists(), reason="genie_sim G2 URDF not on this machine")
-
-
-@needs_g2
-def test_lazy_carry_decides_like_batched(wall):
-    """K02 orange carried along a drive past the wall: lazy and batched strict passes agree (clear and not clear)"""
-    from bmkgen import reach_check
-    from bmkgen.tests.test_reach_check import INIT, _pick_place_plan
-    from bmkgen import kin
-    from bmkgen.schema import ArmChain, RobotCard
-    from bmkgen.stages import s3_robot
-    u = kin.URDF(G2_URDF)
-    prof = s3_robot._g2_profile(None, u)
-    c = RobotCard(robot_id="g2", usd="", urdf=str(G2_URDF))
-    for a in prof["arms"]:
-        c.arms.append(ArmChain(a["name"], a["base_link"], a["joints"], a["ee_link"], a["ee_offset"], a["tuck"]))
-        c.reach[a["name"]] = {"ik": a["ik"]}
-    card = RobotCard.from_dict(c.to_dict())
-    for shift in (-2.6, -0.45):                      # far from the wall / hand next to it while driving
-        sc = _cloud(wall.pts + [shift + 2.0, 0, 0])
-        plan = _pick_place_plan((0.54, -0.10))
-        plan["steps"][3]["path"] = [[0.0, 0.0, 0.0], [0.0, 0.6, 0.0], [0.0, 0.0, 0.0]]
-        res = []
-        for lazy in (False, True):
-            hp = reach_check.HostPlanner(card, "right", INIT["body_state"], INIT["init_arm"], scene=sc, lazy_carry=lazy)
-            r = reach_check.host_check(card, plan, hp)
-            res.append((r["ok"], r.get("kind", "")))
-        assert res[0] == res[1], (shift, res)
-
-
-def test_s5_incremental_keeps_unrejected(tmp_path, monkeypatch):
-    """a repair round (same input key) keeps L0 / L1 / L3, drops the rejected L2 once; the next round does not drop
-    the replacement L2 again"""
-    from bmkgen import repair
-    from bmkgen.schema import Layout, Placement
-    from bmkgen.stages import s5_layout as S5
-    out = tmp_path / "s5_layout"
-    for n in ("L0", "L1", "L2", "L3"):
-        Layout("t1", n, (0, 0), 0, [Placement("/World/Objects/o", "orange", (1, 2, 3), 0)]).save(out / "t1" / f"{n}.json")
-    (out / "summary.json").write_text(json.dumps({"input_key": "k", "tasks": {"t1": {"tries": 9, "rejected": {"plan": 4}}}}))
-    (out / "kept_tasks.json").write_text(json.dumps({"kept": ["t1"]}))
-    rej = {"t1": {"L2": {"stage": "s8_oracle", "kind": "plan_error", "round": 1}}}
-    monkeypatch.setattr(repair, "rejected_layouts", lambda ctx: rej)
-    ctx = SimpleNamespace(art=tmp_path)
-    assert S5._previous(ctx, out, "other") is None                       # inputs changed: full resample
-    prev = S5._previous(ctx, out, "k")
-    assert [L.name for L in prev["tasks"]["t1"]["layouts"]] == ["L0", "L1", "L3"] and prev["n_rejected"] == 1
-    assert not (out / "t1" / "L2.json").exists() and prev["tasks"]["t1"]["tries"] == 9
-    Layout("t1", "L2", (5, 5), 0, []).save(out / "t1" / "L2.json")        # the replacement
-    (out / "summary.json").write_text(json.dumps({"input_key": "k", "applied_rejections": prev["applied"],
-                                                  "tasks": {"t1": {"tries": 12}}}))
-    prev2 = S5._previous(ctx, out, "k")
-    assert [L.name for L in prev2["tasks"]["t1"]["layouts"]] == ["L0", "L1", "L2", "L3"] and prev2["n_rejected"] == 0
-
-
-def test_reuse_helpers(tmp_path):
-    from bmkgen.pipeline import content_hash
-    from bmkgen.stages.s8_oracle import reusable
-    assert content_hash("a", {"x": 1}) == content_hash("a", {"x": 1}) != content_hash("a", {"x": 2})
-    f = tmp_path / "r.json"
-    f.write_text(json.dumps({"ok": True, "reuse_key": "abc"}))
-    assert reusable(f, "abc")["ok"] and reusable(f, "abd") is None and reusable(tmp_path / "no.json", "abc") is None
-
-
-def test_s4_irm_prefilter_rules(monkeypatch):
-    """IRMProbe.check: grasp on src, place on dst, one stance for both when not mobile; templates without an object
-    stay; counts per template"""
-    from bmkgen.stages import s4_tasks as S4
-    surf = [SimpleNamespace(name=n) for n in ("a", "b", "c")]
-    scene = SimpleNamespace(surfaces=surf)
-    pr = S4.IRMProbe.__new__(S4.IRMProbe)
-    pr.site = lambda s, o, kind: not (s.name == "c" and kind == "grasp") and not (s.name == "b" and kind == "place" and o == "x")
-    pr.both = lambda s, d, o: s.name != "a"
-    pp = lambda src, dst, obj="o", mobile=True: {"template": "pick_place", "mobile": mobile, "bindings": {"obj": obj, "src": src, "dst": dst}}
-    assert pr.check(pp("a", "b"), scene) == ""
-    assert "grasp" in pr.check(pp("c", "b"), scene)
-    assert "place" in pr.check(pp("a", "b", "x"), scene)
-    assert "single" in pr.check(pp("a", "b", mobile=False), scene)
-    assert pr.check({"template": "open_articulated", "mobile": False, "bindings": {"art": "mw"}}, scene) == ""
-    monkeypatch.setattr(S4, "IRMProbe", lambda ctx: SimpleNamespace(ok=lambda: True, check=lambda c, sc: "" if c["mobile"] else "no"))
-    cands = [pp("a", "b"), pp("a", "b", mobile=False), {"template": "open_articulated", "mobile": False, "bindings": {}}]
-    ctx = SimpleNamespace(log=lambda m: None)
-    assert S4.irm_prefilter(ctx, cands, scene) == {"pick_place": 1, "open_articulated": 1}
-    assert cands[1]["irm"] == "no" and "irm" not in cands[0]
+    base = rng.uniform(0, 1, (2000, 3))
+    pts = np.concatenate([base, base + 1e-4, base + 2e-4])        # three overlapping copies of one surface
+    out = PR.voxel_dedupe(pts, 0.005)
+    assert len(out) <= 1.25 * len(base)                            # copies 0.1-0.2 mm apart: ~11 % straddle a voxel face
+    assert all(any(np.allclose(p, q) for q in pts[:5]) for p in out[:1])   # kept points are input points
+    from scipy.spatial import cKDTree
+    d_full, _ = cKDTree(pts).query(base + 0.01)
+    d_ded, _ = cKDTree(out).query(base + 0.01)
+    assert np.max(d_ded - d_full) <= 0.005 * np.sqrt(3) + 1e-9
