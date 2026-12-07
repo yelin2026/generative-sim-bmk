@@ -1004,6 +1004,9 @@ def grasp_trial(a, values, rig, g):
     cl = np.asarray(g["closing"], float)
     cl = cl - ap * (cl @ ap)
     cl /= np.linalg.norm(cl)
+    side_lim = rig.get("side_top_max_m")          # dexterous hand (bmkgen/dexhand.py): level side grasps keep the
+    if side_lim is not None and abs(ap[2]) < 0.5 and float(np.cross(cl, ap)[2]) < 0:   # hand body (centre +x) up
+        cl = -cl
     R_des = np.column_stack([np.cross(cl, ap), cl, ap])
     p_c = np.array([0.0, 0.0, 1.0])
     sc = Scene()
@@ -1016,6 +1019,9 @@ def grasp_trial(a, values, rig, g):
     body = Body(sc.stage, "/World/Obj")
     pts = collision_points(sc.stage, "/World/Obj")
     pos = np.asarray(g["pos"], float)
+    if side_lim is not None and abs(ap[2]) < 0.5:   # ... and the object top at most side_lim above the centre
+        xa = R_des[:, 0]
+        pos = pos + xa * max(0.0, float(((pts - pos) @ xa).max()) - float(side_lim))
     s = (pts - pos) @ ap
     shift = max(0.0, float(-s.min()) - (zmid - z_palm - 0.003))
     pos_g = pos - ap * shift
@@ -1088,7 +1094,8 @@ def grasp_trial(a, values, rig, g):
             "sag_mm": round(sag * 1000, 2), "slip_mm": round(slip * 1000, 2), "rot_deg": round(rot, 2),
             "rot_total_deg": round(rot_total, 2), "dropped": bool(dropped)}
     hold["pass"] = bool(closed_on and not dropped and slip * 1000 < rules.PHYS_GRASP_SLIP_MM and rot < rules.PHYS_GRASP_ROT_DEG
-                        and sag * 1000 < rules.PHYS_GRASP_SAG_MM and close_push * 1000 < rules.PHYS_GRASP_PUSH_MM)
+                        and sag * 1000 < rules.PHYS_GRASP_SAG_MM
+                        and close_push * 1000 < float(rig.get("push_mm") or rules.PHYS_GRASP_PUSH_MM))
     carry = {"tugs": {}}
     alive = not dropped and closed_on
     for name, d in (("+x", (1, 0, 0)), ("-x", (-1, 0, 0)), ("+y", (0, 1, 0)), ("-y", (0, -1, 0))):

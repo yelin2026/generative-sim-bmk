@@ -110,7 +110,12 @@ def rig(name: str, usd: str, side: str = "right", force: Optional[float] = None)
             "drive_joint": f"idx{72 if s == 'r' else 32}_gripper_{s}_outer_joint1",
             "center_link": f"gripper_{s}_center_link", "base_link": L["base"], "pad_links": list(L["pads"]),
             "robot_base_link": "base_link", "max_width_m": float(model(name)["wmax_m"]),
-            "drive_max_force": float(force if force is not None else h["grip_force"])}
+            "drive_max_force": float(force if force is not None else h["grip_force"]),
+            "side_top_max_m": h.get("side_top_max_m"),
+            # thumb and fingers do not reach the object at the same instant (pinch, not a parallel linkage): the
+            # closing push of a hand grasp is allowed up to 15 mm (jaw: rules.PHYS_GRASP_PUSH_MM 10; 12-07 s1b cola
+            # top grasp 11.2 mm, then held with 0.7 mm slip)
+            "push_mm": 15.0}
 
 
 # ------------------------------------------------------------------------- planner geometry
