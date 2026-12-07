@@ -1672,7 +1672,13 @@ def _grasp_candidates(step, stance):
         from . import dexhand
         hmin = dexhand.top_min_height()
         if hmin is not None and sup is not None and float(size[2]) < hmin:
-            return []           # dexterous hand: fingertips would hit the support before the pads reach this object
+            # dexterous hand: the fingertips would hit the support before the pads reach this object -> its best
+            # level (side) grasp instead (callers take candidates of grasps[0] only)
+            side = [x for x in (step.get("grasps") or []) if abs(float(x["approach"][2])) < 0.3]
+            if not side:
+                raise PlanError(f"object {size[2]:.3f} m high < {hmin:.3f} m: no top grasp with this hand, no side grasp")
+            best = max(side, key=lambda x: x.get("score", 0.0))
+            return _grasp_candidates(dict(step, grasps=[best], round=False), stance)
         # round-object handling (forward shift, extra yaws, sphere height) only for a grasp at the object's axis: an
         # off-centre grasp is on a wall / rim (pen cup, rules.TOP_GRASP_CENTRED_FRAC) and rotating its closing axis put
         # an open finger onto the rim (feas3 pen cup 2026-11-29: 115 N on the rim, descend stalled, cup tipped)
