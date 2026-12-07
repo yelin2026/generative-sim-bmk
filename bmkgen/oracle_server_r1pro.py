@@ -34,7 +34,10 @@ SPEED = {"arm": 0.9, "straight": 0.12}       # rad/s of the largest joint move, 
 CLOSE_S, RELEASE_S, HOLD_S = 1.2, 0.8, 0.5
 NAV_TOL = (0.03, 3.0)             # m, deg: base within this of a waypoint goes on
 NAV_V = 0.5                       # m/s: the runner limits too; rows are spaced at this speed
-CARRY_LOCAL = [0.35, -0.20, 0.25]  # tool point while driving, base_link frame (close to the body, above the base)
+CARRY_LOCAL = [0.40, -0.15, 1.05]  # tool point while driving, base_link frame (base_link is at the floor): high
+                                  # over shelf / cart edges, near the body (12-07 o2: 0.25 m dragged the apple off)
+CARRY_TORSO = {"torso_joint1": 0.45, "torso_joint2": -0.4, "torso_joint3": 0.0, "torso_joint4": 0.0}  # OmniGibson high
+NAV_V_CARRY = 0.3
 
 
 def qmat(w, x, y, z):
@@ -77,7 +80,9 @@ class Robot:
         self.torso = cfg["torso_joints"]
         self.tsr = {k: tuple(v) for k, v in cfg.get("torso_search", {}).items()}
         self.q_rest = dict(cfg.get("q_rest") or {})
-        self.chains = {}
+        self.chains, self.offs = {}, {}
+        self.urdf = urdf
+        self.sv = None
 
     def chain(self, gtype):
         if gtype not in self.chains:
@@ -87,6 +92,7 @@ class Robot:
             Rt = np.column_stack([np.cross(cy, az), cy, az])     # tool: z = approach, y = closing
             off = np.eye(4)
             off[:3, :3], off[:3, 3] = Rt, t["tcp_xyz"]
+            self.offs[gtype] = off
             self.chains[gtype] = self.U.chain("base_link", "right_arm_link7", ee_offset=off, q_default=self.q_rest)
         return self.chains[gtype]
 
@@ -94,6 +100,91 @@ class Robot:
         ch = self.chain(gtype)
         q, pe, re = ch.ik(T_base, q0=q0, joints=self.arm, extra_search=self.tsr, mode="pose", w_rot=0.3,
                           n_seeds=n_seeds, q_rest=self.q_rest)
+        return q, pe, math.degrees(re)
+
+    def ik_safe(self, gtype, T_base, support_z=None, ceiling_z=None, q_free=None):
+        """IK with the s5 body-clearance rules (bmkgen/robots/r1pro_reach.Solver: knee behind the chassis front, elbow
+        above the support, torso / upper arm not sinking into the support, arm under the shelf board above).
+        12-07 o6: the free IK leaned the torso into a cart (torso_joint3 pushed 1.4 rad off) and swept a shelf"""
+        from bmkgen.robots import r1pro as R1
+        from bmkgen.robots import r1pro_reach as RR
+        if self.sv is None:
+            self.sv = RR.Solver(self.urdf)
+        self.chain(gtype)
+        T7 = np.asarray(T_base, float) @ np.linalg.inv(self.offs[gtype])
+        # the shelf board above: only the forearm / wrist / hand inside the shelf (within 0.25 m of the target along x)
+        # count; r1pro_reach checks the whole arm ahead of the chassis, which made every low-shelf grasp of GRS-3
+        # infeasible (shoulder 1.3-1.5 m, board 1.04 m, the upper arm stays in front of the shelf)
+        Q, cost, pe, re = self.sv.solve([T7 @ R1.tool_offset()], support_z=support_z, ceiling_z=None,
+                                        front_x=R1.FOOTPRINT_FB[0])
+        cands = [(dict(self.q_rest, **self.sv.ch.dict(Q[0])), float(cost[0]), float(pe[0]))]
+        if q_free is not None:                      # plain IK from the caller's seed (tucked + plan torso hint)
+            qf, pef, ref = self.ik(gtype, T_base, q_free)
+            cands.append((qf, pef + math.radians(ref) * 0.3, pef))
+        scored = []
+        for q, c, pe_ in cands:
+            pen = self.self_near(q) + self.ceiling_pen(q, T_base, ceiling_z)
+            if support_z is not None:
+                pen += self.sv.body_low(self.sv.ch.vec(q), support_z, R1.FOOTPRINT_FB[0])
+            scored.append((q, c + pen, pe_, pen))
+        # the plain IK (seeded tucked + plan torso hint) when it is clean: its posture tracked without contacts in the
+        # 12-07 o6 runs; the constrained solver's posture (o7) was blocked by the robot itself
+        if len(scored) > 1 and scored[1][2] < 0.005 and scored[1][3] < 1e-4:
+            return scored[1][:3]
+        return min(scored, key=lambda x: x[1])[:3]
+
+    BODY_SPH = None
+
+    def self_near(self, q):
+        """penetration (m) of the right arm (links 4-7 + hand, 0.06 m spheres) into the robot body spheres
+        (tools/xrobot/robots/r1pro.json collision_spheres of base_link / torso links): 12-07 o7 the arm was stopped
+        by the robot's own body"""
+        if self.BODY_SPH is None:
+            self.BODY_SPH = [(l, np.array([*o, 1.0]), r) for l, o, r in self.cfg.get("collision_spheres", [])
+                             if l == "base_link" or l.startswith("torso")]
+        ch = self.sv.ch
+        body = []
+        for l, o, r in self.BODY_SPH:
+            T = np.eye(4) if l == "base_link" else ch.link_pose(q, l)
+            body.append(((T @ o)[:3], r))
+        pen = 0.0
+        for l, off, r in (("right_arm_link4", (0, 0, 0), 0.06), ("right_arm_link5", (0, 0, 0), 0.06),
+                          ("right_arm_link6", (0, 0, 0), 0.06), ("right_arm_link7", (-0.02, 0.05, -0.08), 0.07)):
+            p = (ch.link_pose(q, l) @ np.array([*off, 1.0]))[:3]
+            for c, rb in body:
+                pen += max(0.0, rb + r - float(np.linalg.norm(p - c)))
+        return pen
+
+    def path_self_hit(self, q_from, q_to, n=12):
+        """worst self penetration along the joint-space interpolation q_from -> q_to"""
+        if self.sv is None:
+            from bmkgen.robots import r1pro_reach as RR
+            self.sv = RR.Solver(self.urdf)
+        keys = [k for k in q_to if k in q_from]
+        worst = 0.0
+        for i in range(1, n + 1):
+            u = i / n
+            q = dict(self.q_rest, **{k: q_from[k] + (q_to[k] - q_from[k]) * u for k in keys})
+            worst = max(worst, self.self_near(q))
+        return worst
+
+    def ceiling_pen(self, q, T_base, ceiling_z):
+        c = 0.0
+        if ceiling_z is not None:
+            x_in = float(T_base[0, 3]) - 0.25
+            for link, r in (("right_arm_link5", 0.05), ("right_arm_link6", 0.05), ("right_arm_link7", 0.08)):
+                pl = self.sv.ch.link_pose(q, link)[:3, 3]
+                if pl[0] > x_in:
+                    c += max(0.0, pl[2] + r - (float(ceiling_z) - 0.03))
+        return c
+
+    def ik_local(self, gtype, T_base, q_prev):
+        """continuation IK for straight tool moves: one seed (the previous joints), arm only, torso held, posture
+        pulled to the previous joints -> no branch jumps (12-07 GRS-1 o4: random-seed IK every 1 cm jumped 1.2-1.8 rad
+        and knocked the apple off the table)"""
+        ch = self.chain(gtype)
+        q, pe, re = ch.ik(T_base, q0=q_prev, joints=self.arm, extra_search=None, mode="pose", w_rot=0.3,
+                          n_seeds=1, q_rest=q_prev)
         return q, pe, math.degrees(re)
 
     def fk(self, gtype, q):
@@ -149,18 +240,39 @@ class Oracle:
         self.qcmd.update(q_to)
         return {"joint_names": keys, "q": rows}
 
-    def straight(self, obs, gtype, Tb_from, Tb_to, q0):
-        """IK every STEP_M along a straight tool move (base frame poses); q dict list"""
+    def straight(self, obs, gtype, Tb_from, Tb_to, q0, max_jump=0.1):
+        """continuation IK every <= STEP_M along a straight tool move (base frame poses, orientation of Tb_to);
+        a step whose joints move more than max_jump rad is split (up to 4 times)"""
+        keys = self.rob.arm + self.rob.torso
         d = float(np.linalg.norm(Tb_to[:3, 3] - Tb_from[:3, 3]))
         n = max(1, int(math.ceil(d / STEP_M)))
-        qs, q, worst = [], dict(q0), 0.0
+        qs, q, worst, jump = [], {k: q0[k] for k in keys if k in q0}, 0.0, 0.0
+        q = dict(self.rob.q_rest, **q)
+        u_prev = 0.0
         for i in range(1, n + 1):
-            T = Tb_from.copy()
-            T[:3, 3] = Tb_from[:3, 3] + (Tb_to[:3, 3] - Tb_from[:3, 3]) * i / n
-            T[:3, :3] = Tb_to[:3, :3]
-            q, pe, re = self.rob.ik(gtype, T, q, n_seeds=2)
-            worst = max(worst, pe)
-            qs.append({k: q[k] for k in self.rob.arm + self.rob.torso})
+            u_to = i / n
+            sub = 1
+            while True:
+                ok, qq, us = True, dict(q), []
+                for k_ in range(1, sub + 1):
+                    u = u_prev + (u_to - u_prev) * k_ / sub
+                    T = Tb_to.copy()
+                    T[:3, 3] = Tb_from[:3, 3] + (Tb_to[:3, 3] - Tb_from[:3, 3]) * u
+                    qn, pe, re = self.rob.ik_local(gtype, T, qq)
+                    jmp = max(abs(qn[k] - qq[k]) for k in self.rob.arm)
+                    if jmp > max_jump and sub < 16:
+                        ok = False
+                        break
+                    worst, jump = max(worst, pe), max(jump, jmp)
+                    qq = qn
+                    us.append({k: qn[k] for k in keys})
+                if ok:
+                    break
+                sub *= 2
+            qs += us
+            q, u_prev = qq, u_to
+        if jump > max_jump:
+            self.log(f"straight move: joint jump {jump:.3f} rad left after splitting")
         return qs, worst
 
     def emit_path(self, qs, dist_m):
@@ -183,7 +295,7 @@ class Oracle:
         q_to = dict(t[which])
         return self.emit_joints(q_to, speed=10.0, min_s=dur)
 
-    def base_rows(self, obs, stance, route=None):
+    def base_rows(self, obs, stance, route=None, v=NAV_V):
         pts = [list(map(float, w)) for w in (route or [])] + [list(map(float, stance))]
         cur = list(obs["base_pose"])
         rows = []
@@ -192,7 +304,7 @@ class Oracle:
                 w = [w[0], w[1], math.degrees(math.atan2(w[1] - cur[1], w[0] - cur[0]))]
             d = math.hypot(w[0] - cur[0], w[1] - cur[1])
             dyaw = wrap_deg(w[2] - cur[2])
-            n = max(1, int(math.ceil(max(d / NAV_V, abs(dyaw) / 60.0) * CTRL_HZ)))
+            n = max(1, int(math.ceil(max(d / v, abs(dyaw) / 60.0) * CTRL_HZ)))
             for i in range(1, n + 1):
                 s = i / n
                 rows.append([cur[0] + (w[0] - cur[0]) * s, cur[1] + (w[1] - cur[1]) * s, cur[2] + dyaw * s])
@@ -200,39 +312,86 @@ class Oracle:
         return rows
 
     # ------------------------------------------------------------------ grasp planning
+    def grasp_mode(self):
+        """top for low round items (apple: hand_subtests 9/10 top, side failed in the 12-07 L0 run), side for
+        upright items (cans 10/10 side)"""
+        sz = self.p.get("size_m") or [0.06, 0.06, 0.1]
+        if self.p.get("grasp_mode_r1") in ("top", "side"):
+            return self.p["grasp_mode_r1"]
+        return "top" if sz[2] < 1.3 * max(sz[0], sz[1]) and sz[2] < 0.10 else "side"
+
     def plan_grasp(self, obs):
+        """hand poses of tools/r1pro/hand_subtests.py (passing sub-tests 12-07): link7 y = palm normal = approach,
+        link7 -z = fingers; power TCP at the object centre (r1pro_hand.tcp_for_width by the extent along the approach).
+        top: palm down, fingers horizontal (yaw searched); side: approach horizontal (yaw searched around the robot's
+        left, as in the sub-test: hand from the right side, fingers pointing away), thumb up."""
+        H = self.rob.H
         To = self.obj_T(obs)
         Tb = self.Tbase(obs)
         Tbi = np.linalg.inv(Tb)
-        size = self.p.get("size_m") or [0.06, 0.06, 0.1]
+        sz = self.p.get("size_m") or [0.06, 0.06, 0.1]
+        bottom = float(To[2, 3]) - float(self.p.get("bottom_offset_m") or 0.0)
+        com = To[:3, :3] @ np.asarray(self.p.get("com") or [0, 0, 0], float)
+        self.z_start = To[:3, 2].copy()
+        rule = H.grasp_rule(sz)                      # r1pro_hand: passing sub-test configurations (12-07)
+        mode, gtype = rule["mode"], rule["type"]
+        width, depth = float(rule["width_m"]), float(rule["depth_m"])
+        T = H.TYPES[gtype]
+        byaw = math.atan2(Tb[1, 0], Tb[0, 0])
+        centre = np.array([To[0, 3] + com[0], To[1, 3] + com[1], bottom + sz[2] * float(rule["zf"])])
+        if mode == "top" and not rule.get("round"):
+            ax = To[:3, rule["width_axis"]]          # fingers along the object's narrow axis
+            a0 = math.degrees(math.atan2(ax[1], ax[0]) - byaw)
+            yaws = [a0 + d for d in (0, 180, 10, -10, 190, 170)]
+        elif mode == "top":
+            yaws = [0, 20, -20, 40, -40, 60, -60, 90]
+        else:
+            yaws = [0, 15, -15, 30, -30, 45, 60, 90, 120]    # front first (12-07 GRS-2 o1: from the side the hand swept the shelf)
+        tcp_w = np.asarray(rule["tcp_xyz"], float)
+        tcp0 = np.asarray(T["tcp_xyz"], float)
         q0 = {k: v for k, v in self.qnow(obs).items() if k in self.rob.arm + self.rob.torso}
+        q0.update(self.torso_hint("grasp"))
         best = None
-        for gi, g in enumerate(self.p.get("grasps") or []):
-            gtype = self.rob.H.choose(float(g.get("width_m", min(size[:2]))), float(size[2]))
-            t = self.rob.H.TYPES[gtype]
-            pw = To[:3, :3] @ np.asarray(g["pos"], float) + To[:3, 3]
-            ap = unit(To[:3, :3] @ np.asarray(g["approach"], float))
-            for flip in (1.0, -1.0):
-                cl = To[:3, :3] @ np.asarray(g["closing"], float) * flip
-                cl = unit(cl - ap * (cl @ ap))
-                Rg = np.column_stack([np.cross(cl, ap), cl, ap])
-                Tg = np.eye(4)
-                Tg[:3, :3], Tg[:3, 3] = Rg, pw
-                Tp = Tg.copy()
-                Tp[:3, 3] = pw - ap * float(t.get("pre_back_m", 0.12)) + np.array([0, 0, PRE_UP])
-                Tl = Tg.copy()
-                Tl[2, 3] += LIFT
-                qp, pe_p, re_p = self.rob.ik(gtype, Tbi @ Tp, q0)
-                qg, pe_g, re_g = self.rob.ik(gtype, Tbi @ Tg, qp, n_seeds=4)
-                ql, pe_l, re_l = self.rob.ik(gtype, Tbi @ Tl, qg, n_seeds=4)
-                cost = pe_p + pe_g + pe_l + 0.002 * (re_p + re_g + re_l) + 0.002 * g.get("score", 0) * 0
-                if best is None or cost < best["cost"]:
-                    best = {"cost": cost, "g": gi, "flip": flip, "type": gtype, "Tw": (Tg, Tp, Tl), "q": (qp, qg, ql),
-                            "err": [round(pe_p, 4), round(pe_g, 4), round(pe_l, 4)]}
-        if best is None:
-            raise RuntimeError("no grasps in the plan")
-        self.log(f"grasp plan: #{best['g']} {best['type']} flip {best['flip']:+.0f} cost {best['cost']:.4f} "
-                 f"pos err pre/grasp/lift {best['err']}", cost=best["cost"])
+        for yd in yaws:
+            a = byaw + math.radians(yd)
+            if mode == "top":
+                ap = np.array([0, 0, -1.0])
+                fing = np.array([math.cos(a), math.sin(a), 0.0])
+            else:
+                ap = np.array([math.cos(a), math.sin(a), 0.0])
+                fing = np.array([math.cos(a - math.pi / 2), math.sin(a - math.pi / 2), 0.0])
+            # link7 rotation: columns x = y cross z, y = approach, z = -fingers
+            y7, z7 = ap, -fing
+            R7 = np.column_stack([np.cross(y7, z7), y7, z7])
+            Rg = np.column_stack([np.cross(fing, ap), fing, ap])          # tool frame of the chain (z ap, y closing)
+            Tg = np.eye(4)
+            Tg[:3, :3] = Rg
+            Tg[:3, 3] = centre + R7 @ (tcp0 - tcp_w)                     # chain TCP (tcp0) where tcp_w meets the centre
+            Tp = Tg.copy()
+            Tp[:3, 3] = Tg[:3, 3] - ap * float(T.get("pre_back_m", 0.2)) + (np.array([0, 0, PRE_UP]) if mode == "side" else 0)
+            Tl = Tg.copy()
+            Tl[2, 3] += LIFT
+            # grasp pose first (arm + torso searched), then the approach / lift paths by continuation IK from it with
+            # that torso (12-07 o5: pre first, then a torso-held straight-in fell 10-28 cm short on GRS-2/3, PLC-1/2)
+            ceil = next((st.get("ceiling_z") for st in self.p.get("sites", []) if st.get("key") == "grasp"), None)
+            qg, cost_g, pe_g = self.rob.ik_safe(gtype, Tbi @ Tg, support_z=bottom, ceiling_z=ceil, q_free=q0)
+            re_g = 0.0
+            if cost_g > 0.015:
+                pe_g = max(pe_g, cost_g)
+                cost = 10 + pe_g
+                path_b = path_u = None
+                w_b = w_u = 9.9
+            else:
+                path_b, w_b = self.straight(obs, gtype, Tbi @ Tg, Tbi @ Tp, qg)       # grasp -> pre (reversed later)
+                path_u, w_u = self.straight(obs, gtype, Tbi @ Tg, Tbi @ Tl, qg)
+                cost = cost_g + w_b + w_u + 0.0001 * abs(yd - yaws[0])
+            if best is None or cost < best["cost"]:
+                best = {"cost": cost, "yaw": yd, "type": gtype, "mode": mode, "Tw": (Tg, Tp, Tl), "qg": qg,
+                        "path_b": path_b, "path_u": path_u, "err": [round(w_b, 4), round(pe_g, 4), round(w_u, 4)]}
+            if cost < 0.006:
+                break
+        self.log(f"grasp plan: {best['mode']} {best['type']} yaw {best['yaw']} cost {best['cost']:.4f} "
+                 f"pos err pre/grasp/lift {best['err']} width {width:.3f} depth {depth:.3f}", cost=best["cost"])
         return best
 
     # ------------------------------------------------------------------ sequence
@@ -246,30 +405,99 @@ class Oracle:
         return [("nav", g), ("grasp", None), ("nav", pl), ("place", pl), ("hold", None)]
 
     def do_grasp(self, obs):
+        """to the pre-grasp (planned joints); the straight-in is planned closed loop at grasp_in"""
         b = self.plan_grasp(obs)
         self.gt = b["type"]
-        qp, qg, ql = (dict((k, v) for k, v in q.items() if k in self.rob.arm + self.rob.torso) for q in b["q"])
-        out = [self.hand(self.gt, "pre", 0.3), self.emit_joints(qp)]
+        if b["path_b"] is None:
+            raise RuntimeError(f"no reachable grasp (best cost {b['cost']:.3f})")
+        self.gplan = b
+        return [self.hand(self.gt, "pre", 0.3)] + self.joint_move(b["path_b"][-1])
+
+    def arm_path_from_actual(self, obs, T_to_world, dist):
+        """closed loop: straight tool move from where the tool IS (actual joints, torso as measured) to T_to_world;
+        arm joints only (the torso commands stay). 12-07 o8: torso_joint1 held 0.12 rad off by a contact put the hand
+        8-10 cm off the planned grasp"""
+        qa = {k: v for k, v in self.qnow(obs).items() if k in self.rob.arm + self.rob.torso}
         Tbi = np.linalg.inv(self.Tbase(obs))
-        Tg, Tp, Tl = (Tbi @ T for T in b["Tw"])
-        qs, w = self.straight(obs, self.gt, Tp, Tg, qp)
-        out.append(self.emit_path(qs, float(np.linalg.norm(Tg[:3, 3] - Tp[:3, 3]))))
+        T_from = self.rob.fk(self.gt, dict(self.rob.q_rest, **qa))
+        T_to = Tbi @ T_to_world
+        qs, w = self.straight(obs, self.gt, T_from, T_to, qa)
+        qs = [{k: q[k] for k in self.rob.arm} for q in qs]
+        tor = {k: v for k, v in qa.items() if k in self.rob.torso}
+        dt = {k: round(self.qcmd.get(k, 0.0) - v, 3) for k, v in tor.items() if abs(self.qcmd.get(k, 0.0) - v) > 0.02}
+        if dt:
+            self.log(f"closed loop: torso off its command by {dt} (rad); arm compensates")
+        out = self.emit_path(qs, dist) if qs else None
+        return out, w, qs
+
+    def do_grasp_in(self, obs):
+        b = self.gplan
+        Tg, Tp, Tl = b["Tw"]
+        out = []
+        a1, w1, qs = self.arm_path_from_actual(obs, Tg, float(np.linalg.norm(Tg[:3, 3] - Tp[:3, 3])))
+        if a1:
+            out.append(a1)
         out.append(self.hand(self.gt, "closed", CLOSE_S))
-        qs, w2 = self.straight(obs, self.gt, Tg, Tl, qs[-1])
-        out.append(self.emit_path(qs, LIFT))
-        self.log(f"grasp straight-line IK worst {max(w, w2):.4f} m")
+        # lift: straight up from the grasp, arm only, from the joints just commanded
+        qa = dict(self.qnow(obs))
+        qa.update(qs[-1] if qs else {})
+        Tbi = np.linalg.inv(self.Tbase(obs))
+        q2, w2 = self.straight(obs, self.gt, Tbi @ Tg, Tbi @ Tl, {k: qa[k] for k in self.rob.arm + self.rob.torso})
+        out.append(self.emit_path([{k: q[k] for k in self.rob.arm} for q in q2], LIFT))
+        self.log(f"grasp in (closed loop): worst {w1:.4f} m, lift worst {w2:.4f} m")
         return out
 
     def do_carry(self, obs):
-        """hand back near the body for driving; torso kept; measured hand -> object for the place"""
+        """hand straight up / towards the body for driving, orientation and torso kept (continuation IK; the first
+        step that cannot follow ends the move). 12-07 o5: a joint-space move to a new carry posture swung the apple off."""
         Tt = self.tool_world(obs, self.gt)
         self.T_ho = np.linalg.inv(Tt) @ self.obj_T(obs)
         Tbi = np.linalg.inv(self.Tbase(obs))
-        Tc = Tbi @ Tt
-        Tc[:3, 3] = CARRY_LOCAL
-        q, pe, re = self.rob.ik(self.gt, Tc, self.arm_q())
-        self.log(f"carry pose IK err {pe:.4f} m, held object offset {np.round(self.T_ho[:3, 3], 3).tolist()}")
-        return [self.emit_joints({k: q[k] for k in self.rob.arm + self.rob.torso})]
+        Tc0 = Tbi @ Tt
+        Tc = Tc0.copy()
+        Tc[0, 3] = min(Tc0[0, 3], max(CARRY_LOCAL[0], Tc0[0, 3] - 0.25))
+        Tc[1, 3] = Tc0[1, 3] + float(np.clip(CARRY_LOCAL[1] - Tc0[1, 3], -0.2, 0.2))
+        Tc[2, 3] = max(Tc0[2, 3], min(CARRY_LOCAL[2], Tc0[2, 3] + 0.25))
+        path, w = self.straight(obs, self.gt, Tc0, Tc, self.arm_q())
+        good = []
+        for q in path:                                 # keep the reachable prefix
+            T = self.rob.fk(self.gt, q)
+            good.append(q)
+            if w > 0.01 and np.linalg.norm(T[:3, 3] - Tc[:3, 3]) > np.linalg.norm(Tc0[:3, 3] - Tc[:3, 3]) + 0.01:
+                break
+        self.log(f"carry: tool {np.round(Tc0[:3, 3], 3).tolist()} -> {np.round(Tc[:3, 3], 3).tolist()} (base frame), "
+                 f"worst {w:.4f}, held object offset {np.round(self.T_ho[:3, 3], 3).tolist()}")
+        return [self.emit_path(good, float(np.linalg.norm(Tc[:3, 3] - Tc0[:3, 3])) * 1.5)] if good else []
+
+    def fk_check(self, obs):
+        """URDF FK (base_link -> right_arm_link7) against the sim link7 pose: frames must agree"""
+        ch = self.rob.U.chain("base_link", "right_arm_link7", q_default=self.rob.q_rest)
+        T = self.Tbase(obs) @ ch.fk(self.qnow(obs))
+        Ts = pose_T(obs["ee_pose"]["right"])
+        dp = float(np.linalg.norm(T[:3, 3] - Ts[:3, 3]))
+        dr = math.degrees(math.acos(max(-1, min(1, (np.trace(T[:3, :3].T @ Ts[:3, :3]) - 1) / 2))))
+        self.log(f"FK check link7: urdf {np.round(T[:3, 3], 3).tolist()} sim {np.round(Ts[:3, 3], 3).tolist()} "
+                 f"pos err {dp:.4f} m rot err {dr:.1f} deg; base_link {np.round(obs['base_link_pose'], 3).tolist()} "
+                 f"base {np.round(obs['base_pose'], 3).tolist()}", fk_err_m=dp, fk_err_deg=dr)
+
+    def torso_hint(self, key):
+        h = self.p.get("torso_hint") or {}
+        if not h.get(key):
+            return {}
+        return {j: float(v) for j, v in zip(h.get("joints") or self.rob.torso, h[key])}
+
+    def joint_move(self, q_to):
+        """joint-space move; through READY (xrobot q_rest: hand up at the right front, away from the body) when the
+        direct interpolation would run the arm into the robot's own body"""
+        q_from = self.arm_q()
+        hit = self.rob.path_self_hit(q_from, q_to)
+        if hit < 0.01:
+            return [self.emit_joints(q_to)]
+        ready = dict(q_to)
+        ready.update({k: v for k, v in self.rob.q_rest.items() if k in self.rob.arm})
+        h1, h2 = self.rob.path_self_hit(q_from, ready), self.rob.path_self_hit(ready, q_to)
+        self.log(f"joint move: direct self hit {hit:.3f} m -> via READY ({h1:.3f} / {h2:.3f})")
+        return [self.emit_joints(ready), self.emit_joints(q_to)]
 
     def arm_q(self):
         return {k: v for k, v in self.qcmd.items() if k in self.rob.arm + self.rob.torso}
@@ -279,6 +507,15 @@ class Oracle:
         tgt = np.asarray(site["xyz"], float)
         lift_z = float(self.p.get("bottom_offset_m") or 0.0)
         To_des = To.copy()
+        z0 = getattr(self, "z_start", np.array([0, 0, 1.0]))   # object z axis (world) before the grasp
+        z = To[:3, 2]
+        ang = math.acos(max(-1.0, min(1.0, float(z @ z0))))
+        if ang > math.radians(3):                       # tilted in the hand: back to its start tilt (GRS-1 o3 tipped_over)
+            ax = unit(np.cross(z, z0))
+            K = np.array([[0, -ax[2], ax[1]], [ax[2], 0, -ax[0]], [-ax[1], ax[0], 0]])
+            Rc = np.eye(3) + math.sin(ang) * K + (1 - math.cos(ang)) * K @ K
+            To_des[:3, :3] = Rc @ To[:3, :3]
+            self.log(f"place: object tilted {math.degrees(ang):.1f} deg in the hand, levelled")
         To_des[:3, 3] = tgt + np.array([0, 0, lift_z + PLACE_ABOVE])
         if site.get("mode") == "drop":
             To_des[2, 3] += 0.06
@@ -288,26 +525,74 @@ class Oracle:
         Tt_pre = Tt_des.copy()
         Tt_pre[2, 3] += PLACE_PRE
         Tbi = np.linalg.inv(self.Tbase(obs))
-        q_pre, pe, _ = self.rob.ik(self.gt, Tbi @ Tt_pre, self.arm_q())
-        out = [self.emit_joints({k: q_pre[k] for k in self.rob.arm + self.rob.torso})]
-        qs, w = self.straight(obs, self.gt, Tbi @ Tt_pre, Tbi @ Tt_des, q_pre)
-        out.append(self.emit_path(qs, PLACE_PRE))
-        out.append(self.hand(self.gt, "open", RELEASE_S))
-        Tt_up = Tt_des.copy()
-        Tt_up[2, 3] += UP
-        qs2, w2 = self.straight(obs, self.gt, Tbi @ Tt_des, Tbi @ Tt_up, qs[-1])
-        out.append(self.emit_path(qs2, UP))
-        home = {k: v for k, v in self.home.items() if k in self.rob.arm + self.rob.torso}
-        out.append(self.emit_joints(home))
+        keys = self.rob.arm + self.rob.torso
+        best = None
+        ceil = site.get("ceiling_z")
+        for k_ in range(2):
+            if k_ == 0:
+                q_des, pe, _pe = self.rob.ik_safe(self.gt, Tbi @ Tt_des, support_z=float(tgt[2]), ceiling_z=ceil,
+                                                  q_free=dict(self.arm_q(), **self.torso_hint("place")))
+            else:
+                q_des, pe, _ = self.rob.ik(self.gt, Tbi @ Tt_des, dict(self.arm_q(), **self.torso_hint("place")))
+            back, w = self.straight(obs, self.gt, Tbi @ Tt_des, Tbi @ Tt_pre, q_des)
+            if best is None or pe + w < best[0]:
+                best = (pe + w, q_des, back, pe, w)
+            if pe + w < 0.01:
+                break
+        _, q_des, back, pe, w = best
+        q_des = {k: q_des[k] for k in keys}
+        out = self.joint_move(back[-1])
+        self.place_T = (Tt_des, Tt_pre)
+        self.plan_steps.insert(self.k, ("place_in", None))
         self.log(f"place: pre IK err {pe:.4f} m, down worst {w:.4f}, target {np.round(tgt, 3).tolist()}")
         return out
 
+    def do_place_in(self, obs):
+        Tt_des, Tt_pre = self.place_T
+        out = []
+        a1, w1, qs = self.arm_path_from_actual(obs, Tt_des, PLACE_PRE)
+        if a1:
+            out.append(a1)
+        out.append(self.hand(self.gt, "open", RELEASE_S))
+        Tt_up = Tt_des.copy()
+        Tt_up[2, 3] += UP
+        qa = dict(self.qnow(obs))
+        qa.update(qs[-1] if qs else {})
+        Tbi = np.linalg.inv(self.Tbase(obs))
+        q2, w2 = self.straight(obs, self.gt, Tbi @ Tt_des, Tbi @ Tt_up, {k: qa[k] for k in self.rob.arm + self.rob.torso})
+        out.append(self.emit_path([{k: q[k] for k in self.rob.arm} for q in q2], UP))
+        home = {k: v for k, v in self.home.items() if k in self.rob.arm + self.rob.torso}
+        out.append(self.emit_joints(home))
+        self.log(f"place in (closed loop): worst {w1:.4f} m, up worst {w2:.4f} m")
+        return out
+
+    def trace(self, obs):
+        try:
+            gt = getattr(self, "gt", None) or "power"
+            Tt = self.tool_world(obs, gt)
+            o = obs.get("truth", {}).get("objects", {}).get(self.p.get("obj")) if self.p.get("obj") else None
+            d = None if o is None else round(float(np.linalg.norm(Tt[:3, 3] - np.asarray(o[:3]))), 4)
+            self.log("trace", t=obs.get("t"), tool=np.round(Tt[:3, 3], 4).tolist(),
+                     obj=None if o is None else np.round(o[:3], 4).tolist(), dist=d,
+                     base=np.round(obs["base_pose"], 3).tolist())
+        except Exception as e:   # noqa: BLE001
+            self.log(f"trace failed {e}")
+
+    def tuck(self):
+        """OmniGibson r1pro.yaml 'tucked': right arm zeros (before driving without an object)"""
+        q = {f"{s_}_arm_joint{k}": 0.0 for s_ in ("left", "right") for k in range(1, 8)}
+        q.update({j: 0.0 for j in self.rob.torso})
+        return self.emit_joints(q)
+
     def step(self, obs):
+        if self.rob is not None:
+            self.trace(obs)
         if self.rob is None:
             self.rob = Robot()
-            self.qcmd = {k: v for k, v in self.qnow(obs).items() if k.startswith(("torso_", "right_arm_", "r_"))}
+            self.qcmd = {k: v for k, v in self.qnow(obs).items() if k.startswith(("torso_", "right_arm_", "left_arm_", "r_"))}
             self.home = dict(self.qcmd)
             self.plan_steps = self.build(obs)
+            self.fk_check(obs)
             self.log(f"plan {self.p.get('task_id')} {self.p.get('layout')}: {[s[0] for s in self.plan_steps]}")
         while True:
             if self.queue:
@@ -333,7 +618,11 @@ class Oracle:
                     self.k += 1
                     continue
                 route = arg.get("route") if tries[arg["key"]] == 1 else None
-                rows = self.base_rows(obs, st, route)
+                carrying = bool(getattr(self, "gt", None))
+                if not carrying and not getattr(self, "_tucked", False):
+                    self.queue.append(self.tuck())
+                    self._tucked = True
+                rows = self.base_rows(obs, st, route, NAV_V_CARRY if carrying else NAV_V)
                 rows += [rows[-1]] * int(0.5 * CTRL_HZ)
                 self.queue.append({"base": rows})
                 continue
@@ -341,6 +630,11 @@ class Oracle:
             if kind == "grasp":
                 self.queue += self.do_grasp(obs)
                 self.plan_steps.insert(self.k, ("carry", None))
+                self.plan_steps.insert(self.k, ("grasp_in", None))
+            elif kind == "grasp_in":
+                self.queue += self.do_grasp_in(obs)
+            elif kind == "place_in":
+                self.queue += self.do_place_in(obs)
             elif kind == "carry":
                 self.queue += self.do_carry(obs)
             elif kind == "place":
