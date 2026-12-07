@@ -1,0 +1,170 @@
+{
+ "name": "r1pro",
+ "label": "Galaxea R1 Pro",
+ "usd": "r1pro/usd/r1pro.usda",
+ "urdf": "r1pro/urdf/r1pro_original_mirror.urdf",
+ "base_link": "base_link",
+ "ee_link": "right_gripper_link",
+ "base_joints": {
+  "x": "base_footprint_x_joint",
+  "y": "base_footprint_y_joint",
+  "yaw": "base_footprint_rz_joint"
+ },
+ "locked_joints": [
+  "base_footprint_z_joint",
+  "base_footprint_rx_joint",
+  "base_footprint_ry_joint"
+ ],
+ "arm_joints": [
+  "right_arm_joint1",
+  "right_arm_joint2",
+  "right_arm_joint3",
+  "right_arm_joint4",
+  "right_arm_joint5",
+  "right_arm_joint6",
+  "right_arm_joint7"
+ ],
+ "torso_joints": [
+  "torso_joint1",
+  "torso_joint2",
+  "torso_joint3",
+  "torso_joint4"
+ ],
+ "torso_search": {
+  "torso_joint1": [
+   -0.6,
+   1.2
+  ],
+  "torso_joint2": [
+   -2.0,
+   0.5
+  ],
+  "torso_joint3": [
+   -1.0,
+   1.2
+  ]
+ },
+ "other_arm": {
+  "left_arm_joint1": 0.0,
+  "left_arm_joint2": 1.5,
+  "left_arm_joint4": -1.5
+ },
+ "fingers": {
+  "right_gripper_finger_joint1": [
+   0.05,
+   0.0
+  ],
+  "right_gripper_finger_joint2": [
+   0.05,
+   0.0
+  ]
+ },
+ "tcp_xyz": [
+  0.0,
+  0.0,
+  -0.065
+ ],
+ "tool_axes": {
+  "approach": [
+   0,
+   0,
+   -1
+  ],
+  "closing": [
+   0,
+   1,
+   0
+  ]
+ },
+ "q_rest": {
+  "right_arm_joint1": -1.0,
+  "right_arm_joint2": -0.8,
+  "right_arm_joint3": 0.0,
+  "right_arm_joint4": -1.2,
+  "right_arm_joint5": 0.0,
+  "right_arm_joint6": 0.0,
+  "right_arm_joint7": 0.0
+ },
+ "drive_kp": 10000.0,
+ "collision_spheres": [
+  [
+   "base_link",
+   [
+    0,
+    0,
+    0.2
+   ],
+   0.33
+  ],
+  [
+   "torso_link1",
+   [
+    0,
+    0,
+    0.15
+   ],
+   0.14
+  ],
+  [
+   "torso_link2",
+   [
+    0,
+    0,
+    0.1
+   ],
+   0.13
+  ],
+  [
+   "torso_link3",
+   [
+    0,
+    0,
+    0.05
+   ],
+   0.12
+  ],
+  [
+   "torso_link4",
+   [
+    0,
+    0,
+    0.2
+   ],
+   0.13
+  ],
+  [
+   "right_arm_link2",
+   [
+    0,
+    0,
+    0
+   ],
+   0.06
+  ],
+  [
+   "right_arm_link4",
+   [
+    0,
+    0,
+    0
+   ],
+   0.06
+  ],
+  [
+   "right_arm_link6",
+   [
+    0,
+    0,
+    0
+   ],
+   0.05
+  ]
+ ],
+ "source": {
+  "hf_dataset": "behavior-1k/omnigibson-robot-assets",
+  "subfolder": "models/r1pro",
+  "license": "MIT",
+  "fetch": "tools/xrobot/download_r1pro.sh"
+ },
+ "notes": "URDF: kinematics only (31 collision obj files missing); the USD is the sim model. USD drives ship with stiffness 0 (OmniGibson sets gains at runtime): run_xrobot stiffens them, fixes the root and locks z/roll/pitch. tcp_xyz = finger pad centre in right_gripper_link (fingertips at z -0.079). fingers: 0 closed, 0.05 open"
+}
