@@ -48,12 +48,12 @@ tasks:
     en:
     - Pick up the apple on the work table, carry it to the checkout counter and put it down.
 layout:
-  host: gpu4
+  host: gpu4b
   per_task: 6
   min_layouts: 5
   n_try: 3000
 physics:
-  host: gpu4
+  host: gpu4b
 accept:
   oracle:
     port_base: 23600

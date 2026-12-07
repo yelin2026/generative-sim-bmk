@@ -43,7 +43,7 @@ tasks:
     en:
     - Take the cola from the shelf and put it into the shopping cart next to you.
 layout:
-  host: gpu4
+  host: gpu4b
   per_task: 6
   min_layouts: 5
   n_try: 3000

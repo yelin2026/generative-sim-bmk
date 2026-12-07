@@ -47,13 +47,13 @@ tasks:
     en:
     - Put the cola into the empty slot between the two bottles on the middle layer of the central gondola.
 layout:
-  host: gpu4
+  host: gpu4b
   per_task: 6
   min_layouts: 5
   n_try: 3000
   place_reach_max_m: 0.95
 physics:
-  host: gpu4
+  host: gpu4b
 accept:
   oracle:
     port_base: 23800
