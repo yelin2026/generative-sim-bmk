@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -89,9 +90,10 @@ TOP_ABOVE_PELVIS_M = -0.07    # top grasp: grip centre down to this below the pe
                               # 0.30 m ahead costs 0-0.02, -0.10 costs 0.02-0.05)
 
 
-SQUAT = False                 # 12-07 sub-tests sub_c1D / c2D / c3D: squatting (0.64 / 0.567 m), the pelvis drifted
-                              # 34-40 cm while the arm reached out (standing: 3-4 cm) -> the G1 reference solution
-                              # grasps and places standing only; lower items are rejected by s5 (plan error)
+# 12-07 sub-tests sub_c1D / c2D / c3D looked like 34-40 cm squat drift (SQUAT was off since); 12-08 g1-squat-loco:
+# SONIC squat + reach drifts 1-3 cm, the big numbers were the hand pushing on furniture and the walk-back counted as
+# drift. With the runner's ARM_CONTACT_STOP (oracle ORACLE_ARM_STOP) squatting is on again; G1_SQUAT=0 = standing only.
+SQUAT = os.environ.get("G1_SQUAT", "1") == "1"
 
 
 def pelvis_for(z_item: float, top: bool = False) -> float:
@@ -161,6 +163,9 @@ def plan(task: TaskSpec, layout: Layout, assets: Dict[str, AssetMeta]) -> dict:
     zc = float(gpl.xyz[2]) + float((list(a.com) if a else [0, 0, 0])[2]) if gpl else G1.PELVIS_Z + 0.1
     # level palm (side grasp) when the item centre is high enough standing, else fingers down (top grasp)
     top = zc - G1.PELVIS_Z < ITEM_ABOVE_PELVIS_M
+    if top and SQUAT and pelvis_for(zc, False) is not None and zc - SQUAT_LEVELS[-1] >= ITEM_ABOVE_PELVIS_M:
+        top = False                       # squat to a level-palm side grasp (top grasps from the low table knocked
+                                          # the apple off in 10 of 10 layouts, 12-07 batch 3)
     out["grasps"] = [x for x in out["grasps"] if (x["approach"][2] < -0.5) == top] or out["grasps"]
     out["sites"][0]["pelvis_z"] = pelvis_for(zc, top)
     out["sites"][1]["pelvis_z"] = pelvis_for(float(pl["xyz"][2]) + (float(a.com[2]) if a else 0.0), top)

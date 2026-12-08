@@ -59,6 +59,18 @@ ARM_R = [f"right_{j}" for j in ("shoulder_pitch_joint", "shoulder_roll_joint", "
 # back more): 15-22 cm drift squatting, while the pelvis-fixed joint move is checked at the grasp and re-planned
 JOINT_GRASP = os.environ.get("ORACLE_JOINT_GRASP", "1") == "1"
 REGRASP_MAX = 2
+# runner ARM_CONTACT_STOP (evaluate_sim_bmk 61c7238): the oracle switches it on; a hand / arm touching furniture
+# freezes the arm (obs arm_blocked) instead of pushing the pelvis away (12-08 g1-squat-loco: table edge, squatting
+# 16 -> 0.5 cm; the "34-40 cm squat drift" of sub_c1D-c3D was the hand pushing + the walk-back counted as drift).
+# While reaching (raise / pre / grasp): release, palm back + up, re-plan without that grasp option (BLOCK_REPLANS),
+# then the usual abort / re-stand; in any other phase: release and go on.
+ARM_STOP = os.environ.get("ORACLE_ARM_STOP", "1") == "1"
+BLOCK_REPLANS = 2
+UNBLOCK_BACK, UNBLOCK_UP, UNBLOCK_S = 0.10, 0.0, 1.0   # straight back (up hit the table underside, 12-08 c1)
+# "clear" before the raise: squatting, the hand hangs below the support top and the joint move to the via point swept
+# it into the table edge (12-08 c1: blocked in every raise). Palm straight up close to the body to the support top
+# + CLEAR_UP first (only when it is lower than that).
+CLEAR_X, CLEAR_UP = 0.18, 0.08
 TOP_RAISE = os.environ.get("ORACLE_TOP_RAISE", "direct")   # via | direct | ee (top grasps, sub-tests T1 / T2)
 TOP_RAISE_S = 3.0
 ITEM_AT = (0.37, -0.12)                       # item in the pelvis frame after a re-stand (K03 DRINK_AHEAD / RIGHT_SHIFT)
@@ -68,7 +80,7 @@ PLACE_PRE_UP = 0.15
 SLOW = float(os.environ.get("ORACLE_SLOW", "1.0"))          # arm phase durations x this (sub-test B / C, 12-07)
 RAISE_UP = float(os.environ.get("ORACLE_RAISE_UP", str(RAISE_UP)))   # via point height over the pre-grasp
 DUR = {"abort": 1.2, "abort_home": 1.6, "waist": 1.4, "raise": 1.5, "pre": 2.0, "grasp": 1.5, "close": 1.2, "lift": 1.6, "carry": 1.8,
-       "place_pre": 2.5, "place": 2.5, "release": 1.0, "up": 1.0, "back": 1.5, "home": 2.0}
+       "place_pre": 2.5, "place": 2.5, "release": 1.0, "up": 1.0, "back": 1.5, "home": 2.0, "clear": 1.4}
 DUR = {k: (v * SLOW if k in ("waist", "raise", "pre", "grasp", "lift", "carry", "place_pre", "place", "up", "home") else v)
        for k, v in DUR.items()}
 
@@ -215,6 +227,40 @@ class Oracle:
         rows = [(q0 + (q1 - q0) * 0.5 * (1 - math.cos(math.pi * (i + 1) / n))).tolist() for i in range(n)]
         return {"joint_names": names, "q": rows}, c
 
+    def q_path(self, obs, Tw_list, dur, waist=0.0, step_m=0.03):
+        """joint rows along straight world-frame lines through the palm poses Tw_list (from the measured palm): IK every
+        step_m from the previous solution, joints linear between them. A single joint move between two poses swung
+        the hand along an arc that dipped into the table edge (12-08 c1: squatting, pelvis pitched ~15 deg)."""
+        from tools.g1.arm_ik import interp_T, pose7_to_T
+        kin = self.armkin()
+        Tb = self.base_T(obs)
+        Tb_inv = np.linalg.inv(Tb)
+        jn = list(obs["joint_names"])
+        q = {j: 0.0 for j in kin.jp}
+        q.update({n: float(obs["q"][jn.index(n)]) for n in ARM_R if n in jn})
+        q["waist_yaw_joint"] = waist
+        names = ARM_R + ["waist_yaw_joint"]
+        Tprev = Tb @ pose7_to_T(np.asarray(obs["ee_pose"]["right"], dtype=float))
+        knots, cost = [np.array([q[n] if n != "waist_yaw_joint" else waist for n in names])], 0.0
+        for Tw in Tw_list:
+            k = max(1, int(math.ceil(np.linalg.norm(Tw[:3, 3] - Tprev[:3, 3]) / step_m)))
+            for i in range(1, k + 1):
+                Ti = interp_T(Tprev, Tw, i / k)
+                for _ in range(2):
+                    q, pe, re = kin.ik("right", Tb_inv @ Ti, q, iters=60, max_step=0.3)
+                cost = max(cost, pe + re / 300)
+                knots.append(np.array([q[n] if n != "waist_yaw_joint" else waist for n in names]))
+            Tprev = Tw
+        jn0 = list(obs["joint_names"])
+        knots[0] = np.array([float(obs["q"][jn0.index(n)]) if n in jn0 else 0.0 for n in names])
+        n = max(len(knots), int(round(dur * 25)))
+        rows = []
+        for i in range(n):
+            u = 0.5 * (1 - math.cos(math.pi * (i + 1) / n)) * (len(knots) - 1)
+            a = min(int(u), len(knots) - 2)
+            rows.append((knots[a] + (knots[a + 1] - knots[a]) * (u - a)).tolist())
+        return {"joint_names": names, "q": rows}, cost
+
     def lift_target(self, obs):
         """palm LIFT straight up from where it is now (world)"""
         from tools.g1.arm_ik import pose7_to_T
@@ -265,8 +311,14 @@ class Oracle:
 
     def plan_grasp(self, obs):
         best = None
+        bad = getattr(self, "bad_opts", set())
+        opts = self.grasp_options(obs)
+        if bad and all((o["g"], o["flip"]) in bad for o in opts):
+            bad = set()                                # every option was blocked once: allow them again
         for w in WAISTS:
-            for o in self.grasp_options(obs):
+            for o in opts:
+                if (o["g"], o["flip"]) in bad:
+                    continue
                 c = self.ik_cost(o["Tp"], w)
                 if best is None or c < best[0] - (0.008 if w else 0.0):
                     best = (c, w, o)
@@ -276,6 +328,7 @@ class Oracle:
         self.plan_k = {"cost": c, "waist": w, "grasp": o["Tw"][0], "pre": o["Tw"][1], "lift": o["Tw"][2], "g": o["g"],
                        "kind": o["kind"], "pw": o["pw"], "base": list(obs["base_pose"][:2]), "Tb": self.base_T(obs),
                        "opt": (o["g"], o["flip"])}
+        self.max_drift = 0.0                     # drift statistics per grasp attempt (12-08: the walk-backs counted)
         self.log(f"grasp plan: grasp #{o['g']} {o['kind']} option {o['flip']} waist {math.degrees(w):.0f} deg IK cost {c:.4f}",
                  cost=c, waist=w, grasp=o["g"])
         return c
@@ -382,6 +435,24 @@ class Oracle:
             w = self.plan_k["waist"]
             self.nxt(obs, "waist")
             return {"joint_names": ["waist_yaw_joint"], "q": [[w * (i + 1) / n] for i in range(n)], "gripper": [[0.0, 0.0]]}
+        if phase == "clear":
+            from tools.g1.arm_ik import pose7_to_T
+            To = self.obj_T(obs)
+            support_z = float(To[2, 3]) - float(self.p.get("bottom_offset_m") or 0.0)
+            Tb = self.base_T(obs)
+            Tp = pose7_to_T(np.asarray(obs["ee_pose"]["right"], dtype=float))
+            z_need = support_z + CLEAR_UP                                       # world
+            self.clear_skip = (Tb @ Tp)[2, 3] >= z_need
+            if self.clear_skip:
+                return {}
+            Tp[0, 3] = min(Tp[0, 3], CLEAR_X)                                   # close to the body (pelvis x) ...
+            Tw = Tb @ Tp
+            Tup = Tw.copy()
+            Tup[2, 3] = z_need                                                  # ... then straight up (world)
+            act, c = self.q_path(obs, [Tw, Tup], DUR["clear"], self.plan_k["waist"])
+            self.log(f"clear: palm up to {z_need:.3f} m (world, support top {support_z:.3f} m) before the raise, "
+                     f"IK cost {c:.4f}", cost=c)
+            return {**act, "gripper": [[0.0, 0.0]]}
         if phase == "raise":
             # via point above the pre-grasp, pulled 0.10 m towards the body but not closer than RAISE_MIN_X (sub-test
             # O3: x <= 0.06 from cart_push_policy put the palm inside the torso at counter height: IK residual 24 cm,
@@ -398,8 +469,16 @@ class Oracle:
                 self.log(f"raise (top grasp): straight to the pre-grasp, IK cost {c:.4f}", cost=c)
                 return {**act, "gripper": [[0.0, 0.0]]}
             v_pel[0, 3] = min(v_pel[0, 3], max(RAISE_MIN_X, v_pel[0, 3] - RAISE_BACK))
-            v_pel[2, 3] += RAISE_UP
-            act, c = self.q_rows(obs, v_pel, DUR["raise"], self.plan_k["waist"])
+            Tvw = Tb @ v_pel
+            Tvw[2, 3] = Tv[2, 3] + RAISE_UP                                     # via height in the world (pitched pelvis)
+            if getattr(self, "clear_skip", True):
+                act, c = self.q_rows(obs, np.linalg.inv(Tb) @ Tvw, DUR["raise"], self.plan_k["waist"])
+            else:                                                               # squatting past a support: straight line
+                Th = Tvw.copy()
+                from tools.g1.arm_ik import pose7_to_T
+                Th[2, 3] = max(Tvw[2, 3], (Tb @ pose7_to_T(np.asarray(obs["ee_pose"]["right"], dtype=float)))[2, 3])
+                act, c = self.q_path(obs, [Th, Tvw], DUR["raise"], self.plan_k["waist"])
+            v_pel = np.linalg.inv(Tb) @ Tvw
             self.log(f"raise: via point (pelvis) {np.round(v_pel[:3, 3], 3).tolist()} IK cost {c:.4f}", cost=c)
             return {**act, "gripper": [[0.0, 0.0]]}
         if phase in ("pre", "grasp", "lift") and JOINT_GRASP:
@@ -455,6 +534,14 @@ class Oracle:
             w = self.plan_k.get("waist", 0.0)
             return {"joint_names": ARM_R, "q": [HOME_Q], "gripper": [[0.0, 0.0]],
                     **({"joint_names": ARM_R + ["waist_yaw_joint"], "q": [HOME_Q + [w * (1 - (i + 1) / n)] for i in range(n)]})}
+        if phase == "unblock":                  # arm released: palm back + up from where it stopped (pelvis frame)
+            from tools.g1.arm_ik import pose7_to_T
+            Tp = pose7_to_T(np.asarray(obs["ee_pose"]["right"], dtype=float))
+            Tp[0, 3] = max(RAISE_MIN_X - 0.04, Tp[0, 3] - UNBLOCK_BACK)
+            Tp[2, 3] += UNBLOCK_UP
+            self.servo = None
+            act, c = self.q_rows(obs, Tp, UNBLOCK_S, self.plan_k.get("waist", 0.0))
+            return {**act, "arm_release": "right", "gripper": [[0.0, 0.0]]}
         if phase == "abort_back":
             self.stop_base = False
             return {"base_goal": [-0.15, 0.0, 0.0]}
@@ -474,7 +561,7 @@ class Oracle:
             return {"joint_names": ARM_R, "q": [HOME_Q], "gripper": [[0.0, 0.0]]}
         return {}
 
-    SEQ_G = ["waist", "raise", "pre", "grasp", "close", "lift", "carry"]
+    SEQ_G = ["waist", "clear", "raise", "pre", "grasp", "close", "lift", "carry"]
     SEQ_P = ["place_pre", "place", "release", "up", "back", "home"]
 
     def posture_step(self, obs, el):
@@ -551,6 +638,17 @@ class Oracle:
             return r
         if self.phase == "walk_p":
             return self.walk_step(obs, el, "place", "squat_p")
+        if self.phase == "unblock":
+            if el < UNBLOCK_S + 0.3:
+                return {}
+            self.blocks = getattr(self, "blocks", 0)
+            if self.blocks <= BLOCK_REPLANS:
+                self.nxt(obs, "plan_g")
+                return self.enter(obs, "plan_g")
+            self.log(f"arm blocked {self.blocks} times: abort, re-stand")
+            self.blocks = 0
+            self.nxt(obs, "abort_home")
+            return self.enter(obs, "abort_home")
         if self.phase in ("abort", "abort_home"):
             if el < DUR[self.phase]:
                 return self.servo_cmd(obs) if self.servo else {}
@@ -587,12 +685,14 @@ class Oracle:
             self.stop_base = True
             self.nxt(obs, "plan_g")
             return self.enter(obs, "plan_g")
-        seq_g = {"grasp": self.SEQ_G[:-1], "reach": ["waist", "raise", "pre", "grasp"]}.get(self.mode, self.SEQ_G)
+        seq_g = {"grasp": self.SEQ_G[:-1], "reach": ["waist", "clear", "raise", "pre", "grasp"]}.get(self.mode, self.SEQ_G)
         after_g = "done" if self.mode in ("grasp", "reach") else "walk_p"
         for seq, after in ((seq_g, after_g), (self.SEQ_P, "done")):
             if self.phase in seq:
                 dur = TOP_RAISE_S if (self.phase == "raise" and self.plan_k.get("kind") == "top" and TOP_RAISE != "via") \
                     else DUR[self.phase]
+                if self.phase == "clear" and getattr(self, "clear_skip", False):
+                    dur = 0.0
                 if el < dur:
                     return self.servo_cmd(obs) if self.servo else {}
                 i = seq.index(self.phase)
@@ -664,7 +764,25 @@ class Oracle:
             d = math.hypot(bp[0] - self.plan_k["base"][0], bp[1] - self.plan_k["base"][1])
             if d > getattr(self, "max_drift", 0.0):
                 self.max_drift = d
-        out = self.step(obs)
+        blk = (obs.get("arm_blocked") or {}).get("right") if ARM_STOP else None
+        if blk and blk.get("t") != getattr(self, "blk_t", None):
+            self.blk_t = blk["t"]
+            if self.phase in ("clear", "raise", "pre", "grasp"):
+                self.blocks = getattr(self, "blocks", 0) + 1
+                self.bad_opts = getattr(self, "bad_opts", set()) | {self.plan_k.get("opt")}
+                self.log(f"arm blocked in {self.phase} by {blk.get('with')} ({blk.get('link')}): release, palm back, "
+                         f"re-plan without grasp option {self.plan_k.get('opt')} ({self.blocks}/{BLOCK_REPLANS})",
+                         blocked=blk)
+                self.nxt(obs, "unblock")
+                out = self.enter(obs, "unblock")
+            else:
+                self.log(f"arm blocked in {self.phase} by {blk.get('with')} ({blk.get('link')}): release, go on", blocked=blk)
+                out = dict(self.step(obs), arm_release="right")
+        else:
+            out = self.step(obs)
+        if ARM_STOP and not getattr(self, "arm_stop_sent", False):
+            self.arm_stop_sent = True
+            out = dict(out, arm_contact_stop="right")
         if "gripper" in out:                       # every reply carries the gripper command (open / closed)
             self.grip = out["gripper"][-1]
         elif getattr(self, "grip", None) is not None:
