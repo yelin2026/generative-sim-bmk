@@ -86,7 +86,7 @@ tasks:
     - Take the small lotion bottle from the bottom shelf and put it into the shopping cart next to you (lower your body first).
 layout:
   host: gpu4
-  per_task: 8
+  per_task: 10
   min_layouts: 5
   n_try: 4000
   irm_bearing_max_deg: 85
