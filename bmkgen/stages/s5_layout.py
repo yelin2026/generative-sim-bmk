@@ -111,11 +111,20 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #                     object at the carry pose the oracle picks) against the static scene colliders (primitives.SceneCloud
 #                     of the project scene USD, as oracle_server --scene) >= DRIVE_SCENE_CLEAR_M / CARRY_SCENE_CLEAR_M;
 #                     a failing leg is re-planned (yaw profile, wider A* path) before the layout is rejected
+#   plan_mode_prior   once a task has accepted layouts, each drive / carry leg starts with the yaw profile the accepted
+#                     layouts ended with at that site (most common first, then the default order), and a draw gets at
+#                     most plan_prior_attempts host-expand attempts once the prior is confident: >= plan_prior_min_acc
+#                     accepted layouts and at every re-planned site the top profile >= plan_prior_share of them
+#                     (12-07 A/B: an unconditional cap 2 lost grs3 layouts 5/6 -> 2/6, whose carry replans end on mixed
+#                     profiles after 1-4 attempts) (12-07 profile: failed plan checks are 95-99 % of s5
+#                     CPU, replans 58-78 %; slot accepted draws all needed 4-5 attempts and ended turn_first / follow,
+#                     plc3 accepted draws all passed at attempt 1)
 PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported": False, "verify_rounds": 3, "workers": 0,
                  "verify_reserve": 1, "give_up_any": None, "plan_attempts_max": 8,
                  "plan_carry_replans_max": 3,  # PLAN_ATTEMPTS_MAX / PLAN_CARRY_REPLANS_MAX
                  "drive_clearance": True, "irm": True, "host": "local", "verify_host": None, "verify_procs": 0,
-                 "plan_timeout_s": None}
+                 "plan_timeout_s": None, "plan_mode_prior": False, "plan_prior_attempts": 2,
+                 "plan_prior_min_acc": 3, "plan_prior_share": 0.75}
 IRM_TEMPLATES = ("pick_place", "fetch_from_shelf")
 IRM_TOP = 3                      # the sampler picks one of the best IRM_TOP stances at random (layout diversity)
 IRM_SCENE_TOP = 12               # stances ranked by the IRM that get the scene-clearance test per query
@@ -1523,7 +1532,33 @@ def _reach_tg(w: World, tg, plc, floor, st, p, perturb, margin, gcls=None) -> di
     return reach(w.card, _to_base(st, p, w.base_z), ap, margin, arms=w.plan_arms)
 
 
-def plan_check(w: World, task: TaskSpec, L: Layout) -> dict:
+def _mode_prior(acc: List[Layout], min_acc: int = 3, share: float = 0.75) -> Optional[dict]:
+    """layout.plan_mode_prior: {"n": accepted layouts, "sites": {site key: [[yaw mode, wide], ...] most common first},
+    "confident": >= min_acc layouts and each site's top profile >= share of them} from the yaw profile each accepted
+    layout's legs ended with (a site never re-planned kept the default profile)"""
+    if not acc:
+        return None
+    from .. import genie_task
+    default = (genie_task.YAW_MODES[0], False)
+    cnt: Dict[str, Dict[tuple, int]] = {}
+    for L in acc:
+        dd = (((L.checks or {}).get("plan") or {}).get("detail") or {})
+        last = {}
+        for x in dd.get("replans") or []:
+            for k in x.get("sites") or []:
+                if k is not None and x.get("to"):
+                    last[k] = tuple(x["to"])
+        for k, to in last.items():
+            cnt.setdefault(k, {})[to] = cnt.setdefault(k, {}).get(to, 0) + 1
+    sites, top = {}, 1.0
+    for k, c in cnt.items():
+        c[default] = c.get(default, 0) + len(acc) - sum(c.values())
+        sites[k] = [list(m) for m, n in sorted(c.items(), key=lambda x: -x[1]) if n > 0]
+        top = min(top, max(c.values()) / len(acc))
+    return {"n": len(acc), "sites": sites, "confident": len(acc) >= min_acc and top >= share}
+
+
+def plan_check(w: World, task: TaskSpec, L: Layout, prior: Optional[dict] = None) -> dict:
     """reference-solution feasibility: primitives.build_plan on the layout (needs L.checks.nav legs), then the host
     replica of primitives.expand (reach_check.HostPlanner). detail.kind: "ik" (layout problem), "build" /
     "unsupported" (template / planner limitation the layout cannot fix), "crash"."""
@@ -1533,8 +1568,25 @@ def plan_check(w: World, task: TaskSpec, L: Layout) -> dict:
     leg_of = {k: next((g for g in legs if g.get("to") == i + 1), None) for i, k in enumerate(keys)}
     opts = [(m, False) for m in genie_task.YAW_MODES] + [(m, True) for m in genie_task.YAW_MODES]
     tried, replans, secs = {}, [], []
+    started = []                          # legs the prior started on a non-default profile (recorded as a replan at 0)
     import time as _time
     last = min(rules.DRIVE_REPLAN_MAX, int(w.cfg.get("plan_attempts_max") or PLAN_ATTEMPTS_MAX) - 1)
+    order_of = {}                         # site key -> yaw profiles in try order (plan_mode_prior: accepted first)
+    if prior and prior.get("confident"):
+        last = min(last, max(1, int(w.cfg.get("plan_prior_attempts") or 2)) - 1)
+    if prior:
+        for k, ms in (prior.get("sites") or {}).items():
+            first = [tuple(m) for m in ms if tuple(m) in opts]
+            order_of[k] = first + [o for o in opts if o not in first]
+            g = leg_of.get(k)
+            if first and first[0] != opts[0] and g is not None and g.get("length"):
+                if first[0][1] and not ("path_wide" in g and _wide_path(w, L, [g])):
+                    continue
+                g["yaw_mode"] = first[0][0]
+                started.append({"sites": [k], "kind": "prior", "to": list(first[0]), "error": ""})
+                if first[0][1]:
+                    g.setdefault("path_grid", g["path"])
+                    g["path"], g["length"] = g["path_wide"], g["length_wide"]
     carry_max = int(w.cfg.get("plan_carry_replans_max", PLAN_CARRY_REPLANS_MAX))
     for attempt in range(last + 1):
         t_a = _time.time()
@@ -1552,18 +1604,20 @@ def plan_check(w: World, task: TaskSpec, L: Layout) -> dict:
         lg = [leg_of.get(k) for k in sites if leg_of.get(k) is not None and leg_of[k].get("length")]
         if not lg:
             break
+        order = order_of.get(sites[0]) or opts
         k = tried.get(id(lg[0]), 0) + 1
-        while k < len(opts) and opts[k][1] and not _wide_path(w, L, lg):
+        while k < len(order) and order[k][1] and not _wide_path(w, L, lg):
             k += 1
-        if k >= len(opts):
+        if k >= len(order):
             break
         tried[id(lg[0])] = k
         for g in lg:
-            g["yaw_mode"], wide = opts[k]
+            g["yaw_mode"], wide = order[k]
             if wide and "path_wide" in g:
                 g.setdefault("path_grid", g["path"])
                 g["path"], g["length"] = g["path_wide"], g["length_wide"]
-        replans.append({"sites": sites, "kind": r["kind"], "to": list(opts[k]), "error": r.get("error", "")[:160]})
+        replans.append({"sites": sites, "kind": r["kind"], "to": list(order[k]), "error": r.get("error", "")[:160]})
+    replans = started + replans
     kind = r.get("kind", "") if not r["ok"] else ""
     unsupported = kind in ("build", "unsupported")
     ok = r["ok"] or (unsupported and not w.cfg.get("reject_unsupported"))
@@ -1576,7 +1630,8 @@ def plan_check(w: World, task: TaskSpec, L: Layout) -> dict:
             ok, kind = False, "drive"
     return {"ok": bool(ok), "detail": {"model": "host_expand", "plannable": bool(r["ok"]), "kind": kind,
                                        "unsupported": unsupported, "error": r.get("error", "")[:300],
-                                       "drives": r.get("drives") or [], "replans": replans, "secs": secs}}
+                                       "drives": r.get("drives") or [], "replans": replans, "secs": secs,
+                                       "prior": bool(prior)}}
 
 
 def _floor_drive_check(w: World, L: Layout, plan: dict):
@@ -2348,7 +2403,7 @@ def _similar_keys(a: dict, b: dict) -> bool:
     return d1 < DIVERSE_M and d2 < DIVERSE_M and d3 < 0.3
 
 
-def _draw(w: World, t: TaskSpec, seed: int, skip, acc_keys=None) -> dict:
+def _draw(w: World, t: TaskSpec, seed: int, skip, acc_keys=None, prior=None) -> dict:
     """one draw of a task: sample, static checks, plan check - a pure function of (task, seed, World). acc_keys: the
     task's accepted layouts when the draw was issued (_sim_key): a draw similar to one of them is a duplicate when it
     is folded (accepted layouts only grow), so its plan check is skipped (12-04 dfm2: 137 of 173 draws duplicates)"""
@@ -2369,7 +2424,7 @@ def _draw(w: World, t: TaskSpec, seed: int, skip, acc_keys=None) -> dict:
     if acc_keys and any(_similar_keys(_sim_key(L), k) for k in acc_keys):
         return {"kind": "ok", "L": L, "dup": True}
     if w.cfg.get("plan_check"):          # computed even if the fold finds a duplicate drawn later (then unused)
-        checks["plan"] = plan_check(w, t, L)
+        checks["plan"] = plan_check(w, t, L, prior) if prior else plan_check(w, t, L)
     return {"kind": "ok", "L": L}
 
 
@@ -2419,8 +2474,15 @@ def _fold(w: World, st: dict, d: dict):
 
 
 def _draw_job(job):
-    tid, seed, skip, keys = job
-    return _draw(_POOL_W, _POOL_T[tid], seed, skip, keys)
+    tid, seed, skip, keys, prior = job
+    return _draw(_POOL_W, _POOL_T[tid], seed, skip, keys, prior=prior) if prior else \
+        _draw(_POOL_W, _POOL_T[tid], seed, skip, keys)
+
+
+def _prior_of(w: World, st: dict) -> Optional[dict]:
+    if not (w.cfg.get("plan_check") and w.cfg.get("plan_mode_prior")):
+        return None
+    return _mode_prior(st["acc"], int(w.cfg.get("plan_prior_min_acc", 3)), float(w.cfg.get("plan_prior_share", 0.75)))
 
 
 def _fill_parallel(w: World, states: Dict[str, dict], ids: List[str], workers: int, log=print):
@@ -2433,7 +2495,10 @@ def _fill_parallel(w: World, states: Dict[str, dict], ids: List[str], workers: i
         for tid in ids:
             st = states[tid]
             while not _settled(w, st):
-                _fold(w, st, _draw(w, st["task"], _seed(st, 0), st.get("skip"), [_sim_key(a) for a in st["acc"]]))
+                pr = _prior_of(w, st)
+                keys = [_sim_key(a) for a in st["acc"]]
+                _fold(w, st, _draw(w, st["task"], _seed(st, 0), st.get("skip"), keys, prior=pr) if pr else
+                      _draw(w, st["task"], _seed(st, 0), st.get("skip"), keys))
         return
     from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
     import multiprocessing as mp
@@ -2453,7 +2518,8 @@ def _fill_parallel(w: World, states: Dict[str, dict], ids: List[str], workers: i
                     n_try, _ = _task_limits(w, st)
                     while len(fut_of) < cap and issued[tid] < per and st["tries"] + issued[tid] < n_try:
                         k = issued[tid]
-                        f = ex.submit(_draw_job, (tid, _seed(st, k), st.get("skip"), [_sim_key(a) for a in st["acc"]]))
+                        f = ex.submit(_draw_job, (tid, _seed(st, k), st.get("skip"), [_sim_key(a) for a in st["acc"]],
+                                                  _prior_of(w, st)))
                         fut_of[f] = (tid, k)
                         issued[tid] += 1
                 if not fut_of:
