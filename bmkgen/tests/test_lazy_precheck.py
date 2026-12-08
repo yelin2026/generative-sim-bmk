@@ -104,7 +104,7 @@ def test_precheck_cuts_ik(card):
     assert not r["ok"] and r.get("precheck") and r["kind"] == "carry" and hp.precheck_stats["carry"] == 1, r
 
 
-def test_plan_precheck_default_off():
+def test_plan_precheck_default_on():
     from bmkgen.stages import s5_layout as S5
-    assert S5.PLAN_DEFAULTS["plan_precheck"] is False
+    assert S5.PLAN_DEFAULTS["plan_precheck"] is True
     assert rules.CARRY_SCENE_CLEAR_M > 0 and rules.DRIVE_SCENE_CLEAR_M > 0

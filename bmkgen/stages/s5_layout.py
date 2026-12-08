@@ -129,6 +129,7 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #                     carrying grasp block's IK, the held object + wrist capsule of every grasp candidate x carry option
 #                     (no IK needed) and the holding drive legs (base + idle arm) are swept against the scene with the
 #                     same thresholds; a block that must fail is rejected without IK and replanned as before
+#                     (default on; 12-08 A/B, same accepted layouts: CPU grs3 -42 %, plc3 -60 %, slot -27 %, hri -11 %)
 PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported": False, "verify_rounds": 3, "workers": 0,
                  "verify_reserve": 1, "give_up_any": None, "plan_attempts_max": 8,
                  "plan_carry_replans_max": 3,  # PLAN_ATTEMPTS_MAX / PLAN_CARRY_REPLANS_MAX
@@ -137,7 +138,7 @@ PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported"
                  "plan_prior_min_acc": 3, "plan_prior_share": 0.75,
                  "feas_prior": False, "feas_warm": False, "feas_q": 0.5, "feas_eps": 0.15, "feas_min_pos": 3,
                  "feas_min_n": 100, "feas_refit": 25, "feas_l2": 1.0, "feas_loo": 0.8,
-                 "plan_precheck": False}
+                 "plan_precheck": True}
 IRM_TEMPLATES = ("pick_place", "fetch_from_shelf")
 IRM_TOP = 3                      # the sampler picks one of the best IRM_TOP stances at random (layout diversity)
 IRM_SCENE_TOP = 12               # stances ranked by the IRM that get the scene-clearance test per query
