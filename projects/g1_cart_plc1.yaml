@@ -40,6 +40,8 @@ tasks:
 layout: {host: gpu4b, per_task: 6, min_layouts: 5, n_try: 3000, place_reach_max_m: 0.95, verify_rounds: 6}
 physics: {host: gpu4b}
 accept: {oracle: {port_base: 23500}}
+# 12-08: reference solution with settle-and-re-solve (pure SONIC; sub-test s1c9s: 5/6 layouts, without it 0/1)
+g1_episode_env: {ORACLE_SETTLE: 1}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:
   cmd: tools/run_in_isaac.sh
