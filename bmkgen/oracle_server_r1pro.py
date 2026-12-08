@@ -42,6 +42,8 @@ CARRY_TORSO = {"torso_joint1": 0.45, "torso_joint2": -0.4, "torso_joint3": 0.0, 
 NAV_V_CARRY = 0.2                 # m/s and deg/s with an object in the hand (12-08: the Wuji top grasp let the can /
 NAV_W_CARRY = 25.0                # apple slip out at 0.3 m/s, 60 deg/s: PLC-3 L1 b, GRS-1 accept)
 VIA_UP, VIA_BACK = 0.20, 0.15
+PRE_SHORT = (0.12, 0.08)          # shorter pre-grasp distances tried when cuRobo finds no collision-free pre-grasp
+CU_WAIT_S = 240.0                 # wait this long for the cuRobo planner's start-up (USD + warm-up ~35 s) at first use
 
 
 def qmat(w, x, y, z):
@@ -222,8 +224,9 @@ class Robot:
 
 
 class Oracle:
-    def __init__(self, plan, log, policy="oracle"):
+    def __init__(self, plan, log, policy="oracle", cu=None):
         self.p, self.logf, self.policy = plan, log, policy
+        self.cu = cu                 # bmkgen.curobo_planner.PlannerClient (ORACLE_CUROBO=1) or None
         self.phase, self.queue, self.k = "start", [], 0
         self.rob = None
         self.qcmd = None             # last commanded arm + torso + hand joints (dict)
@@ -408,6 +411,8 @@ class Oracle:
             cands = [(m_, y_, c_, t_, p_, 0.01 if abs(y_) >= 45 else 0.0) for m_, y_, c_, t_, p_, _ in cands] + \
                     [("top", yd, c_top, tw, pre_top, 0.004) for yd in range(0, 360, 30)]
             alt_top = True
+        allc = []
+        use_cu = self.cu_ready()        # all candidates, then the cheapest one cuRobo reaches without collisions
         for mode, yd, centre, tcp_w, pre_back, mode_pen in cands:
             a = byaw + math.radians(yd)
             if mode == "top":
@@ -453,16 +458,74 @@ class Oracle:
                 # shelf (board above known): strongly prefer the front approach (12-07 GRS-3: a 60 deg diagonal
                 # approach put the thumb / wrist into the shelf post)
                 cost = cost_g + w_b + w_u + 0.0001 * abs(yd - yaws[0]) + mode_pen
+            cand = {"cost": cost, "yaw": yd, "type": gtype, "mode": mode, "Tw": (Tg, Tp, Tl), "qg": qg,
+                    "path_b": path_b, "path_u": path_u, "err": [round(w_b, 4), round(pe_g, 4), round(w_u, 4)]}
+            allc.append(cand)
             if best is None or cost < best["cost"]:
-                best = {"cost": cost, "yaw": yd, "type": gtype, "mode": mode, "Tw": (Tg, Tp, Tl), "qg": qg,
-                        "path_b": path_b, "path_u": path_u, "err": [round(w_b, 4), round(pe_g, 4), round(w_u, 4)]}
-            if cost < 0.006 and not (alt_top and mode == "side" and abs(yd) >= 45):
+                best = cand
+            if cost < 0.006 and not (alt_top and mode == "side" and abs(yd) >= 45) and not use_cu:
                 break
+        if use_cu and allc:
+            best = self.cu_pick_grasp(obs, allc) or best
         if best is None:
             raise RuntimeError("no grasp direction keeps the fingers inside the container")
         self.log(f"grasp plan: {best['mode']} {best['type']} yaw {best['yaw']} cost {best['cost']:.4f} "
                  f"pos err pre/grasp/lift {best['err']} width {width:.3f} depth {depth:.3f}", cost=best["cost"])
         return best
+
+    def cu_pick_grasp(self, obs, allc, n_max=24):
+        """cheapest grasp candidate whose grasp pose (hand spheres off, target out of the world) and pre-grasp pose
+        (everything on) have a collision-free cuRobo IK; 12-08 PLC-3 L3: the per-point IK grasp put the forearm 1-7 cm
+        into the cart handle (others_disturbed, cart pushed)"""
+        # the per-point IK's feasible candidates first (cheapest first), then the ones it rejected (cuRobo searches the
+        # torso too and may reach them without collisions)
+        ok_c = sorted(allc, key=lambda c: (c["path_b"] is None, c["cost"]))[:n_max]
+        if not ok_c:
+            return None
+        Tbi = np.linalg.inv(self.Tbase(obs))
+        self.gt = ok_c[0]["type"]
+        qa = self.qnow(obs)
+        start = {k: qa[k] for k in qa if k.startswith(("torso_", "left_arm_joint", "right_arm_joint"))}
+        objs = (obs.get("truth") or {}).get("objects") or {}
+        w = {"base_T": self.Tbase(obs).tolist(), "obj_T": {n: pose_T(v).tolist() for n, v in objs.items()},
+             "start": start, "attach": None}
+        Lg = [self.l7(Tbi @ c["Tw"][0]).tolist() for c in ok_c]
+        Lp = [self.l7(Tbi @ c["Tw"][1]).tolist() for c in ok_c]
+        rg = self.cu.request(dict(w, cmd="ik", poses=Lg, disable=["right_arm_link7"], exclude=[self.p["obj"]]), 60)
+        rp = self.cu.request(dict(w, cmd="ik", poses=Lp, disable=[], exclude=[]), 60)
+        if "ok" not in rg or not isinstance(rg.get("ok"), list) or not isinstance(rp.get("ok"), list):
+            self.log(f"curobo: grasp IK check failed ({rg.get('status')} / {rp.get('status')})")
+            return None
+        feas = [(c, a, b) for c, a, b in zip(ok_c, rg["ok"], rp["ok"])]
+        self.log("curobo grasp check: " + ", ".join(f"{c['mode'][0]}{c['yaw']}:{int(a)}{int(b)}" for c, a, b in feas),
+                 curobo={"seg": "grasp_check", "ok": any(a and b for _, a, b in feas), "n": len(feas),
+                         "n_ok": sum(1 for _, a, b in feas if a and b)})
+        for i, (c, a, b) in enumerate(feas):
+            if a and b:
+                return dict(c, cu_qg=rg["q"][i], cu_qp=rp["q"][i])
+        # grasp reachable, pre-grasp not: a shorter pre-grasp distance (cart rim / shelf board in the way)
+        short = []
+        for i, (c, a, b) in enumerate(feas):
+            if not a:
+                continue
+            Tg, Tp, Tl = c["Tw"]
+            ap = Tg[:3, 2]
+            for pb in PRE_SHORT:
+                Tp2 = Tg.copy()
+                Tp2[:3, 3] = Tg[:3, 3] - ap * pb + (np.array([0, 0, PRE_UP * pb / 0.2]) if c["mode"] == "side" else 0)
+                short.append((i, Tp2))
+        if not short:
+            return None
+        rs = self.cu.request(dict(w, cmd="ik", poses=[self.l7(Tbi @ T).tolist() for _, T in short], disable=[],
+                                  exclude=[]), 60)
+        for (i, Tp2), ok in zip(short, rs.get("ok") or []):
+            if ok:
+                c = feas[i][0]
+                self.log(f"curobo grasp check: {c['mode']} yaw {c['yaw']} with a pre-grasp "
+                         f"{np.linalg.norm(Tp2[:3, 3] - c['Tw'][0][:3, 3]):.2f} m from the grasp")
+                return dict(c, Tw=(c["Tw"][0], Tp2, c["Tw"][2]), path_b=None, cu_qg=rg["q"][i],
+                            cu_qp=rs["q"][short.index((i, Tp2))])
+        return None
 
     def container(self, obs, p_obj):
         """the cart the object stands in: (centre xy, yaw, half extents) from ground truth + its s1 annotation, or None"""
@@ -537,7 +600,7 @@ class Oracle:
         """to the pre-grasp (planned joints); the straight-in is planned closed loop at grasp_in"""
         b = self.plan_grasp(obs)
         self.gt = b["type"]
-        if b["path_b"] is None:
+        if b["path_b"] is None and not b.get("cu_qp"):
             raise RuntimeError(f"no reachable grasp (best cost {b['cost']:.3f})")
         self.gplan = b
         self.g_obj0 = self.obj_T(obs)[:3, 3].copy()   # object where the grasp was planned (see do_grasp_in)
@@ -554,10 +617,29 @@ class Oracle:
         else:
             Tv[:3, 3] -= ap * VIA_BACK
         Tbi = np.linalg.inv(self.Tbase(obs))
-        q_pre = b["path_b"][-1]
+        q_pre = b["path_b"][-1] if b["path_b"] else dict(self.q_actual(obs), **{
+            k: v for k, v in b["cu_qp"].items() if k in self.rob.arm + self.rob.torso})
         back, wv = self.straight(obs, self.gt, Tbi @ Tp, Tbi @ Tv, q_pre)
         if wv >= 0.01:                        # arm alone cannot: let the torso rise / lean back with it
             back, wv = self.straight(obs, self.gt, Tbi @ Tp, Tbi @ Tv, q_pre, with_torso=True)
+        if self.cu_ready():
+            # cuRobo: collision-free whole trajectory from the actual joints to the via (the planned via joints when
+            # the via is reachable: keeps the branch the approach was planned on), then the straight move to the
+            # pre-grasp (linear constraint), target object in the world
+            qa = self.q_actual(obs)
+            r1 = None
+            if back and wv < 0.01:
+                r1 = self.cu_seg(obs, "via_js", qa, {"q": back[-1]})
+            if r1 is None:
+                r1 = self.cu_seg(obs, "via", qa, {"T": self.l7(Tbi @ Tv)})
+            if r1 is not None:
+                Lv, Lp = self.l7(Tbi @ Tv), self.l7(Tbi @ Tp)
+                r2 = self.cu_seg(obs, "pre", r1[1], {"T": Lp}, constraint=self.lin_axis(Lv, Lp),
+                                 dist=float(np.linalg.norm(Tv[:3, 3] - Tp[:3, 3])))
+                if r2 is not None:
+                    self.cu_pre = r2[1]
+                    return [self.hand(self.gt, "pre", 0.3), r1[0], r2[0]]
+            self.log("curobo: via / pre-grasp not planned, per-point IK path")
         out = [self.hand(self.gt, "pre", 0.3)]
         if b["mode"] == "top" and ceil_g is None:
             # 12-08 PLC-3 L3/L6: from the tucked pose (hand at 0.75 m) the joint move to the via swept the hand forward
@@ -613,6 +695,32 @@ class Oracle:
                 T[:3, 3] += d
             b = dict(b, Tw=(Tg, Tp, Tl))
             self.gplan = b
+        Tbi = np.linalg.inv(self.Tbase(obs))
+        if self.cu_ready():
+            # cuRobo straight-in from the actual joints (closed loop, one continuous trajectory: no branch jumps),
+            # hand spheres off (it closes around the object), arm / torso still checked
+            qa = self.q_actual(obs)
+            T_from = self.l7(self.rob.fk(self.gt, dict(self.rob.q_rest, **qa)))
+            Lg = self.l7(Tbi @ Tg)
+            rg = self.cu_seg(obs, "grasp_in", qa, {"T": Lg}, constraint=self.lin_axis(T_from, Lg),
+                             disable=["right_arm_link7"], exclude=[self.p["obj"]],
+                             dist=float(np.linalg.norm(Tg[:3, 3] - Tp[:3, 3])))
+            if rg is not None:
+                out = [rg[0], self.hand(self.gt, "closed", CLOSE_S)]
+                Ll = self.l7(Tbi @ Tl)
+                T_l7_obj = np.linalg.inv(self.Tbase(obs) @ Lg) @ self.obj_T(obs)
+                rl = self.cu_seg(obs, "lift", rg[1], {"T": Ll}, constraint=self.lin_axis(Lg, Ll),
+                                 disable=["right_arm_link7", "attached_object"], exclude=[self.p["obj"]],
+                                 attach=self.held_spheres(T_l7_obj), dist=LIFT, check_start=False)
+                if rl is not None:
+                    out.append(rl[0])
+                    self.log("grasp in + lift: cuRobo")
+                    return out
+                q2, w2 = self.straight(obs, self.gt, Tbi @ Tg, Tbi @ Tl, rg[1])
+                out.append(self.emit_path([{k: q[k] for k in self.rob.arm} for q in q2], LIFT))
+                self.log(f"grasp in: cuRobo, lift per-point IK (worst {w2:.4f} m)")
+                return out
+            self.log("curobo: grasp-in not planned, per-point IK path")
         a1, w1, qs = self.arm_path_from_actual(obs, Tg, float(np.linalg.norm(Tg[:3, 3] - Tp[:3, 3])))
         if self.last_jump > 0.3 and b.get("path_b") and not moved:
             # closed loop landed on another IK branch: the planned (open-loop) straight-in is smoother than a flail
@@ -647,6 +755,30 @@ class Oracle:
         Tc[0, 3] = min(Tc0[0, 3], max(CARRY_LOCAL[0], Tc0[0, 3] - 0.30))
         Tc[1, 3] = Tc0[1, 3] + float(np.clip(CARRY_LOCAL[1] - Tc0[1, 3], -0.2, 0.2))
         Tc[2, 3] = max(Tc[2, 3], Tc0[2, 3], min(CARRY_LOCAL[2], Tc0[2, 3] + 0.25))
+        if self.cu_ready():
+            # cuRobo: hand orientation held (object kept upright), held object attached, world + self collision on
+            # (12-08: the carry swept the can over the cart rim / shelf)
+            qa = self.q_actual(obs)
+            L0 = self.l7(Tc0)
+            T_l7_obj = np.linalg.inv(self.Tbase(obs) @ L0) @ self.obj_T(obs)
+            Tup = Tc0.copy()
+            Tup[2, 3] = Tc[2, 3]
+            Lu, Lc = self.l7(Tup), self.l7(Tc)
+            # straight up first, then to the carry pose: one leg each, so the object leaves the support vertically
+            # hand spheres off on the way up: the wrist may still graze the basket wall / support it just left
+            ru = self.cu_seg(obs, "carry_up", qa, {"T": Lu}, constraint=self.lin_axis(L0, Lu),
+                             disable=["right_arm_link7"], exclude=[self.p["obj"]], attach=self.held_spheres(T_l7_obj),
+                             dist=float(Tup[2, 3] - Tc0[2, 3]), check_start=True) \
+                if Tup[2, 3] - Tc0[2, 3] > 0.01 else ({"joint_names": [], "q": []}, qa)
+            if ru is not None:
+                rc = self.cu_seg(obs, "carry", ru[1], {"T": Lc}, constraint={"type": "orient"},
+                                 exclude=[self.p["obj"]], attach=self.held_spheres(T_l7_obj),
+                                 dist=float(np.linalg.norm(Tc[:3, 3] - Tup[:3, 3])) * 1.5)
+                if rc is not None:
+                    self.log(f"carry (cuRobo): tool {np.round(Tc0[:3, 3], 3).tolist()} -> "
+                             f"{np.round(Tc[:3, 3], 3).tolist()}, held object offset {np.round(self.T_ho[:3, 3], 3).tolist()}")
+                    return [a for a in (ru[0], rc[0]) if a["q"]]
+            self.log("curobo: carry not planned, per-point IK path")
         # first straight up (torso may help: 12-08 PLC-3 L1 the arm alone left the can 16 cm too low, it hit the cart
         # rim when the base turned), then towards the body
         Tup = Tc0.copy()
@@ -697,6 +829,98 @@ class Oracle:
 
     def arm_q(self):
         return {k: v for k, v in self.qcmd.items() if k in self.rob.arm + self.rob.torso}
+
+    # ------------------------------------------------------------------ cuRobo whole-trajectory planning
+    def cu_ready(self):
+        if self.cu is None:
+            return False
+        if not self.cu.wait_ready(timeout=CU_WAIT_S):
+            if not getattr(self, "_cu_warned", False):
+                self.log(f"curobo: planner not ready ({(self.cu.init_res or {}).get('status')}), per-point IK paths",
+                         curobo={"seg": "init", "ok": False})
+                self._cu_warned = True
+            return False
+        return True
+
+    def l7(self, T_tool_base):
+        """tool pose (chain of the current hand type, base frame) -> right_arm_link7 pose (the planner's ee)"""
+        self.rob.chain(self.gt)
+        return np.asarray(T_tool_base, float) @ np.linalg.inv(self.rob.offs[self.gt])
+
+    @staticmethod
+    def lin_axis(T_from, T_to):
+        """linear-move constraint for cuRobo: the axis (goal frame first, then base frame) the move runs along"""
+        d = T_to[:3, 3] - T_from[:3, 3]
+        n = float(np.linalg.norm(d))
+        if n < 1e-4:
+            return None
+        u = d / n
+        g = T_to[:3, :3].T @ u
+        k = int(np.argmax(np.abs(g)))
+        if abs(g[k]) > 0.995:
+            return {"type": "linear", "axis": k, "frame": "goal"}
+        k = int(np.argmax(np.abs(u)))
+        if abs(u[k]) > 0.995:
+            return {"type": "linear", "axis": k, "frame": "base"}
+        return {"type": "orient"}
+
+    def cu_seg(self, obs, seg, q_start, goal, constraint=None, disable=(), exclude=(), attach="keep",
+               dist=None, check_start=True, speed=None):
+        """one cuRobo segment from q_start (arm + torso; the left arm / torso_joint4 as measured) to goal
+        ({"T": link7 pose in base_link} | {"q": joints}); -> (action, final joints) or None (logged in the trace)"""
+        if not self.cu_ready():
+            return None
+        qa = self.qnow(obs)
+        start = {k: qa[k] for k in qa if k.startswith(("torso_", "left_arm_joint", "right_arm_joint"))}
+        start.update({k: float(v) for k, v in q_start.items() if k in self.rob.arm + self.rob.torso})
+        objs = (obs.get("truth") or {}).get("objects") or {}
+        req = {"cmd": "plan", "start": start, "base_T": self.Tbase(obs).tolist(),
+               "obj_T": {n: pose_T(v).tolist() for n, v in objs.items()}, "exclude": list(exclude),
+               "goal": {"T": np.asarray(goal["T"]).tolist()} if "T" in goal else
+               {"q": {k: float(v) for k, v in goal["q"].items() if k in self.rob.arm + self.rob.torso}},
+               "constraint": constraint, "disable": list(disable), "attach": attach, "check_start": check_start}
+        r = self.cu.request(req, timeout=90)
+        tries = 1
+        if not r.get("ok") and check_start and "INVALID_START" in str(r.get("status")):
+            # start touching something (contact, a sphere fit graze): plan anyway, the path itself is checked
+            r = self.cu.request(dict(req, check_start=False, attach="keep"), timeout=90)
+            tries = 2
+        ok = bool(r.get("ok"))
+        self.log(f"curobo {seg}: {'ok' if ok else 'FAILED ' + str(r.get('status'))} in {r.get('t_plan')} s"
+                 f"{'' if not ok else ', %d pts' % len(r['q'])}",
+                 curobo={"seg": seg, "ok": ok, "status": r.get("status"), "t_plan": r.get("t_plan"), "tries": tries,
+                         "world": r.get("world"), "constraint": (constraint or {}).get("type")})
+        if not ok:
+            self.cu_fail = getattr(self, "cu_fail", 0) + 1
+            return None
+        keys = [k for k in r["names"] if k in self.rob.arm + self.rob.torso]
+        idx = [r["names"].index(k) for k in keys]
+        qs = [{k: float(row[i]) for k, i in zip(keys, idx)} for row in r["q"]]
+        return self.emit_cu(qs, dist, speed), qs[-1]
+
+    def emit_cu(self, qs, dist=None, speed=None):
+        """cuRobo path re-timed to the oracle's speeds (largest joint SPEED["arm"] rad/s, tool SPEED["straight"] m/s
+        on linear moves), its own smooth profile kept (uniform resampling of its time grid)"""
+        keys = sorted(qs[0])
+        A = np.array([[q[k] for k in keys] for q in qs])
+        jl = float(np.abs(np.diff(A, axis=0)).max(axis=1).sum()) if len(A) > 1 else 0.0
+        dur = max(0.5, jl / (speed or SPEED["arm"]), (dist or 0.0) / SPEED["straight"])
+        n = max(2, int(round(dur * CTRL_HZ)))
+        rows = []
+        for i in range(1, n + 1):
+            f = i / n * (len(A) - 1)
+            j = min(int(f), len(A) - 2) if len(A) > 1 else 0
+            u = f - j if len(A) > 1 else 1.0
+            rows.append((A[j] + (A[min(j + 1, len(A) - 1)] - A[j]) * u).tolist())
+        self.qcmd.update(qs[-1])
+        return {"joint_names": keys, "q": rows}
+
+    def held_spheres(self, T_l7_obj):
+        from bmkgen.curobo_env import object_spheres
+        return object_spheres(self.p.get("size_m") or [0.06, 0.06, 0.1], T_l7_obj)
+
+    def q_actual(self, obs):
+        return {k: v for k, v in self.qnow(obs).items() if k in self.rob.arm + self.rob.torso}
 
     def do_place(self, obs, site):
         To = self.obj_T(obs)
@@ -752,18 +976,92 @@ class Oracle:
         # holding the object: a straight tool move (orientation kept, torso allowed) from where the hand is to the
         # pre-place; the READY via swung the can out of the hand (12-08 PLC-2 dev a)
         T_now = Tbi @ Tt
-        path, wp = self.straight(obs, self.gt, T_now, Tbi @ Tt_pre, self.arm_q(), with_torso=True)
-        if path and wp < 0.01:
-            out = [self.emit_path(path, float(np.linalg.norm(T_now[:3, 3] - (Tbi @ Tt_pre)[:3, 3])) * 1.5)]
+        rp = None
+        if self.cu_ready():
+            # cuRobo to the pre-place: orientation held (levelled pose reached on the way when it differs), held
+            # object attached, world on; the planned pre-place joints as the goal when the pose goal fails
+            Ln, Lp = self.l7(T_now), self.l7(Tbi @ Tt_pre)
+            sph = self.held_spheres(np.linalg.inv(Tt @ np.linalg.inv(self.rob.offs[self.gt])) @ To)
+            ang = math.degrees(math.acos(max(-1.0, min(1.0, (np.trace(Ln[:3, :3].T @ Lp[:3, :3]) - 1) / 2))))
+            rp = self.cu_seg(obs, "pre_place", self.q_actual(obs), {"T": Lp},
+                             constraint={"type": "orient"} if ang < 2.0 else None, exclude=[self.p["obj"]],
+                             attach=sph, dist=float(np.linalg.norm(T_now[:3, 3] - (Tbi @ Tt_pre)[:3, 3])) * 1.5)
+            if rp is None and back:
+                rp = self.cu_seg(obs, "pre_place_js", self.q_actual(obs), {"q": back[-1]}, exclude=[self.p["obj"]],
+                                 attach=sph)
+        if rp is not None:
+            out = [rp[0]]
         else:
-            self.log(f"place: straight to the pre-place not reachable (worst {wp:.3f}), direct joint move")
-            out = [self.emit_joints(back[-1])]
+            path, wp = self.straight(obs, self.gt, T_now, Tbi @ Tt_pre, self.arm_q(), with_torso=True)
+            if path and wp < 0.01:
+                out = [self.emit_path(path, float(np.linalg.norm(T_now[:3, 3] - (Tbi @ Tt_pre)[:3, 3])) * 1.5)]
+            else:
+                self.log(f"place: straight to the pre-place not reachable (worst {wp:.3f}), direct joint move")
+                out = [self.emit_joints(back[-1])]
         self.place_T = (Tt_des, Tt_pre)
         self.plan_steps.insert(self.k, ("place_in", None))
         self.log(f"place: pre IK err {pe:.4f} m, down worst {w:.4f}, target {np.round(tgt, 3).tolist()}")
         return out
 
+    def do_place_in_cu(self, obs):
+        """cuRobo: down (linear, hand + held object spheres off), release, side retreat / up (linear, hand off, object
+        released), home (joint goal, world on); a segment cuRobo cannot plan falls back to the per-point IK move"""
+        Tt_des, Tt_pre = self.place_T
+        Tbi = np.linalg.inv(self.Tbase(obs))
+        qa = self.q_actual(obs)
+        L_from = self.l7(self.rob.fk(self.gt, dict(self.rob.q_rest, **qa)))
+        Ld = self.l7(Tbi @ Tt_des)
+        To = self.obj_T(obs)
+        sph = self.held_spheres(np.linalg.inv(self.Tbase(obs) @ L_from) @ To)
+        obj = [self.p["obj"]]
+        rd = self.cu_seg(obs, "place_down", qa, {"T": Ld}, constraint=self.lin_axis(L_from, Ld),
+                         disable=["right_arm_link7", "attached_object"], exclude=obj, attach=sph, dist=PLACE_PRE,
+                         check_start=False)
+        if rd is None:
+            return None
+        out = [rd[0]]
+        side_rel = abs(float(Tt_des[:3, 1][2])) < 0.7
+        out.append(self.hand(self.gt, "pre" if side_rel else "open", RELEASE_S))
+        q_from, T_from = rd[1], Tt_des
+        if side_rel:
+            appr = Tt_des[:3, 1]
+            Tt_back = Tt_des.copy()
+            Tt_back[:3, 3] -= RETREAT * unit(np.array([appr[0], appr[1], 0.0]))
+            Lb = self.l7(Tbi @ Tt_back)
+            rb = self.cu_seg(obs, "retreat", q_from, {"T": Lb}, constraint=self.lin_axis(Ld, Lb),
+                             disable=["right_arm_link7"], exclude=obj, attach=None, dist=RETREAT, check_start=False)
+            if rb is None:
+                q1, w0 = self.straight(obs, self.gt, Tbi @ Tt_des, Tbi @ Tt_back, q_from)
+                rb = (self.emit_path([{k: q[k] for k in self.rob.arm} for q in q1], RETREAT), q1[-1]) \
+                    if q1 and w0 < 0.01 else None
+            if rb is not None:
+                out.append(rb[0])
+                q_from, T_from = rb[1], Tt_back
+        Tt_up = T_from.copy()
+        Tt_up[2, 3] += UP
+        if not side_rel:
+            out.append(self.hand(self.gt, "open", 0.5))
+        Lf, Lu = self.l7(Tbi @ T_from), self.l7(Tbi @ Tt_up)
+        ru = self.cu_seg(obs, "up", q_from, {"T": Lu}, constraint=self.lin_axis(Lf, Lu), disable=["right_arm_link7"],
+                         exclude=obj, attach=None, dist=UP * (1.0 if side_rel else 3.0), check_start=False)
+        if ru is None:
+            q2, w2 = self.straight(obs, self.gt, Tbi @ T_from, Tbi @ Tt_up, q_from)
+            ru = (self.emit_path([{k: q[k] for k in self.rob.arm} for q in q2], UP * (1.0 if side_rel else 3.0)),
+                  q2[-1] if q2 else q_from)
+        out.append(ru[0])
+        home = {k: v for k, v in self.home.items() if k in self.rob.arm + self.rob.torso}
+        # the world snapshot still has the released object where it was held: leave it out
+        rh = self.cu_seg(obs, "home", ru[1], {"q": home}, attach=None, exclude=obj, check_start=False)
+        out.append(rh[0] if rh is not None else self.emit_joints(home))
+        self.log("place in: cuRobo")
+        return out
+
     def do_place_in(self, obs):
+        if self.cu_ready():
+            out = self.do_place_in_cu(obs)
+            if out is not None:
+                return out
+            self.log("curobo: place down not planned, per-point IK path")
         Tt_des, Tt_pre = self.place_T
         out = []
         a1, w1, qs = self.arm_path_from_actual(obs, Tt_des, PLACE_PRE)
@@ -899,6 +1197,35 @@ class Oracle:
             return {}
 
 
+def start_planner(plan, log_path):
+    """cuRobo planner process (bmkgen/curobo_planner.py) for the whole-trajectory segments; ORACLE_CUROBO=0 turns it
+    off (per-point IK paths, the pre-12-08 behaviour). Starts at once: its USD load + warm-up (~35 s) overlaps the sim
+    start-up. GPU: CUROBO_GPU (the episode's sim GPU)."""
+    if os.environ.get("ORACLE_CUROBO", "1") == "0":
+        print("[ORACLE] cuRobo off (ORACLE_CUROBO=0)", flush=True)
+        return None
+    try:
+        from bmkgen.curobo_env import default_curobo_python
+        from bmkgen.curobo_planner import PlannerClient
+        py = default_curobo_python()
+        if py is None:
+            print("[ORACLE] cuRobo python not found, per-point IK paths", flush=True)
+            return None
+        assets = os.environ.get("ASSETS_ROOT", "/mnt/training/robot_learning/users/yelin/sim/genie_sim_assets")
+        out = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(plan["_path"]))))
+        man = json.load(open(os.path.join(out, "manifest_r1pro.json")))
+        e = next(x for x in man if x.get("task_id") == plan.get("task_id") and x.get("layout") == plan.get("layout"))
+        usd = e["scene_usd"] if os.path.isabs(e["scene_usd"]) else os.path.join(assets, e["scene_usd"])
+        cfg = json.load(open(os.path.join(ROOT, "tools/xrobot/robots/r1pro.json")))
+        urdf = os.environ.get("R1PRO_URDF") or os.path.join(assets, "robot/galaxea_r1pro", cfg["urdf"])
+        lp = (os.path.splitext(log_path)[0] + "_curobo.log") if log_path else None
+        print(f"[ORACLE] cuRobo planner starting ({py}, {usd})", flush=True)
+        return PlannerClient(py, urdf, usd, gpu=os.environ.get("CUROBO_GPU"), log_path=lp)
+    except Exception as e:   # noqa: BLE001
+        print(f"[ORACLE] cuRobo planner not started: {type(e).__name__}: {e}", flush=True)
+        return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--plan", required=True)
@@ -915,8 +1242,10 @@ def main():
     from websockets.sync.server import serve
     logf = open(a.log, "a") if a.log else None
 
+    cu = start_planner(plan, a.log) if a.policy == "oracle" else None
+
     def handler(ws):
-        o = Oracle(plan, logf, a.policy)
+        o = Oracle(plan, logf, a.policy, cu=cu)
         for msg in ws:
             ws.send(msgpack.packb(o.act(msgpack.unpackb(msg, raw=False)), use_bin_type=True))
 

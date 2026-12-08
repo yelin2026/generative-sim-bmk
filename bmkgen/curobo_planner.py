@@ -33,6 +33,22 @@ INTERP_DT = 1.0 / 30.0
 
 
 # ---------------------------------------------------------------------------------------------------- server
+def _patch_curobo():
+    """cuRobo v0.7.8 MotionGenPlanConfig.clone() drops check_start_validity (plan_single clones the config before the
+    start check, so False never took effect)"""
+    from curobo.wrap.reacher.motion_gen import MotionGenPlanConfig
+    if getattr(MotionGenPlanConfig, "_bmk_patched", False):
+        return
+    orig = MotionGenPlanConfig.clone
+
+    def clone(self):
+        c = orig(self)
+        c.check_start_validity = self.check_start_validity
+        return c
+    MotionGenPlanConfig.clone = clone
+    MotionGenPlanConfig._bmk_patched = True
+
+
 class Server:
     def __init__(self):
         self.mg = None
@@ -43,6 +59,7 @@ class Server:
         from curobo.types.base import TensorDeviceType
         from curobo.wrap.reacher.motion_gen import MotionGen, MotionGenConfig
         from bmkgen import curobo_env as CE
+        _patch_curobo()
         t0 = time.time()
         self.CE = CE
         self.torch = torch
@@ -88,7 +105,8 @@ class Server:
         if any(abs(new[j] - self.lock[j]) > 0.02 for j in new):
             self.lock = new
             self.mg.update_locked_joints(new, self.cfg)
-            self.attached = None
+            if self.attached is not None:
+                self.mg.attach_spheres_to_robot(sphere_tensor=self.attached)
 
     def plan(self, req):
         import torch
@@ -103,9 +121,9 @@ class Server:
         att = req.get("attach")
         if att != "keep":
             if att:
-                self.mg.attach_spheres_to_robot(sphere_tensor=self.ta.to_device(np.asarray(att, np.float32)))
-                self.attached = True
-            elif self.attached:
+                self.attached = self.ta.to_device(np.asarray(att, np.float32))
+                self.mg.attach_spheres_to_robot(sphere_tensor=self.attached)
+            elif self.attached is not None:
                 self.mg.detach_spheres_from_robot()
                 self.attached = None
         q0 = self.ta.to_device([[float(start.get(j, 0.0)) for j in self.names]])
@@ -136,6 +154,11 @@ class Server:
                 r = self.mg.plan_single(js, Pose.from_list(p7, self.ta), pc)
         finally:
             self.mg.toggle_link_collision(dis, True)
+            if "attached_object" in dis:          # enabling restores the reference (empty) spheres
+                if self.attached is not None:
+                    self.mg.attach_spheres_to_robot(sphere_tensor=self.attached)
+                else:
+                    self.mg.detach_spheres_from_robot()
         ok = bool(r.success.item()) if r.success is not None else False
         out = {"ok": ok, "status": str(r.status), "t_plan": round(time.time() - t0, 3), "world": nw}
         if ok:
@@ -143,6 +166,108 @@ class Server:
             out.update(names=list(tr.joint_names), q=tr.position.cpu().numpy().round(5).tolist(),
                        dt=float(r.interpolation_dt))
         return out
+
+    def ik(self, req):
+        """collision-aware batched IK of link7 poses (base frame) near the start joints:
+        {"poses": [4x4], "start", "disable", "exclude", "attach", base_T, obj_T} -> {"ok": [bool], "q": [{..} | None]}"""
+        from curobo.types.math import Pose
+        start = req["start"]
+        self._lock(start)
+        nw = self._world(req)
+        att = req.get("attach", "keep")
+        if att != "keep":
+            if att:
+                self.attached = self.ta.to_device(np.asarray(att, np.float32))
+                self.mg.attach_spheres_to_robot(sphere_tensor=self.attached)
+            elif self.attached is not None:
+                self.mg.detach_spheres_from_robot()
+                self.attached = None
+        P7 = np.array([self.CE.pose7(np.asarray(T, float)) for T in req["poses"]], np.float32)
+        n = len(P7)
+        pose = Pose(position=self.ta.to_device(P7[:, :3]), quaternion=self.ta.to_device(P7[:, 3:]))
+        q0 = self.ta.to_device([[float(start.get(j, 0.0)) for j in self.names]]).repeat(n, 1)
+        dis = list(req.get("disable") or [])
+        self.mg.toggle_link_collision(dis, False)
+        try:
+            r = self.mg.ik_solver.solve_batch(pose, retract_config=q0)
+        finally:
+            self.mg.toggle_link_collision(dis, True)
+            if "attached_object" in dis and self.attached is not None:
+                self.mg.attach_spheres_to_robot(sphere_tensor=self.attached)
+        ok = r.success.view(-1).cpu().tolist()
+        sol = r.solution.view(n, -1).cpu().numpy()
+        return {"ok": ok, "q": [dict(zip(self.names, map(float, sol[i]))) if ok[i] else None for i in range(n)],
+                "world": nw}
+
+    def scene(self, req):
+        """switch the scene USD (another layout) without restarting"""
+        t0 = time.time()
+        self.sg = self.CE.SceneGeom.from_usd(req["usd"])
+        self.world_key = None
+        return {"ok": True, "t": round(time.time() - t0, 2), "scene": self.sg.summary()}
+
+    def probe(self, req):
+        """collisions of joint configurations against the current world: per q the deepest sphere penetrations
+        [(link, obstacle, depth m)] (negative depth = clearance; spheres of disabled links skipped) + self-collision"""
+        import trimesh
+        from curobo.types.robot import JointState
+        self._lock(req["qs"][0])
+        nw = self._world(req)
+        w = self.sg.world(np.asarray(req["base_T"], float),
+                          {k: np.asarray(v, float) for k, v in (req.get("obj_T") or {}).items()},
+                          exclude=req.get("exclude") or [], radius=float(req.get("radius", 1.8)))
+        boxes = []
+        for n, c in w["cuboid"].items():
+            T = np.eye(4)
+            q = c["pose"][3:]
+            T[:3, :3] = trimesh.transformations.quaternion_matrix(q)[:3, :3]
+            T[:3, 3] = c["pose"][:3]
+            boxes.append((n, T, np.asarray(c["dims"]) / 2))
+        meshes = [(n, trimesh.Trimesh(np.asarray(m["vertices"]), np.asarray(m["faces"]), process=False))
+                  for n, m in w["mesh"].items()]
+        kc = self.mg.kinematics.kinematics_config
+        link_of = {}
+        for ln, i in kc.link_name_to_idx_map.items():
+            for k in (kc.link_sphere_idx_map == i).nonzero().flatten().tolist():
+                link_of[k] = ln
+        skip = set(req.get("disable") or [])
+        out = []
+        for qd in req["qs"]:
+            q0 = self.ta.to_device([[float(qd.get(j, 0.0)) for j in self.names]])
+            st = self.mg.kinematics.get_state(q0)
+            sp = st.link_spheres_tensor.view(-1, 4).cpu().numpy()
+            hits = []
+            for k, (x, y, z, r) in enumerate(sp):
+                ln = link_of.get(k, "?")
+                if r <= 0 or ln in skip:
+                    continue
+                p = np.array([x, y, z])
+                best = (1e9, None)
+                for n, T, h in boxes:
+                    lp = T[:3, :3].T @ (p - T[:3, 3])
+                    dq = np.abs(lp) - h
+                    d = np.linalg.norm(np.maximum(dq, 0)) + min(max(dq.max(), -1e9), 0)
+                    if d - r < best[0]:
+                        best = (d - r, n)
+                for n, m in meshes:
+                    cp, dist, _ = trimesh.proximity.closest_point(m, [p])
+                    if dist[0] - r < best[0]:
+                        best = (float(dist[0]) - r, n)
+                if best[1] is not None and best[0] < float(req.get("report_below", 0.02)):
+                    hits.append((ln, best[1][-60:], round(float(best[0]), 4)))
+            hits.sort(key=lambda h: h[2])
+            seen, uniq = set(), []
+            for h in hits:
+                if (h[0], h[1]) not in seen:
+                    seen.add((h[0], h[1]))
+                    uniq.append(h)
+            sc = None
+            try:
+                sc = float(self.mg.kinematics.get_self_collision_distance(st.link_spheres_tensor.view(1, 1, -1, 4)).max())
+            except Exception:   # noqa: BLE001
+                pass
+            out.append({"hits": uniq[:8], "self": sc})
+        return {"ok": True, "world": nw, "probe": out}
 
     def serve(self):
         proto = os.fdopen(os.dup(1), "w")

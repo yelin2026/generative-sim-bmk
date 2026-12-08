@@ -17,7 +17,7 @@ MAX_S=${MAX_S:-$TMAX}
 printf '{"task": "%s", "policy": "%s", "scene": "%s", "max_s": %s, "gpu": "%s", "port": %s}\n' \
   "$TASK" "$POLICY" "$SCENE" "$MAX_S" "$GPU" "$PORT" > "$W/episode.json"
 date +%s > "$W/start_epoch"
-"$SIM/bin/geniesim-host-env.sh" env ASSETS_ROOT="$MAP_TO" bash -c "cd '$BMKGEN_CODE' && exec python3 bmkgen/oracle_server_r1pro.py --plan '$PLAN' --port $PORT --policy $POLICY --log '$W/oracle.jsonl'" > "$W/oracle.log" 2>&1 &
+"$SIM/bin/geniesim-host-env.sh" env ASSETS_ROOT="$MAP_TO" CUROBO_GPU="$GPU" ORACLE_CUROBO="${ORACLE_CUROBO:-1}" bash -c "cd '$BMKGEN_CODE' && exec python3 bmkgen/oracle_server_r1pro.py --plan '$PLAN' --port $PORT --policy $POLICY --log '$W/oracle.jsonl'" > "$W/oracle.log" 2>&1 &
 SRV=$!
 for _ in $(seq 60); do grep -q "listening on" "$W/oracle.log" 2>/dev/null && break; kill -0 $SRV 2>/dev/null || break; sleep 1; done
 if ! grep -q "listening on" "$W/oracle.log"; then
