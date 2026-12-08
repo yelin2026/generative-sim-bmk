@@ -423,6 +423,7 @@ def main():
     ap.add_argument("--bg", default="")
     ap.add_argument("--assets", default=os.path.expanduser("~/codes/genie_sim_assets"))
     ap.add_argument("--urdf", default="")
+    ap.add_argument("--mode", default="both", help="pre | replay | plan | path | both (see Checker.check)")
     a = ap.parse_args()
     pm = [[a.assets, "/geniesim_assets"]]
     urdf = a.urdf or os.environ.get("R1PRO_URDF") or os.path.join(a.assets, "robot/galaxea_r1pro/r1pro/urdf/r1pro_original_mirror.urdf")
@@ -457,7 +458,7 @@ def main():
     for e, plan, objs in _manifest_jobs(a.manifest, lays):
         t0 = time.time()
         try:
-            r = ck.check(plan, objs)
+            r = ck.check(plan, objs, a.mode)
         except Exception as ex:  # noqa: BLE001
             import traceback
             r = {"ok": True, "error": f"{type(ex).__name__}: {ex}", "trace": traceback.format_exc()[-1500:]}
