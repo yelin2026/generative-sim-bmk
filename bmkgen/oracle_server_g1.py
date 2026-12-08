@@ -612,7 +612,7 @@ class Oracle:
         return {"base_goal": [float(v) for v in g]}
 
     def walk_step(self, obs, el, key, after):
-        if not (obs.get("goal_done") or obs.get("goal_blocked")) and el < (20.0 if self.phase == "approach" else 40.0):
+        if not (obs.get("goal_done") or obs.get("goal_blocked")) and el < (20.0 if self.phase == "approach_p" else 40.0):
             return {}
         if el < 0.5:
             return {}
@@ -620,7 +620,7 @@ class Oracle:
         g = self.rel_goal(obs, st)
         # the hoisted approach gets more stand corrections (s4 L2: SONIC wandered 40 s, stopped 8 cm short, place out
         # of reach, the item released in the air)
-        tries_max = BASE_TRIES + (3 if self.phase == "approach" else 0)
+        tries_max = BASE_TRIES + (3 if self.phase == "approach_p" else 0)
         if math.hypot(g[0], g[1]) > 0.6 and self.base_tries < tries_max:
             self.base_tries += 1
             self.t_phase = float(obs["t"])
@@ -662,7 +662,7 @@ class Oracle:
             return {"base_height": STAND_Z}
         if phase == "walk_p":
             return self.walk_cmd(obs, "place_stage" if self.staged() else "place")
-        if phase == "approach":
+        if phase == "approach_p":
             return self.walk_cmd(obs, "place")
         self.stop_base = True
         if phase == "plan_g":
@@ -1010,10 +1010,10 @@ class Oracle:
         if self.phase in ("tuck", "hoist"):
             if el < DUR[self.phase]:
                 return {}
-            nx = "approach" if self.phase == "tuck" else "place_pre"
+            nx = "approach_p" if self.phase == "tuck" else "place_pre"
             self.nxt(obs, nx)
             return self.enter(obs, nx)
-        if self.phase == "approach":
+        if self.phase == "approach_p":
             return self.walk_step(obs, el, "place", "hoist")
         if self.phase in ("abort", "abort_home"):
             if el < DUR[self.phase]:
