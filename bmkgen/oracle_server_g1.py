@@ -74,6 +74,9 @@ ALIGN_OK, ALIGN_TRIES, ALIGN_S, SETTLE_S = 0.007, 3, 1.0, 0.3
 PUSH_TOL = 0.012                              # object moved this much during the approach: stop, back off, re-align
 BACKOFF = 0.07
 DEEPEN_TRIES = 2
+ROUND_DRIFT = 0.06       # pelvis this far from where the grasp was planned (12-08 f1 L4: 13 cm while aligning, the
+ROUND_REPLANS = 2        # corrections chased the swaying pelvis): re-plan from where it stands (plan_g: re-stands
+ALIGN_ACCEPT = 0.0175    # relative to the item if out of reach); after ALIGN_TRIES an error above ALIGN_ACCEPT re-plans
 TOP_RAISE = os.environ.get("ORACLE_TOP_RAISE", "direct")   # via | direct | ee (top grasps, sub-tests T1 / T2)
 TOP_RAISE_S = 3.0
 ITEM_AT = (0.37, -0.12)                       # item in the pelvis frame after a re-stand (K03 DRINK_AHEAD / RIGHT_SHIFT)
@@ -750,6 +753,12 @@ class Oracle:
     def round_step(self, obs, el):
         """phases align / approach / backoff of the round-object closed loop; returns an action or None"""
         ph = self.phase
+        if ph in ("pre", "align", "backoff") and el >= {"pre": DUR["pre"], "align": ALIGN_S, "backoff": ALIGN_S}[ph] + SETTLE_S:
+            dr = math.hypot(obs["base_pose"][0] - self.plan_k["base"][0], obs["base_pose"][1] - self.plan_k["base"][1])
+            if dr > ROUND_DRIFT:
+                r = self.round_replan(obs, f"pelvis {dr:.3f} m from the grasp plan")
+                if r is not None:
+                    return r
         if ph == "pre" and el >= DUR["pre"] + SETTLE_S:
             self.aligns = 0
             self.nxt(obs, "align")
@@ -790,6 +799,16 @@ class Oracle:
             return self.enter(obs, "close")
         return None
 
+    def round_replan(self, obs, why):
+        """pelvis drifted / alignment did not converge: re-plan the grasp from here (plan_g), at most ROUND_REPLANS"""
+        self.round_replans = getattr(self, "round_replans", 0) + 1
+        if self.round_replans > ROUND_REPLANS:
+            return None
+        self.log(f"{why}: re-plan the grasp from here ({self.round_replans}/{ROUND_REPLANS})")
+        self.deepens = 0
+        self.nxt(obs, "plan_g")
+        return self.enter(obs, "plan_g")
+
     def round_backoff(self, obs):
         self.regrasps = getattr(self, "regrasps", 0) + 1
         self.deepens = 0
@@ -808,6 +827,10 @@ class Oracle:
             pre_rel = GRIP_ROUND + np.array([PRE_BACK, 0.0, 0.0])
             _, _, rel = self.palm_obj(obs)
             err = float(np.linalg.norm(rel - pre_rel))
+            if self.aligns >= ALIGN_TRIES and err > ALIGN_ACCEPT:
+                r = self.round_replan(obs, f"alignment error {err:.3f} m after {ALIGN_TRIES} corrections")
+                if r is not None:
+                    return r
             if err < ALIGN_OK or self.aligns >= ALIGN_TRIES:
                 self.log(f"aligned at the pre-grasp ({self.aligns} corrections): object in palm {np.round(rel, 3).tolist()}"
                          f", error {err:.3f}", rel=rel.tolist(), err=err)
