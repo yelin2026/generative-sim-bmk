@@ -1335,18 +1335,30 @@ class Sampler:
         cands = [s for s in self.w.meta.surfaces if s.name == sup or (s.kind in ("counter", "table") and 0.6 <= s.top_z - self.w.meta.floor_z <= 1.0)]
         if not cands:
             raise SampleError(f"no counter for {aid}")
-        s = cands[int(self.rng.integers(len(cands)))]
-        c = self.w.stances(s)
-        if not c:
-            raise SampleError(f"no stance at {s.name}")
-        q = c[int(self.rng.integers(len(c)))]
-        n = -np.array([math.cos(q["yaw"]), math.sin(q["yaw"])])        # outward normal at the edge
         f_loc = a.front
-        depth = float(abs(np.dot(f_loc, (a.hi - a.lo)[:2])) / 2)
-        inset = float(self.rng.uniform(0.06, 0.30))
-        center = np.asarray(q["edge_xy"]) - n * (depth + inset) - _rot(0) @ [0, 0]
-        yaw = math.atan2(n[1], n[0]) - math.atan2(f_loc[1], f_loc[0])
-        yaw = (yaw + math.pi) % (2 * math.pi) - math.pi
+        in_place = bool(self.w.cfg.get("art_in_place")) and bool(prims)
+        if in_place:
+            # layout.art_in_place: the scene's own articulated object stays where the scene has it (a scan / 3DGS scene
+            # shows it there); the layouts vary the robot stance and start only (SimReady office microwave 12-08)
+            o = next(o for o in self.w.meta.objects if o.prim == prims[0])
+            P = np.asarray(o.pose, float).reshape(4, 4)                 # column-vector convention, row-major
+            center = P[:2, 3].copy()
+            yaw = math.atan2(P[1, 0], P[0, 0])
+            n = _rot(yaw) @ np.asarray(f_loc[:2], float)
+            n = n / (np.linalg.norm(n) or 1.0)                          # outward normal of the door face
+            s = next((x for x in self.w.meta.surfaces if x.name == sup), None) or cands[0]
+        else:
+            s = cands[int(self.rng.integers(len(cands)))]
+            c = self.w.stances(s)
+            if not c:
+                raise SampleError(f"no stance at {s.name}")
+            q = c[int(self.rng.integers(len(c)))]
+            n = -np.array([math.cos(q["yaw"]), math.sin(q["yaw"])])        # outward normal at the edge
+            depth = float(abs(np.dot(f_loc, (a.hi - a.lo)[:2])) / 2)
+            inset = float(self.rng.uniform(0.06, 0.30))
+            center = np.asarray(q["edge_xy"]) - n * (depth + inset) - _rot(0) @ [0, 0]
+            yaw = math.atan2(n[1], n[0]) - math.atan2(f_loc[1], f_loc[0])
+            yaw = (yaw + math.pi) % (2 * math.pi) - math.pi
         # handle side: lateral sign of the handle in the world
         h = a.handle if a.handle is not None else np.array([0.4 * a.hi[0], a.lo[1], 0.0])
         hw = _rot(yaw) @ h[:2]
@@ -1377,16 +1389,19 @@ class Sampler:
                     break
         if st is None:
             raise SampleError(f"no stance in front of {aid}")
-        z = self.w.plane_z(s, center) - a.lo[2] + 0.002
+        z = float(P[2, 3]) if in_place else self.w.plane_z(s, center) - a.lo[2] + 0.002
         region = self.w.free_region(s, prims)
-        if not region.buffer(1e-6).contains(rect_poly(center, yaw, a.lo, a.hi).buffer(0.01)):
+        # tolerance: the free polygon is a union of ray cells, an edge not along x / y is a staircase up to one cell inside
+        # the real edge (SimReady office counter at 13.5 deg 12-08: 9 of 77 placements fitted with 1e-6)
+        if not in_place and not region.buffer(0.75 * rules.SURFACE_RAY_GRID_M).contains(rect_poly(center, yaw, a.lo, a.hi).buffer(0.01)):
             raise SampleError(f"{aid} does not fit on {s.name}")
         prim = prims[0] if prims else f"/World/Objects/{_name(aid)}"
         plc = [Placement(prim, aid, (round(center[0], 4), round(center[1], 4), round(z, 4)), round(math.degrees(yaw), 2), s.name)]
         tg = [{"kind": "handle", "obj": prim, "local": [float(v) for v in h], "approach": [float(-f_loc[0]), float(-f_loc[1]), 0.0],
                **({"grip_d": round(a.grip_d, 4)} if a.grip_d else {})}]
         geo = {"front": [round(n[0], 4), round(n[1], 4)], "furniture": [s.polygon]}
-        L = self._layout(st, plc, [{"stance": _st(st), "targets": tg}], geo, removed=prims, primary=center)
+        start = self.start_for(st[:2]) if self.t.requires_mobile else st      # mobile: drive to the stance first
+        L = self._layout(start, plc, [{"stance": _st(st), "targets": tg}], geo, removed=prims, primary=center)
         L.params["door"] = {"joint": self.b.get("joint"), "hinge_side": -hs, "front_local": list(map(float, f_loc))}
         return L
 

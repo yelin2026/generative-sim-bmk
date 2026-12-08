@@ -1,0 +1,254 @@
+"""bmkgen/simready.py: SimReady asset library entries -> bmkgen inputs (sidecars, floor-aligned scene, genie wrapper)"""
+import json
+import zipfile
+
+import numpy as np
+import pytest
+
+from bmkgen import provided, simready
+
+
+def _desc(**kw):
+    return {"description": kw}
+
+
+@pytest.mark.parametrize("desc,cat", [
+    ({"name_en": "Coca-Cola Classic 300 mL Bottle", "category": "beverage", "name_zh": "可口可乐经典 300 mL 瓶"}, "bottle"),
+    ({"name_en": "Microwave Oven", "category": "appliance", "aliases": ["微波炉", "microwave"]}, "microwave"),
+    ({"name_en": "Pantry Three-Door Refrigerator", "category": "appliances"}, "fridge"),
+    ({"name_en": "Mini Fridge with Opening Door", "category": "other", "name_zh": "迷你冰箱（可开门）"}, "fridge"),
+    ({"name_en": "Tray", "category": "kitchenware"}, "plate"),
+    ({"name_en": "Electric Kettle with Base and Power Cord", "category": "other"}, "kettle"),
+    ({"name_en": "Pepsi Nama Zero Sugar Bottle", "category": "beverage"}, "bottle"),
+    ({"name_en": "Beige Office Chair", "category": "furniture"}, "other"),
+    ({"name_zh": "苹果", "category": "food"}, "fruit"),
+])
+def test_category_of(desc, cat):
+    assert simready.category_of(desc) == cat
+
+
+def test_provided_of_and_sidecar(tmp_path):
+    aj = {"asset_id": "real2sim_x", "description": {"name_zh": "可口可乐经典 300 mL 瓶", "name_en": "Coca-Cola Classic 300 mL Bottle",
+                                                   "category": "beverage", "aliases": ["Coke", "可乐"]},
+          "physics": {"mass_kg": 0.33, "static_friction": 0.5, "dynamic_friction": 0.35, "restitution": 0.03,
+                      "center_of_mass_local_m": None}, "checks": {"status": "pass"}}
+    (tmp_path / "asset.json").write_text(json.dumps(aj, ensure_ascii=False))
+    (tmp_path / "asset.usda").write_text("#usda 1.0\n")
+    side = simready.write_object_sidecar(tmp_path)
+    d = json.loads(side.read_text())
+    ann = d["annotation"]
+    assert ann["category"] == "bottle" and ann["name_zh"] == "可口可乐经典 300 mL 瓶"
+    assert ann["aliases"] == ["coca-cola classic 300 ml bottle", "coke"]          # English only, name_en first
+    assert ann["mass_kg"] == 0.33 and d["physics"]["params"]["restitution"] == 0.03 and "com" not in ann
+    # bmkgen/provided.py finds it next to the entry, the project's inline section wins key by key
+    got = provided.load(str(tmp_path / "asset.usda"), {"annotation": {"aliases": ["coke bottle"]}})
+    assert got["annotation"]["aliases"] == ["coke bottle"] and got["annotation"]["category"] == "bottle"
+    # a sidecar the user wrote by hand (no "simready" section) is not overwritten
+    side.write_text(json.dumps({"annotation": {"category": "can"}}))
+    simready.write_object_sidecar(tmp_path)
+    assert json.loads(side.read_text())["annotation"]["category"] == "can"
+
+
+def _box_tris(lo, hi):
+    """12 triangles of an axis-aligned box"""
+    x0, y0, z0 = lo
+    x1, y1, z1 = hi
+    v = np.array([[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]])
+    f = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4), (1, 2, 6), (1, 6, 5), (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7)]
+    return v[np.array(f)]
+
+
+def test_floor_z_slab_and_noise():
+    # floor slab 6 cm thick (office hallway): the top face, not the bottom
+    slab = _box_tris((-5, -5, -0.06), (5, 5, 0.0))
+    table = _box_tris((0, 0, 0.7), (1, 1, 0.75))
+    assert simready.floor_z(np.concatenate([slab, table])) == pytest.approx(0.0, abs=1e-6)
+    # a scanned floor: noisy around -1.32 (hotel), small junk below it, a bed above
+    rng = np.random.default_rng(0)
+    tris = []
+    for _ in range(4000):
+        x, y = rng.uniform(-4, 4, 2)
+        z = -1.32 + rng.normal(0, 0.004)
+        tris.append([[x, y, z], [x + 0.1, y, z], [x, y + 0.1, z]])
+    tris += [[[0, 0, -1.6], [0.05, 0, -1.6], [0, 0.05, -1.6]]]
+    tris = np.concatenate([np.array(tris), _box_tris((0, 0, -1.32), (2, 2, -0.75))])
+    assert simready.floor_z(tris) == pytest.approx(-1.32, abs=0.006)
+
+
+def test_support_proxies():
+    def patch(name, x0, y0, x1, y1, z):
+        return {"prim": name, "xy": np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], float), "z_lo": z - 0.01, "z_hi": z}
+    pats = [patch("/World/A", 0.0, 0.0, 0.3, 0.5, 0.82), patch("/World/B", 0.6, 0.05, 0.9, 0.55, 0.83),
+            patch("/World/C", 1.2, 0.0, 1.5, 0.4, 0.81), patch("/World/Far", 5.0, 5.0, 5.3, 5.3, 0.82),
+            patch("/World/Low", 0.4, 0.1, 0.5, 0.2, 0.40)]
+    px = simready.support_proxies(pats, 0.0)
+    assert len(px) == 1 and px[0]["patches"] == ["/World/A", "/World/B", "/World/C"]
+    p = px[0]
+    assert p["z_lo"] == 0.0 and p["z_hi"] == pytest.approx(0.80 - simready.PATCH_PROXY_GAP_M)
+    assert sorted(2 * np.array(p["half"])) == pytest.approx([0.55, 1.5], abs=0.01)
+    assert p["center"] == pytest.approx([0.75, 0.275], abs=0.01)
+
+
+SCENE = """#usda 1.0
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+def Xform "World"
+{
+    def Mesh "Floor" (prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"])
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-3, -3, -1), (3, -3, -1), (3, 3, -1), (-3, 3, -1)]
+    }
+    def Mesh "PatchA" (prepend apiSchemas = ["PhysicsCollisionAPI"])
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0, 0, -0.2), (0.3, 0, -0.2), (0.3, 0.4, -0.2), (0, 0.4, -0.2)]
+    }
+    def Mesh "PatchB" (prepend apiSchemas = ["PhysicsCollisionAPI"])
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0.6, 0, -0.2), (0.9, 0, -0.2), (0.9, 0.4, -0.2), (0.6, 0.4, -0.2)]
+    }
+    def Xform "Objects"
+    {
+        def Xform "Bottle"
+        {
+            def Xform "Model"
+            {
+                def Xform "Links"
+                {
+                    def Xform "body" (prepend apiSchemas = ["PhysicsRigidBodyAPI"])
+                    {
+                    }
+                    def Xform "door" (prepend apiSchemas = ["PhysicsRigidBodyAPI"])
+                    {
+                    }
+                }
+            }
+        }
+    }
+}
+"""
+
+
+def test_import_scene(tmp_path):
+    pxr = pytest.importorskip("pxr")
+    e = tmp_path / "scenes" / "x" / "room"
+    (e / "objects" / "bottle").mkdir(parents=True)
+    (e / "scene.usda").write_text(SCENE)
+    (e / "scene.json").write_text(json.dumps({"scene_id": "room_001", "entrypoint": "scene.usda",
+                                              "description": {"name_zh": "房间", "name_en": "Room"}}))
+    (e / "objects.json").write_text(json.dumps({"objects": [{"asset_id": "bottle", "name_zh": "瓶子", "entrypoint": "objects/bottle/asset.usda",
+                                                             "instance_paths": ["/World/Objects/Bottle/Model"], "asset_json": "objects/bottle/asset.json"}]}))
+    (e / "objects" / "bottle" / "asset.json").write_text(json.dumps({"description": {"name_en": "Water Bottle", "category": "food"},
+                                                                     "physics": {"mass_kg": 0.5}}))
+    info = simready.import_entry(e)
+    assert info["kind"] == "scene" and info["floor_z_source"] == pytest.approx(-1.0) and info["dz"] == pytest.approx(1.0)
+    assert info["objects"][0]["prim"] == "/World/Objects/Bottle" and info["objects"][0]["category"] == "bottle"
+    assert (e / "objects" / "bottle" / simready.SIDECAR).exists()
+    assert info["rigid_bodies"] == ["/World/Objects/Bottle/Model/Links/body", "/World/Objects/Bottle/Model/Links/door"]
+    # one prim spec per path (several bodies: a repeated `over "World"` block is a parse error in Isaac's strict parser)
+    from pxr import Sdf
+    txt = (e / "bmk" / "genie_g2" / "background.usda").read_text()
+    assert txt.count('over "World"') == 1 and Sdf.Layer.OpenAsAnonymous(str(e / "bmk" / "genie_g2" / "background.usda"))
+    assert len(info["support_proxies"]) == 1
+    from pxr import Usd, UsdGeom, UsdPhysics
+    st = Usd.Stage.Open(str(e / "bmk" / "genie_g2" / "background.usda"))
+    cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default", "guide"])
+    fl = cache.ComputeWorldBound(st.GetPrimAtPath("/World/Floor")).ComputeAlignedRange()
+    assert fl.GetMax()[2] == pytest.approx(0.0, abs=1e-6)                       # floor moved to z = 0
+    body = st.GetPrimAtPath("/World/Objects/Bottle/Model/Links/body")
+    assert body.GetAttribute("physxContactReport:threshold").Get() == 0          # contact report pre-applied
+    assert "PhysxContactReportAPI" in str(body.GetMetadata("apiSchemas"))
+    box = st.GetPrimAtPath("/World/BmkSupportProxy/Furniture_00")
+    assert box and box.HasAPI(UsdPhysics.CollisionAPI) and box.GetTypeName() == "Mesh"
+    r = cache.ComputeWorldBound(box).ComputeAlignedRange()
+    assert r.GetMin()[2] == pytest.approx(0.0, abs=1e-4) and r.GetMax()[2] == pytest.approx(0.8 - simready.PATCH_PROXY_GAP_M, abs=1e-4)
+
+
+def test_unpack_layout_and_unsafe(tmp_path):
+    z = tmp_path / "a.zip"
+    with zipfile.ZipFile(z, "w") as f:
+        f.writestr("asset.usda", "#usda 1.0\n")
+        f.writestr("asset.json", "{}")
+    out = simready.unpack(z, tmp_path / "lib", "objects/real2sim/abc/asset.usda")
+    assert out == tmp_path / "lib" / "objects" / "real2sim" / "abc" and (out / "asset.usda").exists()
+    bad = tmp_path / "b.zip"
+    with zipfile.ZipFile(bad, "w") as f:
+        f.writestr("../evil.txt", "x")
+    with pytest.raises(ValueError):
+        simready.unpack(bad, tmp_path / "lib", "objects/x/asset.usda")
+
+
+ART_SCENE = """#usda 1.0
+(
+    defaultPrim = "World"
+)
+def Xform "World"
+{
+    def Xform "Objects"
+    {
+        def Xform "Chair"
+        {
+            def Xform "Model"
+            {
+                def Scope "Links"
+                {
+                    def Xform "base" (prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsArticulationRootAPI"])
+                    {
+                    }
+                    def Xform "seat" (prepend apiSchemas = ["PhysicsRigidBodyAPI"])
+                    {
+                    }
+                }
+                def Scope "Joints"
+                {
+                    def PhysicsRevoluteJoint "swivel"
+                    {
+                        rel physics:body0 = </World/Objects/Chair/Model/Links/base>
+                        rel physics:body1 = </World/Objects/Chair/Model/Links/seat>
+                    }
+                }
+            }
+        }
+        def Xform "Stool" (prepend apiSchemas = ["PhysicsRigidBodyAPI"])
+        {
+        }
+    }
+}
+"""
+
+
+def test_freeze_props_articulated(tmp_path):
+    """scene.freeze_props: a prop articulation (root API on a link) becomes static furniture: root API removed, joints
+    off, links kinematic (SimReady hotel office chair 12-08)"""
+    pytest.importorskip("pxr")
+    from pxr import Sdf
+    from bmkgen import genie_task
+    (tmp_path / "bg.usda").write_text(ART_SCENE)
+
+    class P:
+        path_map = [(str(tmp_path), "/geniesim_assets")]
+        name = "t"
+
+    class C:
+        p = P()
+        out = tmp_path / "out"
+    assert genie_task.scene_props(C(), "bg.usda") == ["/World/Objects/Stool"]
+    art = genie_task.scene_prop_arts(C(), "bg.usda")
+    assert art == {"roots": ["/World/Objects/Chair/Model/Links/base"], "joints": ["/World/Objects/Chair/Model/Joints/swivel"],
+                   "links": ["/World/Objects/Chair/Model/Links/base", "/World/Objects/Chair/Model/Links/seat"]}
+    rel = genie_task.write_wrapper(C(), "w", "bg.usda", [], ["/World/Objects/Stool"], [], art)
+    lay = Sdf.Layer.FindOrOpen(str(tmp_path / rel))
+    assert lay.GetPrimAtPath("/World/Objects/Chair/Model/Joints/swivel").attributes["physics:jointEnabled"].default is False
+    assert lay.GetPrimAtPath("/World/Objects/Chair/Model/Links/seat").attributes["physics:kinematicEnabled"].default is True
+    from pxr import Usd, UsdPhysics
+    st = Usd.Stage.Open(str(tmp_path / rel))
+    assert not st.GetPrimAtPath("/World/Objects/Chair/Model/Links/base").HasAPI(UsdPhysics.ArticulationRootAPI)
+    assert lay.GetPrimAtPath("/World/Objects/Stool").attributes["physics:kinematicEnabled"].default is True

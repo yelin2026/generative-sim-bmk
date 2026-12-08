@@ -413,7 +413,11 @@ def _articulation(ctx, st, root, meta: AssetMeta, vis):
         meta.notes.append(f"joint {j.name}: pivot {np.round(pivot, 4).tolist()} axis {np.round(axis, 3).tolist()}"
                           f"{' continuous' if continuous else ''} prim {p.GetPath()} body1 {b1[0] if b1 else '-'}")
         twist = any(k in key for k in rules.TWIST_ART_KEYS)   # FRC cap / lid / screw: turned by its own body, no handle
-        if b1 and not continuous and is_rev and not twist:   # a door / lid: handle near the free edge, hinge friction rule
+        size = _link_size(st, b1[0]) if b1 else None
+        knob = is_rev and not continuous and not twist and size is not None and size < rules.ART_DOOR_MIN_SIZE_M
+        if knob:
+            meta.notes.append(f"joint {j.name}: moving link {size:.3f} m < ART_DOOR_MIN_SIZE_M: knob / dial, not a door")
+        if b1 and not continuous and is_rev and not twist and not knob:   # a door / lid: handle near the free edge, hinge friction rule
             j.handle_prim = _find_handle(st, st.GetPrimAtPath(b1[0]), pivot, axis, Wroot_inv)
             if j.handle_prim is None:
                 ctx.review.add(f"s0.{aid}.{j.name}.handle", "s0_ingest", f"{aid}: no handle found on {b1[0]}",
@@ -433,6 +437,19 @@ def _articulation(ctx, st, root, meta: AssetMeta, vis):
                     meta.source[f"joints.{j.name}.friction"] = "default"
         meta.joints.append(j)
     meta.source["joints"] = "provided"
+
+
+def _link_size(st, path):
+    """largest side of a link's bounding box (all purposes: SimReady colliders are often purpose guide), None if empty"""
+    from pxr import Usd, UsdGeom
+    prim = st.GetPrimAtPath(path)
+    if not prim:
+        return None
+    r = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_, UsdGeom.Tokens.render, UsdGeom.Tokens.proxy,
+                                                   UsdGeom.Tokens.guide]).ComputeWorldBound(prim).ComputeAlignedRange()
+    if r.IsEmpty():
+        return None
+    return float(max(r.GetMax() - r.GetMin()))
 
 
 def _find_handle(st, body, pivot, axis, Wroot_inv):

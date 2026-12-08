@@ -154,9 +154,10 @@ def run(ctx, meta) -> dict:
     scene_rel = p.scene.get("genie_scene_usd") or (scene_dir.rstrip("/") + "/background.usda")
     source_rel = scene_rel
     freeze = genie_task.scene_props(ctx, scene_rel) if p.scene.get("freeze_props") else []
+    lock = genie_task.scene_prop_arts(ctx, scene_rel) if p.scene.get("freeze_props") else {}
     enable = genie_task.disabled_colliders(ctx, scene_rel) if p.scene.get("enable_collisions") else []
-    if freeze or enable:            # the same overrides the s6 per-task wrapper applies
-        scene_rel = genie_task.write_wrapper(ctx, "_sim_support", scene_rel, [], freeze, enable)
+    if freeze or enable or lock:    # the same overrides the s6 per-task wrapper applies
+        scene_rel = genie_task.write_wrapper(ctx, "_sim_support", scene_rel, [], freeze, enable, lock)
     usd = no_materials(ctx, scene_rel, source_rel)
     res = rules.SUPPORT_GRID_M
     surfs = [{"name": s.name, "top_z": float(s.top_z), "points": grid_points(s.polygon, res)} for s in meta.surfaces]

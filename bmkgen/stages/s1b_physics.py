@@ -610,10 +610,14 @@ def apply_provided(m: AssetMeta, e: dict, pv: dict) -> dict:
         val = v.get("value") if isinstance(v, dict) else v
         if val is None:
             continue
+        new = k not in e["params"]
         p = e["params"].setdefault(k, {})
         p["value"], p["source"] = float(val), "provided"
         rg = v.get("range") if isinstance(v, dict) else None
         p["range"] = [float(rg[0]), float(rg[1])] if rg else PR.range_for(k, float(val), "provided", m.phys, e["wheeled"])
+        if new:    # a parameter the estimate has no entry for (articulated asset: no restitution; SimReady 12-08 KeyError)
+            p.update(bounds=bounds_for(k, float(val), "provided", wheeled=e["wheeled"]), code=None, llm=None,
+                     provided=float(val))
         used.append(k)
     skip = bool(pv.get("verified") or pv.get("usd"))
     return {"params": used, "skip_tests": skip, "usd": pv.get("usd") or None}

@@ -849,9 +849,15 @@ def scene_props(ctx, scene_usd: str) -> List[str]:
         host_root = next((h for h, c in ctx.p.path_map if c == "/geniesim_assets"), None)
         st = Usd.Stage.Open(str(Path(host_root) / scene_usd) if host_root else scene_usd)
         out = []
+        # articulations whose root API sits on a link (SimReady / usdcraft: <Model>/Links/<base>): the whole <Model> is
+        # the articulation, its other links are not props (kinematic links inside an articulation)
+        arts = set()
+        for prim in st.Traverse():
+            if prim.HasAPI(UsdPhysics.ArticulationRootAPI) and prim.GetParent() and prim.GetParent().GetName() == "Links":
+                arts.add(str(prim.GetParent().GetParent().GetPath()))
         it = iter(Usd.PrimRange(st.GetPseudoRoot()))
         for prim in it:
-            if prim.HasAPI(UsdPhysics.ArticulationRootAPI):
+            if prim.HasAPI(UsdPhysics.ArticulationRootAPI) or str(prim.GetPath()) in arts:
                 it.PruneChildren()
                 continue
             if prim.HasAPI(UsdPhysics.RigidBodyAPI):
@@ -861,6 +867,35 @@ def scene_props(ctx, scene_usd: str) -> List[str]:
                 it.PruneChildren()
         _PROPS[scene_usd] = out
     return _PROPS[scene_usd]
+
+
+_ARTS: Dict[str, dict] = {}
+
+
+def scene_prop_arts(ctx, scene_usd: str) -> dict:
+    """the articulations the genie background itself ships (an office chair: casters + swivel, a mini fridge door):
+    {"roots": [...], "joints": [...], "links": [...]}. scene.freeze_props turns each into static furniture (root API
+    removed, joints disabled, links kinematic); scene_props skips articulations. SimReady hotel guest room 12-08: the
+    chair's 12 free joints turned up to 10 deg in the s7 hold episode, every layout failed s7 on a prop nobody touched;
+    locking the joints at 0 pulled the mini fridge door (starts 5 deg open), joint friction 1000 made it spin."""
+    if scene_usd not in _ARTS:
+        from pxr import Usd, UsdPhysics
+        host_root = next((h for h, c in ctx.p.path_map if c == "/geniesim_assets"), None)
+        st = Usd.Stage.Open(str(Path(host_root) / scene_usd) if host_root else scene_usd)
+        out = {"roots": [], "joints": [], "links": []}
+        for prim in st.Traverse():
+            if not prim.HasAPI(UsdPhysics.ArticulationRootAPI):
+                continue
+            # the articulation's scope: the root prim itself, or <Model> when the root API sits on Links/<base>
+            scope = prim.GetParent().GetParent() if prim.GetParent() and prim.GetParent().GetName() == "Links" else prim
+            out["roots"].append(str(prim.GetPath()))
+            for q in Usd.PrimRange(scope):
+                if q.IsA(UsdPhysics.Joint):
+                    out["joints"].append(str(q.GetPath()))
+                elif q.HasAPI(UsdPhysics.RigidBodyAPI):
+                    out["links"].append(str(q.GetPath()))
+        _ARTS[scene_usd] = out
+    return _ARTS[scene_usd]
 
 
 _OFF: Dict[str, List[str]] = {}
@@ -885,7 +920,7 @@ def disabled_colliders(ctx, scene_usd: str) -> List[str]:
 
 
 def write_wrapper(ctx, name: str, scene_usd: str, moved: List[str], freeze: Optional[List[str]] = None,
-                  enable: Optional[List[str]] = None) -> str:
+                  enable: Optional[List[str]] = None, lock: Optional[dict] = None) -> str:
     """<out>/scenes/<name>.usda = genie background + `active = false` on the moved scene prims (+ kinematic on the
     `freeze` prims: project scene.freeze_props); returns the path relative to the assets root (genie's convention)"""
     from pxr import Sdf
@@ -911,6 +946,26 @@ def write_wrapper(ctx, name: str, scene_usd: str, moved: List[str], freeze: Opti
         for q in Sdf.Path(prim).GetPrefixes():
             Sdf.CreatePrimInLayer(layer, q).specifier = Sdf.SpecifierOver
         a = Sdf.AttributeSpec(layer.GetPrimAtPath(prim), "physics:kinematicEnabled", Sdf.ValueTypeNames.Bool)
+        a.default = True
+    art = lock or {}                    # scene.freeze_props, articulated props -> static furniture
+
+    def _over(prim):
+        for q in Sdf.Path(prim).GetPrefixes():
+            if not layer.GetPrimAtPath(q):
+                Sdf.CreatePrimInLayer(layer, q).specifier = Sdf.SpecifierOver
+        return layer.GetPrimAtPath(prim)
+
+    def _kept(prim):
+        return not any(prim == m or prim.startswith(m + "/") for m in moved)
+    for prim in [p for p in art.get("roots", []) if _kept(p)]:
+        _over(prim).SetInfo("apiSchemas", Sdf.TokenListOp.Create(deletedItems=["PhysicsArticulationRootAPI", "PhysxArticulationAPI"]))
+    for prim in [p for p in art.get("joints", []) if _kept(p)]:
+        ps = _over(prim)
+        a = ps.attributes.get("physics:jointEnabled") or Sdf.AttributeSpec(ps, "physics:jointEnabled", Sdf.ValueTypeNames.Bool)
+        a.default = False
+    for prim in [p for p in art.get("links", []) if _kept(p)]:
+        ps = _over(prim)
+        a = ps.attributes.get("physics:kinematicEnabled") or Sdf.AttributeSpec(ps, "physics:kinematicEnabled", Sdf.ValueTypeNames.Bool)
         a.default = True
     for prim in enable or []:           # scene.enable_collisions
         if any(prim == m or prim.startswith(m + "/") for m in moved):
@@ -975,9 +1030,10 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
     # itself): genie_sim laboratory_2 props settle / tip in every episode and the judge then ends it with a fatal
     # knock_over on a prop nobody touched (2026-11-29, feasibility run)
     freeze = scene_props(ctx, scene_usd) if p.scene.get("freeze_props") else []
+    lock = scene_prop_arts(ctx, scene_usd) if p.scene.get("freeze_props") else {}
     enable = disabled_colliders(ctx, scene_usd) if p.scene.get("enable_collisions") else []
-    if moved or freeze or enable:     # scene objects re-placed by s5 (e.g. the microwave): deactivate them in a per-layout scene wrapper
-        scene_usd = write_wrapper(ctx, name, scene_usd, moved, freeze, enable)
+    if moved or freeze or enable or lock:     # scene objects re-placed by s5 (e.g. the microwave): deactivate them in a per-layout scene wrapper
+        scene_usd = write_wrapper(ctx, name, scene_usd, moved, freeze, enable, lock)
     ov = p.scene.get("physics_overrides")
     bnd = task_bindings(task, layout)
     fl, app = None, None
