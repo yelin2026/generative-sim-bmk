@@ -1642,7 +1642,7 @@ def _grasp_candidates(step, stance):
         g = o.copy()
         if sup is not None:
             g[2] = sup + max(SHELF_GRASP_MIN_UP_M, SHELF_GRASP_HEIGHT_FRAC * size[2])
-        a = np.array([1.0, 0.0, 0.0])
+        a = _hand_level_axis(np.array([1.0, 0.0, 0.0]), clo, step)
         # the open fingertips at the pre-grasp stay outside object_keepout (radius + open half width + margin):
         # 0.12 m left them inside it for a 6.5 cm can and every branch was rejected (12-02 shelf place)
         r = max(size[0], size[1]) / 2 if step.get("round") else math.hypot(size[0], size[1]) / 2
@@ -1657,6 +1657,7 @@ def _grasp_candidates(step, stance):
         cy, sy = math.cos(math.radians(-stance[2])), math.sin(math.radians(-stance[2]))
         a = np.array([cy * sh["in"][0] - sy * sh["in"][1], sy * sh["in"][0] + cy * sh["in"][1], 0.0])
         a /= max(1e-9, np.linalg.norm(a))
+        a = _hand_level_axis(a, clo, step)
         size = step.get("size") or [0.05, 0.05, 0.1]
         g = o.copy()
         if sup is not None:
@@ -1914,6 +1915,32 @@ def _jt(traj, name, slow=False, fix=None, tol=None):
 
 def _grip(g, n):
     return {"kind": "grip", "grip": g, "n": n}
+
+
+HAND_LEVEL_MAX_DEG = 30.0     # dexterous hand level grasp: approach at most this far from the shelf / base +x direction
+
+
+def _hand_level_axis(a, clo, step):
+    """dexterous hand, level (shelf / side_fwd) grasp of a non-round object: the jaw opens only ~5.4 cm (Wuji), so the
+    pads must close along the object's grasp closing axis (12-08 wuji_plc2 L1: the hand came along base +x, closed
+    across the 5.2 cm side / diagonal of the 3.4 x 5.2 cm lotion and the fingertips knocked it over) -> approach =
+    the horizontal normal of that axis nearest to a; farther than HAND_LEVEL_MAX_DEG from a -> PlanError (s5 resamples)"""
+    import numpy as np
+    from . import dexhand
+    if dexhand.ACTIVE in (None, "gripper") or step.get("round") or not step.get("grasps"):
+        return a
+    c = np.array([float(clo[0]), float(clo[1]), 0.0])
+    if np.linalg.norm(c) < 0.5:
+        return a
+    c /= np.linalg.norm(c)
+    n = np.array([-c[1], c[0], 0.0])
+    if float(n @ a) < 0:
+        n = -n
+    ang = math.degrees(math.acos(max(-1.0, min(1.0, float(n @ a)))))
+    if ang > HAND_LEVEL_MAX_DEG:
+        raise PlanError(f"hand level grasp: the object's closing axis needs an approach {ang:.0f} deg off the shelf / "
+                        f"forward direction (max {HAND_LEVEL_MAX_DEG:.0f})")
+    return n
 
 
 def _hand_side(cands, size, sup):
