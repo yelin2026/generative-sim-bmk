@@ -47,6 +47,16 @@ RAISE_BACK = 0.10                             # ... and this much closer than th
 SERVO_REACH_OK = 0.02                         # integrate the palm error only while the runner IK reaches the target
 DRIFT_TOL = 0.03                              # base drift from the stance after the waist turn that triggers a re-stand
 WAISTS = [0.0, math.radians(15), math.radians(-15)]
+# waist yaw as a free IK variable (12-08 g1-waist-ik): when the arm alone misses a grasp / place target by more than
+# WAIST_FREE_ABOVE, the whole-upper-body IK (tools/g1/arm_ik.ik_whole, waist roll / pitch held at 0) proposes a waist
+# yaw within +-WAIST_YAW_LIM (the runner's EE_WAIST_BOUNDS), candidates around it are scored with the arm IK at that
+# waist (pre / grasp / lift share one waist). Offline (runner, 228 palm targets): arm only 20 reachable, + waist 103.
+WAIST_FREE = os.environ.get("ORACLE_WAIST_FREE", "1") == "1"
+WAIST_YAW_LIM = float(os.environ.get("ORACLE_WAIST_YAW_LIM", "0.5"))
+WAIST_FREE_ABOVE = 0.005
+WAIST_COST_PER_RAD = 0.002                    # prefer the smaller waist turn among equally good candidates
+WAIST_TOP_OPTS = 6                            # grasp options re-solved with the free waist
+QUICK_TOP = 10                                # grasp options kept after the quick ranking (one IK on the grasp pose)
 SEEDS = [dict(shoulder_pitch_joint=0.2, shoulder_roll_joint=-0.2, elbow_joint=0.6),
          dict(shoulder_pitch_joint=-0.6, shoulder_roll_joint=-0.3, shoulder_yaw_joint=0.3, elbow_joint=0.0)]
 CARRY_POSE = [0.20, -0.20, 0.18]              # palm position (pelvis frame) while walking with the object: close and
@@ -92,6 +102,23 @@ PRECISE = os.environ.get("ORACLE_PRECISE", "0") == "1"
 PRECISE_TOL = (float(os.environ.get("ORACLE_PRECISE_TOL_M", 0.02)), math.radians(3))
 PRECISE_TRIES = 6
 SETTLE = os.environ.get("ORACLE_SETTLE", "0") == "1"
+# ORACLE_UPRIGHT=1 (default): at the place-pre, turn the palm so the held object stands upright again
+UPRIGHT = os.environ.get("ORACLE_UPRIGHT", "1") == "1"
+UPRIGHT_MIN_DEG, UPRIGHT_MAX_DEG = 3.0, 45.0
+
+
+def rot_between(u, v, frac=1.0, max_ang=math.pi):
+    """rotation turning unit vector u toward v by frac of the angle (capped at max_ang)"""
+    u = u / np.linalg.norm(u)
+    v = v / np.linalg.norm(v)
+    ax = np.cross(u, v)
+    sn, cs = np.linalg.norm(ax), float(np.clip(u @ v, -1, 1))
+    if sn < 1e-9 or frac <= 0:
+        return np.eye(3)
+    ang = min(math.atan2(sn, cs) * frac, max_ang)
+    k = ax / sn
+    K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+    return np.eye(3) + math.sin(ang) * K + (1 - math.cos(ang)) * K @ K
 KEEP_OPT = os.environ.get("ORACLE_KEEP_OPT", "1") == "1"
 MEAS_WAIST = os.environ.get("ORACLE_MEAS_WAIST", "0") == "1"   # s1c6: with the v2 reach policy 4/4 fell -> opt-in
 # ORACLE_PRECISE: no explicit zero base_vel while the oracle wants the base still -- in the runner an explicit base_vel
@@ -231,6 +258,55 @@ class Oracle:
         sv["cmd"] = Tw
         return {"ee": {"right": [T_to_pose7(np.linalg.inv(Tb) @ Tc)]}}
 
+    def quick_cost(self, T, free_waist):
+        """rough reach of one palm pose: one seed, one ik_whole round (waist yaw free or held at 0) -> (cost, waist)
+        (12-08: the full ik_cost of all ~200 grasp options x 3 poses x 2 seeds took 40-80 s per plan)"""
+        from tools.g1.arm_ik import ik_whole
+        kin = self.armkin()
+        lim = WAIST_YAW_LIM if free_waist else 0.0
+        bounds = {"waist_yaw_joint": (-lim, lim), "waist_roll_joint": (0.0, 0.0), "waist_pitch_joint": (0.0, 0.0)}
+        q = {j: 0.0 for j in kin.jp}
+        q.update({f"right_{k}": v for k, v in SEEDS[0].items()})
+        q, r = ik_whole(kin, {"right": T}, q, iters=80, max_step=0.6, waist_step=0.5, bounds=bounds)
+        return r["right"][0] + r["right"][1] / 300, float(q["waist_yaw_joint"])
+
+    def waist_solve(self, Ts, w0=0.0):
+        """best waist yaw for the palm targets Ts (pelvis frame, one shared waist): ik_whole on each target with the
+        waist yaw free (roll / pitch held at 0) proposes yaws, candidates around them are scored with ik_cost.
+        Returns (cost incl. the waist-turn penalty, waist yaw, pure IK cost)"""
+        from tools.g1.arm_ik import ik_whole
+        kin = self.armkin()
+        bounds = {"waist_yaw_joint": (-WAIST_YAW_LIM, WAIST_YAW_LIM), "waist_roll_joint": (0.0, 0.0),
+                  "waist_pitch_joint": (0.0, 0.0)}
+        props = {round(w0, 3), 0.0}
+        for T in Ts[:2]:                                   # grasp + pre (lift is above the grasp)
+            for sd in SEEDS[:1]:
+                q = {j: 0.0 for j in kin.jp}
+                q["waist_yaw_joint"] = w0
+                q.update({f"right_{k}": v for k, v in sd.items()})
+                for _ in range(2):
+                    q, _r = ik_whole(kin, {"right": T}, q, iters=80, max_step=0.6, waist_step=0.5, bounds=bounds)
+                props.add(round(float(q["waist_yaw_joint"]), 3))
+        best = None
+        tried = set()
+
+        def score(w):
+            w = round(float(np.clip(w, -WAIST_YAW_LIM, WAIST_YAW_LIM)), 3)
+            if any(abs(w - t) < 0.02 for t in tried):
+                return
+            tried.add(w)
+            c = self.ik_cost(Ts, w)
+            nonlocal best
+            if best is None or c + WAIST_COST_PER_RAD * abs(w) < best[0]:
+                best = (c + WAIST_COST_PER_RAD * abs(w), w, c)
+        for w in sorted(props, key=abs):
+            score(w)
+        if best[2] > 0.002:                                # refine around the best proposal
+            w1 = best[1]
+            for d in (-0.08, 0.08):
+                score(w1 + d)
+        return best
+
     def q_rows(self, obs, T_pel, dur, waist=0.0):
         """joint rows (right arm + waist) from the measured arm to the oracle IK solution of palm pose T_pel (pelvis
         frame): the runner's ee IK starts from the current arm and stalled 8-24 cm off targets the oracle IK reaches
@@ -311,17 +387,40 @@ class Oracle:
         """keep: re-solve the current grasp option at the current waist only (correction in the measured frame)"""
         best = None
         k_opt, k_w = (self.plan_k.get("opt"), self.plan_k.get("waist")) if keep and self.plan_k.get("opt") else (None, None)
-        for w in (WAISTS if k_opt is None else [k_w]):
+        if k_opt is not None:                          # settle re-solve: same grasp option and waist, measured frame
             for o in self.grasp_options(obs):
-                if k_opt is not None and (o["g"], o["flip"]) != tuple(k_opt):
+                if (o["g"], o["flip"]) != tuple(k_opt):
                     continue
-                c = self.ik_cost(o["Tp"], w, obs)
-                if best is None or c < best[0] - (0.008 if w else 0.0):
-                    best = (c, w, o)
-            if best and best[0] < 0.005:
-                break
+                c = self.ik_cost(o["Tp"], k_w, obs)
+                if best is None or c < best[0]:
+                    best = (c, k_w, o)
+        if best is None:
+            opts = self.grasp_options(obs)
+            if WAIST_FREE:
+                quick = sorted(((self.quick_cost(o["Tp"][0], True), i) for i, o in enumerate(opts)), key=lambda x: x[0][0])
+                quick = quick[:QUICK_TOP]
+                scored = sorted(((self.ik_cost(opts[i]["Tp"], 0.0, obs), i, qw) for (qc, qw), i in quick), key=lambda x: x[0])
+                best = (scored[0][0], 0.0, opts[scored[0][1]])
+                arm_only = best[0]
+                if best[0] > WAIST_FREE_ABOVE:
+                    for c0, i, qw in sorted(scored, key=lambda x: next(q[0][0] for q in quick if q[1] == x[1]))[:WAIST_TOP_OPTS]:
+                        _s, w, c = self.waist_solve(opts[i]["Tp"], qw)
+                        if c < best[0] - (0.002 if w else 0.0):
+                            best = (c, w, opts[i])
+                        if best[0] < 0.002:
+                            break
+                self.log(f"grasp plan: arm only {arm_only:.4f}, with the waist {best[0]:.4f} at {math.degrees(best[1]):.1f} deg",
+                         arm_only=arm_only, waist_cost=best[0])
+            else:
+                for w in WAISTS:
+                    for o in opts:
+                        c = self.ik_cost(o["Tp"], w, obs)
+                        if best is None or c < best[0] - (0.008 if w else 0.0):
+                            best = (c, w, o)
+                    if best and best[0] < 0.005:
+                        break
         c, w, o = best
-        self.plan_k = {"round": self.is_round(), "obj0": self.obj_T(obs)[:3, 3].copy(), "cost": c, "waist": w, "grasp": o["Tw"][0], "pre": o["Tw"][1], "lift": o["Tw"][2], "g": o["g"],
+        self.plan_k = {"round": self.is_round(), "obj0": self.obj_T(obs)[:3, 3].copy(), "objR0": self.obj_T(obs)[:3, :3].copy(), "cost": c, "waist": w, "grasp": o["Tw"][0], "pre": o["Tw"][1], "lift": o["Tw"][2], "g": o["g"],
                        "kind": o["kind"], "pw": o["pw"], "base": list(obs["base_pose"][:2]), "Tb": self.base_T(obs),
                        "opt": (o["g"], o["flip"])}
         rel = np.linalg.inv(o["Tw"][0])[:3, :3] @ (self.obj_T(obs)[:3, 3] - o["Tw"][0][:3, 3])
@@ -490,18 +589,48 @@ class Oracle:
             Tm = Tb @ pose7_to_T(np.asarray(obs["ee_pose"]["right"], dtype=float))
             To = self.obj_T(obs)
             tgt = np.asarray(next(s for s in self.p["sites"] if s["key"] == "place")["xyz"], float)
-            d = tgt - To[:3, 3]
-            Tpl = Tm.copy()
-            Tpl[:3, 3] += d + np.array([0, 0, PLACE_ABOVE])
-            Tab = Tpl.copy()
-            Tab[2, 3] += PLACE_PRE_UP          # above the neighbours of a slot (0.06 knocked them, 12-07 PLC-2)
+            # upright the object: it tilts in the palm (the pinch slips while lifting / carrying) and was released
+            # 7-38 deg tilted -> fell over (12-08 PLC-3 L1/L2/L4/L10/L11 with ORACLE_SETTLE; L6 ok at 3 deg).
+            # Turn the palm about the object centre so the object's resting up axis is vertical again (object
+            # rigid in the palm); fall back to a partial / no correction when the IK gets worse.
+            R0 = self.plan_k.get("objR0")
+            up_w = To[:3, :3] @ (R0.T @ np.array([0, 0, 1.0])) if R0 is not None else np.array([0, 0, 1.0])
+            tilt = math.degrees(math.acos(float(np.clip(up_w[2], -1, 1))))
+            cands = []
+            for a in ((1.0, 0.5, 0.0) if UPRIGHT and tilt > UPRIGHT_MIN_DEG else (0.0,)):
+                Rf = rot_between(up_w, np.array([0, 0, 1.0]), a, math.radians(UPRIGHT_MAX_DEG))
+                Tpl = np.eye(4)
+                Tpl[:3, :3] = Rf @ Tm[:3, :3]
+                Tpl[:3, 3] = tgt + np.array([0, 0, PLACE_ABOVE]) + Rf @ (Tm[:3, 3] - To[:3, 3])
+                Tab = Tpl.copy()
+                Tab[2, 3] += PLACE_PRE_UP      # above the neighbours of a slot (0.06 knocked them, 12-07 PLC-2)
+                c = self.ik_cost([np.linalg.inv(Tb) @ T for T in (Tab, Tpl)], 0.0, obs)
+                cands.append((c, a, Tpl, Tab))
+                if c < 0.005:
+                    break
+            c_u, a_u, Tpl, Tab = min(cands, key=lambda x: x[0] + 0.003 * (1.0 - x[1]))
+            self.log(f"place: object tilted {tilt:.1f} deg in the palm, upright x{a_u:.1f} (IK {c_u:.4f})",
+                     obj_tilt=round(tilt, 1), upright=a_u)
             self.plan_k.update(place=Tpl, place_pre=Tab, up=Tab, Tb_place=Tb)
             self.servo = None
-            act, c = self.q_rows(obs, np.linalg.inv(Tb) @ Tab, DUR["place_pre"])
-            self.log(f"place: object {np.round(To[:3, 3], 3).tolist()} -> target {np.round(tgt, 3).tolist()}, IK cost {c:.4f}", cost=c)
+            wp = 0.0
+            if WAIST_FREE:
+                Ts = [np.linalg.inv(Tb) @ T for T in (Tab, Tpl)]
+                c0 = self.ik_cost(Ts, 0.0)
+                if c0 > WAIST_FREE_ABOVE:
+                    _s, w, c1 = self.waist_solve(Ts)
+                    if c1 < c0 - 0.002:
+                        wp = w
+                    self.log(f"place plan: arm only {c0:.4f}, with the waist {c1:.4f} at {math.degrees(w):.1f} deg",
+                             arm_only=c0, waist_cost=c1, waist=w)
+            self.plan_k["waist_p"] = wp
+            act, c = self.q_rows(obs, np.linalg.inv(Tb) @ Tab, DUR["place_pre"], wp)
+            self.log(f"place: object {np.round(To[:3, 3], 3).tolist()} -> target {np.round(tgt, 3).tolist()}, "
+                     f"waist {math.degrees(wp):.1f} deg, IK cost {c:.4f}", cost=c, waist=wp)
             return {**act, "gripper": [[0.0, 1.0]]}
         if phase == "place":
-            act, c = self.q_rows(obs, np.linalg.inv(self.base_T(obs)) @ self.plan_k["place"], DUR["place"])
+            act, c = self.q_rows(obs, np.linalg.inv(self.base_T(obs)) @ self.plan_k["place"], DUR["place"],
+                                 self.plan_k.get("waist_p", 0.0))
             return {**act, "gripper": [[0.0, 1.0]]}
         if phase == "abort":                    # open, palm straight up 8 cm
             from tools.g1.arm_ik import pose7_to_T
@@ -520,16 +649,22 @@ class Oracle:
         if phase == "release":
             return {"gripper": [[0.0, 0.0]]}
         if phase == "up":
-            act, c = self.q_rows(obs, np.linalg.inv(self.base_T(obs)) @ self.plan_k["up"], DUR["up"])
+            act, c = self.q_rows(obs, np.linalg.inv(self.base_T(obs)) @ self.plan_k["up"], DUR["up"],
+                                 self.plan_k.get("waist_p", 0.0))
             return act
         if phase == "back":                     # palm straight back towards the body before the arm goes home: the
             from tools.g1.arm_ik import pose7_to_T   # joint move home swept through the placed item / its neighbours
             Tp = pose7_to_T(np.asarray(obs["ee_pose"]["right"], dtype=float))   # (12-07 PLC-2: knock_over after home)
             Tp[0, 3] = max(RAISE_MIN_X - 0.04, Tp[0, 3] - BACK_M)
-            act, c = self.q_rows(obs, Tp, DUR["back"])
+            act, c = self.q_rows(obs, Tp, DUR["back"], self.plan_k.get("waist_p", 0.0))
             return act
         if phase == "home":
             self.servo = None
+            wp = self.plan_k.get("waist_p", 0.0)
+            if wp:                                 # the place waist back to straight with the arm
+                n = 30
+                return {"joint_names": ARM_R + ["waist_yaw_joint"], "q": [HOME_Q + [wp * (1 - (i + 1) / n)] for i in range(n)],
+                        "gripper": [[0.0, 0.0]]}
             return {"joint_names": ARM_R, "q": [HOME_Q], "gripper": [[0.0, 0.0]]}
         return {}
 
