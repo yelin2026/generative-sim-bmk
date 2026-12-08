@@ -64,6 +64,22 @@ TOP_RAISE_S = 3.0
 ITEM_AT = (0.37, -0.12)                       # item in the pelvis frame after a re-stand (K03 DRINK_AHEAD / RIGHT_SHIFT)
 ITEM_RESTANDS = 2
 BACK_M = 0.15
+# 12-08 step 1 (precise stance + settle-and-re-solve), both env-switched for A/B sub-tests:
+# ORACLE_PRECISE=1 (with the runner's REACH_POLICY=1: the point-reaching policy closes base_goals to 2 cm / 2 deg):
+#   stance tolerance PRECISE_TOL, full (not one-axis) base_goal corrections
+# ORACLE_SETTLE=1: after the arm reaches the pre-grasp / place-pre pose, hold until the pelvis is still, then re-solve
+#   the grasp (place) in the measured pelvis frame once and move again -- a one-shot correction, not the world-fixed
+#   ee servo that fed the drift back (sub-test D, 12-07)
+PRECISE = os.environ.get("ORACLE_PRECISE", "0") == "1"
+PRECISE_TOL = (float(os.environ.get("ORACLE_PRECISE_TOL_M", 0.02)), math.radians(3))
+PRECISE_TRIES = 6
+SETTLE = os.environ.get("ORACLE_SETTLE", "0") == "1"
+KEEP_OPT = os.environ.get("ORACLE_KEEP_OPT", "1") == "1"
+MEAS_WAIST = os.environ.get("ORACLE_MEAS_WAIST", "1" if PRECISE else "0") == "1"
+# ORACLE_PRECISE: no explicit zero base_vel while the oracle wants the base still -- in the runner an explicit base_vel
+# switches the reach policy off and SONIC takes the legs back (stepped the pelvis 4-5 cm, s1c2 12-08); the reach policy
+# keeps holding the stance of the last base_goal (REACH_KEEP=1)
+SETTLE_MIN_S, SETTLE_MAX_S, SETTLE_V = 0.8, 4.0, 0.03     # s, s, m/s pelvis speed counted as still
 PLACE_PRE_UP = 0.15
 SLOW = float(os.environ.get("ORACLE_SLOW", "1.0"))          # arm phase durations x this (sub-test B / C, 12-07)
 RAISE_UP = float(os.environ.get("ORACLE_RAISE_UP", str(RAISE_UP)))   # via point height over the pre-grasp
@@ -146,13 +162,21 @@ class Oracle:
             self.kin = ArmKin(st, str(st.GetDefaultPrim().GetPath()))
         return self.kin
 
-    def ik_cost(self, Ts, waist):
+    def waist_rp(self, obs):
+        """measured waist roll / pitch (ORACLE_MEAS_WAIST), else {} (IK at roll = pitch = 0)"""
+        if not MEAS_WAIST or obs is None:
+            return {}
+        jn = list(obs["joint_names"])
+        return {n: float(obs["q"][jn.index(n)]) for n in ("waist_roll_joint", "waist_pitch_joint") if n in jn}
+
+    def ik_cost(self, Ts, waist, obs=None):
         kin, cost = self.armkin(), 0.0
         for T in Ts:
             res = None
             for sd in SEEDS:
                 q = {j: 0.0 for j in kin.jp}
                 q["waist_yaw_joint"] = waist
+                q.update(self.waist_rp(obs))
                 q.update({f"right_{k}": v for k, v in sd.items()})
                 for _ in range(4):
                     q, pe, re = kin.ik("right", T, q, iters=60, max_step=0.6)
@@ -201,6 +225,7 @@ class Oracle:
         for sd in seeds:
             q = {j: 0.0 for j in kin.jp}
             q["waist_yaw_joint"] = waist
+            q.update(self.waist_rp(obs))
             q.update({f"right_{k}": v for k, v in sd.items()})
             for _ in range(4):
                 q, pe, re = kin.ik("right", T_pel, q, iters=60, max_step=0.6)
@@ -263,11 +288,15 @@ class Oracle:
                              "Tp": [Tb_inv @ T for T in (Tg, Tp, Tl)]})
         return opts
 
-    def plan_grasp(self, obs):
+    def plan_grasp(self, obs, keep=False):
+        """keep: re-solve the current grasp option at the current waist only (correction in the measured frame)"""
         best = None
-        for w in WAISTS:
+        k_opt, k_w = (self.plan_k.get("opt"), self.plan_k.get("waist")) if keep and self.plan_k.get("opt") else (None, None)
+        for w in (WAISTS if k_opt is None else [k_w]):
             for o in self.grasp_options(obs):
-                c = self.ik_cost(o["Tp"], w)
+                if k_opt is not None and (o["g"], o["flip"]) != tuple(k_opt):
+                    continue
+                c = self.ik_cost(o["Tp"], w, obs)
                 if best is None or c < best[0] - (0.008 if w else 0.0):
                     best = (c, w, o)
             if best and best[0] < 0.005:
@@ -320,10 +349,11 @@ class Oracle:
             self.t_phase = float(obs["t"])
             self.log(f"stand point {np.round(g, 3).tolist()} away after the walk: nav_goal again ({self.base_tries})")
             return self.walk_cmd(obs, key)
-        if (math.hypot(g[0], g[1]) > STAND_TOL[0] or abs(g[2]) > STAND_TOL[1]) and self.base_tries < BASE_TRIES:
+        tol, tries = (PRECISE_TOL, PRECISE_TRIES) if PRECISE else (STAND_TOL, BASE_TRIES)
+        if (math.hypot(g[0], g[1]) > tol[0] or abs(g[2]) > tol[1]) and self.base_tries < tries:
             self.base_tries += 1
             self.t_phase = float(obs["t"])
-            d = g if math.hypot(g[0], g[1]) > 0.25 else one_axis(g)
+            d = g if (PRECISE or math.hypot(g[0], g[1]) > 0.25) else one_axis(g)
             self.log(f"stand point off by {np.round(g, 3).tolist()}, base_goal {np.round(d, 3).tolist()} ({self.base_tries})")
             self.stop_base = False
             return {"base_goal": [float(v) for v in d]}
@@ -414,7 +444,15 @@ class Oracle:
         if phase == "close":
             from tools.g1.arm_ik import pose7_to_T
             Tm = self.base_T(obs) @ pose7_to_T(np.asarray(obs["ee_pose"]["right"], dtype=float))
-            self.log(f"palm vs planned grasp (world) {np.round(Tm[:3, 3] - self.plan_k['grasp'][:3, 3], 3).tolist()}")
+            jn = list(obs["joint_names"])
+            wq = {n: round(float(obs["q"][jn.index(n)]), 3) for n in ("waist_yaw_joint", "waist_roll_joint", "waist_pitch_joint") if n in jn}
+            Tb = self.base_T(obs)
+            Tb0 = self.plan_k["Tb"]
+            self.log(f"palm vs planned grasp (world) {np.round(Tm[:3, 3] - self.plan_k['grasp'][:3, 3], 3).tolist()}; pelvis z "
+                     f"{Tb[2, 3]:.3f} (plan {Tb0[2, 3]:.3f}), pelvis tilt {math.degrees(math.acos(min(1.0, Tb[2, 2]))):.1f} deg "
+                     f"(plan {math.degrees(math.acos(min(1.0, Tb0[2, 2]))):.1f}), waist {wq}",
+                     palm_err=[float(v) for v in Tm[:3, 3] - self.plan_k['grasp'][:3, 3]], pelvis_z=float(Tb[2, 3]),
+                     pelvis_z_plan=float(Tb0[2, 3]), waist_q=wq)
             return {"gripper": [[0.0, 1.0]]}
         if phase == "carry":
             self.servo = None
@@ -566,6 +604,7 @@ class Oracle:
                 self.nxt(obs, "failed")
                 return {}
             self.log(f"retry {self.tries}/{GRASP_TRIES}: back to the stance, new plan")
+            self.settled_g = False
             self.base_tries = 0
             self.nxt(obs, "walk_g")
             return self.enter(obs, "walk_g")
@@ -579,6 +618,28 @@ class Oracle:
             self.log(f"re-planned at the stance with the arm out: IK cost {c:.4f}")
             self.nxt(obs, "pre")
             return self.enter(obs, "pre")
+        if self.phase in ("settle_g", "settle_p"):    # ORACLE_SETTLE: wait for a still pelvis, re-solve once
+            bp = obs["base_pose"]
+            lp = getattr(self, "last_bp", None)
+            v = 0.0 if lp is None or float(obs["t"]) <= lp[2] else \
+                math.hypot(bp[0] - lp[0], bp[1] - lp[1]) / (float(obs["t"]) - lp[2])
+            self.last_bp = (bp[0], bp[1], float(obs["t"]))
+            if not ((el >= SETTLE_MIN_S and v < SETTLE_V) or el >= SETTLE_MAX_S):
+                return {}
+            if self.phase == "settle_g":
+                drift = math.hypot(bp[0] - self.plan_k["base"][0], bp[1] - self.plan_k["base"][1])
+                old = self.plan_k["opt"]
+                c = self.plan_grasp(obs, keep=KEEP_OPT)
+                self.log(f"settled after {el:.1f} s (v {v:.3f} m/s), pelvis {drift:.3f} m from the plan: grasp re-solved "
+                         f"in the measured frame, IK cost {c:.4f} (option {old} -> {self.plan_k['opt']})",
+                         settle_drift=drift, cost=c)
+                self.nxt(obs, "pre")
+                return self.enter(obs, "pre")
+            drift = math.hypot(bp[0] - self.plan_k["Tb_place"][0, 3], bp[1] - self.plan_k["Tb_place"][1, 3])
+            self.log(f"settled after {el:.1f} s (v {v:.3f} m/s), pelvis {drift:.3f} m from the place plan: place re-solved",
+                     settle_drift=drift)
+            self.nxt(obs, "place")
+            return self.enter(obs, "place")
         if self.phase == "restand":                    # re-plan from where the robot stands now, then continue
             if not (obs.get("goal_done") or obs.get("goal_blocked")) and el < 15.0:
                 return {}
@@ -597,6 +658,14 @@ class Oracle:
                     return self.servo_cmd(obs) if self.servo else {}
                 i = seq.index(self.phase)
                 nx = seq[i + 1] if i + 1 < len(seq) else after
+                if SETTLE and self.phase == "pre" and not getattr(self, "settled_g", False):
+                    self.settled_g, self.last_bp = True, None
+                    self.nxt(obs, "settle_g")
+                    return {}
+                if SETTLE and self.phase == "place_pre" and not getattr(self, "settled_p", False):
+                    self.settled_p, self.last_bp = True, None
+                    self.nxt(obs, "settle_p")
+                    return {}
                 if False and self.phase == "waist":
                     st = next(x for x in self.p["sites"] if x["key"] == "grasp")["stance"]
                     g = self.rel_goal(obs, st)
@@ -613,12 +682,12 @@ class Oracle:
                         from tools.g1.arm_ik import pose7_to_T
                         Tm = self.base_T(obs) @ pose7_to_T(np.asarray(obs["ee_pose"]["right"], dtype=float))
                         gc = Tm[:3, :3] @ GRIP_CENTRE + Tm[:3, 3]
-                        off = float(np.linalg.norm((gc - self.plan_k["pw"])[:2]))
+                        off = float(np.linalg.norm(gc - self.plan_k["pw"]))
                     if JOINT_GRASP and self.phase == "grasp" and off is not None and off > GRASP_TOL * 0.5 \
                             and getattr(self, "regrasps", 0) < REGRASP_MAX:
                         self.regrasps = getattr(self, "regrasps", 0) + 1
                         To = self.obj_T(obs)
-                        c = self.plan_grasp(obs)
+                        c = self.plan_grasp(obs, keep=KEEP_OPT)
                         self.log(f"grip centre {off:.3f} m off: re-planned from here (cost {c:.4f}), grasp move again "
                                  f"({self.regrasps}/{REGRASP_MAX})", off=off, cost=c)
                         self.t_phase = float(obs["t"])
@@ -669,7 +738,7 @@ class Oracle:
             self.grip = out["gripper"][-1]
         elif getattr(self, "grip", None) is not None:
             out = dict(out, gripper=[self.grip])
-        if self.stop_base and not any(k in out for k in ("base_goal", "nav_goal")):
+        if self.stop_base and not PRECISE and not any(k in out for k in ("base_goal", "nav_goal")):
             out = dict(out, base_vel=[0.0, 0.0, 0.0])
         return out
 
