@@ -75,7 +75,7 @@ PRECISE_TOL = (float(os.environ.get("ORACLE_PRECISE_TOL_M", 0.02)), math.radians
 PRECISE_TRIES = 6
 SETTLE = os.environ.get("ORACLE_SETTLE", "0") == "1"
 KEEP_OPT = os.environ.get("ORACLE_KEEP_OPT", "1") == "1"
-MEAS_WAIST = os.environ.get("ORACLE_MEAS_WAIST", "1" if PRECISE else "0") == "1"
+MEAS_WAIST = os.environ.get("ORACLE_MEAS_WAIST", "0") == "1"   # s1c6: with the v2 reach policy 4/4 fell -> opt-in
 # ORACLE_PRECISE: no explicit zero base_vel while the oracle wants the base still -- in the runner an explicit base_vel
 # switches the reach policy off and SONIC takes the legs back (stepped the pelvis 4-5 cm, s1c2 12-08); the reach policy
 # keeps holding the stance of the last base_goal (REACH_KEEP=1)
