@@ -84,9 +84,10 @@ HOIST_OBJ_X = 0.34                            # item centre ahead of the pelvis 
                                               # chest, yaw 0 out of reach -> +-30 deg picked, 12-08 s1 L0)
 PLACE_YAWS = [0, -10, 10, -20, 20, -30, 30]   # palm yaw rel. to the place stance heading, first with a good IK
 FIX_CLIP = 0.06
-PLACE_VER = "stage10"                          # place-flow revision (in the oracle log)
+PLACE_VER = "stage11"                          # place-flow revision (in the oracle log)
 TOUCH_ABOVE = 0.03                            # place stops this high over the release point, place_touch finishes
-TUCK_PALM = [0.14, -0.26, 0.15]               # palm (pelvis frame) for the walk from the stage to the place stance
+TUCK_PALM = [0.14, -0.26]                     # palm x, y (pelvis frame) for the walk from the stage to the place stance
+TUCK_ITEM_UP, TUCK_Z_MAX = 0.14, 0.33         # item centre over the place target / palm height cap (pelvis frame)
 REAPPROACH_COST, REAPPROACH_MAX = 0.02, 2     # place_pre out of reach after the approach: stand corrections again
 RETREAT_M = 0.08                              # palm back along its x after the release, before going up
 RELEASE_GAP = 0.006                           # item bottom over the surface when the fingers open
@@ -300,12 +301,15 @@ class Oracle:
         the stance, SONIC overshoots 5 cm)"""
         from tools.g1.arm_ik import pose7_to_T
         Tp = pose7_to_T(np.asarray(obs["ee_pose"]["right"], dtype=float))
-        Tp[:3, 3] = TUCK_PALM
+        # high: item bottom ~TUCK_ITEM_UP over the place surface, above the neighbour tops, so a SONIC overshoot of
+        # the approach (s5 L2: 13 cm forward + sideways, the low tucked item hit a neighbour) passes over them
+        dz = float(self.site("place")["xyz"][2]) + TUCK_ITEM_UP - float(self.obj_T(obs)[2, 3])
+        Tp[:3, 3] = [TUCK_PALM[0], TUCK_PALM[1], min(TUCK_Z_MAX, float(Tp[2, 3]) + dz)]
         act, c = self.q_rows(obs, Tp, DUR["tuck"])
         if c > 0.01:
             self.log(f"tuck pose IK cost {c:.4f}: keep the carry pose")
             return {"gripper": [[0.0, 1.0]]}
-        self.log(f"tuck: palm (pelvis) {TUCK_PALM}, IK cost {c:.4f}", cost=c)
+        self.log(f"tuck: palm (pelvis) {np.round(Tp[:3, 3], 3).tolist()}, IK cost {c:.4f}", cost=c)
         return {**act, "gripper": [[0.0, 1.0]]}
 
     def enter_hoist(self, obs):
