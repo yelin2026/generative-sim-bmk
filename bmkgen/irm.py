@@ -212,7 +212,7 @@ class Target:
         the translation); the grasp point z follows primitives._grasp_candidates (support clamp etc.)"""
         from . import primitives as PR
         st0 = [0.0, 0.0, 0.0]
-        cands = PR._grasp_candidates(dict(step, xyz=[0.0, 0.0, step["xyz"][2]]), st0)
+        cands = PR._grasp_candidates(dict(step, xyz=[0.0, 0.0, step["xyz"][2]], _irm=True), st0)   # _irm: stance yaw unknown
         g = np.asarray(cands[0][0], float)
         xyz = [step["xyz"][0] + g[0], step["xyz"][1] + g[1], g[2] + PR.BASE_Z_M]
         frames = [(Rc.as_matrix()[:, 2].tolist(), Rc.as_matrix()[:, 0].tolist()) for _, Rc, _ in cands]

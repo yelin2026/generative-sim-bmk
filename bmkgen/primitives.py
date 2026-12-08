@@ -1927,8 +1927,8 @@ def _hand_level_axis(a, clo, step):
     the horizontal normal of that axis nearest to a; farther than HAND_LEVEL_MAX_DEG from a -> PlanError (s5 resamples)"""
     import numpy as np
     from . import dexhand
-    if dexhand.ACTIVE in (None, "gripper") or step.get("round") or not step.get("grasps"):
-        return a
+    if dexhand.ACTIVE in (None, "gripper") or step.get("round") or not step.get("grasps") or step.get("_irm"):
+        return a        # _irm (irm.Target.from_grasp_step): stance yaw 0 is a placeholder, the plan with the real stance checks
     c = np.array([float(clo[0]), float(clo[1]), 0.0])
     if np.linalg.norm(c) < 0.5:
         return a
