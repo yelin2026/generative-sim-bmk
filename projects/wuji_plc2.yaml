@@ -4,6 +4,7 @@
 # 12-08 00:00 积木玩具盒 -> 小积木（4 cm）：水平捏合的 Wuji 实测张开 54 mm，4.8 cm 的盒子放手时就被碰开
 # 12-08 小积木 -> 立着的护肤品小瓶（skincare_005, 3.4x5.2x9.4 cm）：Wuji 只能顶抓 >=5.6 cm 高、<=5 cm 宽的物体（侧抓要多转 90 度手腕，IRM 无站位）
 # 12-08 11:30 只给一个顶抓：捏点在中心上方 2.5 cm、横跨 3.4 cm 窄边（自动抓取在中心下方 2 cm，侧向捏合时把瓶子推倒，指尖离台面也不够）
+# 12-08 11:40 physics.allow_unverified_grasp: s1b 的 Wuji 顶抓夹具不闭合在物体上（rig 问题，仿真参考解的顶抓能抓住），s1b/s5 改在 gpu4（mm-dev4b 让给星海图）
 name: wuji_plc2_g2m
 out: '{assets_root}/bmkgen_out/20261208_wuji/wuji_plc2_g2m'
 path_map:
@@ -75,13 +76,14 @@ tasks:
     en:
     - Put the small lotion bottle into the empty slot between the two bottles on the middle layer of the central gondola.
 layout:
-  host: gpu4b
+  host: gpu4
   per_task: 8
   min_layouts: 5
   n_try: 3000
   place_reach_max_m: 0.95
 physics:
-  host: gpu4b
+  host: gpu4
+  allow_unverified_grasp: true
 accept:
   oracle:
     port_base: 25200
