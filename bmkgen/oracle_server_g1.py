@@ -102,6 +102,23 @@ PRECISE = os.environ.get("ORACLE_PRECISE", "0") == "1"
 PRECISE_TOL = (float(os.environ.get("ORACLE_PRECISE_TOL_M", 0.02)), math.radians(3))
 PRECISE_TRIES = 6
 SETTLE = os.environ.get("ORACLE_SETTLE", "0") == "1"
+# ORACLE_UPRIGHT=1 (default): at the place-pre, turn the palm so the held object stands upright again
+UPRIGHT = os.environ.get("ORACLE_UPRIGHT", "1") == "1"
+UPRIGHT_MIN_DEG, UPRIGHT_MAX_DEG = 3.0, 45.0
+
+
+def rot_between(u, v, frac=1.0, max_ang=math.pi):
+    """rotation turning unit vector u toward v by frac of the angle (capped at max_ang)"""
+    u = u / np.linalg.norm(u)
+    v = v / np.linalg.norm(v)
+    ax = np.cross(u, v)
+    sn, cs = np.linalg.norm(ax), float(np.clip(u @ v, -1, 1))
+    if sn < 1e-9 or frac <= 0:
+        return np.eye(3)
+    ang = min(math.atan2(sn, cs) * frac, max_ang)
+    k = ax / sn
+    K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+    return np.eye(3) + math.sin(ang) * K + (1 - math.cos(ang)) * K @ K
 KEEP_OPT = os.environ.get("ORACLE_KEEP_OPT", "1") == "1"
 MEAS_WAIST = os.environ.get("ORACLE_MEAS_WAIST", "0") == "1"   # s1c6: with the v2 reach policy 4/4 fell -> opt-in
 # ORACLE_PRECISE: no explicit zero base_vel while the oracle wants the base still -- in the runner an explicit base_vel
@@ -403,7 +420,7 @@ class Oracle:
                     if best and best[0] < 0.005:
                         break
         c, w, o = best
-        self.plan_k = {"round": self.is_round(), "obj0": self.obj_T(obs)[:3, 3].copy(), "cost": c, "waist": w, "grasp": o["Tw"][0], "pre": o["Tw"][1], "lift": o["Tw"][2], "g": o["g"],
+        self.plan_k = {"round": self.is_round(), "obj0": self.obj_T(obs)[:3, 3].copy(), "objR0": self.obj_T(obs)[:3, :3].copy(), "cost": c, "waist": w, "grasp": o["Tw"][0], "pre": o["Tw"][1], "lift": o["Tw"][2], "g": o["g"],
                        "kind": o["kind"], "pw": o["pw"], "base": list(obs["base_pose"][:2]), "Tb": self.base_T(obs),
                        "opt": (o["g"], o["flip"])}
         rel = np.linalg.inv(o["Tw"][0])[:3, :3] @ (self.obj_T(obs)[:3, 3] - o["Tw"][0][:3, 3])
@@ -572,11 +589,28 @@ class Oracle:
             Tm = Tb @ pose7_to_T(np.asarray(obs["ee_pose"]["right"], dtype=float))
             To = self.obj_T(obs)
             tgt = np.asarray(next(s for s in self.p["sites"] if s["key"] == "place")["xyz"], float)
-            d = tgt - To[:3, 3]
-            Tpl = Tm.copy()
-            Tpl[:3, 3] += d + np.array([0, 0, PLACE_ABOVE])
-            Tab = Tpl.copy()
-            Tab[2, 3] += PLACE_PRE_UP          # above the neighbours of a slot (0.06 knocked them, 12-07 PLC-2)
+            # upright the object: it tilts in the palm (the pinch slips while lifting / carrying) and was released
+            # 7-38 deg tilted -> fell over (12-08 PLC-3 L1/L2/L4/L10/L11 with ORACLE_SETTLE; L6 ok at 3 deg).
+            # Turn the palm about the object centre so the object's resting up axis is vertical again (object
+            # rigid in the palm); fall back to a partial / no correction when the IK gets worse.
+            R0 = self.plan_k.get("objR0")
+            up_w = To[:3, :3] @ (R0.T @ np.array([0, 0, 1.0])) if R0 is not None else np.array([0, 0, 1.0])
+            tilt = math.degrees(math.acos(float(np.clip(up_w[2], -1, 1))))
+            cands = []
+            for a in ((1.0, 0.5, 0.0) if UPRIGHT and tilt > UPRIGHT_MIN_DEG else (0.0,)):
+                Rf = rot_between(up_w, np.array([0, 0, 1.0]), a, math.radians(UPRIGHT_MAX_DEG))
+                Tpl = np.eye(4)
+                Tpl[:3, :3] = Rf @ Tm[:3, :3]
+                Tpl[:3, 3] = tgt + np.array([0, 0, PLACE_ABOVE]) + Rf @ (Tm[:3, 3] - To[:3, 3])
+                Tab = Tpl.copy()
+                Tab[2, 3] += PLACE_PRE_UP      # above the neighbours of a slot (0.06 knocked them, 12-07 PLC-2)
+                c = self.ik_cost([np.linalg.inv(Tb) @ T for T in (Tab, Tpl)], 0.0, obs)
+                cands.append((c, a, Tpl, Tab))
+                if c < 0.005:
+                    break
+            c_u, a_u, Tpl, Tab = min(cands, key=lambda x: x[0] + 0.003 * (1.0 - x[1]))
+            self.log(f"place: object tilted {tilt:.1f} deg in the palm, upright x{a_u:.1f} (IK {c_u:.4f})",
+                     obj_tilt=round(tilt, 1), upright=a_u)
             self.plan_k.update(place=Tpl, place_pre=Tab, up=Tab, Tb_place=Tb)
             self.servo = None
             wp = 0.0
