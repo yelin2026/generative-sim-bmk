@@ -74,13 +74,10 @@ class Project:
         from . import robot_presets, sitecfg
         d["robot"] = robot_presets.expand(d.get("robot"))    # robot.preset g2 (default) / g1 filled in
         d = sitecfg.expand_project(d)    # {genie_sim} {assets_root} {bmk_repo} {bmk_mirror} {home} + path_map / external defaults
-        if (d.get("robot") or {}).get("hand"):   # end-effector preset (bmkgen/dexhand.py): robot_cfg / usd / urdf / card
-            from . import dexhand
-            d["robot"] = dexhand.apply_to_robot(d["robot"])
-            gf = (dexhand.preset(dexhand.name_of(d["robot"])) or {}).get("grip_force")
-            for sec in ("oracle", "physics"):       # the hand's drive force unless the project sets one
-                if gf and not (d.get(sec) or {}).get("gripper_force"):
-                    d[sec] = {**(d.get(sec) or {}), "gripper_force": gf}
+        from . import robot_api
+        plug = robot_api.plugin_for(d.get("robot"))    # None for the core robots (G2 default, G1, own URDF)
+        if plug is not None:     # robot plugin (robots/<repo>): hand presets fill robot_cfg / usd / urdf / card, forces
+            d = plug.finalize_project(d)
         base = Path(path).resolve().parent
         d.setdefault("out", str(base / "out" / d["name"]))   # project paths stay host paths; Ctx.local() maps them
         fields = {f.name for f in dc.fields(cls)}
@@ -156,7 +153,7 @@ class Ctx:
 
 
 _NOT_INPUTS = {"pipeline.py", "cli.py", "llm.py", "provided.py", "review.py", "s1b_remote.py", "s5_remote.py",
-               "sitecfg.py", "robot_presets.py"}   # orchestration / LLM + remote-run transport (answers cached by prompt; remote results = local) + where things are (site), not stage logic
+               "sitecfg.py", "robot_presets.py", "robot_api.py"}   # orchestration / LLM + remote-run transport (answers cached by prompt; remote results = local) + where things are (site), not stage logic
 _RULES_REF = re.compile(r"\b(?:rules|RULES)\.([A-Z][A-Z0-9_]*)")
 _REL_IMPORT = re.compile(r"^\s*from\s+(\.+)([\w.]*)\s+import\s+([\w, ()]+)", re.M)
 _ABS_IMPORT = re.compile(r"^\s*from\s+bmkgen(?:\.([\w.]+))?\s+import\s+([\w, ()]+)", re.M)
@@ -257,9 +254,17 @@ def _hash_inputs(ctx: Ctx, mod, name: str) -> str:
             h.update(f"provided={pd}".encode())
     if getattr(mod, "SIM_VERSION", False):         # genie_sim / G2 control + robot files (bmkgen/sim_version.py)
         h.update(f"sim={_sim_id(ctx)}".encode())
+    pd = _plugin_digest(ctx)                       # robot plugin code (bmkgen/robot_api.py); '' for core robots
+    if pd:
+        h.update(f"plugin={pd}".encode())
     for up in STAGES[:STAGES.index(name)]:
         h.update(ctx.state.get(up, {}).get("out_hash", "").encode())
     return h.hexdigest()[:16]
+
+
+def _plugin_digest(ctx) -> str:
+    from . import robot_api
+    return robot_api.digest_for(getattr(ctx.p, "robot", None))
 
 
 def _sim_id(ctx) -> str:
@@ -289,6 +294,9 @@ def reuse_key(ctx, name: str) -> str:
     h.update(json.dumps({k: _hash_section(ctx.p.raw.get(k)) for k in getattr(mod, "PROJECT_KEYS", [])}, sort_keys=True, default=str).encode())
     if getattr(mod, "SIM_VERSION", False):
         h.update(f"sim={_sim_id(ctx)}".encode())
+    pd = _plugin_digest(ctx)
+    if pd:
+        h.update(f"plugin={pd}".encode())
     for up in STAGES[:STAGES.index(name)]:
         if up not in PER_LAYOUT:
             h.update(ctx.state.get(up, {}).get("out_hash", "").encode())

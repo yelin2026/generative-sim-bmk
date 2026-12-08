@@ -99,8 +99,12 @@ def run(ctx) -> dict:
         keep[t.task_id] = ok
     if (getattr(ctx.p, "robot", None) or {}).get("kind") == "g1":
         return _run_g1(ctx, tasks, keep, scene, assets, card, errors)
-    if (getattr(ctx.p, "robot", None) or {}).get("kind") == "r1pro":
-        return _run_r1pro(ctx, tasks, keep, scene, assets, card, errors)
+    from .. import robot_api
+    plug = robot_api.stage_plugin(getattr(ctx.p, "robot", None))
+    if plug is not None:            # robot plugin (robots/<repo>): its task files / manifest / plans; None = genie G2
+        res = plug.s6_build(ctx, tasks, keep, scene, assets, card, errors)
+        if res is not None:
+            return res
     man = genie_task.build_all(ctx, tasks, keep, scene, assets, card)
     if mark_hold_provided(ctx, man):
         (ctx.out / "manifest_g2m.json").write_text(json.dumps(man, indent=1, ensure_ascii=False))
@@ -135,16 +139,3 @@ def _run_g1(ctx, tasks, keep, scene, assets, card, errors) -> dict:
             f"{len(bad)} without a reference-solution plan")
     return {"ok": bool(man), "g1_tasks": len(man), "failed": errors, "no_plan": bad, "tasks": [m["task"] for m in man]}
 
-
-def _run_r1pro(ctx, tasks, keep, scene, assets, card, errors) -> dict:
-    """robot.preset r1pro: one task USD per layout for evaluate_sim_bmk's R1 Pro runner + manifest_r1pro.json + the
-    reference-solution plans (robots/r1pro_task.py, docs/R1PRO.md); episodes run through tools/r1_accept.py"""
-    from ..robots import r1pro_task
-    man = r1pro_task.build_all(ctx, tasks, keep, scene, assets, card)
-    subprocess.run(["chmod", "-R", "a+rwX", str(ctx.out)], check=False)
-    for k, v in errors.items():
-        ctx.review.add(f"s6.{k}", "s6_build", f"layout not built: {v}", source="code")
-    bad = [m["task"] for m in man if json.loads(Path(m["plan"]).read_text()).get("error")]
-    ctx.log(f"[s6] {len(man)} R1 Pro task USDs for {sum(1 for t in tasks if keep[t.task_id])} specs; {len(errors)} layouts failed; "
-            f"{len(bad)} without a reference-solution plan")
-    return {"ok": bool(man), "r1pro_tasks": len(man), "failed": errors, "no_plan": bad, "tasks": [m["task"] for m in man]}

@@ -159,18 +159,18 @@ def _card(ctx) -> Optional[RobotCard]:
 def _rig(ctx, card, cfg) -> dict:
     """gripper rig for the grasp tests, from the robot card (G2 link naming: gripper_<s>_{center,base,support}_link)"""
     usd = (card.usd if card else "") or ctx.p.robot.get("usd", "")
+    from .. import robot_api
+    plug = robot_api.stage_plugin(ctx.p.robot)
+    if plug is not None:                 # robot plugin (robots/<repo>): its rig, None = the code below
+        rg = plug.s1b_rig(ctx, card, cfg)
+        if rg is not None:
+            return rg
     from .. import dexhand
     h = dexhand.name_of(ctx.p.robot)
     if h != "gripper":                   # dexterous hand: its links / drive (bmkgen/dexhand.py)
         return dexhand.rig(h, ctx.ctr(usd), "right", float(cfg.get("gripper_force", dexhand.preset(h)["grip_force"])))
     arm = next((x for x in (card.arms if card else []) if x.name.startswith("r")), None) or (card.arms[0] if card and card.arms else None)
     grip = (card.grippers.get(arm.name) if card and arm else None)
-    if (ctx.p.robot or {}).get("kind") == "r1pro":
-        # R1 Pro + Wuji: no gripper rig in physics_tests yet (Wuji grasp tests: tools/r1pro/hand_subtests.py,
-        # bmkgen/robots/r1pro_hand.py; TODO rig): max width 0 -> s1b runs the object-only tests (settle, incline, roll)
-        # usd: the URDF stands in (the s1b remote digest hashes the rig file; nothing loads it without grasp tests)
-        return {"usd": ctx.ctr(ctx.p.robot.get("urdf", "")), "arm": arm.name if arm else "right", "drive_joint": "", "center_link": "", "base_link": "",
-                "pad_links": [], "robot_base_link": "base_link", "max_width_m": 0.0, "drive_max_force": 0.0}
     if card is not None and (card.control or {}).get("fingers") and arm is not None:     # Unitree G1 Dex1
         from ..robots import g1 as G1
         return G1.rig(arm.name, ctx.ctr(usd), cfg.get("gripper_force", (grip.max_force_n if grip else None) or G1.DEX1["max_force_n"]))

@@ -1447,6 +1447,18 @@ def make_snapshot(repo: Path, dst: Path, patch_dir=None) -> dict:
         dst.mkdir(parents=True)
         arc = subprocess.run(["git", "-C", str(repo), "archive", "--format=tar", "HEAD"], capture_output=True, check=True)
         subprocess.run(["tar", "-x", "-C", str(dst)], input=arc.stdout, check=True)
+        # robot plugin submodules (robots/<repo>, bmkgen/robot_api.py): git archive leaves submodules empty; export
+        # each checked-out one at its own HEAD (the oracle / planner of a plugin robot or hand needs them on the hosts)
+        info["submodules"] = {}
+        for sm in sorted((repo / "robots").glob("*/.git")) if (repo / "robots").is_dir() else []:
+            smd = sm.parent
+            rr = subprocess.run(["git", "-C", str(smd), "rev-parse", "HEAD"], capture_output=True, text=True)
+            if rr.returncode != 0:
+                continue
+            a2 = subprocess.run(["git", "-C", str(smd), "archive", "--format=tar", "HEAD"], capture_output=True, check=True)
+            (dst / "robots" / smd.name).mkdir(parents=True, exist_ok=True)
+            subprocess.run(["tar", "-x", "-C", str(dst / "robots" / smd.name)], input=a2.stdout, check=True)
+            info["submodules"][f"robots/{smd.name}"] = rr.stdout.strip()
     else:
         info.update(commit=None, source="copy of the working tree (no git)")
         shutil.copytree(repo, dst, ignore=shutil.ignore_patterns(".git", ".venv", "out", "__pycache__", "._*"))

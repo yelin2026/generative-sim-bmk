@@ -11,8 +11,9 @@ s5's G1 plan check (robots/g1_reach.check, the oracle's own IK) then accepts or 
 
 Templates: place_on (GRS-1), place_slot (PLC-2), shelf_to_cart (GRS-2 / GRS-3), cart_to_surface (PLC-1 / PLC-3).
 
-The Galaxea R1 Pro (robot.preset r1pro) uses the same samplers with its own stance geometry (GEOM["r1pro"]: wider
-chassis, base origin 0.25 m behind the chassis front, longer arm + torso lean; s5's plan check robots/r1pro_reach).
+Robot plugins use the same samplers with their own stance geometry (RobotPlugin.stance_geom[kind], bmkgen/robot_api.py;
+e.g. the Galaxea R1 Pro of robots/galaxea_r1pro: wider chassis, base origin 0.25 m behind the chassis front, longer arm
++ torso lean, checked by its own s5 plan check).
 """
 from __future__ import annotations
 
@@ -31,16 +32,15 @@ TRIES = 40
 GEOM = {
     "g1": {"ITEM_X": ITEM_X, "EDGE_MIN_M": EDGE_MIN_M, "EDGE_MAX_M": None, "ITEM_Y": ITEM_Y,
            "DROP_ABOVE_RIM_M": DROP_ABOVE_RIM_M, "CART_ITEM_X": CART_ITEM_X, "CART_SIDE_GAP_M": 0.07, "CART_WALL_M": 0.012},
-    # R1 Pro: chassis front 0.25 m ahead of base_link, right shoulder at (-0.08, -0.17) with the torso upright; the
-    # torso leans / lowers the shoulder ~0.3 m forward. Base 0.30-0.45 m from the edge, item 0.42-0.66 m ahead of
-    # base_link (0.1-0.3 m into the surface), 0.05-0.30 m right; r1pro_reach.check decides
-    "r1pro": {"ITEM_X": (0.42, 0.66), "EDGE_MIN_M": 0.29, "EDGE_MAX_M": 0.46, "ITEM_Y": (-0.30, -0.05),
-              "DROP_ABOVE_RIM_M": 0.15, "CART_ITEM_X": (0.42, 0.66), "CART_SIDE_GAP_M": 0.10, "CART_WALL_M": 0.012},
-}
+}                   # robot plugins: RobotPlugin.stance_geom (bmkgen/robot_api.py)
 
 
 def geom(S) -> dict:
-    return GEOM.get((S.w.ctx.p.robot or {}).get("kind") or "g1", GEOM["g1"])
+    k = (S.w.ctx.p.robot or {}).get("kind") or "g1"
+    if k in GEOM:
+        return GEOM[k]
+    from .. import robot_api
+    return robot_api.stance_geom(k) or GEOM["g1"]
 
 
 def _kind(S) -> str:

@@ -282,11 +282,24 @@ def pick_surfaces(entry: dict, usable: List, used: Dict[str, int]):
 
 
 # ============================================================================= s5 samplers
+def _stance_samplers(robot) -> bool:
+    """the G1 store samplers (robots/g1_layouts.py) with the robot's stance geometry: the G1, or a robot plugin that
+    gives one (RobotPlugin.stance_geom, e.g. R1 Pro)"""
+    k = (robot or {}).get("kind")
+    if k == "g1":
+        return True
+    if k in (None, "", "g2", "generic"):
+        return False
+    from . import robot_api
+    p = robot_api.stage_plugin(robot)
+    return bool(p is not None and p.uses_stance_samplers(robot))
+
+
 def sample(S):
     """s5_layout.Sampler -> Layout for a capability template"""
     tp = CAP_TEMPLATES[S.t.template]
     fn = globals()["_s_" + tp["sampler"]]
-    if (S.w.ctx.p.robot or {}).get("kind") in ("g1", "r1pro"):   # G1 / R1 Pro: no IRM, own stance rules (robots/g1_layouts.py)
+    if _stance_samplers(S.w.ctx.p.robot):   # G1 / plugin robots (R1 Pro): no IRM, own stance rules (robots/g1_layouts.py)
         from .robots import g1_layouts
         fn = g1_layouts.SAMPLERS.get(tp["sampler"], fn)
     L = fn(S, tp)

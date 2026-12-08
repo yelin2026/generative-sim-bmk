@@ -1,0 +1,73 @@
+# Robot plugins (`bmkgen/robot_api.py`)
+
+Robot-specific code that is not the default robot lives in its own repository, a git submodule under `robots/`:
+
+| submodule | repository | plugin | robots |
+|---|---|---|---|
+| `robots/galaxea_r1pro` | `yelin2026/bmk-robot-galaxea-r1pro` (private) | `galaxea_r1pro` | Galaxea R1 Pro + Wuji Hand 2.2 (preset `r1pro`) |
+| `robots/agibot_g2` | `yelin2026/bmk-robot-agibot-g2` (private) | `agibot_g2` | Agibot G2 + Sharpa Wave (`robot.hand: sharpa`), + Wuji (`wuji`, experimental) |
+
+```bash
+git submodule update --init robots/galaxea_r1pro robots/agibot_g2
+```
+
+Without plugins create_bmk behaves as before for its own robots: **G2 + 90d gripper (default), Unitree G1 (preset
+`g1`), own URDF robots**. No plugin is imported for those (`robot_api.plugin_for()` returns None without looking).
+
+## Selecting a robot
+
+```yaml
+robot: {preset: r1pro}                              # the plugin that offers preset r1pro (galaxea_r1pro)
+robot: {plugin: galaxea_r1pro, preset: r1pro}       # the same, explicit
+robot: {hand: sharpa}                               # G2 + Sharpa (agibot_g2); or {preset: g2_sharpa}
+```
+
+A plugin owns a robot section when the section names it (`plugin`), one of its presets, its `robot.kind` (R1 Pro:
+`r1pro`) or its `robot.hand`. Plugins are found in `robots/*/bmk_robot_*/` and in `BMKGEN_ROBOT_PLUGINS` (dirs or
+module names, `:`-separated). A plugin package imports the core as `bmkgen.*`; the core never imports a plugin by name.
+
+## Hooks (`RobotPlugin`, every hook optional: None / no-op = the core's behaviour)
+
+| area | hook | used by |
+|---|---|---|
+| project | `presets{name: section}`, `expand_robot(robot)` (before site paths), `finalize_project(d)` (after) | `robot_presets.expand`, `pipeline.Project.load` |
+| capability | `sim_backends{backend: stages built here}` | `robot_presets.builds_here` (R1 Pro: s6 only, episodes via its `r1_accept.py`) |
+| s1b | `s1b_rig(ctx, card, cfg)` | `s1b_physics._rig` |
+| s3 | `s3_profile`, `s3_base`, `s3_check_usd_z`, `s3_gripper`, `s3_control`, `s3_fk_note`, `s3_spec_sheet` | `s3_robot.run` |
+| s5 | `stance_geom{kind: geometry}` / `uses_stance_samplers` (store samplers without IRM), `s5_setup(world)`, `s5_plan_check(world, task, layout)` | `cap_tasks.sample`, `robots/g1_layouts.geom`, `s5_layout.World`, `plan_check` |
+| s6 | `s6_build(ctx, tasks, keep, scene, assets, card, errors)` | `s6_build.run` |
+| oracle | `oracle_server`, `episode_script` (paths in the plugin repo) | the plugin's accept tool |
+| hands | `hands{name: preset}`, `hand_model(name)`, `hand_rig(name, usd, side, force)`, `hand_robot_defaults(name, assets)` | `bmkgen/dexhand.py` (planner geometry switch, s1b rig, project defaults) |
+| export | `export(project_path, task_id, **kw)` | the plugin's export module |
+
+Hand model (`hand_model(name)`, written by the plugin's build script): `wmax_m`, `w_open_m`, `grip_q_closed`,
+`sides.<right|left>.e2c` (flange -> pinch centre, 4x4) and `.tips` (per opening `w`: `tip_below_center_m`, `x_min_m`,
+`open_half_m`, `palm_above_center_m`). `dexhand.activate()` patches `rules` / `primitives` (finger depth by gap, palm,
+open half width, `jaw_q`) and the G2 planner keeps working with the hand as a pinch jaw.
+
+## Hashes, remote runs, batches
+
+- Stage input hashes add `plugin=<name>:<content digest>` for a project with a plugin (`pipeline._plugin_digest`);
+  core-robot projects hash as before. `robot_api.py` is dispatch (`_NOT_INPUTS`), not a stage input.
+- `s5_remote` / `s1b_remote` ship `robots/*/bmk_robot_*/` next to `bmkgen/` (`robot_api.plugin_code_entries`).
+- `tools/sim_batch.py` snapshots export each checked-out `robots/<repo>` submodule at its HEAD (git archive skips
+  submodules); `videos.py` rsyncs `robots/` too.
+- Sim hosts that run a plugin's own episodes (R1 Pro) need the create_bmk copy there **with** `robots/<repo>`.
+
+## Writing a plugin for another robot
+
+```
+bmk-robot-<vendor>-<robot>/
+  bmk_robot_<vendor>_<robot>/__init__.py      from .plugin import PLUGIN
+  bmk_robot_<vendor>_<robot>/plugin.py        class X(bmkgen.robot_api.RobotPlugin): name, presets, kinds, hooks
+  tools/                                      asset build scripts (no generated USD / meshes in git)
+  projects/                                   project templates
+```
+Start from `robots/galaxea_r1pro` (own planner, own episode runner) or `robots/agibot_g2` (end effector on the G2).
+Add it with `git submodule add <url> robots/<dir>`.
+
+## Phase 2 (not done)
+
+The G2 90d gripper is still the core's default robot: `primitives.py` (planner), `oracle_server.py` (reference
+solution), `irm.py`, `reach_check.py`, `genie_task.py` and the s3 G2 profile are written for it. Phase 2 moves those
+G2 parts behind the same hooks into `robots/agibot_g2`.

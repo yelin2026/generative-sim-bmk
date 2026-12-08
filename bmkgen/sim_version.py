@@ -63,7 +63,7 @@ def spec(raw: dict) -> dict:
         try:
             from bmkgen import dexhand
             robot = dexhand.apply_to_robot(robot)
-        except ImportError:                                  # standalone on a sim host: verify() needs no spec
+        except Exception:      # standalone on a sim host (verify() needs no spec) / hand plugin not installed here
             pass
     groups = [
         {"root": PKG_REL, "pat": ["*.py"], "skip": ["benchmark/config/eval_tasks", "benchmark/config/llm_task", "tests"]},
