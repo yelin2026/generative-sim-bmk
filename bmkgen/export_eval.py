@@ -325,6 +325,15 @@ def build(project_path: str, select: str = "passed", variants: bool = False, des
         "genie_registry": [{"file": REGISTRY_REL, "block": "genie_sim_registry/robot_init_states.block.py",
                             "begin": begin, "end": end}],
         "skipped": skipped, "t_max_not_applied": sorted(set(stale)), **({"runtime": runtime} if runtime else {})}
+    hand = str((p.robot or {}).get("hand") or "gripper").lower()
+    if hand != "gripper":                # G2 + dexterous hand (robots/agibot_g2): genie robot cfg + robot USD on the evaluator
+        ru = str((p.robot or {}).get("usd") or "")
+        rrel = os.path.relpath(ru, clo.assets) if ru.startswith(str(clo.assets)) else ru
+        info["hand"] = {"name": hand, "robot_cfg": (p.robot or {}).get("robot_cfg"), "robot_usd": rrel,
+                        "note": "genie robot cfg in genie_sim_maxinsights (>= ae3bd24); robot USD built by "
+                                "bmk-robot-agibot-g2 tools/build_g2_*.py"}
+        if rrel and not os.path.isabs(rrel):
+            info["requires"] = sorted(set(info["requires"]) | {rrel})
     (root / "BMK_PACKAGE.json").write_text(json.dumps(info, indent=1, ensure_ascii=False))
     files = sorted(f for f in root.rglob("*") if f.is_file() and f.name != "SHA256SUMS")
     (root / "SHA256SUMS").write_text("".join(f"{_sha(f)}  {f.relative_to(root)}\n" for f in files))
