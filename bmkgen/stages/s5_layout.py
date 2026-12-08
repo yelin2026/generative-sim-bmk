@@ -130,6 +130,11 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #                     (no IK needed) and the holding drive legs (base + idle arm) are swept against the scene with the
 #                     same thresholds; a block that must fail is rejected without IK and replanned as before
 #                     (default on; 12-08 A/B, same accepted layouts: CPU grs3 -42 %, plc3 -60 %, slot -27 %, hri -11 %)
+#   constraint_gen    cart templates (shelf_to_cart, cart_to_surface) draw two near stances only when the turn
+#                     between them clears the scene (bmkgen/s5_constraints.py: drive envelope, yaw profiles and threshold
+#                     of the plan check); constraint_raw_share of the draws (seeded) stay unconstrained. The cart park gap
+#                     / stance >= FLOOR_OBJ_DRIVE_CLEAR_M from the cart applies always. 12-08 A/B (6 workers): plc3 12/12
+#                     in 124 vs 1226 tries, CPU -91 %; grs3 6/6 vs 5/6, CPU -76 %; other templates unchanged
 PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported": False, "verify_rounds": 3, "workers": 0,
                  "verify_reserve": 1, "give_up_any": None, "plan_attempts_max": 8,
                  "plan_carry_replans_max": 3,  # PLAN_ATTEMPTS_MAX / PLAN_CARRY_REPLANS_MAX
@@ -138,7 +143,8 @@ PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported"
                  "plan_prior_min_acc": 3, "plan_prior_share": 0.75,
                  "feas_prior": False, "feas_warm": False, "feas_q": 0.5, "feas_eps": 0.15, "feas_min_pos": 3,
                  "feas_min_n": 100, "feas_refit": 25, "feas_l2": 1.0, "feas_loo": 0.8,
-                 "plan_precheck": True}
+                 "plan_precheck": True,
+                 "constraint_gen": True, "constraint_raw_share": 0.15}
 IRM_TEMPLATES = ("pick_place", "fetch_from_shelf")
 IRM_TOP = 3                      # the sampler picks one of the best IRM_TOP stances at random (layout diversity)
 IRM_SCENE_TOP = 12               # stances ranked by the IRM that get the scene-clearance test per query
@@ -2424,7 +2430,11 @@ def _draw(w: World, t: TaskSpec, seed: int, skip, acc_keys=None, prior=None, fea
     task's accepted layouts when the draw was issued (_sim_key): a draw similar to one of them is a duplicate when it
     is folded (accepted layouts only grow), so its plan check is skipped (12-04 dfm2: 137 of 173 draws duplicates)"""
     try:
-        L = Sampler(w, t, np.random.default_rng(seed)).sample()
+        S = Sampler(w, t, np.random.default_rng(seed))
+        if w.cfg.get("constraint_gen"):          # bmkgen/s5_constraints.py; a seeded share of the draws stays raw
+            from .. import s5_constraints
+            S.cg_on = not s5_constraints.raw_draw(w, seed)
+        L = S.sample()
     except SampleError as e:
         return {"kind": "sample", "key": "sample: " + str(e).split(" on ")[0].split(" for ")[0]}
     except KeyError as e:

@@ -1333,6 +1333,9 @@ def _park_cart(S, st, cid, tries=60, side_any=False):
     a = w.asset(cid)
     cfp, off = S5.rect_fp(a.lo, a.hi)
     side0 = _arm_side(S)
+    # the stance is the last pose of its drive leg: the cart box >= FLOOR_OBJ_DRIVE_CLEAR_M from it (s5
+    # _floor_drive_check; 12-08 profile: the 0.07 m gap was 332 plc3 / 116 grs3 certain plan rejections)
+    gap0 = max(CART_PARK_GAP_M, rules.FLOOR_OBJ_DRIVE_CLEAR_M)
     for _ in range(tries):
         side = side0 if not side_any or S.rng.random() < 0.5 else -side0   # beside the one-stance layout: arm side
         if S.rng.random() < 0.5:                     # long axis along the heading (handle ahead or behind)
@@ -1342,11 +1345,12 @@ def _park_cart(S, st, cid, tries=60, side_any=False):
             yaw = st[2] + side * math.pi / 2
             half_lat = 0.5 * (cfp.front + cfp.back)
         fwd = float(S.rng.uniform(*(CART_FWD_ANY_M if side_any else CART_FWD_M)))
-        lat = w.fp.half_width + CART_PARK_GAP_M + half_lat + float(S.rng.uniform(0.0, 0.04))
+        lat = w.fp.half_width + gap0 + half_lat + float(S.rng.uniform(0.0, 0.04))
         c = np.asarray(st[:2], float) + S5._rot(st[2]) @ [fwd, side * lat]
         if w.grid.rect_clearance(c, yaw, cfp) < rules.ROBOT_START_CLEARANCE_M + 0.02:
             continue
-        if S5._rect_rect_dist(w.fp, st[:2], st[2], cfp, c, yaw) < rules.ROBOT_START_CLEARANCE_M + 0.01:
+        if S5._rect_rect_dist(w.fp, st[:2], st[2], cfp, c, yaw) < max(rules.ROBOT_START_CLEARANCE_M + 0.01,
+                                                                      rules.FLOOR_OBJ_DRIVE_CLEAR_M):
             continue
         xy = c - S5._rot(yaw) @ np.asarray(off, float)
         z0 = w.meta.floor_z - float(a.lo[2]) + 0.002          # settled
@@ -1404,16 +1408,34 @@ CART_IRM_K = 12               # IRM stances ranked per query (the second stance 
 CART_TURN_MAX_M = 1.2         # second stance within this of the first (a turn / a step, not a navigation task)
 
 
-def _second_stance(S, st1, pt, grid, target_xy):
-    """IRM stance for place target pt (hand classes of the grasp at st1) on a grid with the cart, close to st1"""
+def _second_stance(S, st1, pt, grid, target_xy, fl=None):
+    """IRM stance for place target pt (hand classes of the grasp at st1) on a grid with the cart, close to st1.
+    layout.constraint_gen (bmkgen/s5_constraints.py): only stances >= FLOOR_OBJ_DRIVE_CLEAR_M from the cart box fl
+    whose turn from st1 clears the scene (base box + idle arm)"""
     S5 = _S5()
     M = S.w.irm_map()
     c2 = M.stances([pt], dfield=S.w.dfield(st1[:2], grid), bearing=S.bearing(target_xy), **_irm_q(S, grid))
     c2 = [c for c in c2 if math.hypot(c["stance"][0] - st1[0], c["stance"][1] - st1[1]) <= CART_TURN_MAX_M]
+    from . import s5_constraints as CG
+    if fl is not None and c2:                 # stance >= FLOOR_OBJ_DRIVE_CLEAR_M from the cart (s5_constraints.floor_ok)
+        polys = [CG.cart_poly(fl)]
+        c2 = [c for c in c2 if CG.floor_ok(S.w, _rad(c["stance"]), polys)]
+        if not c2:
+            raise S5.SampleError("no second IRM stance near the first clear of the cart")
+    cg = CG.of_sampler(S)
+    if cg is not None and c2:
+        c2 = [c for c in c2 if cg.turn_ok(st1, _rad(c["stance"]))]
+        if not c2:
+            raise S5.SampleError("no second IRM stance near the first that the turn clears (constraint_gen)")
     if not c2:
         raise S5.SampleError("no second IRM stance near the first")
     _, st2 = S._irm_pick(c2, target_xy)
     return st2
+
+
+def _rad(st_deg):
+    """[x, y, yaw deg] -> (x, y, yaw rad)"""
+    return (float(st_deg[0]), float(st_deg[1]), math.radians(float(st_deg[2])))
 
 
 def _s_pick_cart(S, tp):
@@ -1455,7 +1477,7 @@ def _s_pick_cart(S, tp):
             zc = cz + float(hi[2]) + CART_DROP_ABOVE_RIM_M
             hand_dz = gt.obj["bottom_offset"] + 0.03 + gt.obj["off"][2]
             pt = I.Target(xyz=[float(wq[0]), float(wq[1]), zc + hand_dz], kind="place", classes_base=cls)
-            st2 = _second_stance(S, st, pt, grid, wq)
+            st2 = _second_stance(S, st, pt, grid, wq, fl=fl)
             break
         except S5.SampleError as e:
             err = e
@@ -1542,9 +1564,16 @@ def _s_cart_place_lie(S, tp):
         grid = _cart_grid(S, fl)
         c1 = M.stances([gg], dfield=w.dfield(st2[:2], grid), **_irm_q(S, grid, robust=True))
         st1 = None
+        from . import s5_constraints as CG
+        cg = CG.of_sampler(S)
+        polys = [CG.cart_poly(fl)]
         for c in c1:
             if math.hypot(c["stance"][0] - st2[0], c["stance"][1] - st2[1]) > CART_TURN_MAX_M:
                 continue
+            if not CG.floor_ok(w, _rad(c["stance"]), polys):
+                continue                  # the stance is the end of the drive to src: >= 0.10 m from the cart
+            if cg is not None and not cg.turn_ok(_rad(c["stance"]), st2):
+                continue                  # layout.constraint_gen (the lying item turns in the hand: base + idle arm only)
             th = math.radians(c["stance"][2])
             u = (math.cos(math.radians(iyaw)), math.sin(math.radians(iyaw)), 0.0)
             a_f = _rotvec_apply([v * math.radians(-roll) for v in u], (0.0, 0.0, -1.0))
@@ -1591,7 +1620,7 @@ def _s_cart_place(S, tp):
     w, b = S.w, S.b
     if b.get("lie"):
         return _s_cart_place_lie(S, tp)
-    from . import irm as I, primitives as PR
+    from . import irm as I, primitives as PR, s5_constraints as CG
     dst = S.surf("dst")
     aid, cid = b["obj"], b["container"]
     a, ca = w.asset(aid), w.asset(cid)
@@ -1634,11 +1663,17 @@ def _s_cart_place(S, tp):
         grid = _cart_grid(S, fl)
         c1 = M.stances([gg], dfield=w.dfield(st2[:2], grid), **_irm_q(S, grid, robust=True))
         st1 = None
+        cg = CG.of_sampler(S)
+        polys = [CG.cart_poly(fl)]
         for c in c1:
             if math.hypot(c["stance"][0] - st2[0], c["stance"][1] - st2[1]) > CART_TURN_MAX_M:
                 continue
+            if not CG.floor_ok(w, _rad(c["stance"]), polys):
+                continue                  # the stance is the end of the drive to src: >= 0.10 m from the cart
             cls = M.target_classes(gg, c["stance"])
             ptb = I.Target(xyz=pt.xyz, kind="place", classes_base=cls)
+            if cg is not None and cls and not cg.turn_ok(_rad(c["stance"]), st2):
+                continue                  # layout.constraint_gen: the turn to stance 2 sweeps base / idle arm into the scene
             if cls and M.target_classes(ptb, [st2[0], st2[1], math.degrees(st2[2])]):
                 st1 = (c["stance"][0], c["stance"][1], math.radians(c["stance"][2]))
                 break
