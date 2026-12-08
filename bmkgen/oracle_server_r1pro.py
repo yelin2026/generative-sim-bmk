@@ -885,6 +885,11 @@ class Oracle:
             # start touching something (contact, a sphere fit graze): plan anyway, the path itself is checked
             r = self.cu.request(dict(req, check_start=False, attach="keep"), timeout=90)
             tries = 2
+        if not r.get("ok") and constraint and "PARTIAL_POSE" in str(r.get("status")):
+            # the actual start is a few mm off the constrained line / orientation (closed loop): unconstrained from
+            # there (a short move from next to the line stays near it)
+            r = self.cu.request(dict(req, constraint=None, attach="keep", check_start=False), timeout=90)
+            tries += 1
         ok = bool(r.get("ok"))
         self.log(f"curobo {seg}: {'ok' if ok else 'FAILED ' + str(r.get('status'))} in {r.get('t_plan')} s"
                  f"{'' if not ok else ', %d pts' % len(r['q'])}",
