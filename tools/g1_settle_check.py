@@ -26,6 +26,8 @@ ap.add_argument("--tol", type=float, default=0.01)
 ap.add_argument("--max-tilt", type=float, default=10.0)
 ap.add_argument("--physics-hz", type=float, default=200.0)
 ap.add_argument("--keep-robot", action="store_true")
+ap.add_argument("--overlaps", action="store_true", help="debug: colliders each object's bbox (shrunk 3 mm) overlaps "
+                "at the start (PhysX overlap_box)")
 ap.add_argument("--variants", default="", help='debug: JSON list of {"name", "shift": {obj: [dx, dy, dz] world}, "off": [obj]} '
                 'run on every selected layout (session-layer edits)')
 a = ap.parse_args()
@@ -39,6 +41,16 @@ import omni.usd  # noqa: E402
 from pxr import Usd, UsdGeom, UsdPhysics  # noqa: E402
 from isaacsim.core.api import SimulationContext  # noqa: E402
 from bmk import sim_settings  # noqa: E402
+import carb  # noqa: E402
+
+
+def carb_float3(v):
+    return carb.Float3(float(v[0]), float(v[1]), float(v[2]))
+
+
+def carb_float4(q):
+    im = q.GetImaginary()
+    return carb.Float4(float(im[0]), float(im[1]), float(im[2]), float(q.GetReal()))
 
 S = dict(sim_settings.canonical("floating"), physics_dt=1.0 / a.physics_hz, rendering_dt=1.0 / 25)
 sim_settings.apply_carb_settings(S)
@@ -73,6 +85,18 @@ for e, var in jobs:
         for n, d in var.get("shift", {}).items():
             at = stage.GetPrimAtPath(f"/World/Objects/{n}").GetAttribute("xformOp:translate")
             at.Set(at.Get() + Gf.Vec3d(*d))
+        if var.get("rotate"):                       # {"deg", "pivot", "objs"}: yaw these objects about the pivot
+            rd = math.radians(var["rotate"]["deg"])
+            piv = stage.GetPrimAtPath(f"/World/Objects/{var['rotate']['pivot']}").GetAttribute("xformOp:translate").Get()
+            qz = Gf.Quatf(math.cos(rd / 2), 0, 0, math.sin(rd / 2))
+            for n in var["rotate"]["objs"]:
+                pr = stage.GetPrimAtPath(f"/World/Objects/{n}")
+                t = pr.GetAttribute("xformOp:translate").Get()
+                dx, dy = t[0] - piv[0], t[1] - piv[1]
+                pr.GetAttribute("xformOp:translate").Set(Gf.Vec3d(piv[0] + math.cos(rd) * dx - math.sin(rd) * dy,
+                                                                  piv[1] + math.sin(rd) * dx + math.cos(rd) * dy, t[2]))
+                oa = pr.GetAttribute("xformOp:orient")
+                oa.Set(qz * oa.Get())
         for _ in range(3):
             app.update()
     objs = [c for c in stage.GetPrimAtPath("/World/Objects").GetChildren()
@@ -81,6 +105,28 @@ for e, var in jobs:
     sim_settings.apply_physics_settings(stage, S)
     sim.initialize_physics()
     sim.play()
+    over = {}
+    if a.overlaps:
+        from omni.physx import get_physx_scene_query_interface
+        from pxr import Gf
+        bc = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default", "render", "proxy", "guide"])
+        sq = get_physx_scene_query_interface()
+        for o in objs:
+            box = bc.ComputeWorldBound(o)
+            rng = box.GetRange()
+            M = box.GetMatrix()
+            c = M.Transform(rng.GetMidpoint())
+            he = (rng.GetMax() - rng.GetMin()) / 2 - Gf.Vec3d(0.003, 0.003, 0.003)
+            q = M.ExtractRotationQuat()
+            hits = []
+
+            def rep_fn(hit, hits=hits, me=str(o.GetPath())):
+                if not hit.rigid_body.startswith(me) and not hit.collision.startswith(me):
+                    hits.append(hit.collision)
+                return True
+            sq.overlap_box(carb_float3(he), carb_float3(c), carb_float4(q), rep_fn, False)
+            over[o.GetName()] = sorted(set(hits))[:12]
+            print(f"[overlap] {e['layout']} {o.GetName()}: {over[o.GetName()]}", flush=True)
     p0 = poses(stage, objs)
     track = {}
     n = int(round(a.settle_s * a.physics_hz))
@@ -104,7 +150,8 @@ for e, var in jobs:
     worst = max([max(r["horiz_m"], r["late_m"]) for r in res.values()] or [0.0])
     unstable = [k for k, r in res.items() if r["bad"]]
     key = e["layout"] + (f":{var['name']}" if var else "")
-    rep["layouts"][key] = {"task": e["task"], "stable": not unstable, "worst_m": worst, "unstable": unstable, "objects": res}
+    rep["layouts"][key] = {"task": e["task"], "stable": not unstable, "worst_m": worst, "unstable": unstable, "objects": res,
+                          **({"overlaps": over} if over else {})}
     print(f"[settle] {key}: {'UNSTABLE ' + str(unstable) if unstable else 'stable'} worst (sideways / after landing) {worst:.4f} m " +
           json.dumps({k: [v["horiz_m"], v["late_m"], v["drop_m"]] for k, v in res.items() if v["moved_m"] > 0}), flush=True)
     sim.stop()

@@ -184,6 +184,31 @@ def results_path(ctx):
     return p / "runs.json"
 
 
+def stale_on_host(ctx, host):
+    """files the sim host reads (manifest, task USDs, s0 / s1 / s1b asset layers) whose CPFS copy differs from <out>
+    (12-08 PLC-1: a rebuild that did not reach the CPFS left the old open-box carton colliders in the sim, the settle
+    check reported 0/6 for a layout set that was 6/6 stable)"""
+    import hashlib
+    rel = ["manifest_g1.json"] + [str(f.relative_to(ctx.out)) for d in ("artifacts/s0_ingest", "artifacts/s1_annotate",
+                                                                        "artifacts/s1b_physics", "g1_tasks")
+                                  for f in sorted((ctx.out / d).rglob("*.usd*")) if f.is_file()]
+    want = {r: hashlib.md5((ctx.out / r).read_bytes()).hexdigest() for r in rel}
+    py = ("import hashlib,json,sys,os\nb=sys.argv[1];w=json.loads(sys.stdin.read())\n"
+          "print(json.dumps([r for r,h in w.items() if not os.path.exists(b+'/'+r) or "
+          "hashlib.md5(open(b+'/'+r,'rb').read()).hexdigest()!=h]))")
+    for _ in range(4):
+        try:
+            r = subprocess.run(["ssh", "-o", "ConnectTimeout=20", host,
+                                f"/usr/bin/python3.12 -c {shlex.quote(py)} {shlex.quote(m(ctx.out))}"],
+                               input=json.dumps(want), capture_output=True, text=True, timeout=180)
+            if r.returncode == 0:
+                return json.loads(r.stdout.strip().splitlines()[-1])
+        except (subprocess.TimeoutExpired, ValueError, IndexError):
+            pass
+        time.sleep(5)
+    return ["<could not check the host copy>"]
+
+
 def settle_path(ctx):
     return ctx.out / "artifacts" / "g1_accept" / "settle.json"
 
@@ -200,6 +225,11 @@ def cmd_settle(a):
     host, gpu = a.slot.split(":")
     for p in a.projects:
         ctx, man = load(p)
+        stale = stale_on_host(ctx, host)
+        if stale:
+            log(f"{ctx.p.name}: the CPFS copy on {host} differs from {ctx.out} ({len(stale)} files, e.g. {stale[:3]}): "
+                f"sync it first")
+            continue
         W = f"{m(ctx.out)}/g1_runs/_settle"
         out = f"{W}/settle.json"
         cmd = (f"mkdir -p {W} && rm -f {out} && cd {BMKGEN_CODE} && {SIM}/bin/geniesim-host-env.sh python3 "
@@ -290,6 +320,10 @@ def cmd_run(a):
         for tid in sorted({e["task_id"] for e in man if want(e)}):
             if pending.get((ctx.p.name, tid), 0) == 0:
                 enqueue_nulls(ctx, man, tid)
+    for ctx, man in projs:
+        stale = stale_on_host(ctx, slots[0][0])
+        if stale:
+            sys.exit(f"{ctx.p.name}: the CPFS copy differs from {ctx.out} ({len(stale)} files, e.g. {stale[:3]}): sync it first")
     log(f"{q.qsize()} episodes queued on {len(slots)} slots")
     mans = {ctx.p.name: man for ctx, man in projs}
 
