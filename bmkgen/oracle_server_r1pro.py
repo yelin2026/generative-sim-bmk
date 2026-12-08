@@ -1282,7 +1282,12 @@ def start_planner(plan, log_path):
         urdf = os.environ.get("R1PRO_URDF") or os.path.join(assets, "robot/galaxea_r1pro", cfg["urdf"])
         lp = (os.path.splitext(log_path)[0] + "_curobo.log") if log_path else None
         print(f"[ORACLE] cuRobo planner starting ({py}, {usd})", flush=True)
-        return PlannerClient(py, urdf, usd, gpu=os.environ.get("CUROBO_GPU"), log_path=lp)
+        # torso kept in the reference solution's search range only for a grasp under a shelf board (GRS-3 L1/L3: a
+        # deep squat outside it stalled against the shelf); elsewhere the full URDF range (PLC-1 cart -> shelf lost
+        # 4 of 8 layouts with the narrow range: pre-place / place IK failed)
+        g = next((s_ for s_ in plan.get("sites", []) if s_.get("key") == "grasp"), {})
+        tl = g.get("ceiling_z") is not None
+        return PlannerClient(py, urdf, usd, gpu=os.environ.get("CUROBO_GPU"), log_path=lp, torso_limits=tl)
     except Exception as e:   # noqa: BLE001
         print(f"[ORACLE] cuRobo planner not started: {type(e).__name__}: {e}", flush=True)
         return None

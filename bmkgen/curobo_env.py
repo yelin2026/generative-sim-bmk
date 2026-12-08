@@ -104,7 +104,7 @@ def load_spheres(path: Path = SPHERES_JSON) -> Dict[str, list]:
 
 def r1pro_robot_cfg(urdf: str, spheres: Optional[Dict[str, list]] = None, lock: Optional[Dict[str, float]] = None,
                     cspace: Optional[List[str]] = None, retract: Optional[Dict[str, float]] = None,
-                    hand: bool = True, sphere_buffer: float = 0.005, torso_limits: bool = True) -> dict:
+                    hand: bool = True, sphere_buffer: float = 0.005, torso_limits: bool = False) -> dict:
     """cuRobo robot config dict of the R1 Pro (right arm + torso planning, everything else locked)"""
     cspace = list(cspace or R1_CSPACE)
     asset_root = str(Path(urdf).parent)

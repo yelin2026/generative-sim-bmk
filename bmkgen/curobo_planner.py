@@ -66,7 +66,7 @@ class Server:
         self.ta = TensorDeviceType()
         self.sg = CE.SceneGeom.from_usd(req["usd"]) if req.get("usd") else None
         self.lock = dict(CE.R1_LOCK_DEFAULT, **(req.get("lock") or {}))
-        self.cfg = CE.r1pro_robot_cfg(req["urdf"], lock=self.lock)
+        self.cfg = CE.r1pro_robot_cfg(req["urdf"], lock=self.lock, torso_limits=bool(req.get("torso_limits", False)))
         # empty world with room for the crop (boxes / meshes counted at init from a typical crop)
         w0 = WorldConfig.from_dict({"cuboid": {"dummy": {"dims": [0.01, 0.01, 0.01], "pose": [5, 5, -5, 1, 0, 0, 0]}}})
         mgc = MotionGenConfig.load_from_robot_config(
@@ -295,7 +295,7 @@ class Server:
 class PlannerClient:
     """the oracle's handle on the planner process (started at once, init runs in the background while Isaac loads)"""
 
-    def __init__(self, python: str, urdf: str, usd: str, gpu=None, log_path=None, lock=None):
+    def __init__(self, python: str, urdf: str, usd: str, gpu=None, log_path=None, lock=None, torso_limits=False):
         # a clean environment: the sim host env (geniesim-host-env.rc) puts the image rootfs libraries first on
         # LD_LIBRARY_PATH, where warp's CUDA driver init fails (error 304)
         env = {k: v for k, v in os.environ.items() if k in ("HOME", "USER", "PATH", "LANG", "TMPDIR", "CUDA_VISIBLE_DEVICES")}
@@ -311,11 +311,13 @@ class PlannerClient:
         self.n = 0
         self.ready = None
         self.init_res = None
+        self.torso_limits = torso_limits
         self._init_thread = threading.Thread(target=self._init, args=(urdf, usd, lock), daemon=True)
         self._init_thread.start()
 
     def _init(self, urdf, usd, lock):
-        self.init_res = self.request({"cmd": "init", "urdf": urdf, "usd": usd, "lock": lock or {}}, timeout=600)
+        self.init_res = self.request({"cmd": "init", "urdf": urdf, "usd": usd, "lock": lock or {},
+                                      "torso_limits": self.torso_limits}, timeout=600)
         self.ready = bool(self.init_res.get("ok"))
 
     def wait_ready(self, timeout=600):
