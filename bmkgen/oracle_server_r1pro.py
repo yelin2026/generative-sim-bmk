@@ -540,6 +540,7 @@ class Oracle:
         if b["path_b"] is None:
             raise RuntimeError(f"no reachable grasp (best cost {b['cost']:.3f})")
         self.gplan = b
+        self.g_obj0 = self.obj_T(obs)[:3, 3].copy()   # object where the grasp was planned (see do_grasp_in)
         Tg, Tp, Tl = b["Tw"]
         ap = Tg[:3, 2]
         Tv = Tp.copy()                        # via: above the pre-grasp (top) / further back (side), reached in joint
@@ -558,6 +559,19 @@ class Oracle:
         if wv >= 0.01:                        # arm alone cannot: let the torso rise / lean back with it
             back, wv = self.straight(obs, self.gt, Tbi @ Tp, Tbi @ Tv, q_pre, with_torso=True)
         out = [self.hand(self.gt, "pre", 0.3)]
+        if b["mode"] == "top" and ceil_g is None:
+            # 12-08 PLC-3 L3/L6: from the tucked pose (hand at 0.75 m) the joint move to the via swept the hand forward
+            # under the cart rim (0.81 m) and pushed the cart 11 cm: first straight up to the via height, in place
+            # (a straight move up from the tucked pose has no IK: arms at 0 are singular) -> joint move to the hand
+            # high near the chassis front first (pre-grasp orientation)
+            Tvb = Tbi @ Tv
+            Thi = Tvb.copy()
+            Thi[:3, 3] = [CARRY_LOCAL[0], CARRY_LOCAL[1], max(float(Tvb[2, 3]), CARRY_LOCAL[2])]
+            q_hi, pe_hi, _r = self.rob.ik(self.gt, Thi, self.arm_q())
+            if pe_hi < 0.02:
+                out += self.joint_move(q_hi)
+            else:
+                self.log(f"hand-high pose before the via not reachable ({pe_hi:.3f})")
         if back and wv < 0.01:
             out += self.joint_move(back[-1])
             out.append(self.emit_path(list(reversed(back))[1:] + [q_pre], float(np.linalg.norm(Tv[:3, 3] - Tp[:3, 3]))))
@@ -587,8 +601,20 @@ class Oracle:
         b = self.gplan
         Tg, Tp, Tl = b["Tw"]
         out = []
+        # 12-08 PLC-3 L3/L6: the arm going to the pre-grasp pushed the cart 11 cm, the hand closed beside the can
+        # (never_grasped): follow the object where it is now (horizontal shift of grasp / pre / lift)
+        d = self.obj_T(obs)[:3, 3] - getattr(self, "g_obj0", self.obj_T(obs)[:3, 3])
+        d[2] = 0.0
+        moved = float(np.linalg.norm(d)) > 0.015
+        if moved:
+            self.log(f"grasp in: object moved {np.round(d[:2], 3).tolist()} m since the grasp plan, target follows it")
+            Tg, Tp, Tl = [T.copy() for T in (Tg, Tp, Tl)]
+            for T in (Tg, Tp, Tl):
+                T[:3, 3] += d
+            b = dict(b, Tw=(Tg, Tp, Tl))
+            self.gplan = b
         a1, w1, qs = self.arm_path_from_actual(obs, Tg, float(np.linalg.norm(Tg[:3, 3] - Tp[:3, 3])))
-        if self.last_jump > 0.3 and b.get("path_b"):
+        if self.last_jump > 0.3 and b.get("path_b") and not moved:
             # closed loop landed on another IK branch: the planned (open-loop) straight-in is smoother than a flail
             self.log(f"grasp in: closed-loop path jumps {self.last_jump:.2f} rad, using the planned path")
             qs = [{k: q[k] for k in self.rob.arm} for q in reversed(b["path_b"])]
