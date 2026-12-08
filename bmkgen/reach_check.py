@@ -111,7 +111,8 @@ class HostPlanner:
     option whose object + arm envelope clears CARRY_SCENE_CLEAR_M along the drive) and the block is accepted only if
     the oracle's strict pass would find a branch (fewer than CARRY_STRICT_BRANCHES clearance failures before it)."""
 
-    def __init__(self, card, arm: str, body_state, init_arm, n_seeds: int = 240, scene=None, lazy_carry: bool = LAZY_CARRY):
+    def __init__(self, card, arm: str, body_state, init_arm, n_seeds: int = 240, scene=None, lazy_carry: bool = LAZY_CARRY,
+                 precheck: bool = False):
         import numpy as np
         from . import kin, primitives as PR, rules
         self.np, self.PR = np, PR
@@ -126,6 +127,9 @@ class HostPlanner:
         # posture, carry legs at the carry pose primitives._try_block would pick (its strict pass, emulated per branch)
         self.scene = scene
         self.lazy_carry = lazy_carry
+        self.precheck = precheck              # layout.plan_precheck: cheap necessary-failure tests before a block's IK
+        self.precheck_stats = {"carry": 0, "drive": 0, "pass": 0}
+        self._wrist = None
         self._drive_memo = {}
         self.drive_clear = rules.DRIVE_SCENE_CLEAR_M
         self.carry_clear = rules.CARRY_SCENE_CLEAR_M
@@ -522,6 +526,12 @@ class HostPlanner:
         np, PR, T = self.np, self.PR, self.T
         from scipy.spatial.transform import Rotation as Rot
         g0 = block[0]
+        self._drive_memo = {}
+        if self.precheck and self.scene is not None and g0["op"] == "grasp" \
+                and any(x["op"] == "navigate" for x in block):
+            bad = self.lazy_precheck(block, stance0)
+            if bad:
+                return bad
         if g0["op"] in ("grasp_handle", "hold"):
             h = g0.get("handle") or {}
             if not h.get("pos"):
@@ -601,7 +611,6 @@ class HostPlanner:
                 return {"ok": False, "kind": "approach", "error": f"approach of {gstep.get('obj')}: every grasp branch "
                         f"sweeps the wrist / gripper within {thr} m of the scene"}
         carrying = any(x["op"] == "navigate" for x in block) and g0["op"] == "grasp"
-        self._drive_memo = {}
         if self.scene is not None and carrying and self.lazy_carry:
             return self._block_lazy(block, g0, gstep, Qg, alive, cost, G, R, stance0, idx)
         r = self._rest(block, g0, gstep, Qg, alive, G, R, stance0, carrying)
@@ -631,6 +640,88 @@ class HostPlanner:
             return {"ok": False, "error": f"{len(idx)} grasp branches, none completes the block ({err})", "kind": "ik"}
         b = int(np.argmin(np.where(alive, cost, np.inf)))
         return {"ok": True, "error": "", "stance": stance, "q": Q[b, T.arm_idx].copy()}
+
+    # ------------------------------------------------------------------ lazy precheck (layout.plan_precheck)
+    def wrist_offsets(self):
+        """(gripper centre, end_link) positions in the IK tool frame. Both are rigid after the last arm joint, so the
+        last arm capsule of link_points (end_link .. gripper centre) is fixed once the tool pose is known; end_link is
+        None when the check at two configurations finds it is not rigid"""
+        if self._wrist is None:
+            np, T = self.np, self.T
+            ch = T.ch
+            i, Tf = ch.link_frame_index("arm_%s_end_link" % self.side[0])
+            out = []
+            for q in (self.home, 0.5 * (T.lo[T.arm_idx] + T.hi[T.arm_idx])):
+                frames, tool = ch.fk_frames(T.full(q[None]))
+                inv = np.linalg.inv(tool[0])
+                out.append(((inv @ (frames[0, -1] @ ch.T_post_link))[:3, 3], (inv @ (frames[0, i] @ Tf))[:3, 3]))
+            (gc, el), (gc2, el2) = out
+            rigid = np.allclose(gc, gc2, atol=1e-6) and np.allclose(el, el2, atol=1e-6)
+            self._wrist = (gc, el if rigid else None)
+        return self._wrist
+
+    def lazy_precheck(self, block, stance0):
+        """necessary-failure tests of a carrying grasp block before any IK (lazy collision checking): a failure here
+        means _block fails for every branch.
+        1. carry: per grasp candidate x carry option the carry point is known without IK (primitives.carry_point of
+           the grasp point), and with it the held object and the last arm capsule (end_link .. gripper centre, rigid
+           in the tool frame at the grasp orientation the lift keeps). They are a subset of _rest's carry envelope,
+           so their clearance along the drive bounds every branch's from above: all below CARRY_SCENE_CLEAR_M -> no
+           branch survives the lift (kind carry, as _rest reports it when a branch is IK-feasible there).
+        2. drive (holding): base box + idle arm at home along each navigate leg of the block = drive_check(holding)
+           of _rest, computed first and memoised (_rest reuses the verdict).
+        -> failure dict or None"""
+        np, PR = self.np, self.PR
+        g0 = block[0]
+        bi = next((k for k in range(1, len(block)) if block[k]["op"] == "lift"), None)
+        stance = list(stance0)
+        if bi is not None and all(x["op"] == "navigate" for x in block[1:bi]):
+            for x in block[1:bi]:
+                if x.get("path"):
+                    stance = list(x["path"][-1])
+            s = block[bi]
+            poses = PR.drive_poses(stance, block[bi + 1:])
+            if poses:
+                o = np.array(PR._yaw_to_base(stance0, g0["xyz"]))
+                obj = {"size": g0.get("size", [0.05, 0.05, 0.1]), "bottom_offset": g0.get("bottom_offset", 0.05),
+                       "round": g0.get("round")}
+                gc, el = self.wrist_offsets()
+                best = -np.inf
+                for g, Rc, _pre in PR._grasp_candidates(g0, stance0):
+                    g = np.asarray(g, float)
+                    Rm = Rc.as_matrix()
+                    off = g - o
+                    for opt in PR.carry_options(s):
+                        c = PR.carry_point(opt, g, s)
+                        po = PR.object_points(c, dict(obj, off=off))
+                        pts, rad = po, np.zeros(len(po))
+                        if el is not None:
+                            pa, ra = PR.arm_capsules(np.stack([c + Rm @ el, c + Rm @ gc]))
+                            pts, rad = np.concatenate([po, pa]), np.concatenate([rad, ra])
+                        cl, _ = PR.sweep_clearance(pts, rad, poses, scene=self.scene, cap=self.carry_clear + 0.05)
+                        best = max(best, cl)
+                        if best >= self.carry_clear:
+                            break
+                    if best >= self.carry_clear:
+                        break
+                if best < self.carry_clear:
+                    self.precheck_stats["carry"] += 1
+                    return {"ok": False, "kind": "carry", "precheck": True, "drives": self.drives,
+                            "sites": [x.get("site") for x in block if x["op"] == "navigate"],
+                            "error": f"carry: no grasp candidate x carry option clears the scene along the drive even "
+                                     f"with the arm cut at the wrist (best {best:.3f} m < {self.carry_clear}; precheck)"}
+        stance = list(stance0)
+        for k, x in enumerate(block[1:], 1):
+            if x["op"] == "navigate":
+                if k not in self._drive_memo:
+                    self._drive_memo[k] = self.drive_check(stance, x, holding=True)
+                if self._drive_memo[k]:
+                    self.precheck_stats["drive"] += 1
+                    return dict(self._drive_memo[k], precheck=True)
+            if x["op"] in ("navigate", "push_to") and x.get("path"):
+                stance = list(x["path"][-1])
+        self.precheck_stats["pass"] += 1
+        return None
 
     LAZY_CHUNK = 8                 # branches per batch of the lazy strict pass
     TURN_STEPS = 6                 # lift 'turn' (lying item stood up in the hand): orientation steps at the carry pose

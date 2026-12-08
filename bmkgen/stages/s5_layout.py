@@ -121,6 +121,25 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #                     profiles after 1-4 attempts) (12-07 profile: failed plan checks are 95-99 % of s5
 #                     CPU, replans 58-78 %; slot accepted draws all needed 4-5 attempts and ended turn_first / follow,
 #                     plc3 accepted draws all passed at attempt 1)
+#   feas_prior        learned feasibility prior (bmkgen/feas_prior.py): a per-task logistic regression on the layout
+#                     geometry, trained online from the task's plan-checked draws, skips draws that score below the
+#                     feas_q quantile of the labelled ones once >= feas_min_pos passes among >= feas_min_n labelled
+#                     draws, lowered to feas_loo x the lowest leave-one-out rank of a passing draw (weak features skip
+#                     little); a feas_eps share of seeds is always plan-checked (exploration). Labels are appended to
+#                     artifacts/s5_feas/<task>.jsonl; feas_warm also trains from that file (earlier runs)
+#   ik_backend        IK backend of the s5 plan checks (bmkgen/kin_fast.py: cpu = fused C++ build, numpy, cuda, auto);
+#                     env BMKGEN_IK wins; restored after s5 so later stages keep theirs (12-08 combined A/B with
+#                     feas_prior on: s5 wall 1500 -> 835 s over plc3/grs3/slot/hri, same layouts)
+#   plan_precheck     lazy collision checking in the host expand (reach_check.HostPlanner.lazy_precheck): before a
+#                     carrying grasp block's IK, the held object + wrist capsule of every grasp candidate x carry option
+#                     (no IK needed) and the holding drive legs (base + idle arm) are swept against the scene with the
+#                     same thresholds; a block that must fail is rejected without IK and replanned as before
+#                     (default on; 12-08 A/B, same accepted layouts: CPU grs3 -42 %, plc3 -60 %, slot -27 %, hri -11 %)
+#   constraint_gen    cart templates (shelf_to_cart, cart_to_surface) draw two near stances only when the turn
+#                     between them clears the scene (bmkgen/s5_constraints.py: drive envelope, yaw profiles and threshold
+#                     of the plan check); constraint_raw_share of the draws (seeded) stay unconstrained. The cart park gap
+#                     / stance >= FLOOR_OBJ_DRIVE_CLEAR_M from the cart applies always. 12-08 A/B (6 workers): plc3 12/12
+#                     in 124 vs 1226 tries, CPU -91 %; grs3 6/6 vs 5/6, CPU -76 %; other templates unchanged
 #   (robot plugins read their own layout keys here, e.g. curobo_prefilter / curobo_python of the R1 Pro
 #                     plugin robots/galaxea_r1pro: RobotPlugin.s5_accept_check)
 PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported": False, "verify_rounds": 3, "workers": 0,
@@ -128,7 +147,11 @@ PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported"
                  "plan_carry_replans_max": 3,  # PLAN_ATTEMPTS_MAX / PLAN_CARRY_REPLANS_MAX
                  "drive_clearance": True, "irm": True, "host": "local", "verify_host": None, "verify_procs": 0,
                  "plan_timeout_s": None, "plan_mode_prior": False, "plan_prior_attempts": 2,
-                 "plan_prior_min_acc": 3, "plan_prior_share": 0.75}
+                 "plan_prior_min_acc": 3, "plan_prior_share": 0.75,
+                 "feas_prior": True, "feas_warm": False, "feas_q": 0.5, "feas_eps": 0.15, "feas_min_pos": 3,
+                 "feas_min_n": 100, "feas_refit": 25, "feas_l2": 1.0, "feas_loo": 0.8,
+                 "plan_precheck": True,
+                 "constraint_gen": True, "constraint_raw_share": 0.15, "ik_backend": "cpu"}
 IRM_TEMPLATES = ("pick_place", "fetch_from_shelf")
 IRM_TOP = 3                      # the sampler picks one of the best IRM_TOP stances at random (layout diversity)
 IRM_SCENE_TOP = 12               # stances ranked by the IRM that get the scene-clearance test per query
@@ -372,7 +395,7 @@ class World:
             from .. import reach_check
             st = self.rc["init_state"]
             self._planner = reach_check.HostPlanner(self.card, self.rc["arm"], st["body_state"], st["init_arm"],
-                                                    scene=self.scene())
+                                                    scene=self.scene(), precheck=bool(self.cfg.get("plan_precheck")))
         return self._planner
 
     def scene(self):
@@ -2195,6 +2218,19 @@ def short_hint(rej: dict, tries: int):
 
 
 def run(ctx) -> dict:
+    """s5 with the plan checks on layout.ik_backend (default cpu) unless env BMKGEN_IK is set (workers fork)"""
+    from .. import kin_fast
+    old = kin_fast.backend()
+    if not os.environ.get("BMKGEN_IK"):
+        lay = (getattr(ctx.p, "raw", None) or {}).get("layout") or {}
+        kin_fast.set_backend(str(lay.get("ik_backend") or PLAN_DEFAULTS["ik_backend"]))
+    try:
+        return _run(ctx)
+    finally:
+        kin_fast.set_backend(old)
+
+
+def _run(ctx) -> dict:
     for k in [k for k in ctx.review.items if k.startswith("s5.")]:   # stale items of earlier runs
         ctx.review.items.pop(k)
     w = World(ctx)
@@ -2236,6 +2272,7 @@ def run(ctx) -> dict:
     if w.cfg.get("plan_check") and w.plan_model == "g2":
         w.scene()                            # built once before the sampling workers fork
         w.irm_map()
+    _feas_warm(ctx, w, states)
     _fill_all(w, states, list(states), n_workers(w), ctx.log, ctx=ctx)
     timing = {"sample_s": round(time.time() - t0, 1)}
     if w.cfg.get("plan_check") and w.cfg.get("verify_expand"):
@@ -2247,6 +2284,7 @@ def run(ctx) -> dict:
             st["rej"]["reserve_unused"] = st["rej"].get("reserve_unused", 0) + len(st["acc"]) - rules.LAYOUTS_PER_TASK
             st["acc"] = st["acc"][:rules.LAYOUTS_PER_TASK]
     summary["timing"] = timing
+    _feas_save(ctx, w, states)
     for t in tasks:
         st = states[t.task_id]
         acc, rej, tries = st["acc"], st["rej"], st["tries"]
@@ -2493,12 +2531,16 @@ def _similar_keys(a: dict, b: dict) -> bool:
     return d1 < DIVERSE_M and d2 < DIVERSE_M and d3 < 0.3
 
 
-def _draw(w: World, t: TaskSpec, seed: int, skip, acc_keys=None, prior=None) -> dict:
+def _draw(w: World, t: TaskSpec, seed: int, skip, acc_keys=None, prior=None, feas=None) -> dict:
     """one draw of a task: sample, static checks, plan check - a pure function of (task, seed, World). acc_keys: the
     task's accepted layouts when the draw was issued (_sim_key): a draw similar to one of them is a duplicate when it
     is folded (accepted layouts only grow), so its plan check is skipped (12-04 dfm2: 137 of 173 draws duplicates)"""
     try:
-        L = Sampler(w, t, np.random.default_rng(seed)).sample()
+        S = Sampler(w, t, np.random.default_rng(seed))
+        if w.cfg.get("constraint_gen"):          # bmkgen/s5_constraints.py; a seeded share of the draws stays raw
+            from .. import s5_constraints
+            S.cg_on = not s5_constraints.raw_draw(w, seed)
+        L = S.sample()
     except SampleError as e:
         return {"kind": "sample", "key": "sample: " + str(e).split(" on ")[0].split(" for ")[0]}
     except KeyError as e:
@@ -2514,7 +2556,18 @@ def _draw(w: World, t: TaskSpec, seed: int, skip, acc_keys=None, prior=None) -> 
     if acc_keys and any(_similar_keys(_sim_key(L), k) for k in acc_keys):
         return {"kind": "ok", "L": L, "dup": True}
     if w.cfg.get("plan_check"):          # computed even if the fold finds a duplicate drawn later (then unused)
+        F = None
+        if w.cfg.get("feas_prior"):      # layout.feas_prior: skip draws the task's learned gate scores low
+            from .. import feas_prior as FP
+            F = FP.features(w, t, L)
+            sk, sc = FP.skip(feas, F, seed)
+            if sk:
+                checks["plan"] = {"ok": False, "detail": {"model": "feas_prior", "kind": "feas_skip",
+                                                          "score": round(sc, 4), "thr": round(feas["thr"], 4)}}
+                return {"kind": "ok", "L": L, "feas_skip": True}
         checks["plan"] = plan_check(w, t, L, prior) if prior else plan_check(w, t, L)
+        if F is not None:
+            return {"kind": "ok", "L": L, "feat": F}
     return {"kind": "ok", "L": L}
 
 
@@ -2541,6 +2594,13 @@ def _fold(w: World, st: dict, d: dict):
             bump(f"any:{c}")
     else:
         L = d["L"]
+        if d.get("feas_skip"):
+            bump("feas_skip")
+            return
+        if d.get("feat") is not None:     # feas_prior label (also for a draw the fold finds duplicate)
+            st.setdefault("feas", []).append((d["feat"], int(bool(L.checks["plan"]["ok"]))))
+            st.setdefault("feas_new", []).append({"seed": L.seed, "ok": bool(L.checks["plan"]["ok"]),
+                                                  "kind": L.checks["plan"]["detail"].get("kind"), "f": d["feat"]})
         if d.get("dup") or any(_similar(L, a) for a in acc):
             bump("duplicate")
             return
@@ -2571,9 +2631,50 @@ def _fold(w: World, st: dict, d: dict):
 
 
 def _draw_job(job):
-    tid, seed, skip, keys, prior = job
+    tid, seed, skip, keys, prior, feas = job
+    if feas:
+        return _draw(_POOL_W, _POOL_T[tid], seed, skip, keys, prior=prior, feas=feas)
     return _draw(_POOL_W, _POOL_T[tid], seed, skip, keys, prior=prior) if prior else \
         _draw(_POOL_W, _POOL_T[tid], seed, skip, keys)
+
+
+def _feas_of(w: World, st: dict) -> Optional[dict]:
+    """layout.feas_prior: the task's gate (feas_prior.gate) from its labelled draws, refit every feas_refit labels"""
+    if not (w.cfg.get("plan_check") and w.cfg.get("feas_prior")):
+        return None
+    D = st.get("feas") or []
+    c = st.get("feas_gate")
+    if c is not None and len(D) - c[0] < int(w.cfg.get("feas_refit") or 25) and \
+            (c[1] is not None or sum(y for _, y in D) <= c[2]):
+        return c[1]
+    from .. import feas_prior as FP
+    g = FP.gate([f for f, _ in D], [y for _, y in D], w.cfg)
+    st["feas_gate"] = (len(D), g, sum(y for _, y in D))
+    return g
+
+
+def _feas_warm(ctx, w: World, states: Dict[str, dict]):
+    """layout.feas_warm: labels of earlier runs (artifacts/s5_feas/<task>.jsonl) start each task's gate data"""
+    if not (w.cfg.get("feas_prior") and w.cfg.get("feas_warm")) or ctx is None:
+        return
+    for tid, st in states.items():
+        p = ctx.art / "s5_feas" / f"{tid}.jsonl"
+        if p.exists():
+            rows = [json.loads(x) for x in p.read_text().splitlines() if x.strip()]
+            st["feas"] = [(r["f"], int(bool(r["ok"]))) for r in rows] + list(st.get("feas") or [])
+
+
+def _feas_save(ctx, w: World, states: Dict[str, dict]):
+    if not w.cfg.get("feas_prior") or ctx is None:
+        return
+    d = ctx.art / "s5_feas"
+    for tid, st in states.items():
+        new = st.pop("feas_new", None)
+        if new:
+            d.mkdir(parents=True, exist_ok=True)
+            with open(d / f"{tid}.jsonl", "a") as fh:
+                for r in new:
+                    fh.write(json.dumps(r) + "\n")
 
 
 def _prior_of(w: World, st: dict) -> Optional[dict]:
@@ -2593,7 +2694,11 @@ def _fill_parallel(w: World, states: Dict[str, dict], ids: List[str], workers: i
             st = states[tid]
             while not _settled(w, st):
                 pr = _prior_of(w, st)
+                fz = _feas_of(w, st)
                 keys = [_sim_key(a) for a in st["acc"]]
+                if fz:
+                    _fold(w, st, _draw(w, st["task"], _seed(st, 0), st.get("skip"), keys, prior=pr, feas=fz))
+                    continue
                 _fold(w, st, _draw(w, st["task"], _seed(st, 0), st.get("skip"), keys, prior=pr) if pr else
                       _draw(w, st["task"], _seed(st, 0), st.get("skip"), keys))
         return
@@ -2616,7 +2721,7 @@ def _fill_parallel(w: World, states: Dict[str, dict], ids: List[str], workers: i
                     while len(fut_of) < cap and issued[tid] < per and st["tries"] + issued[tid] < n_try:
                         k = issued[tid]
                         f = ex.submit(_draw_job, (tid, _seed(st, k), st.get("skip"), [_sim_key(a) for a in st["acc"]],
-                                                  _prior_of(w, st)))
+                                                  _prior_of(w, st), _feas_of(w, st)))
                         fut_of[f] = (tid, k)
                         issued[tid] += 1
                 if not fut_of:

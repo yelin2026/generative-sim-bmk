@@ -32,6 +32,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from . import kin_fast as _fast
 from . import rules
 
 PKG_PREFIX = "bmkgen:"          # robot files shipped in the package (bmkgen/robots/*): valid on every host the code runs on
@@ -482,8 +483,13 @@ class Chain:
                     q_rest=None, P: Optional[IKParams] = None):
         """batched DLS: N targets at once.
         p_t (N,3); rot_t (N,3,3) for mode "pose", (N,3) unit approach for "axis", ignored for "pos"; Q0 (N,n).
-        returns Q (N,n), pos_err (N,), rot_err (N,) [rad], constraint violation (N,) [m or rad]"""
+        returns Q (N,n), pos_err (N,), rot_err (N,) [rad], constraint violation (N,) [m or rad]
+        Without constraints and with env BMKGEN_IK=cpu|cuda|auto the rows run on bmkgen/ik_kernel.cu (kin_fast)."""
         P = P or IKParams()
+        if not constraints and _fast.backend() != "numpy":     # env BMKGEN_IK=cpu|cuda|auto: fused kernel (kin_fast)
+            r = _fast.solve(self, p_t, rot_t, Q0, active, lo, hi, mode, q_rest, P)
+            if r is not None:
+                return r[:4]
         Q = np.clip(np.array(Q0, float), lo, hi)
         N = Q.shape[0]
         q_rest = np.clip(self.q_default if q_rest is None else np.asarray(q_rest, float), lo, hi)
