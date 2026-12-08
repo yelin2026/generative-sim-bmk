@@ -492,11 +492,17 @@ class Oracle:
              "start": start, "attach": None}
         Lg = [self.l7(Tbi @ c["Tw"][0]).tolist() for c in ok_c]
         Lp = [self.l7(Tbi @ c["Tw"][1]).tolist() for c in ok_c]
-        rg = self.cu.request(dict(w, cmd="ik", poses=Lg, disable=["right_arm_link7"], exclude=[self.p["obj"]]), 60)
+        rg = self.cu.request(dict(w, cmd="ik", poses=Lg, disable=[], exclude=[self.p["obj"]]), 60)
+        rg_off = self.cu.request(dict(w, cmd="ik", poses=Lg, disable=["right_arm_link7"], exclude=[self.p["obj"]]), 60)
         rp = self.cu.request(dict(w, cmd="ik", poses=Lp, disable=[], exclude=[]), 60)
         if "ok" not in rg or not isinstance(rg.get("ok"), list) or not isinstance(rp.get("ok"), list):
             self.log(f"curobo: grasp IK check failed ({rg.get('status')} / {rp.get('status')})")
             return None
+        # grasp pose with the hand spheres on first (wrist / palm clear of basket walls and shelf posts), then off
+        hand_on = any(a and b for a, b in zip(rg["ok"], rp["ok"]))
+        if not hand_on and isinstance(rg_off.get("ok"), list):
+            self.log("curobo grasp check: no grasp with the hand clear of the scene, hand spheres off")
+            rg = rg_off
         feas = [(c, a, b) for c, a, b in zip(ok_c, rg["ok"], rp["ok"])]
         self.log("curobo grasp check: " + ", ".join(f"{c['mode'][0]}{c['yaw']}:{int(a)}{int(b)}" for c, a, b in feas),
                  curobo={"seg": "grasp_check", "ok": any(a and b for _, a, b in feas), "n": len(feas),
@@ -902,8 +908,20 @@ class Oracle:
                "goal": {"T": np.asarray(goal["T"]).tolist()} if "T" in goal else
                {"q": {k: float(v) for k, v in goal["q"].items() if k in self.rob.arm + self.rob.torso}},
                "constraint": constraint, "disable": list(disable), "attach": attach, "check_start": check_start}
-        r = self.cu.request(req, timeout=90)
         tries = 1
+        r = None
+        if "right_arm_link7" in req["disable"]:
+            # hand spheres on first: the target is out of the world, so only the basket wall / shelf can touch them
+            # (12-08 PLC-3 L12-L14: with the hand off, the planned grasp put the wrist 4 cm into the cart wall and the
+            # hand stopped 17 cm above the can)
+            r = self.cu.request(dict(req, disable=[d for d in req["disable"] if d != "right_arm_link7"]), timeout=90)
+            if r.get("ok"):
+                req = dict(req, disable=[d for d in req["disable"] if d != "right_arm_link7"])
+            else:
+                tries += 1
+                r = None
+        if r is None:
+            r = self.cu.request(req, timeout=90)
         if not r.get("ok") and check_start and "INVALID_START" in str(r.get("status")):
             # start touching something (contact, a sphere fit graze): plan anyway, the path itself is checked
             r = self.cu.request(dict(req, check_start=False, attach="keep"), timeout=90)
