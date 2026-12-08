@@ -16,7 +16,13 @@ pick_place phases:
   carry    palm to a carry pose near the body (pelvis frame), waist back to 0
   walk_p   nav_goal + base_goal corrections to the place stance
   place    the held object's origin onto the plan's place target (palm moved by target - object, orientation kept),
-           PLACE_ABOVE higher, then release -> up -> home -> hold
+           PLACE_ABOVE higher, then release -> up -> back -> home -> hold
+  staged place (place_slot by default, ORACLE_PLACE_STAGE=slot|all|off; 12-08 PLC-2):
+           walk_p to the stage STAGE_BACK behind the place stance (all turning away from the counter) -> tuck (palm low
+           and close) -> approach (straight to the place stance) -> hoist (item straight up to the place_pre height,
+           palm square to the slot, item upright) -> place_pre (over the slot, Cartesian) -> place_hold -> place_fix
+           (measured item error) -> place (down to TOUCH_ABOVE) -> place_touch x2 (item bottom RELEASE_GAP over the
+           surface, within the judge's 4 cm) -> release -> retreat (palm back along its x) -> up -> back -> home
 """
 import argparse
 import json
@@ -126,11 +132,34 @@ MEAS_WAIST = os.environ.get("ORACLE_MEAS_WAIST", "0") == "1"   # s1c6: with the 
 # keeps holding the stance of the last base_goal (REACH_KEEP=1)
 SETTLE_MIN_S, SETTLE_MAX_S, SETTLE_V = 0.8, 4.0, 0.03     # s, s, m/s pelvis speed counted as still
 PLACE_PRE_UP = 0.15
+# place staging (12-08 PLC-2 analysis of 40 failed episodes: the neighbours were knocked by the CARRIED item while the
+# robot walked / turned into the place stance -- carry height puts the item bottom ~0.90 m, below the can tops ~1.0 m,
+# 0.30 m ahead and 0.20 m right of the pelvis, in line with the right neighbour): stop STAGE_BACK behind the place
+# stance, hoist the item to the place_pre height (bottom PLACE_ABOVE + PLACE_PRE_UP over the target) with the palm
+# turned square to the neighbour line (approach along the stance heading, fingers not between the neighbours), then
+# step straight forward to the stance; place_pre / place / up are straight Cartesian paths, place_fix corrects the
+# measured item position over the slot before the descent, home is a slow joint move
+PLACE_STAGE = os.environ.get("ORACLE_PLACE_STAGE", "slot")    # slot (place_slot only) | all | off
+STAGE_BACK = 0.30
+HOIST_OBJ_X = 0.34                            # item centre ahead of the pelvis while hoisted (0.28: palm at the
+                                              # chest, yaw 0 out of reach -> +-30 deg picked, 12-08 s1 L0)
+PLACE_YAWS = [0, -10, 10, -20, 20, -30, 30]   # palm yaw rel. to the place stance heading, first with a good IK
+FIX_CLIP = 0.06
+PLACE_VER = "stage12"                          # place-flow revision (in the oracle log)
+TOUCH_ABOVE = 0.03                            # place stops this high over the release point, place_touch finishes
+TUCK_PALM = [0.14, -0.26]                     # palm x, y (pelvis frame) for the walk from the stage to the place stance
+TUCK_ITEM_UP, TUCK_Z_MAX = 0.14, 0.33         # item centre over the place target / palm height cap (pelvis frame)
+REAPPROACH_COST, REAPPROACH_MAX = 0.02, 2     # place_pre out of reach after the approach: stand corrections again
+RETREAT_M = 0.08                              # palm back along its x after the release, before going up
+TOUCH1_GAP = 0.02                             # item bottom over the surface after the first touch correction
+RELEASE_GAP = 0.006                           # item bottom over the surface when the fingers open
+CART_N = 8                                    # waypoints of a Cartesian arm path
 SLOW = float(os.environ.get("ORACLE_SLOW", "1.0"))          # arm phase durations x this (sub-test B / C, 12-07)
 RAISE_UP = float(os.environ.get("ORACLE_RAISE_UP", str(RAISE_UP)))   # via point height over the pre-grasp
 DUR = {"abort": 1.2, "abort_home": 1.6, "waist": 1.4, "raise": 1.5, "pre": 2.0, "grasp": 1.5, "close": 1.2, "lift": 1.6, "carry": 1.8,
-       "place_pre": 2.5, "place": 2.5, "release": 1.0, "up": 1.0, "back": 1.5, "home": 2.0}
-DUR = {k: (v * SLOW if k in ("waist", "raise", "pre", "grasp", "lift", "carry", "place_pre", "place", "up", "home") else v)
+       "place_pre": 2.5, "place": 2.5, "release": 1.0, "up": 1.5, "back": 1.5, "home": 2.5,
+       "hoist": 2.5, "place_fix": 1.2, "place_hold": 1.2, "place_touch": 1.5, "touch_hold": 1.0, "retreat": 1.5, "tuck": 2.0, "touch_hold2": 0.8, "place_touch2": 1.2}
+DUR = {k: (v * SLOW if k in ("waist", "raise", "pre", "grasp", "lift", "carry", "place_pre", "place", "up", "home", "hoist") else v)
        for k, v in DUR.items()}
 
 
@@ -165,6 +194,25 @@ def pose_T(p7):
     return T
 
 
+def upright_R(Tm, To, yaw):
+    """palm rotation (world) that stands the held item upright (its z axis vertical, the item rigid in the hand as now:
+    s4 L0 held the Cola 17.8 deg tilted from the grasp and it fell over when released) with the palm x axis at `yaw`"""
+    v = Tm[:3, :3].T @ To[:3, 2]                 # item axis in the palm frame
+    v = v / np.linalg.norm(v)
+    ez = np.array([0.0, 0.0, 1.0])
+    ax = np.cross(v, ez)
+    sn, cs = np.linalg.norm(ax), float(v @ ez)
+    if sn < 1e-6:
+        R1 = np.eye(3) if cs > 0 else np.diag([1.0, -1.0, -1.0])
+    else:
+        k = ax / sn
+        K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+        R1 = np.eye(3) + sn * K + (1 - cs) * K @ K      # palm orientation with R1 @ v = ez
+    y1 = math.atan2(R1[1, 0], R1[0, 0])
+    c, s = math.cos(yaw - y1), math.sin(yaw - y1)
+    return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.0]]) @ R1
+
+
 class Oracle:
     def __init__(self, plan, robot_usd, log, policy="oracle", idle_file="", mode="full"):
         """mode: full | grasp (fixed base at the grasp stance: plan + reach + grasp + lift, then hold; sub-tests O1/O2)
@@ -180,7 +228,8 @@ class Oracle:
     def log(self, msg, **kv):
         print(f"[ORACLE] {msg}", flush=True)
         if self.logf:
-            self.logf.write(json.dumps({"t": time.time(), "phase": self.phase, "msg": msg, **kv}) + "\n")
+            self.logf.write(json.dumps({"t": time.time(), "st": getattr(self, "t_now", None), "phase": self.phase, "msg": msg,
+                                        **kv}, default=float) + "\n")
             self.logf.flush()
 
     @staticmethod
@@ -334,6 +383,101 @@ class Oracle:
         rows = [(q0 + (q1 - q0) * 0.5 * (1 - math.cos(math.pi * (i + 1) / n))).tolist() for i in range(n)]
         return {"joint_names": names, "q": rows}, c
 
+    def cart_path(self, obs, T_world, dur, n=CART_N):
+        """joint rows along the straight line (position; orientation slerped) from the last commanded palm pose (or the
+        measured one) to T_world, each waypoint solved by the oracle IK seeded with the previous solution (branch kept);
+        q_rows' joint-space interpolation curves the palm off the line between the neighbours of a slot"""
+        from tools.g1.arm_ik import interp_T, pose7_to_T
+        kin = self.armkin()
+        Tb = self.base_T(obs)
+        Tb_inv = np.linalg.inv(Tb)
+        jn = list(obs["joint_names"])
+        q_now = {n_: float(obs["q"][jn.index(n_)]) for n_ in ARM_R + ["waist_yaw_joint"] if n_ in jn}
+        T0 = getattr(self, "cmdW", None)
+        if T0 is None:
+            T0 = Tb @ pose7_to_T(np.asarray(obs["ee_pose"]["right"], dtype=float))
+        q = {j: 0.0 for j in kin.jp}
+        q.update(q_now)
+        names = ARM_R + ["waist_yaw_joint"]
+        sols, cmax = [np.array([q_now.get(n_, 0.0) for n_ in names])], 0.0
+        for k in range(1, n + 1):
+            Tk = interp_T(T0, T_world, k / n)
+            for _ in range(3):
+                q, pe, re = kin.ik("right", Tb_inv @ Tk, q, iters=60, max_step=0.3)
+            cmax = max(cmax, pe + re / 300)
+            sols.append(np.array([float(q[n_]) if n_ != "waist_yaw_joint" else q_now.get(n_, 0.0) for n_ in names]))
+        steps = max(n, int(round(dur * 25)))
+        rows = []
+        for i in range(steps):
+            a = 0.5 * (1 - math.cos(math.pi * (i + 1) / steps)) * n
+            k = min(int(a), n - 1)
+            rows.append((sols[k] + (sols[k + 1] - sols[k]) * (a - k)).tolist())
+        self.cmdW = T_world.copy()
+        return {"joint_names": names, "q": rows}, cmax
+
+    def enter_tuck(self, obs):
+        """at the place stage: palm low and close (TUCK_PALM, pelvis frame, orientation kept) for the straight walk to
+        the place stance: the item stays well behind the neighbour line (carry: item front 4 cm behind the cans at
+        the stance, SONIC overshoots 5 cm)"""
+        from tools.g1.arm_ik import pose7_to_T
+        Tp = pose7_to_T(np.asarray(obs["ee_pose"]["right"], dtype=float))
+        # high: item bottom ~TUCK_ITEM_UP over the place surface, above the neighbour tops, so a SONIC overshoot of
+        # the approach (s5 L2: 13 cm forward + sideways, the low tucked item hit a neighbour) passes over them
+        dz = float(self.site("place")["xyz"][2]) + TUCK_ITEM_UP - float(self.obj_T(obs)[2, 3])
+        z0 = min(TUCK_Z_MAX, float(Tp[2, 3]) + dz)
+        for z in (z0, z0 - 0.04, z0 - 0.08, z0 - 0.12):          # s5b L2: the high tuck out of reach for that grasp
+            Tp[:3, 3] = [TUCK_PALM[0], TUCK_PALM[1], z]
+            act, c = self.q_rows(obs, Tp, DUR["tuck"])
+            if c <= 0.01:
+                break
+        if c > 0.01:
+            self.log(f"tuck pose IK cost {c:.4f}: keep the carry pose")
+            return {"gripper": [[0.0, 1.0]]}
+        self.log(f"tuck: palm (pelvis) {np.round(Tp[:3, 3], 3).tolist()}, IK cost {c:.4f}", cost=c)
+        return {**act, "gripper": [[0.0, 1.0]]}
+
+    def enter_hoist(self, obs):
+        """at the place stance (after the tucked approach): item straight up to the place_pre height, palm yaw square to the slot (first of PLACE_YAWS whose
+        hoist / over-the-slot / place poses the oracle IK reaches, the last two in the frame of the place stance)"""
+        from tools.g1.arm_ik import pose7_to_T
+        Tb = self.base_T(obs)
+        Tm = Tb @ pose7_to_T(np.asarray(obs["ee_pose"]["right"], dtype=float))
+        To = self.obj_T(obs)
+        p_in = Tm[:3, :3].T @ (To[:3, 3] - Tm[:3, 3])        # item centre in the palm frame (grasp as it is)
+        if np.linalg.norm(p_in) > 0.25:
+            self.log(f"hoist: item {np.linalg.norm(p_in):.2f} m from the palm, not held: failed")
+            self.nxt(obs, "failed")
+            return {"gripper": [[0.0, 0.0]]}
+        x, y, yd = self.stance("place")
+        tgt = np.asarray(self.site("place")["xyz"], float)
+        zh = float(tgt[2]) + PLACE_ABOVE + PLACE_PRE_UP
+        Ts = Tb                                  # hoisted standing at the place stance (stage9: walking hoisted swayed)
+        by = math.atan2(Tb[1, 0], Tb[0, 0])
+        ohw = To[:, 3].copy()                    # straight up from the tucked item
+        ohw[2] = zh
+        best = None
+        for dyaw in PLACE_YAWS:
+            R = upright_R(Tm, To, math.radians(yd + dyaw))
+            Th, Tp, Tl = np.eye(4), np.eye(4), np.eye(4)
+            for T_, o_ in ((Th, ohw[:3]), (Tp, tgt + [0, 0, PLACE_ABOVE + PLACE_PRE_UP]), (Tl, tgt + [0, 0, PLACE_ABOVE])):
+                T_[:3, :3], T_[:3, 3] = R, np.asarray(o_, float) - R @ p_in
+            # the over-the-slot / place poses decide (s1 L0: +30 deg chosen by the hoist alone, place IK 0.077,
+            # released 5 cm short); the hoist is far from everything and may be approximate
+            c = self.ik_cost([np.linalg.inv(Ts) @ Tp, np.linalg.inv(Ts) @ Tl], 0.0) + 0.25 * self.ik_cost([np.linalg.inv(Tb) @ Th], 0.0)
+            if best is None or c < best[0] - 0.002:
+                best = (c, dyaw, R, Th)
+            if c < 0.004:
+                break
+        c, dyaw, R, Th = best
+        self.plan_k.update(place_Rw=R, obj_in_palm=p_in)
+        tilt = math.degrees(math.acos(max(-1.0, min(1.0, float(To[2, 2])))))
+        self.cmdW = None
+        act, c2 = self.cart_path(obs, Th, DUR["hoist"], n=4)
+        self.log(f"hoist: item {np.round(To[:3, 3], 3).tolist()} -> {np.round(ohw[:3], 3).tolist()}, palm yaw "
+                 f"{dyaw:+d} deg vs the stance (base yaw {math.degrees(by):.0f}, stance {yd:.0f}), item tilt {tilt:.1f} deg "
+                 f"(palm turned to stand it upright), plan IK cost {c:.4f}, path {c2:.4f}", cost=c, dyaw=dyaw, tilt=tilt)
+        return {**act, "gripper": [[0.0, 1.0]]}
+
     def lift_target(self, obs):
         """palm LIFT straight up from where it is now (world)"""
         from tools.g1.arm_ik import pose7_to_T
@@ -422,7 +566,7 @@ class Oracle:
         c, w, o = best
         self.plan_k = {"round": self.is_round(), "obj0": self.obj_T(obs)[:3, 3].copy(), "objR0": self.obj_T(obs)[:3, :3].copy(), "cost": c, "waist": w, "grasp": o["Tw"][0], "pre": o["Tw"][1], "lift": o["Tw"][2], "g": o["g"],
                        "kind": o["kind"], "pw": o["pw"], "base": list(obs["base_pose"][:2]), "Tb": self.base_T(obs),
-                       "opt": (o["g"], o["flip"])}
+                       "opt": (o["g"], o["flip"]), "obj_z0": float(self.obj_T(obs)[2, 3])}
         rel = np.linalg.inv(o["Tw"][0])[:3, :3] @ (self.obj_T(obs)[:3, 3] - o["Tw"][0][:3, 3])
         self.log(f"grasp plan: grasp #{o['g']} {o['kind']} option {o['flip']} waist {math.degrees(w):.0f} deg IK cost {c:.4f} "
                  f"obj-in-palm(plan) {np.round(rel, 3).tolist()}",
@@ -447,8 +591,18 @@ class Oracle:
         self.log(f"{self.phase} -> {phase} {json.dumps(ev) if ev else ''}", **ev)
         self.phase, self.t_phase = phase, float(obs["t"])
 
+    def staged(self):
+        return PLACE_STAGE == "all" or (PLACE_STAGE == "slot" and self.p.get("template") == "place_slot")
+
+    def stance(self, key):
+        """site stance [x, y, yaw_deg]; place_stage = the place stance STAGE_BACK behind along its heading"""
+        if key == "place_stage":
+            x, y, yd = self.site("place")["stance"]
+            return [x - STAGE_BACK * math.cos(math.radians(yd)), y - STAGE_BACK * math.sin(math.radians(yd)), yd]
+        return self.site(key)["stance"]
+
     def walk_cmd(self, obs, key):
-        st = next(s for s in self.p["sites"] if s["key"] == key)["stance"]
+        st = self.stance(key)
         g = self.rel_goal(obs, st)
         self.stop_base = False
         if math.hypot(g[0], g[1]) > 0.6:
@@ -458,18 +612,21 @@ class Oracle:
         return {"base_goal": [float(v) for v in g]}
 
     def walk_step(self, obs, el, key, after):
-        if not (obs.get("goal_done") or obs.get("goal_blocked")) and el < 40.0:
+        if not (obs.get("goal_done") or obs.get("goal_blocked")) and el < (20.0 if self.phase == "approach" else 40.0):
             return {}
         if el < 0.5:
             return {}
-        st = next(s for s in self.p["sites"] if s["key"] == key)["stance"]
+        st = self.stance(key)
         g = self.rel_goal(obs, st)
-        if math.hypot(g[0], g[1]) > 0.6 and self.base_tries < BASE_TRIES:
+        # the hoisted approach gets more stand corrections (s4 L2: SONIC wandered 40 s, stopped 8 cm short, place out
+        # of reach, the item released in the air)
+        tries_max = BASE_TRIES + (3 if self.phase == "approach" else 0)
+        if math.hypot(g[0], g[1]) > 0.6 and self.base_tries < tries_max:
             self.base_tries += 1
             self.t_phase = float(obs["t"])
             self.log(f"stand point {np.round(g, 3).tolist()} away after the walk: nav_goal again ({self.base_tries})")
             return self.walk_cmd(obs, key)
-        tol, tries = (PRECISE_TOL, PRECISE_TRIES) if PRECISE else (STAND_TOL, BASE_TRIES)
+        tol, tries = (PRECISE_TOL, max(PRECISE_TRIES, tries_max)) if PRECISE else (STAND_TOL, tries_max)
         if (math.hypot(g[0], g[1]) > tol[0] or abs(g[2]) > tol[1]) and self.base_tries < tries:
             self.base_tries += 1
             self.t_phase = float(obs["t"])
@@ -504,6 +661,8 @@ class Oracle:
             self.log("stand up")
             return {"base_height": STAND_Z}
         if phase == "walk_p":
+            return self.walk_cmd(obs, "place_stage" if self.staged() else "place")
+        if phase == "approach":
             return self.walk_cmd(obs, "place")
         self.stop_base = True
         if phase == "plan_g":
@@ -583,6 +742,100 @@ class Oracle:
             w = self.plan_k["waist"]
             return {"ee": {"right": [T_to_pose7(Tp)]}, "ee_duration_s": DUR["carry"],
                     "joint_names": ["waist_yaw_joint"], "q": [[w * (1 - (i + 1) / n)] for i in range(n)], "gripper": [[0.0, 1.0]]}
+        if phase == "hoist":
+            return self.enter_hoist(obs)
+        if phase == "tuck":
+            return self.enter_tuck(obs)
+        if phase == "place_pre" and self.plan_k.get("place_Rw") is not None:
+            # staged: item over the slot at the hoist height, palm orientation of the hoist, straight Cartesian path
+            To = self.obj_T(obs)
+            tgt = np.asarray(self.site("place")["xyz"], float)
+            from tools.g1.arm_ik import pose7_to_T
+            Tm = self.base_T(obs) @ pose7_to_T(np.asarray(obs["ee_pose"]["right"], dtype=float))
+            Rw = self.plan_k["place_Rw"]          # re-level from the item as it sits in the hand now (it may slip)
+            self.plan_k["place_Rw"] = upright_R(Tm, To, math.atan2(Rw[1, 0], Rw[0, 0]))
+            self.plan_k["obj_in_palm"] = Tm[:3, :3].T @ (To[:3, 3] - Tm[:3, 3])
+            Tpre = np.eye(4)
+            Tpre[:3, :3] = self.plan_k["place_Rw"]
+            Tpre[:3, 3] = tgt + np.array([0, 0, PLACE_ABOVE + PLACE_PRE_UP]) - Tpre[:3, :3] @ self.plan_k["obj_in_palm"]
+            self.plan_k.update(obj_pre=tgt + np.array([0, 0, PLACE_ABOVE + PLACE_PRE_UP]))
+            self.cmdW = None                    # the robot walked since the hoist: start from the measured palm
+            act, c = self.cart_path(obs, Tpre, DUR["place_pre"])
+            if c > REAPPROACH_COST and getattr(self, "reapproaches", 0) < REAPPROACH_MAX:
+                self.reapproaches = getattr(self, "reapproaches", 0) + 1
+                self.cmdW = None
+                self.log(f"place_pre IK cost {c:.4f} > {REAPPROACH_COST}: out of reach from here, correct the stand again "
+                         f"({self.reapproaches}/{REAPPROACH_MAX})", cost=c)
+                self.base_tries = 0
+                self.nxt(obs, "tuck")
+                return self.enter(obs, "tuck")
+            self.log(f"place_pre (staged): object {np.round(To[:3, 3], 3).tolist()} -> over the target "
+                     f"{np.round(tgt, 3).tolist()}, IK cost {c:.4f}", cost=c)
+            return {**act, "gripper": [[0.0, 1.0]]}
+        if phase == "place_fix":                # measured item vs the point over the slot -> corrected command
+            To = self.obj_T(obs)
+            err = np.clip(self.plan_k["obj_pre"] - To[:3, 3], -FIX_CLIP, FIX_CLIP)
+            err[np.abs(err) < 0.008] = 0.0
+            T = self.cmdW.copy()
+            T[:3, 3] += err
+            act, c = self.cart_path(obs, T, DUR["place_fix"], n=3)
+            self.log(f"place_fix: item off {np.round(self.plan_k['obj_pre'] - To[:3, 3], 3).tolist()}, corrected by "
+                     f"{np.round(err, 3).tolist()}, IK cost {c:.4f}", cost=c, err=err.tolist())
+            self.plan_k["up"] = T.copy()
+            return {**act, "gripper": [[0.0, 1.0]]}
+        if phase == "place" and self.plan_k.get("place_Rw") is not None:
+            T = self.cmdW.copy()
+            T[2, 3] -= PLACE_PRE_UP - TOUCH_ABOVE
+            act, c = self.cart_path(obs, T, DUR["place"])
+            self.log(f"place: straight down {PLACE_PRE_UP - TOUCH_ABOVE:.3f} m, IK cost {c:.4f}", cost=c)
+            return {**act, "gripper": [[0.0, 1.0]]}
+        if phase in ("place_touch", "place_touch2"):
+            # the last centimetres by the measured item height (s2 L0 / L7: the sagging arm pressed the item into the
+            # counter, opening the fingers shot it 5-6 cm forward and it tipped): item bottom RELEASE_GAP over the
+            # target surface, small xy correction, then release
+            To = self.obj_T(obs)
+            tgt = np.asarray(self.site("place")["xyz"], float)
+            # first pass in the air (TOUCH1_GAP), the second only lowers to RELEASE_GAP: xy moves with the item on the
+            # counter stick-slipped (s5b L1: a 1.9 cm correction moved it 6.5 cm, placed 4.6 cm off)
+            gap = TOUCH1_GAP if phase == "place_touch" else RELEASE_GAP
+            want = tgt + np.array([0, 0, gap - 0.01])               # xyz is the item origin 1 cm above the surface
+            err = want - To[:3, 3]
+            # judge: item within 0.04 m of the slot centre (s4 L3 ended 4.5 cm off after a 2 cm clip); the correction
+            # always moves the item towards the slot centre, i.e. away from the nearer neighbour
+            err[:2] = np.clip(err[:2], -0.04, 0.04)
+            if phase == "place_touch2":
+                err[:2] = 0.0 if float(np.linalg.norm(err[:2])) < 0.025 else np.clip(err[:2], -0.015, 0.015)
+            if phase == "place_touch2" and float(np.linalg.norm(err[:2])) < 0.01 and abs(err[2]) < 0.006:
+                self.log(f"place_touch2: item {np.round(To[:3, 3], 3).tolist()} in place")
+                return {"gripper": [[0.0, 1.0]]}
+            err[2] = float(np.clip(err[2], -0.06, 0.01))
+            T = self.cmdW.copy()
+            T[:3, 3] += err
+            act, c = self.cart_path(obs, T, DUR["place_touch"], n=3)
+            self.log(f"{phase}: item {np.round(To[:3, 3], 3).tolist()}, moved {np.round(err, 3).tolist()}, IK cost {c:.4f}",
+                     err=err.tolist())
+            return {**act, "gripper": [[0.0, 1.0]]}
+        if phase == "retreat":
+            # open fingers straddle the item: slide the palm straight back along its own (level) x before going up
+            # (s3 L0: straight up from the release pushed the item forward, it tipped after the release)
+            To = self.obj_T(obs)
+            self.log(f"released: item at {np.round(To[:3, 3], 3).tolist()}, target {np.round(self.site('place')['xyz'], 3).tolist()}")
+            T = self.cmdW.copy()
+            ax = T[:3, 0].copy()
+            ax[2] = 0.0
+            ax /= max(np.linalg.norm(ax), 1e-6)
+            T[:3, 3] -= ax * RETREAT_M
+            T[2, 3] += 0.005
+            act, c = self.cart_path(obs, T, DUR["retreat"], n=4)
+            up = T.copy()
+            up[2, 3] += PLACE_PRE_UP
+            self.plan_k["up"] = up
+            return {**act, "gripper": [[0.0, 0.0]]}
+        if phase == "up" and self.plan_k.get("place_Rw") is not None:
+            To = self.obj_T(obs)
+            self.log(f"retreated: item at {np.round(To[:3, 3], 3).tolist()}")
+            act, c = self.cart_path(obs, self.plan_k["up"], DUR["up"])
+            return act
         if phase == "place_pre":
             from tools.g1.arm_ik import pose7_to_T
             Tb = self.base_T(obs)
@@ -661,15 +914,22 @@ class Oracle:
         if phase == "home":
             self.servo = None
             wp = self.plan_k.get("waist_p", 0.0)
-            if wp:                                 # the place waist back to straight with the arm
-                n = 30
-                return {"joint_names": ARM_R + ["waist_yaw_joint"], "q": [HOME_Q + [wp * (1 - (i + 1) / n)] for i in range(n)],
-                        "gripper": [[0.0, 0.0]]}
+            if wp or self.plan_k.get("place_Rw") is not None:   # slow joint move (a one-row jump swung the hand, PLC-2);
+                jn = list(obs["joint_names"])                    # the place waist back to straight with the arm (PLC-3)
+                q0 = np.array([float(obs["q"][jn.index(n)]) for n in ARM_R])
+                q1 = np.array(HOME_Q)
+                n = max(1, int(round(DUR["home"] * 25)))
+                f = [0.5 * (1 - math.cos(math.pi * (i + 1) / n)) for i in range(n)]
+                return {"joint_names": ARM_R + ["waist_yaw_joint"],
+                        "q": [(q0 + (q1 - q0) * fi).tolist() + [wp * (1 - fi)] for fi in f], "gripper": [[0.0, 0.0]]}
             return {"joint_names": ARM_R, "q": [HOME_Q], "gripper": [[0.0, 0.0]]}
         return {}
 
     SEQ_G = ["waist", "raise", "pre", "grasp", "close", "lift", "carry"]
     SEQ_P = ["place_pre", "place", "release", "up", "back", "home"]
+    # staged; place_hold lets the arm catch up before place_fix measures (s2 L0: measured 5.6 cm short at the end of
+    # place_pre, corrected 4 cm, released 5.4 cm beyond the target)
+    SEQ_PS = ["place_pre", "place_hold", "place_fix", "place", "touch_hold", "place_touch", "touch_hold2", "place_touch2", "release", "retreat", "up", "back", "home"]
 
     def posture_step(self, obs, el):
         """squat_g / squat_p / stand: wait until the pelvis is there (obs base_height) or POSTURE_S, then settle"""
@@ -744,7 +1004,17 @@ class Oracle:
                 self.base0 = list(obs["base_pose"][:2])
             return r
         if self.phase == "walk_p":
+            if self.staged():
+                return self.walk_step(obs, el, "place_stage", "tuck")
             return self.walk_step(obs, el, "place", "squat_p")
+        if self.phase in ("tuck", "hoist"):
+            if el < DUR[self.phase]:
+                return {}
+            nx = "approach" if self.phase == "tuck" else "place_pre"
+            self.nxt(obs, nx)
+            return self.enter(obs, nx)
+        if self.phase == "approach":
+            return self.walk_step(obs, el, "place", "hoist")
         if self.phase in ("abort", "abort_home"):
             if el < DUR[self.phase]:
                 return self.servo_cmd(obs) if self.servo else {}
@@ -815,7 +1085,8 @@ class Oracle:
                 return r
         seq_g = {"grasp": self.SEQ_G[:-1], "reach": ["waist", "raise", "pre", "grasp"]}.get(self.mode, self.SEQ_G)
         after_g = "done" if self.mode in ("grasp", "reach") else "walk_p"
-        for seq, after in ((seq_g, after_g), (self.SEQ_P, "done")):
+        seq_p = self.SEQ_PS if self.plan_k.get("place_Rw") is not None else self.SEQ_P
+        for seq, after in ((seq_g, after_g), (seq_p, "done")):
             if self.phase in seq:
                 dur = TOP_RAISE_S if (self.phase == "raise" and self.plan_k.get("kind") == "top" and TOP_RAISE != "via") \
                     else DUR[self.phase]
@@ -874,6 +1145,13 @@ class Oracle:
                 if self.phase == "lift":
                     To = self.obj_T(obs)
                     self.log(f"lifted: object at {np.round(To[:3, 3], 3).tolist()}, gripper {obs.get('gripper')}")
+                    rise = float(To[2, 3]) - self.plan_k.get("obj_z0", float(To[2, 3]))
+                    if self.mode == "full" and rise < 0.04:
+                        # empty grip (12-08 PLC-2 s2 L6: walked to the slot with nothing held, the place plan from the
+                        # item 5 m away swung the arm into a neighbour): retry the grasp instead of placing
+                        self.log(f"item not lifted (rose {rise:.3f} m): abort, retry the grasp", rise=rise)
+                        self.nxt(obs, "abort")
+                        return self.enter(obs, "abort")
                     if nx == "carry" and getattr(self, "squat_z", None) is not None:
                         self.squat_z = None
                         self.nxt(obs, "stand")
@@ -1068,6 +1346,7 @@ class Oracle:
                  rel=rel.tolist(), moved=mv, drift=dr)
 
     def act(self, obs):
+        self.t_now = float(obs.get("t", 0.0))
         if self.policy == "stand_still":
             return {}
         if self.policy == "declare_done":
@@ -1118,7 +1397,7 @@ def main():
             ws.send(msgpack.packb(o.act(msgpack.unpackb(msg, raw=False)), use_bin_type=True))
 
     with serve(handler, "0.0.0.0", a.port, max_size=None) as server:
-        print(f"[ORACLE] listening on :{a.port} ({a.policy}, {plan['task_id']} {plan['layout']})", flush=True)
+        print(f"[ORACLE] listening on :{a.port} ({a.policy}, {plan['task_id']} {plan['layout']}) place {PLACE_VER}", flush=True)
         server.serve_forever()
 
 
