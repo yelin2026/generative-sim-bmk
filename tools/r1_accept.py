@@ -117,9 +117,12 @@ def launch_and_wait(job, host, gpu, port, video):
     env = f"EVAL_CODE={EVAL_CODE} BMKGEN_CODE={BMKGEN_CODE} VIDEO={video} MAP_FROM={MAP_FROM} MAP_TO={MAP_TO}"
     for k, v in (job.ctx.p.raw.get("r1_episode_env") or {}).items():
         env += f" {k}={shlex.quote(str(v))}"
-    cmd = (f"rm -rf {W} && mkdir -p {W} && cd {W} && {env} setsid nohup bash {BMKGEN_CODE}/tools/r1pro_episode.sh "
-           f"{man} {job.e['task']} {W} {port} {job.policy} {gpu} > {W}/launch.log 2>&1 < /dev/null & echo ok")
-    rc, out = sh(host, cmd)
+    # 12-08 (opt-retarget): the trailing & put the whole && chain in a background subshell that kept the ssh stdout
+    # open until the episode ended -> sh() timed out and retried -> rm -rf of the running episode dir and a second sim
+    # on the same port (missing oracle.jsonl / launch.log, no_result). Only the episode goes to the background; one try.
+    cmd = (f"rm -rf {W} && mkdir -p {W} && cd {W} && ( {env} setsid nohup bash {BMKGEN_CODE}/tools/r1pro_episode.sh "
+           f"{man} {job.e['task']} {W} {port} {job.policy} {gpu} > {W}/launch.log 2>&1 < /dev/null & ) ; echo ok")
+    rc, out = sh(host, cmd, tries=1)
     if "ok" not in out:
         return {"end_reason": "launch_failed", "detail": out[-300:]}
     t0 = time.time()
