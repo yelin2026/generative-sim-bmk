@@ -121,6 +121,8 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #                     profiles after 1-4 attempts) (12-07 profile: failed plan checks are 95-99 % of s5
 #                     CPU, replans 58-78 %; slot accepted draws all needed 4-5 attempts and ended turn_first / follow,
 #                     plc3 accepted draws all passed at attempt 1)
+#   (robot plugins read their own layout keys here, e.g. curobo_prefilter / curobo_python of the R1 Pro
+#                     plugin robots/galaxea_r1pro: RobotPlugin.s5_accept_check)
 PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported": False, "verify_rounds": 3, "workers": 0,
                  "verify_reserve": 1, "give_up_any": None, "plan_attempts_max": 8,
                  "plan_carry_replans_max": 3,  # PLAN_ATTEMPTS_MAX / PLAN_CARRY_REPLANS_MAX
@@ -2558,6 +2560,13 @@ def _fold(w: World, st: dict, d: dict):
                 return
             if L.checks["plan"]["detail"].get("replans"):
                 bump("replanned")
+            plug = getattr(w, "_plugin", lambda: None)()   # robot plugin check before acceptance (serial; R1 Pro: the
+            cf = plug.s5_accept_check(w, st["task"], L) if plug is not None else None   # cuRobo pre-plan)
+            if cf is not None:
+                L.checks["plan"] = cf
+                bump("plan")
+                bump(f"plan:{cf['detail'].get('kind') or 'curobo'}")
+                return
         acc.append(L)
 
 

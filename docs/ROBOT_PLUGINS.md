@@ -34,7 +34,7 @@ module names, `:`-separated). A plugin package imports the core as `bmkgen.*`; t
 | capability | `sim_backends{backend: stages built here}` | `robot_presets.builds_here` (R1 Pro: s6 only, episodes via its `r1_accept.py`) |
 | s1b | `s1b_rig(ctx, card, cfg)` | `s1b_physics._rig` |
 | s3 | `s3_profile`, `s3_base`, `s3_check_usd_z`, `s3_gripper`, `s3_control`, `s3_fk_note`, `s3_spec_sheet` | `s3_robot.run` |
-| s5 | `stance_geom{kind: geometry}` / `uses_stance_samplers` (store samplers without IRM), `s5_setup(world)`, `s5_plan_check(world, task, layout)` | `cap_tasks.sample`, `robots/g1_layouts.geom`, `s5_layout.World`, `plan_check` |
+| s5 | `stance_geom{kind: geometry}` / `uses_stance_samplers` (store samplers without IRM), `s5_setup(world)`, `s5_plan_check(world, task, layout)`, `s5_accept_check(world, task, layout)` (last check before acceptance, serial) | `cap_tasks.sample`, `robots/g1_layouts.geom`, `s5_layout.World`, `plan_check` |
 | s6 | `s6_build(ctx, tasks, keep, scene, assets, card, errors)` | `s6_build.run` |
 | oracle | `oracle_server`, `episode_script` (paths in the plugin repo) | the plugin's accept tool |
 | hands | `hands{name: preset}`, `hand_model(name)`, `hand_rig(name, usd, side, force)`, `hand_robot_defaults(name, assets)` | `bmkgen/dexhand.py` (planner geometry switch, s1b rig, project defaults) |

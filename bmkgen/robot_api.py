@@ -31,6 +31,8 @@ robot section when the section names it (robot.plugin), its preset, its robot.ki
                  (bmkgen/robots/g1_layouts.GEOM), uses_stance_samplers(robot)
                  s5_setup(world)                        plan model name, stance ring, cfg switches
                  s5_plan_check(world, task, layout)     reference-solution feasibility of a layout
+                 s5_accept_check(world, task, layout)   last check before a layout is accepted (serial, in _fold):
+                                                        None = keep, else the failed plan check (R1 Pro: cuRobo pre-plan)
     s6           s6_build(ctx, tasks, keep, scene, assets, card, errors)   task files + manifest + plans
     oracle       oracle_server, episode_script          paths (relative to the plugin repo) of the reference-solution
                                                         server and the one-episode launcher (tools/*_accept.py)
@@ -140,6 +142,9 @@ class RobotPlugin:
         return None
 
     def s5_plan_check(self, world, task, layout) -> Optional[dict]:
+        return None
+
+    def s5_accept_check(self, world, task, layout) -> Optional[dict]:
         return None
 
     def s6_build(self, ctx, tasks, keep, scene, assets, card, errors) -> Optional[dict]:
