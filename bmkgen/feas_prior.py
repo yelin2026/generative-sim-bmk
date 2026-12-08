@@ -18,8 +18,14 @@ skip(gate, F, seed)   skip a draw scoring below the threshold, unless it is an e
 Pure numpy. The gate depends only on the labelled draws it was built from (the scheduler passes it with the job,
 like plan_mode_prior, so which gate a draw sees depends on the fold progress when it was issued).
 
-12-08 offline (20261207_s5prof label streams replayed with features, online simulation, q 0.5 / eps 0.15): plc3
--31 % plan-check time, slot -20 %, 0 of 8 / 6 passing layouts skipped; time-split AUC 0.90-0.99.
+12-08 offline (20261207_s5prof label streams replayed with features, online simulation as s5 runs it: q 0.5,
+eps 0.15, loo 0.8): plc3 -37 % plan-check time (0 of 12 passes skipped), slot -20 % (0 of 6), grs3 -9 % (0 of 5;
+without the leave-one-out check q 0.5 skipped 1 of 5: its features rank passes weakly, time-split AUC 0.67-0.76
+vs 0.96-0.99 for plc3 / slot); grs3 warm-started from another seed stream's 588 labelled draws: -23 % (0 of 5).
+12-08 A/B (mm-dev4b, base / feas_prior side by side, 16 workers each, same seed streams): plc3 12/12 layouts, draw
+CPU -22 %, plan-check time -27 % (333 skips), wall -7 %; slot 6/6, CPU -15 %; grs3 5/6 = base, CPU -11 %; hri
+3 x 6/6, gate never active (+0-1 %). Wall gains are smaller than CPU: the in-order fold window (2 x workers draws
+in flight) waits on slow plan checks while the skipped draws finish early.
 """
 from __future__ import annotations
 
@@ -184,18 +190,41 @@ class Model:
         """p(ok) relative to the training pass rate (1 = average draw)"""
         return self.p_ok(F) / max(self.base_rate, 1e-6)
 
+    def score_xy(self, keys: List[str], X: np.ndarray) -> np.ndarray:
+        """score of a feature matrix with columns keys (NaN / missing column -> training mean)"""
+        col = {k: i for i, k in enumerate(keys)}
+        Z = np.tile(self.mu, (len(X), 1))
+        for j, k in enumerate(self.keys):
+            if k in col:
+                v = X[:, col[k]]
+                Z[:, j] = np.where(np.isfinite(v), v, self.mu[j])
+        z = ((Z - self.mu) / self.sd) @ self.w + self.b
+        return 1.0 / (1.0 + np.exp(-np.clip(z, -30, 30))) / max(self.base_rate, 1e-6)
+
+
+def _matrix(F: Sequence[Dict[str, float]]):
+    keys = sorted({k for x in F for k in x})
+    X = np.array([[x.get(k, np.nan) for k in keys] for x in F], float).reshape(len(F), len(keys))
+    return keys, X
+
 
 def fit(F: Sequence[Dict[str, float]], y: Sequence[int], l2: float = 1.0, pos_weight: Optional[float] = None,
         min_pos: int = 2, iters: int = 25) -> Optional[Model]:
     """L2 logistic regression (Newton); positives up-weighted to balance the classes (pos_weight None = n_neg/n_pos,
     capped 200). None when there are fewer than min_pos positives or no negatives."""
+    keys, X = _matrix(F)
+    return fit_xy(keys, X, y, l2, pos_weight, min_pos, iters)
+
+
+def fit_xy(keys: List[str], X: np.ndarray, y, l2: float = 1.0, pos_weight: Optional[float] = None,
+           min_pos: int = 2, iters: int = 25) -> Optional[Model]:
+    """fit on a feature matrix (NaN = missing -> column mean)"""
     y = np.asarray(y, float)
     n_pos = int(y.sum())
     if n_pos < min_pos or n_pos == len(y):
         return None
-    keys = sorted({k for x in F for k in x})
-    X = np.array([[x.get(k, np.nan) for k in keys] for x in F], float)
-    mu = np.nanmean(X, 0)
+    with np.errstate(all="ignore"):
+        mu = np.nanmean(X, 0) if len(X) else np.zeros(X.shape[1])
     mu = np.where(np.isfinite(mu), mu, 0.0)
     X = np.where(np.isfinite(X), X, mu)
     sd = X.std(0)
@@ -221,8 +250,8 @@ def fit(F: Sequence[Dict[str, float]], y: Sequence[int], l2: float = 1.0, pos_we
         if np.abs(step).max() < 1e-6:
             break
     m = Model(keys, mu, sd, beta[:-1], beta[-1], 1.0, len(y), n_pos)
-    # base rate on the weighted scale: the mean predicted p(ok) of the training draws
-    m.base_rate = float(np.mean(m.p_ok(F)))
+    # score scale: p(ok) over the mean predicted p(ok) of the training draws (weighted scale)
+    m.base_rate = float(np.mean(1.0 / (1.0 + np.exp(-np.clip(A @ beta, -30, 30)))))
     return m
 
 
@@ -233,18 +262,38 @@ def explore(seed: int, eps: float) -> bool:
 
 
 GATE_DEFAULTS = {"feas_q": 0.5, "feas_eps": 0.15, "feas_min_pos": 3, "feas_min_n": 100, "feas_refit": 25,
-                 "feas_l2": 1.0}
+                 "feas_l2": 1.0, "feas_loo": 0.8}
 
 
 def gate(F: Sequence[Dict[str, float]], Y: Sequence[int], cfg: Optional[dict] = None) -> Optional[dict]:
+    """skip threshold = the q_eff-quantile of the labelled draws' scores, q_eff = min(feas_q, feas_loo x the lowest
+    leave-one-out rank of a passing draw): each pass is scored by a model fit without it, ranked among the labelled
+    draws; a model that ranks unseen passes low (weak features, 12-08 grs3) skips little (feas_loo 0 = no check)"""
     c = dict(GATE_DEFAULTS, **{k: v for k, v in (cfg or {}).items() if k in GATE_DEFAULTS and v is not None})
     if len(Y) < int(c["feas_min_n"]) or sum(Y) < int(c["feas_min_pos"]):
         return None
-    m = fit(F, Y, l2=float(c["feas_l2"]), min_pos=int(c["feas_min_pos"]))
+    keys, X = _matrix(F)
+    y = np.asarray(Y, int)
+    l2 = float(c["feas_l2"])
+    m = fit_xy(keys, X, y, l2=l2, min_pos=int(c["feas_min_pos"]))
     if m is None:
         return None
-    thr = float(np.quantile(m.score(F), float(c["feas_q"])))
-    return {"model": m.to_dict(), "thr": thr, "eps": float(c["feas_eps"]), "n": len(Y), "n_pos": int(sum(Y))}
+    q = float(c["feas_q"])
+    loo = []
+    if float(c["feas_loo"]) > 0:
+        for i in np.flatnonzero(y == 1):
+            keep = np.ones(len(y), bool)
+            keep[i] = False
+            mi = fit_xy(keys, X[keep], y[keep], l2=l2, min_pos=1)
+            if mi is None:
+                continue
+            s = mi.score_xy(keys, X)
+            loo.append(float((s < s[i]).mean()))
+        if loo:
+            q = min(q, float(c["feas_loo"]) * min(loo))
+    thr = float(np.quantile(m.score_xy(keys, X), q)) if q > 0 else -1.0
+    return {"model": m.to_dict(), "thr": thr, "q": round(q, 4), "loo": [round(v, 3) for v in loo],
+            "eps": float(c["feas_eps"]), "n": len(Y), "n_pos": int(sum(Y))}
 
 
 def skip(g: Optional[dict], F: Dict[str, float], seed: int):

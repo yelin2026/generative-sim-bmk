@@ -42,10 +42,22 @@ def test_gate_waits_for_enough_labelled_passes():
     assert FP.gate(F[:50], Y[:50]) is None                       # < feas_min_n labelled draws
     few = [y if i < 60 else 0 for i, y in enumerate(Y)]           # 2 passes
     assert sum(few) < 3 and FP.gate(F, few) is None
-    g = FP.gate(F, Y, {"feas_q": 0.5, "feas_eps": 0.0})
+    g = FP.gate(F, Y, {"feas_q": 0.5, "feas_eps": 0.0, "feas_loo": 0})
     s = FP.Model.from_dict(g["model"]).score(F)
     assert abs((s < g["thr"]).mean() - 0.5) < 0.02                # threshold = q-quantile of the labelled scores
     assert g["n"] == len(Y) and g["n_pos"] == sum(Y)
+
+
+def test_loo_lowers_the_quantile_when_unseen_passes_rank_low():
+    F, Y = _data()
+    g = FP.gate(F, Y, {"feas_q": 0.5, "feas_loo": 0.8})
+    assert len(g["loo"]) == sum(Y) and g["q"] == 0.5             # separable: every held-out pass ranks high
+    r = np.random.default_rng(3)
+    Fr = [{"a": r.standard_normal(), "b": r.standard_normal()} for _ in F]   # features carry no signal
+    gr = FP.gate(Fr, Y, {"feas_q": 0.5, "feas_loo": 0.5})
+    assert gr["q"] < 0.5 and gr["q"] == 0.5 * min(gr["loo"])
+    s = FP.Model.from_dict(gr["model"]).score(Fr)
+    assert abs((s < gr["thr"]).mean() - gr["q"]) < 0.02
 
 
 def test_explore_is_a_stable_seed_share():

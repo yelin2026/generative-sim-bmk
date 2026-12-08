@@ -122,7 +122,8 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #   feas_prior        learned feasibility prior (bmkgen/feas_prior.py): a per-task logistic regression on the layout
 #                     geometry, trained online from the task's plan-checked draws, skips draws that score below the
 #                     feas_q quantile of the labelled ones once >= feas_min_pos passes among >= feas_min_n labelled
-#                     draws; a feas_eps share of seeds is always plan-checked (exploration). Labels are appended to
+#                     draws, lowered to feas_loo x the lowest leave-one-out rank of a passing draw (weak features skip
+#                     little); a feas_eps share of seeds is always plan-checked (exploration). Labels are appended to
 #                     artifacts/s5_feas/<task>.jsonl; feas_warm also trains from that file (earlier runs)
 PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported": False, "verify_rounds": 3, "workers": 0,
                  "verify_reserve": 1, "give_up_any": None, "plan_attempts_max": 8,
@@ -131,7 +132,7 @@ PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported"
                  "plan_timeout_s": None, "plan_mode_prior": False, "plan_prior_attempts": 2,
                  "plan_prior_min_acc": 3, "plan_prior_share": 0.75,
                  "feas_prior": False, "feas_warm": False, "feas_q": 0.5, "feas_eps": 0.15, "feas_min_pos": 3,
-                 "feas_min_n": 100, "feas_refit": 25, "feas_l2": 1.0}
+                 "feas_min_n": 100, "feas_refit": 25, "feas_l2": 1.0, "feas_loo": 0.8}
 IRM_TEMPLATES = ("pick_place", "fetch_from_shelf")
 IRM_TOP = 3                      # the sampler picks one of the best IRM_TOP stances at random (layout diversity)
 IRM_SCENE_TOP = 12               # stances ranked by the IRM that get the scene-clearance test per query
