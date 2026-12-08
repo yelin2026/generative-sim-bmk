@@ -87,6 +87,10 @@ def robot_cfg(project, card: Optional[RobotCard]) -> dict:
     # human-like posture filter of the planner (bmkgen/posture.py): false = off, dict = threshold overrides
     if (project.robot or {}).get("posture") is not None:
         c["posture"] = (project.robot or {})["posture"]
+    from . import dexhand                # end effector (gripper default | sharpa ...): plans carry it (primitives)
+    h = dexhand.name_of(project.robot)
+    if h != "gripper":
+        c["hand"] = h
     return c
 
 

@@ -74,6 +74,13 @@ class Project:
         from . import robot_presets, sitecfg
         d["robot"] = robot_presets.expand(d.get("robot"))    # robot.preset g2 (default) / g1 filled in
         d = sitecfg.expand_project(d)    # {genie_sim} {assets_root} {bmk_repo} {bmk_mirror} {home} + path_map / external defaults
+        if (d.get("robot") or {}).get("hand"):   # end-effector preset (bmkgen/dexhand.py): robot_cfg / usd / urdf / card
+            from . import dexhand
+            d["robot"] = dexhand.apply_to_robot(d["robot"])
+            gf = (dexhand.preset(dexhand.name_of(d["robot"])) or {}).get("grip_force")
+            for sec in ("oracle", "physics"):       # the hand's drive force unless the project sets one
+                if gf and not (d.get(sec) or {}).get("gripper_force"):
+                    d[sec] = {**(d.get(sec) or {}), "gripper_force": gf}
         base = Path(path).resolve().parent
         d.setdefault("out", str(base / "out" / d["name"]))   # project paths stay host paths; Ctx.local() maps them
         fields = {f.name for f in dc.fields(cls)}

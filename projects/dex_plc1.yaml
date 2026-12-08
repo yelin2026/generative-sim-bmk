@@ -1,0 +1,69 @@
+# PLC-1 灵巧手：购物车里的可乐放回货架（站立，无空中翻转）
+# 12-07 Sharpa Wave 灵巧手验证（bmkgen/dexhand.py, robot.hand: sharpa），派生自 projects/nine_cart_plc1.yaml
+name: dex_plc1_g2m
+out: '{assets_root}/bmkgen_out/20261207_sharpa/dex_plc1_g2m'
+path_map:
+- - '{assets_root}'
+  - /geniesim_assets
+- - '{genie_sim}'
+  - /workspace
+scene:
+  usd: '{assets_root}/background/sandbox/store/return_juice/background.usda'
+  genie_scene_dir: background/sandbox/store/return_juice
+  genie_scene_usd: background/sandbox/store/return_juice/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided:
+    scene_meta: '{assets_root}/bmkgen_out/mk_store_g2m/artifacts/s2_scene/scene_meta.json'
+assets:
+- id: shopping_cart
+  path: '{assets_root}/objects/benchmark/shopping_cart/benchmark_shopping_cart_000/Aligned.usda'
+- id: cola
+  path: '{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda'
+robot:
+  hand: sharpa
+  id: g2_crsb_90d_sharpa
+  platform: g2_crsb_90d
+  mobile: true
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+  - id: plc1_cart_to_shelf
+    template: cart_to_surface
+    src: north_wall_shelf_3_lower
+    dst: north_wall_shelf_3_lower
+    bind:
+      obj: cola
+      container: shopping_cart
+    name_zh: PLC-1 购物车→货架放置（灵巧手）
+    zh:
+    - 把购物车里的可乐拿出来，放到货架上
+    en:
+    - Take the cola out of the shopping cart and put it on the shelf.
+layout:
+  host: gpu4b
+  per_task: 6
+  min_layouts: 5
+  n_try: 3000
+  place_reach_max_m: 0.95
+  verify_rounds: 6
+physics:
+  host: gpu4b
+accept:
+  oracle:
+    port_base: 23750
+llm:
+  enabled: true
+  backend: gemini
+  model: gemini-4-argon
+  fallback_models:
+  - gemini-4-hydrogen
+  effort: high
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: '{bmk_repo}'
+  bmk_mirror: '{bmk_mirror}'
+  genie_sim: '{genie_sim}'

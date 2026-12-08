@@ -293,6 +293,8 @@ def _hinge_local(usd: str, joint: str):
 
 def build_plan(task, layout, scene, assets, rc: dict) -> dict:
     """bind the task's skill list to the poses of one layout (see genie_task docstring for the Layout.params keys)"""
+    from . import dexhand
+    dexhand.activate(rc.get("hand"))
     from .genie_task import obj_name, placement_for, site_target, surface, task_bindings
     b = task_bindings(task, layout)
     from .genie_task import layout_nav
@@ -643,7 +645,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
     return {"task_id": task.task_id, "layout": layout.name, "template": task.template, "arm": rc["arm"],
             "ik_cfg": rc["ik_cfg"], "init_state": rc["init_state"], "start": start, "steps": steps,
             **({"spawn_body_state": rc["spawn_body_state"]} if rc.get("spawn_body_state") else {}),
-            **({"posture": rc["posture"]} if rc.get("posture") is not None else {})}
+            **({"posture": rc["posture"]} if rc.get("posture") is not None else {}),
+            **({"hand": rc["hand"]} if rc.get("hand") else {})}
 
 
 # ---------------------------------------------------------------- FEM cloth (bmkgen/cloth.py)
@@ -966,6 +969,9 @@ class Arm:
         s = "r" if side == "right" else "l"
         self.wc = WC(parse(urdf))
         self.e2c = WC(parse(urdf, f"arm_{s}_end_link", f"gripper_{s}_center_link")).transform({})
+        from . import dexhand
+        if dexhand.ACTIVE != "gripper":       # dexterous hand: its pinch centre (tools/dexhand/build_g2_sharpa.py)
+            self.e2c = np.array(dexhand.model(dexhand.ACTIVE)["sides"][side]["e2c"], float)
         self.elb = WC(parse(urdf, "base_link", f"arm_{s}_link4"))
         self.jn = [f"idx{6 if s == 'r' else 2}{k}_arm_{s}_joint{k}" for k in range(1, 8)]
         self.lo, self.hi = _urdf_limits(urdf, self.jn)
@@ -1012,9 +1018,9 @@ class Arm:
             urdf = str(self.sv.urdf_path)
             s = "r" if self.side == "right" else "l"
             self._lc = [WC(parse(urdf, "base_link", f"arm_{s}_{k}")) for k in ("link2", "link4", "link6", "end_link")]
-            self._lc.append(WC(parse(urdf, "base_link", f"gripper_{s}_center_link")))
         js = dict(zip(self.wc.actuated_joint_names, self.waist)); js.update(dict(zip(self.jn, np.asarray(q)[self.sl])))
-        return np.array([c.transform(js)[:3, 3] for c in self._lc])
+        Ts = [c.transform(js) for c in self._lc]
+        return np.array([T[:3, 3] for T in Ts] + [(Ts[-1] @ self.e2c)[:3, 3]])     # gripper centre = flange @ e2c
 
     def elbow_out(self, q):
         """signed distance of the elbow beyond ELBOW_ABS_Y_MIN on its own side (>= 0 is fine)"""
@@ -1636,14 +1642,14 @@ def _grasp_candidates(step, stance):
         g = o.copy()
         if sup is not None:
             g[2] = sup + max(SHELF_GRASP_MIN_UP_M, SHELF_GRASP_HEIGHT_FRAC * size[2])
-        a = np.array([1.0, 0.0, 0.0])
+        a = _hand_level_axis(np.array([1.0, 0.0, 0.0]), clo, step)
         # the open fingertips at the pre-grasp stay outside object_keepout (radius + open half width + margin):
         # 0.12 m left them inside it for a 6.5 cm can and every branch was rejected (12-02 shelf place)
         r = max(size[0], size[1]) / 2 if step.get("round") else math.hypot(size[0], size[1]) / 2
         pre_d = max(PRE_GRASP_M, r + rules.GRIPPER_OPEN_HALF_M + rules.APPROACH_OBJECT_CLEAR_M + FINGER_TIP_M + 0.01)
         for up in (1.0, -1.0):
             out.append((g, frame(a, [0.0, 0.0, up]), g - a * pre_d))
-        return out
+        return _hand_side(out, size, sup)
     if step.get("shelf") and step.get("op") == "grasp":
         # shelf front grasp: level hand along the shelf's inward direction (world -> base), fingers closing
         # horizontally across the object axis; pre-grasp with the fingertips outside the front edge
@@ -1651,6 +1657,7 @@ def _grasp_candidates(step, stance):
         cy, sy = math.cos(math.radians(-stance[2])), math.sin(math.radians(-stance[2]))
         a = np.array([cy * sh["in"][0] - sy * sh["in"][1], sy * sh["in"][0] + cy * sh["in"][1], 0.0])
         a /= max(1e-9, np.linalg.norm(a))
+        a = _hand_level_axis(a, clo, step)
         size = step.get("size") or [0.05, 0.05, 0.1]
         g = o.copy()
         if sup is not None:
@@ -1660,9 +1667,19 @@ def _grasp_candidates(step, stance):
                     r + rules.GRIPPER_OPEN_HALF_M + rules.APPROACH_OBJECT_CLEAR_M + FINGER_TIP_M + 0.01)   # outside object_keepout
         for up in (1.0, -1.0):
             out.append((g, frame(a, [0.0, 0.0, up]), g - a * pre_d))
-        return out
+        return _hand_side(out, size, sup)
     if gr.get("kind") == "top" or app[2] < -0.9:
         size = step.get("size") or [0.05, 0.05, 0.1]
+        from . import dexhand
+        hmin = dexhand.top_min_height()
+        if hmin is not None and sup is not None and float(size[2]) < hmin:
+            # dexterous hand: the fingertips would hit the support before the pads reach this object -> its best
+            # level (side) grasp instead (callers take candidates of grasps[0] only)
+            side = [x for x in (step.get("grasps") or []) if abs(float(x["approach"][2])) < 0.3]
+            if not side:
+                raise PlanError(f"object {size[2]:.3f} m high < {hmin:.3f} m: no top grasp with this hand, no side grasp")
+            best = max(side, key=lambda x: x.get("score", 0.0))
+            return _grasp_candidates(dict(step, grasps=[best], round=False), stance)
         # round-object handling (forward shift, extra yaws, sphere height) only for a grasp at the object's axis: an
         # off-centre grasp is on a wall / rim (pen cup, rules.TOP_GRASP_CENTRED_FRAC) and rotating its closing axis put
         # an open finger onto the rim (feas3 pen cup 2026-11-29: 115 N on the rim, descend stalled, cup tipped)
@@ -1722,6 +1739,7 @@ def _grasp_candidates(step, stance):
             pre_d = max(PRE_GRASP_M, r + rules.GRIPPER_OPEN_HALF_M + rules.APPROACH_OBJECT_CLEAR_M + FINGER_TIP_M + 0.01)
         for flip in (1.0, -1.0):
             out.append((g, frame(app, flip * x), g - app * pre_d))
+        out = _hand_side(out, step.get("size"), sup)
     return out
 
 
@@ -1814,6 +1832,8 @@ def _plan_push(arm, s, stance, q, log=print):
 def expand(plan: dict, log=print) -> List[dict]:
     """plan -> executor steps (drive / jt / grip). Raises PlanError when no grasp branch carries a block through."""
     import numpy as np
+    from . import dexhand
+    dexhand.activate_for_plan(plan)
     st = plan["init_state"]
     home = np.array(st["init_arm"], float)
     arm = Arm(plan["arm"], st["body_state"], plan["ik_cfg"], plan.get("posture"))
@@ -1895,6 +1915,55 @@ def _jt(traj, name, slow=False, fix=None, tol=None):
 
 def _grip(g, n):
     return {"kind": "grip", "grip": g, "n": n}
+
+
+HAND_LEVEL_MAX_DEG = 30.0     # dexterous hand level grasp: approach at most this far from the shelf / base +x direction
+
+
+def _hand_level_axis(a, clo, step):
+    """dexterous hand, level (shelf / side_fwd) grasp of a non-round object: the jaw opens only ~5.4 cm (Wuji), so the
+    pads must close along the object's grasp closing axis (12-08 wuji_plc2 L1: the hand came along base +x, closed
+    across the 5.2 cm side / diagonal of the 3.4 x 5.2 cm lotion and the fingertips knocked it over) -> approach =
+    the horizontal normal of that axis nearest to a; farther than HAND_LEVEL_MAX_DEG from a -> PlanError (s5 resamples)"""
+    import numpy as np
+    from . import dexhand
+    if dexhand.ACTIVE in (None, "gripper") or step.get("round") or not step.get("grasps") or step.get("_irm"):
+        return a        # _irm (irm.Target.from_grasp_step): stance yaw 0 is a placeholder, the plan with the real stance checks
+    c = np.array([float(clo[0]), float(clo[1]), 0.0])
+    if np.linalg.norm(c) < 0.5:
+        return a
+    c /= np.linalg.norm(c)
+    n = np.array([-c[1], c[0], 0.0])
+    if float(n @ a) < 0:
+        n = -n
+    ang = math.degrees(math.acos(max(-1.0, min(1.0, float(n @ a)))))
+    if ang > HAND_LEVEL_MAX_DEG:
+        raise PlanError(f"hand level grasp: the object's closing axis needs an approach {ang:.0f} deg off the shelf / "
+                        f"forward direction (max {HAND_LEVEL_MAX_DEG:.0f})")
+    return n
+
+
+def _hand_side(cands, size, sup):
+    """dexterous hand (bmkgen/dexhand.py side_top_max_m): a level side grasp keeps the hand body (palm, finger roots,
+    all on the centre +x side) above the object -> only centre x up, and the object top at most side_top_max_m above
+    the centre (12-07 sharpa: an upright 6.5 cm bottle gripped at mid height had the palm and the index / middle roots
+    up to 2.8 cm inside it; s1b pushed it 30 cm away)"""
+    import numpy as np
+    from . import dexhand
+    rl = dexhand.side_rules()
+    if rl is None:
+        return cands
+    out = []
+    for g, R_, p in cands:
+        if R_.as_matrix()[2, 0] < 0.7:                 # centre x not pointing up: the hand body would sit in the object
+            continue
+        dz = 0.0
+        if sup is not None and size and rl.get("top_max") is not None:
+            dz = max(dz, (sup + float(size[2]) - rl["top_max"]) - float(g[2]))
+        if sup is not None and rl.get("min_above") is not None:     # the hand below the centre clears the support
+            dz = max(dz, (sup + rl["min_above"]) - float(g[2]))
+        out.append((g + np.array([0.0, 0.0, dz]), R_, p + np.array([0.0, 0.0, dz])))
+    return out
 
 
 def jaw_q(width: float) -> float:
@@ -2246,6 +2315,10 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
                 seg = arm.chain(q, pts, Rc)
                 down = arm.chain(seg[-1], [above, gd], Rc)
                 out += [_jt(seg, "above", slow=True), _jt(down, "down", slow=True)]
+                from . import dexhand
+                if dexhand.ACTIVE not in (None, "gripper"):
+                    # oracle_server: stop lowering when the item touches down (2-point pinch: it pivots when pressed)
+                    out[-1]["touchdown"] = True
                 q, hand = down[-1], gd
             elif op == "pour":
                 segs, q, hand = _pour(arm, q, hand, Rc, s, gstep, stance, np.asarray(g, float))

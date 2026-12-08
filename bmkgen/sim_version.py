@@ -59,6 +59,12 @@ def _skip_name(name: str) -> bool:
 def spec(raw: dict) -> dict:
     """the file set of the version, from the project (robot cfg / URDF / USD paths)"""
     robot = raw.get("robot") or {}
+    if robot.get("hand") and not robot.get("robot_cfg"):    # end-effector preset (bmkgen/dexhand.py) not expanded yet
+        try:
+            from bmkgen import dexhand
+            robot = dexhand.apply_to_robot(robot)
+        except ImportError:                                  # standalone on a sim host: verify() needs no spec
+            pass
     groups = [
         {"root": PKG_REL, "pat": ["*.py"], "skip": ["benchmark/config/eval_tasks", "benchmark/config/llm_task", "tests"]},
         {"root": "source/geniesim_cli/src", "pat": ["*.py"]},
