@@ -84,12 +84,13 @@ HOIST_OBJ_X = 0.34                            # item centre ahead of the pelvis 
                                               # chest, yaw 0 out of reach -> +-30 deg picked, 12-08 s1 L0)
 PLACE_YAWS = [0, -10, 10, -20, 20, -30, 30]   # palm yaw rel. to the place stance heading, first with a good IK
 FIX_CLIP = 0.06
-PLACE_VER = "stage11"                          # place-flow revision (in the oracle log)
+PLACE_VER = "stage12"                          # place-flow revision (in the oracle log)
 TOUCH_ABOVE = 0.03                            # place stops this high over the release point, place_touch finishes
 TUCK_PALM = [0.14, -0.26]                     # palm x, y (pelvis frame) for the walk from the stage to the place stance
 TUCK_ITEM_UP, TUCK_Z_MAX = 0.14, 0.33         # item centre over the place target / palm height cap (pelvis frame)
 REAPPROACH_COST, REAPPROACH_MAX = 0.02, 2     # place_pre out of reach after the approach: stand corrections again
 RETREAT_M = 0.08                              # palm back along its x after the release, before going up
+TOUCH1_GAP = 0.02                             # item bottom over the surface after the first touch correction
 RELEASE_GAP = 0.006                           # item bottom over the surface when the fingers open
 CART_N = 8                                    # waypoints of a Cartesian arm path
 SLOW = float(os.environ.get("ORACLE_SLOW", "1.0"))          # arm phase durations x this (sub-test B / C, 12-07)
@@ -304,8 +305,12 @@ class Oracle:
         # high: item bottom ~TUCK_ITEM_UP over the place surface, above the neighbour tops, so a SONIC overshoot of
         # the approach (s5 L2: 13 cm forward + sideways, the low tucked item hit a neighbour) passes over them
         dz = float(self.site("place")["xyz"][2]) + TUCK_ITEM_UP - float(self.obj_T(obs)[2, 3])
-        Tp[:3, 3] = [TUCK_PALM[0], TUCK_PALM[1], min(TUCK_Z_MAX, float(Tp[2, 3]) + dz)]
-        act, c = self.q_rows(obs, Tp, DUR["tuck"])
+        z0 = min(TUCK_Z_MAX, float(Tp[2, 3]) + dz)
+        for z in (z0, z0 - 0.04, z0 - 0.08, z0 - 0.12):          # s5b L2: the high tuck out of reach for that grasp
+            Tp[:3, 3] = [TUCK_PALM[0], TUCK_PALM[1], z]
+            act, c = self.q_rows(obs, Tp, DUR["tuck"])
+            if c <= 0.01:
+                break
         if c > 0.01:
             self.log(f"tuck pose IK cost {c:.4f}: keep the carry pose")
             return {"gripper": [[0.0, 1.0]]}
@@ -632,11 +637,16 @@ class Oracle:
             # target surface, small xy correction, then release
             To = self.obj_T(obs)
             tgt = np.asarray(self.site("place")["xyz"], float)
-            want = tgt + np.array([0, 0, RELEASE_GAP - 0.01])      # xyz is the item origin 1 cm above the surface
+            # first pass in the air (TOUCH1_GAP), the second only lowers to RELEASE_GAP: xy moves with the item on the
+            # counter stick-slipped (s5b L1: a 1.9 cm correction moved it 6.5 cm, placed 4.6 cm off)
+            gap = TOUCH1_GAP if phase == "place_touch" else RELEASE_GAP
+            want = tgt + np.array([0, 0, gap - 0.01])               # xyz is the item origin 1 cm above the surface
             err = want - To[:3, 3]
             # judge: item within 0.04 m of the slot centre (s4 L3 ended 4.5 cm off after a 2 cm clip); the correction
             # always moves the item towards the slot centre, i.e. away from the nearer neighbour
             err[:2] = np.clip(err[:2], -0.04, 0.04)
+            if phase == "place_touch2":
+                err[:2] = 0.0 if float(np.linalg.norm(err[:2])) < 0.025 else np.clip(err[:2], -0.015, 0.015)
             if phase == "place_touch2" and float(np.linalg.norm(err[:2])) < 0.01 and abs(err[2]) < 0.006:
                 self.log(f"place_touch2: item {np.round(To[:3, 3], 3).tolist()} in place")
                 return {"gripper": [[0.0, 1.0]]}
