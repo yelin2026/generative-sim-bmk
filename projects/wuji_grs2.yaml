@@ -3,6 +3,7 @@
 # 12-07 Wuji 灵巧手验证（bmkgen/dexhand.py, robot.hand: wuji），派生自 projects/nine_cart_grs2.yaml
 # 12-08 00:00 积木玩具盒 -> 小积木（4 cm）：水平捏合的 Wuji 实测张开 54 mm，4.8 cm 的盒子放手时就被碰开
 # 12-08 小积木 -> 立着的护肤品小瓶（skincare_005, 3.4x5.2x9.4 cm）：Wuji 只能顶抓 >=5.6 cm 高、<=5 cm 宽的物体（侧抓要多转 90 度手腕，IRM 无站位）
+# 12-08 11:30 只给一个顶抓：捏点在中心上方 2.5 cm、横跨 3.4 cm 窄边（自动抓取在中心下方 2 cm，侧向捏合时把瓶子推倒，指尖离台面也不够）
 name: wuji_grs2_g2m
 out: '{assets_root}/bmkgen_out/20261208_wuji/wuji_grs2_g2m'
 path_map:
@@ -31,6 +32,23 @@ assets:
       aliases:
       - lotion bottle
       - small skincare bottle
+      grasps:
+      - pos:
+        - 0.0
+        - 0.0
+        - 0.025
+        approach:
+        - 0.0
+        - 0.0
+        - -1.0
+        closing:
+        - 1.0
+        - 0.0
+        - 0.0
+        width_m: 0.0336
+        kind: top
+        score: 1.0
+        source: provided
 robot:
   hand: wuji
   id: g2_crsb_90d_wuji
@@ -54,7 +72,7 @@ tasks:
     - Take the small lotion bottle from the shelf and put it into the shopping cart next to you.
 layout:
   host: gpu4
-  per_task: 6
+  per_task: 8
   min_layouts: 5
   n_try: 3000
   shelf_grasp_reach_max_m: 0.625
