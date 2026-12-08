@@ -125,6 +125,10 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #                     draws, lowered to feas_loo x the lowest leave-one-out rank of a passing draw (weak features skip
 #                     little); a feas_eps share of seeds is always plan-checked (exploration). Labels are appended to
 #                     artifacts/s5_feas/<task>.jsonl; feas_warm also trains from that file (earlier runs)
+#   plan_precheck     lazy collision checking in the host expand (reach_check.HostPlanner.lazy_precheck): before a
+#                     carrying grasp block's IK, the held object + wrist capsule of every grasp candidate x carry option
+#                     (no IK needed) and the holding drive legs (base + idle arm) are swept against the scene with the
+#                     same thresholds; a block that must fail is rejected without IK and replanned as before
 PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported": False, "verify_rounds": 3, "workers": 0,
                  "verify_reserve": 1, "give_up_any": None, "plan_attempts_max": 8,
                  "plan_carry_replans_max": 3,  # PLAN_ATTEMPTS_MAX / PLAN_CARRY_REPLANS_MAX
@@ -132,7 +136,8 @@ PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported"
                  "plan_timeout_s": None, "plan_mode_prior": False, "plan_prior_attempts": 2,
                  "plan_prior_min_acc": 3, "plan_prior_share": 0.75,
                  "feas_prior": False, "feas_warm": False, "feas_q": 0.5, "feas_eps": 0.15, "feas_min_pos": 3,
-                 "feas_min_n": 100, "feas_refit": 25, "feas_l2": 1.0, "feas_loo": 0.8}
+                 "feas_min_n": 100, "feas_refit": 25, "feas_l2": 1.0, "feas_loo": 0.8,
+                 "plan_precheck": False}
 IRM_TEMPLATES = ("pick_place", "fetch_from_shelf")
 IRM_TOP = 3                      # the sampler picks one of the best IRM_TOP stances at random (layout diversity)
 IRM_SCENE_TOP = 12               # stances ranked by the IRM that get the scene-clearance test per query
@@ -327,7 +332,7 @@ class World:
             from .. import reach_check
             st = self.rc["init_state"]
             self._planner = reach_check.HostPlanner(self.card, self.rc["arm"], st["body_state"], st["init_arm"],
-                                                    scene=self.scene())
+                                                    scene=self.scene(), precheck=bool(self.cfg.get("plan_precheck")))
         return self._planner
 
     def scene(self):
