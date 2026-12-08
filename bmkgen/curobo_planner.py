@@ -73,7 +73,7 @@ class Server:
             self.cfg, w0, self.ta, collision_cache={"obb": int(req.get("n_obb", 1200)), "mesh": int(req.get("n_mesh", 120))},
             interpolation_dt=INTERP_DT, use_cuda_graph=False, num_trajopt_seeds=4, num_ik_seeds=48,
             num_graph_seeds=4, collision_activation_distance=0.015, self_collision_check=True,
-            self_collision_opt=True, position_threshold=0.004, rotation_threshold=0.03,
+            self_collision_opt=True, position_threshold=0.002, rotation_threshold=0.03,
             maximum_trajectory_dt=0.25, trajopt_tsteps=40, interpolation_steps=8000)
         self.mg = MotionGen(mgc)
         self.mg.warmup(enable_graph=False, warmup_js_trajopt=False)

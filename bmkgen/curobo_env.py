@@ -64,6 +64,38 @@ def _urdf_joints(urdf: str):
     return out
 
 
+def limited_urdf(urdf: str, limits: Dict[str, tuple], out_dir: Optional[str] = None) -> str:
+    """copy of the URDF with the given joints' limits replaced (written next to nothing else: kinematics only, the
+    mesh paths stay relative to the original folder, which the cuRobo config passes as asset_root_path)"""
+    import hashlib
+    if not limits:
+        return str(urdf)
+    src = Path(urdf).read_bytes()
+    h = hashlib.sha256(src + json.dumps(sorted((k, list(v)) for k, v in limits.items())).encode()).hexdigest()[:12]
+    d = Path(out_dir or os.environ.get("TMPDIR", "/tmp")) / "bmkgen_curobo"
+    d.mkdir(parents=True, exist_ok=True)
+    out = d / f"{Path(urdf).stem}_lim_{h}.urdf"
+    if not out.exists():
+        r = ET.fromstring(src)
+        for j in r.findall("joint"):
+            if j.get("name") in limits and j.find("limit") is not None:
+                lo, hi = limits[j.get("name")]
+                j.find("limit").set("lower", str(float(lo)))
+                j.find("limit").set("upper", str(float(hi)))
+        tmp = out.with_suffix(".tmp")
+        tmp.write_bytes(ET.tostring(r))
+        tmp.replace(out)
+    return str(out)
+
+
+def r1pro_torso_limits() -> Dict[str, tuple]:
+    """the torso range the R1 Pro reference solution searches (tools/xrobot/robots/r1pro.json torso_search, OmniGibson
+    postures): 12-08 GRS-3 L1/L3 cuRobo used torso_joint3 1.47 rad (search range ends at 1.2) for a low-shelf squat and
+    the torso stalled 0.1 rad short against the shelf"""
+    cfg = json.loads((ROOT / "tools/xrobot/robots/r1pro.json").read_text())
+    return {k: tuple(v) for k, v in (cfg.get("torso_search") or {}).items()}
+
+
 def load_spheres(path: Path = SPHERES_JSON) -> Dict[str, list]:
     if path.exists():
         return json.loads(path.read_text())
@@ -72,9 +104,12 @@ def load_spheres(path: Path = SPHERES_JSON) -> Dict[str, list]:
 
 def r1pro_robot_cfg(urdf: str, spheres: Optional[Dict[str, list]] = None, lock: Optional[Dict[str, float]] = None,
                     cspace: Optional[List[str]] = None, retract: Optional[Dict[str, float]] = None,
-                    hand: bool = True, sphere_buffer: float = 0.005) -> dict:
+                    hand: bool = True, sphere_buffer: float = 0.005, torso_limits: bool = True) -> dict:
     """cuRobo robot config dict of the R1 Pro (right arm + torso planning, everything else locked)"""
     cspace = list(cspace or R1_CSPACE)
+    asset_root = str(Path(urdf).parent)
+    if torso_limits:
+        urdf = limited_urdf(urdf, r1pro_torso_limits())
     jinfo = _urdf_joints(urdf)
     lock = dict(R1_LOCK_DEFAULT, **(lock or {}))
     sph = dict(spheres if spheres is not None else load_spheres())
@@ -125,7 +160,7 @@ def r1pro_robot_cfg(urdf: str, spheres: Optional[Dict[str, list]] = None, lock: 
     w = [3.0 if j.startswith("torso") else 1.0 for j in names]
     kin = {
         "urdf_path": str(urdf),
-        "asset_root_path": str(Path(urdf).parent),
+        "asset_root_path": asset_root,
         "base_link": "base_link",
         "ee_link": "right_arm_link7",
         "link_names": ["right_arm_link7"],

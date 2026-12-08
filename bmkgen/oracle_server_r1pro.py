@@ -724,7 +724,7 @@ class Oracle:
             Lg = self.l7(Tbi @ Tg)
             rg = self.cu_seg(obs, "grasp_in", qa, {"T": Lg}, constraint=self.lin_axis(T_from, Lg),
                              disable=["right_arm_link7"], exclude=[self.p["obj"]],
-                             dist=float(np.linalg.norm(Tg[:3, 3] - Tp[:3, 3])))
+                             dist=float(np.linalg.norm(Tg[:3, 3] - Tp[:3, 3])), exact=Tbi @ Tg)
             if rg is not None:
                 out = [rg[0], self.hand(self.gt, "closed", CLOSE_S)]
                 Ll = self.l7(Tbi @ Tl)
@@ -900,7 +900,7 @@ class Oracle:
         return {"type": "orient"}
 
     def cu_seg(self, obs, seg, q_start, goal, constraint=None, disable=(), exclude=(), attach="keep",
-               dist=None, check_start=True, speed=None):
+               dist=None, check_start=True, speed=None, exact=None):
         """one cuRobo segment from q_start (arm + torso; the left arm / torso_joint4 as measured) to goal
         ({"T": link7 pose in base_link} | {"q": joints}); -> (action, final joints) or None (logged in the trace)"""
         if not self.cu_ready():
@@ -948,6 +948,16 @@ class Oracle:
         keys = [k for k in r["names"] if k in self.rob.arm + self.rob.torso]
         idx = [r["names"].index(k) for k in keys]
         qs = [{k: float(row[i]) for k, i in zip(keys, idx)} for row in r["q"]]
+        if exact is not None:
+            # cuRobo stops within its tolerance (2 mm, 0.03 rad): finish on the exact tool pose with one continuation
+            # IK step from its last point (12-08 PLC-1 L9: the upright box closed 2 cm off and tilted 39 deg in the hand)
+            qe, pe, re = self.rob.ik_local(self.gt, exact, dict(self.rob.q_rest, **qs[-1]))
+            qe = {k: qe[k] for k in keys}
+            jmp = max(abs(qe[k] - qs[-1][k]) for k in keys)
+            if pe < 0.002 and jmp < 0.1:
+                qs.append(qe)
+            else:
+                self.log(f"curobo {seg}: exact finish skipped (err {pe:.4f} m, jump {jmp:.3f} rad)")
         return self.emit_cu(qs, dist, speed), qs[-1]
 
     def emit_cu(self, qs, dist=None, speed=None):
@@ -1068,7 +1078,7 @@ class Oracle:
         obj = [self.p["obj"]]
         rd = self.cu_seg(obs, "place_down", qa, {"T": Ld}, constraint=self.lin_axis(L_from, Ld),
                          disable=["right_arm_link7", "attached_object"], exclude=obj, attach=sph, dist=PLACE_PRE,
-                         check_start=False)
+                         check_start=False, exact=Tbi @ Tt_des)
         if rd is None:
             return None
         out = [rd[0]]
