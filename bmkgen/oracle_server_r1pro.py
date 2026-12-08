@@ -42,6 +42,7 @@ CARRY_TORSO = {"torso_joint1": 0.45, "torso_joint2": -0.4, "torso_joint3": 0.0, 
 NAV_V_CARRY = 0.2                 # m/s and deg/s with an object in the hand (12-08: the Wuji top grasp let the can /
 NAV_W_CARRY = 25.0                # apple slip out at 0.3 m/s, 60 deg/s: PLC-3 L1 b, GRS-1 accept)
 VIA_UP, VIA_BACK = 0.20, 0.15
+CARRY_BACK = 0.22                 # m: held object backed out of a shelf before rising (board above)
 PRE_SHORT = (0.12, 0.08)          # shorter pre-grasp distances tried when cuRobo finds no collision-free pre-grasp
 CU_WAIT_S = 240.0                 # wait this long for the cuRobo planner's start-up (USD + warm-up ~35 s) at first use
 
@@ -639,6 +640,13 @@ class Oracle:
                 if r2 is not None:
                     self.cu_pre = r2[1]
                     return [self.hand(self.gt, "pre", 0.3), r1[0], r2[0]]
+            # no via (under a shelf board, GRS-3): straight to the pre-grasp, collision-free, pose then joint goal
+            r3 = self.cu_seg(obs, "pre_direct", qa, {"T": self.l7(Tbi @ Tp)})
+            if r3 is None:
+                r3 = self.cu_seg(obs, "pre_direct_js", qa, {"q": q_pre})
+            if r3 is not None:
+                self.cu_pre = r3[1]
+                return [self.hand(self.gt, "pre", 0.3), r3[0]]
             self.log("curobo: via / pre-grasp not planned, per-point IK path")
         out = [self.hand(self.gt, "pre", 0.3)]
         if b["mode"] == "top" and ceil_g is None:
@@ -770,10 +778,25 @@ class Oracle:
                              disable=["right_arm_link7"], exclude=[self.p["obj"]], attach=self.held_spheres(T_l7_obj),
                              dist=float(Tup[2, 3] - Tc0[2, 3]), check_start=True) \
                 if Tup[2, 3] - Tc0[2, 3] > 0.01 else ({"joint_names": [], "q": []}, qa)
+            if ru is None:
+                # straight up blocked (shelf board above, GRS-3): back out horizontally towards the robot first
+                Tb = Tc0.copy()
+                d = np.array([-Tc0[0, 3], -Tc0[1, 3], 0.0])
+                Tb[:3, 3] += d / max(1e-6, np.linalg.norm(d)) * CARRY_BACK
+                Tb[2, 3] += 0.02
+                Lb = self.l7(Tb)
+                ru = self.cu_seg(obs, "carry_back", qa, {"T": Lb}, constraint={"type": "orient"},
+                                 disable=["right_arm_link7"], exclude=[self.p["obj"]],
+                                 attach=self.held_spheres(T_l7_obj), dist=CARRY_BACK, check_start=False)
+                Tup = Tb
             if ru is not None:
                 rc = self.cu_seg(obs, "carry", ru[1], {"T": Lc}, constraint={"type": "orient"},
                                  exclude=[self.p["obj"]], attach=self.held_spheres(T_l7_obj),
                                  dist=float(np.linalg.norm(Tc[:3, 3] - Tup[:3, 3])) * 1.5)
+                if rc is None:
+                    rc = self.cu_seg(obs, "carry_free", ru[1], {"T": Lc}, exclude=[self.p["obj"]],
+                                     attach=self.held_spheres(T_l7_obj),
+                                     dist=float(np.linalg.norm(Tc[:3, 3] - Tup[:3, 3])) * 1.5)
                 if rc is not None:
                     self.log(f"carry (cuRobo): tool {np.round(Tc0[:3, 3], 3).tolist()} -> "
                              f"{np.round(Tc[:3, 3], 3).tolist()}, held object offset {np.round(self.T_ho[:3, 3], 3).tolist()}")
