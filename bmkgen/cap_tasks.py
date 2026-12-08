@@ -283,11 +283,9 @@ def pick_surfaces(entry: dict, usable: List, used: Dict[str, int]):
 
 # ============================================================================= s5 samplers
 def _stance_samplers(robot) -> bool:
-    """the G1 store samplers (robots/g1_layouts.py) with the robot's stance geometry: the G1, or a robot plugin that
-    gives one (RobotPlugin.stance_geom, e.g. R1 Pro)"""
+    """the store samplers without an IRM (robots/g1_layouts.py) with the stance geometry of a robot plugin
+    (RobotPlugin.stance_geom: Unitree G1, Galaxea R1 Pro)"""
     k = (robot or {}).get("kind")
-    if k == "g1":
-        return True
     if k in (None, "", "g2", "generic"):
         return False
     from . import robot_api

@@ -2,8 +2,7 @@
 
 Project file:
     robot: {preset: g2}            default (no `robot:` section at all means the same): Agibot G2 mobile, crsB 90d gripper
-    robot: {preset: g1}            Unitree G1 29 DoF + Dex1 two-finger hands, walking (GEAR-SONIC, unitree_g1_loco)
-    robot: {preset: g1, base: fixed}   G1 with the pelvis fixed at the stance (table-top manipulation only)
+    robot: {preset: g1}            Unitree G1 + Dex1 gripper (robot plugin robots/unitree_g1; base: fixed = pelvis fixed)
     robot: {preset: r1pro}         a preset of an installed robot plugin (bmkgen/robot_api.py; e.g. robots/galaxea_r1pro:
                                    Galaxea R1 Pro + Wuji Hand 2.2), optionally with plugin: <name>
     robot: {id: my_arm, urdf: ..., usd: ..., provided: ...}   your own robot (see docs/USAGE.md "新机器人")
@@ -16,7 +15,7 @@ Capability levels (`level()`):
     sim         a simulator backend runs episodes with the evaluate_sim_bmk judge hook: s6..s11 too
 Simulator backends (`sim_backend()`):
     genie       genie_sim (Agibot robots; `platform` + `robot_cfg` name the genie robot config)
-    g1_isaac    evaluate_sim_bmk tools/g1/run_episode.py (plain Isaac Sim + unitree_g1_loco)
+    g1_isaac    evaluate_sim_bmk tools/g1/run_episode.py (plain Isaac Sim + unitree_g1_loco; robots/unitree_g1)
     <plugin>    backends of robot plugins (their sim_backends; e.g. r1pro_isaac of robots/galaxea_r1pro)
     None        none known -> kinematic
 A robot section picks its backend with `sim: genie | g1_isaac | none`; without it G2 (platform g2_*) -> genie,
@@ -39,22 +38,7 @@ G2 = {
     "mobile": True,
 }
 
-G1 = {
-    "id": "g1_dex1",
-    "kind": "g1",
-    "platform": "g1_dex1",
-    "sim": "g1_isaac",
-    "base": "floating",              # floating = walking (GEAR-SONIC) | fixed = pelvis fixed at the stance
-    # robot files of the evaluate_sim_bmk G1 runner (tools/g1/run_episode.py defaults): same USDs, same container path
-    "usd": "{assets_root}/robot/unitree_g1/g1-29dof_wholebody_dex1/g1_29dof_with_dex1_rev_1_0.usd",
-    "usd_fixed": "{assets_root}/robot/unitree_g1/g1-29dof-dex1-base-fix-usd/g1_29dof_with_dex1_base_fix1.usd",
-    "urdf": "",                      # built from the USD joint frames by s3 (bmkgen/robots/g1.py) when empty
-    "loco": "{g1_loco}",             # unitree_g1_loco checkout (nested submodule of evaluate_sim_bmk by default)
-    "interface": "{bmk_repo}/configs/g1_interface.yaml",
-    "mobile": True,
-}
-
-PRESETS: Dict[str, Dict[str, Any]] = {"g2": G2, "g1": G1}     # core robots; more presets come from robot plugins
+PRESETS: Dict[str, Dict[str, Any]] = {"g2": G2}     # core robots; more presets come from robot plugins
 DEFAULT_PRESET = "g2"
 SIM_STAGES = ("s6_build", "s7_physics", "s8_oracle", "s9_judge", "s10_variants", "s11_freeze")
 IMPLEMENTED_BACKENDS = ("genie",)     # g1_isaac: being added (docs/G1_PLAN.md); until then G1 runs as kinematic
@@ -79,8 +63,6 @@ def expand(robot: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         return plug.expand_robot(out)
     out = copy.deepcopy(PRESETS[name])
     out.update(r)
-    if name == "g1" and out.get("base") == "fixed" and "usd" not in r:
-        out["usd"] = out["usd_fixed"]
     return out
 
 
@@ -101,8 +83,6 @@ def sim_backend(robot: Dict[str, Any]) -> Optional[str]:
     k = kind(robot)
     if k == "g2":
         return "genie"
-    if k == "g1":
-        return "g1_isaac"
     return None
 
 
@@ -122,7 +102,7 @@ def why_kinematic(robot: Dict[str, Any]) -> str:
 # backends whose task files this checkout builds (s6) although its episodes run elsewhere: G1 task USDs are built by
 # s6 (robots/g1_task.py); the episodes (reference solution, null policies) run through tools/g1_accept.py
 # robot plugins add theirs (RobotPlugin.sim_backends; R1 Pro: r1pro_isaac, episodes through the plugin's r1_accept.py)
-BUILD_ONLY = {"g1_isaac": ("s6_build",)}
+BUILD_ONLY: Dict[str, tuple] = {}    # core backends built here only; plugins: RobotPlugin.sim_backends (G1 g1_isaac, R1 Pro r1pro_isaac)
 
 
 def builds_here(robot: Dict[str, Any], stage: str) -> bool:

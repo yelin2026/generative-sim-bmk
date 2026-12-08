@@ -5,7 +5,7 @@ Project yaml:
     robot: {plugin: galaxea_r1pro, preset: r1pro}      # plugin by name + one of its presets
     robot: {preset: r1pro}                              # the same: the installed plugin that offers preset r1pro
     robot: {hand: sharpa}                               # the plugin that offers hand sharpa (agibot_g2): G2 + dexterous hand
-    (no robot section / preset g2 / g1 / own URDF)      # core robots: no plugin is imported at all (behaviour of main)
+    (no robot section / preset g2 / own URDF)          # core robots: no plugin is imported at all (behaviour of main)
 
 Where plugins come from (discover()):
     <create_bmk>/robots/<dir>/bmk_robot_*/__init__.py    one package per submodule repo, e.g. robots/galaxea_r1pro
@@ -25,6 +25,8 @@ robot section when the section names it (robot.plugin), its preset, its robot.ki
                  s3_check_usd_z                         compare the wheel base height with the USD root z (bool)
                  s3_gripper(ctx, robot, side, g)        (schema.Gripper, s1 width dict) or None = measured from the URDF
                  s3_control(ctx, robot, prof, usd_z)    card.control (runner, actions, rates) or None = generic
+                 s3_default_urdf(robot), s3_urdf_ref(robot)   kinematic URDF when the section has none / what the card stores
+                 s3_cameras(ctx, robot)                 camera list of the card
                  s3_fk_note(robot)                      why FK is not compared with the simulator (review text)
                  s3_spec_sheet(ctx, robot, card)        measured spec sheet values (footprint_m)
     s5           stance_geom{kind: geometry}            stance / item geometry of the store samplers without an IRM
@@ -53,8 +55,8 @@ from typing import Any, Dict, List, Optional
 REPO = Path(__file__).resolve().parents[1]
 ROBOTS_DIR = REPO / "robots"                  # git submodules, one plugin repo each
 ENV = "BMKGEN_ROBOT_PLUGINS"
-CORE_KINDS = ("g2", "g1", "generic")          # robot.kind values the core handles itself
-CORE_PRESETS = ("g2", "g1")
+CORE_KINDS = ("g2", "generic")          # robot.kind values the core handles itself
+CORE_PRESETS = ("g2",)
 
 
 class RobotPlugin:
@@ -131,6 +133,15 @@ class RobotPlugin:
 
     def s3_spec_sheet(self, ctx, robot, card) -> None:
         return None
+
+    def s3_default_urdf(self, robot) -> Optional[str]:
+        return None
+
+    def s3_urdf_ref(self, robot) -> Optional[str]:
+        return None
+
+    def s3_cameras(self, ctx, robot) -> list:
+        return []
 
     def s3_fk_note(self, robot) -> Optional[str]:
         return None
@@ -244,8 +255,12 @@ def plugin_for(robot: Optional[dict]) -> Optional[RobotPlugin]:
     r = robot or {}
     if r.get("plugin"):
         return get(str(r["plugin"]))
-    for p in discover().values():
-        if p.owns(r) or (r.get("preset") and r["preset"] in p.presets):
+    ps = list(discover().values())
+    for p in ps:                       # the robot (kind / preset) first: a hand name never moves a robot to another plugin
+        if r.get("kind") in p.kinds or (r.get("preset") and r["preset"] in p.presets):
+            return p
+    for p in ps:
+        if p.owns(r):
             return p
     if r.get("hand") and str(r["hand"]).lower() != "gripper":
         raise LookupError(f"robot.hand {r['hand']!r}: no installed robot plugin offers it ({sorted(discover())})")

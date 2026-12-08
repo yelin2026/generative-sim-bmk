@@ -109,6 +109,24 @@ DEFAULTS: Dict[str, Any] = {
             "s5_workers": 64,                                           # devbox pid limit, see s5_remote
             "s5_verify_procs": 48,
         },
+        "gpu8b": {                                                    # 8-GPU devbox mm-dev8 (12-07, R1 Pro BMKs), same CPFS sim_root
+            "ssh": "mm-dev8",
+            "kind": "hostenv",
+            "sim_root": "/mnt/training/robot_learning/users/yelin/sim",
+            "host_python": "python3",
+            "bmkgen_python": "{sim_root}/venvs/bmkgen/bin/python",
+            "isaac_python": "{sim_root}/bin/geniesim-host-env.sh python3",
+            "host_env": "{sim_root}/bin/geniesim-host-env.sh",
+            "tmp_root": "{sim_root}/tmp",
+            "genie_versions": "{sim_root}/genie_sim_versions",
+            "path_map": [["{assets_root}", "{sim_root}/genie_sim_assets"], ["{genie_sim}", "{sim_root}/codes/genie_sim"]],
+            "isaac_path_map": [["{assets_root}", "/geniesim_assets"]],
+            "gpus": [1, 2, 3, 4, 5, 7],
+            "forbidden_gpus": [0, 6],
+            "max_slots_per_gpu": 3,
+            "s5_workers": 64,
+            "s5_verify_procs": 48,
+        },
     },
     "host_aliases": {"p110": "gpu8", "mm-dev4": "gpu4", "mm-dev4b": "gpu4b"},     # names these hosts had before 2026-11-30 (old project files / commands)
 }

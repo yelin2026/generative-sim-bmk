@@ -97,8 +97,6 @@ def run(ctx) -> dict:
             except Exception as e:
                 errors[f"{t.task_id}/{L.name}"] = f"{type(e).__name__}: {e}"
         keep[t.task_id] = ok
-    if (getattr(ctx.p, "robot", None) or {}).get("kind") == "g1":
-        return _run_g1(ctx, tasks, keep, scene, assets, card, errors)
     from .. import robot_api
     plug = robot_api.stage_plugin(getattr(ctx.p, "robot", None))
     if plug is not None:            # robot plugin (robots/<repo>): its task files / manifest / plans; None = genie G2
@@ -124,18 +122,4 @@ def run(ctx) -> dict:
     ctx.log(f"[s6] {len(man)} genie tasks for {sum(1 for t in tasks if keep[t.task_id])} specs; {len(errors)} layouts failed")
     return {"ok": bool(man), "genie_tasks": len(man), "failed": errors,
             "tasks": [m["task"] for m in man], "sim_version": sv}
-
-
-def _run_g1(ctx, tasks, keep, scene, assets, card, errors) -> dict:
-    """robot.preset g1: one task USD per layout for evaluate_sim_bmk's G1 runner + manifest_g1.json (robots/g1_task.py);
-    the episodes (s7-s9 equivalent) run through tools/g1_accept.py on the sim hosts"""
-    from ..robots import g1_task
-    man = g1_task.build_all(ctx, tasks, keep, scene, assets, card)
-    subprocess.run(["chmod", "-R", "a+rwX", str(ctx.out)], check=False)
-    for k, v in errors.items():
-        ctx.review.add(f"s6.{k}", "s6_build", f"layout not built: {v}", source="code")
-    bad = [m["task"] for m in man if json.loads(Path(m["plan"]).read_text()).get("error")]
-    ctx.log(f"[s6] {len(man)} G1 task USDs for {sum(1 for t in tasks if keep[t.task_id])} specs; {len(errors)} layouts failed; "
-            f"{len(bad)} without a reference-solution plan")
-    return {"ok": bool(man), "g1_tasks": len(man), "failed": errors, "no_plan": bad, "tasks": [m["task"] for m in man]}
 

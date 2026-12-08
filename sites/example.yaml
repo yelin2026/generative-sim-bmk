@@ -24,6 +24,7 @@ hosts:
   gpu8: null                                              # drop the workstation's remote hosts
   gpu4: null
   gpu4b: null
+  gpu8b: null
   # my-gpu-box:                                           # a remote multi-GPU host for batch runs (sim_batch) / s5 / s1b
   #   ssh: me@gpu-box
   #   kind: hostenv                                       # ctr (containerd + rootfs) | hostenv (image rootfs on the host)

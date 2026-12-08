@@ -72,7 +72,7 @@ class Project:
         except ImportError:
             d = json.loads(text)
         from . import robot_presets, sitecfg
-        d["robot"] = robot_presets.expand(d.get("robot"))    # robot.preset g2 (default) / g1 filled in
+        d["robot"] = robot_presets.expand(d.get("robot"))    # robot.preset g2 (default) / a plugin's (g1, r1pro, ...) filled in
         d = sitecfg.expand_project(d)    # {genie_sim} {assets_root} {bmk_repo} {bmk_mirror} {home} + path_map / external defaults
         from . import robot_api
         plug = robot_api.plugin_for(d.get("robot"))    # None for the core robots (G2 default, G1, own URDF)

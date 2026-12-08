@@ -26,20 +26,16 @@ from pathlib import Path
 
 
 def _robot_export(a):
-    """evaluation packages of robots that do not run in genie_sim: G1 (bmkgen/robots/g1_export.py, bmkgen-eval-g1/1),
-    robot plugins (RobotPlugin.export; R1 Pro: bmkgen-eval-r1pro/1), one package per task. None = genie (export_eval)"""
+    """evaluation packages of robot plugins that do not run in genie_sim (RobotPlugin.export; G1: bmkgen-eval-g1/1,
+    R1 Pro: bmkgen-eval-r1pro/1), one package per task. None = genie (export_eval)"""
     from . import robot_api
     from .pipeline import Ctx, Project
     p = Project.load(a.project)
     r = p.robot or {}
     plug = robot_api.stage_plugin(r)
-    if r.get("kind") != "g1" and plug is None:
+    if plug is None:
         return None
-    if r.get("kind") == "g1":
-        from .robots import g1_export
-        build = lambda tid: g1_export.build(a.project, tid, max_layouts=a.max_layouts or 5, dest=a.dest or "")   # noqa: E731
-    else:
-        build = lambda tid: plug.export(a.project, tid, max_layouts=a.max_layouts or 5, dest=a.dest or "")      # noqa: E731
+    build = lambda tid: plug.export(a.project, tid, max_layouts=a.max_layouts or 5, dest=a.dest or "")      # noqa: E731
     ctx = Ctx(p, llm_enabled=False)
     tf = ctx.art / "s4_tasks" / "tasks.json"
     tids = [t["task_id"] for t in json.loads(tf.read_text())] if tf.exists() else []

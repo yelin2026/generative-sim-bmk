@@ -6,13 +6,14 @@ Robot-specific code that is not the default robot lives in its own repository, a
 |---|---|---|---|
 | `robots/galaxea_r1pro` | `yelin2026/bmk-robot-galaxea-r1pro` (private) | `galaxea_r1pro` | Galaxea R1 Pro + Wuji Hand 2.2 (preset `r1pro`) |
 | `robots/agibot_g2` | `yelin2026/bmk-robot-agibot-g2` (private) | `agibot_g2` | Agibot G2 + Sharpa Wave (`robot.hand: sharpa`), + Wuji (`wuji`, experimental) |
+| `robots/unitree_g1` | `yelin2026/bmk-robot-unitree-g1` (private) | `unitree_g1` | Unitree G1 + Dex1 gripper (preset `g1`; dexterous hands not supported) |
 
 ```bash
-git submodule update --init robots/galaxea_r1pro robots/agibot_g2
+git submodule update --init robots/galaxea_r1pro robots/agibot_g2 robots/unitree_g1
 ```
 
-Without plugins create_bmk behaves as before for its own robots: **G2 + 90d gripper (default), Unitree G1 (preset
-`g1`), own URDF robots**. No plugin is imported for those (`robot_api.plugin_for()` returns None without looking).
+Without plugins create_bmk behaves as before for its own robots: **G2 + 90d gripper (default), own URDF robots**
+(the Unitree G1 is a plugin since 12-08: `robots/unitree_g1`). No plugin is imported for those (`robot_api.plugin_for()` returns None without looking).
 
 ## Selecting a robot
 
@@ -61,13 +62,16 @@ open half width, `jaw_q`) and the G2 planner keeps working with the hand as a pi
 | Agibot G2 | 90d gripper (default) | no `robot:` / `{preset: g2}` | genie_sim (s7-s11 here) | `bmkgen-eval/1` (export_eval) | `tools/bmk.sh install-bmk` + `run` |
 | Agibot G2 | Sharpa Wave | `{hand: sharpa}` / `{preset: g2_sharpa}` (robots/agibot_g2) | genie_sim | `bmkgen-eval/1` + `hand` (requires the hand robot USD) | same; genie robot cfg in genie_sim_maxinsights >= ae3bd24 |
 | Agibot G2 | Wuji (experimental) | `{hand: wuji}` / `{preset: g2_wuji}` | genie_sim | `bmkgen-eval/1` + `hand` | same |
-| Unitree G1 | Dex1 two-finger | `{preset: g1}` (core) | plain Isaac (`tools/g1_accept.py`) | `bmkgen-eval-g1/1` (bmkgen/robots/g1_export.py) | `tools/bmk_package.py install`; `tools/g1/run_episode.py` / `tools/g1/a2a/devbox_batch.sh` |
+| Unitree G1 | Dex1 two-finger | `{preset: g1}` (robots/unitree_g1) | plain Isaac (`robots/unitree_g1/tools/g1_accept.py`) | `bmkgen-eval-g1/1` (plugin export) | `tools/bmk_package.py install`; `tools/g1/run_episode.py` / `tools/g1/a2a/devbox_batch.sh` |
 | Galaxea R1 Pro | Wuji Hand 2.2 | `{preset: r1pro}` (robots/galaxea_r1pro) | plain Isaac (`robots/galaxea_r1pro/tools/r1_accept.py`) | `bmkgen-eval-r1pro/1` (plugin export) | `tools/bmk_package.py install`; `tools/r1pro/run_episode.py` |
 
 `python3 tools/bmk_package.py check <package> [--validate]` in evaluate_sim_bmk (>= 8af29f9) checks without installing
 that a package of any of the three formats loads on that machine: checksums, manifest, cards, contract, base assets,
 genie robot cfg + robot USD (G2) or the runner files (G1 / R1 Pro), scene USDs and their dependencies.
-Not covered yet: the R1 Pro with its own parallel gripper (only Wuji), the G1 with dexterous hands (only Dex1).
+Not covered yet: the R1 Pro with its own parallel gripper (only Wuji), the G1 with dexterous hands (only Dex1; a
+`robot.hand` other than gripper / dex1 on the G1 is an error). Shared by the G1 and R1 Pro plugins and kept in the core:
+`bmkgen/robots/g1_layouts.py` (store samplers without an IRM, geometry per robot kind) and `tools/g1_episode_args.py`
+(manifest -> episode arguments).
 
 ## Writing a plugin for another robot
 

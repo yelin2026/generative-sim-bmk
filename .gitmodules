@@ -7,3 +7,6 @@
 [submodule "robots/agibot_g2"]
 	path = robots/agibot_g2
 	url = git@github.com:yelin2026/bmk-robot-agibot-g2.git
+[submodule "robots/unitree_g1"]
+	path = robots/unitree_g1
+	url = git@github.com:yelin2026/bmk-robot-unitree-g1.git

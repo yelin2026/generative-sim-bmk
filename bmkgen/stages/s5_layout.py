@@ -61,8 +61,7 @@ from . import s1b_physics
 needs_isaac = False
 SIM_VERSION = True                  # the input hash includes the genie_sim / G2 control version (bmkgen/sim_version.py)
 PROJECT_KEYS: list = ["assets", "robot", "layout"]   # layout: 12-05, its per_task / knobs changed nothing before
-CODE_DEPS: list = ["nav.py", "kin.py", "reach_check.py", "primitives.py", "genie_task.py", "irm.py", "cap_tasks.py", "posture.py",
-                   "robots/g1_reach.py", "robots/g1_task.py", "robots/g1_arm_frames.json", "robots/g1_layouts.py",
+CODE_DEPS: list = ["nav.py", "kin.py", "reach_check.py", "primitives.py", "genie_task.py", "irm.py", "cap_tasks.py", "posture.py", "robots/g1_layouts.py",
 ]          # robot plugins (robots/<repo>): their files are hashed through pipeline._plugin_digest
 
 PKG = Path(__file__).resolve().parents[1]
@@ -343,15 +342,8 @@ class World:
         self._scene = None
         self._irm = None
         self.plan_model = "g2"
-        self._g1_kin = None
-        if self.card is not None and (getattr(ctx.p, "robot", None) or {}).get("kind") == "g1":
-            # the G1 reference solution (oracle_server_g1.py) grasps with the runner's arm IK: s5 checks every layout
-            # with that model (robots/g1_reach.check); genie expand / collision scene / IRM are G2 planner parts
-            self.plan_model = "g1"
-            self.cfg.update(verify_expand=False, irm=False, drive_clearance=False)
-            ctx.log("[s5] plan check: G1 reference-solution reach model (robots/g1_reach.py)")
-        elif self.card is not None and self._plugin() is not None:
-            # robot plugin (robots/<repo>, e.g. R1 Pro + Wuji): its plan model (reference-solution IK), stance ring and
+        if self.card is not None and self._plugin() is not None:
+            # robot plugin (robots/<repo>: Unitree G1, Galaxea R1 Pro + Wuji ...): its plan model (reference-solution IK), stance ring and
             # cfg switches (RobotPlugin.s5_setup); s5_plan_check decides each layout
             self._plugin().s5_setup(self)
         elif self.reach_model == "kin" and self.card.root_prim != "/genie":
@@ -1634,40 +1626,11 @@ def _mode_prior(acc: List[Layout], min_acc: int = 3, share: float = 0.75) -> Opt
     return {"n": len(acc), "sites": sites, "confident": len(acc) >= min_acc and top >= share}
 
 
-def g1_plan_check(w: World, task: TaskSpec, L: Layout) -> dict:
-    """G1: the oracle's grasp / place reach at the s5 stances (robots/g1_reach.check). detail.kind: grasp_reach,
-    grasp_margin (fails when the stand is 4 cm off on 2+ sides), place_reach, no_grasp, unsupported (template the G1
-    reference solution does not run yet: kept unless reject_unsupported), crash"""
-    from ..robots import g1 as G1, g1_reach, g1_task
-    try:
-        p = g1_task.plan(task, L, w.metas())
-        if p.get("error"):
-            unsupported = task.template not in g1_task.PLAN_TEMPLATES
-            ok = unsupported and not w.cfg.get("reject_unsupported")
-            return {"ok": bool(ok), "detail": {"model": "g1_oracle_ik", "plannable": False,
-                                               "kind": "unsupported" if unsupported else "no_grasp",
-                                               "unsupported": unsupported, "error": p["error"][:300]}}
-        if p.get("kind") == "nav":           # walk + stand: s5's nav checks (route, goal pose) are the whole plan
-            return {"ok": True, "detail": {"model": "g1_oracle_ik", "plannable": True, "kind": "nav", "unsupported": False,
-                                           "error": ""}}
-        pl = next(x for x in L.placements if x.prim == p["obj_prim"])
-        To = g1_reach.planar_T(pl.xyz[0], pl.xyz[1], math.radians(pl.yaw_deg), pl.xyz[2])
-        if w._g1_kin is None:
-            w._g1_kin = g1_reach.ArmKin.from_json()
-        r = g1_reach.check(w._g1_kin, p, To, G1.PELVIS_Z, jitter_m=float(w.cfg.get("g1_jitter_m", 0.04)))
-    except Exception as e:  # noqa: BLE001
-        return {"ok": False, "detail": {"model": "g1_oracle_ik", "plannable": False, "kind": "crash",
-                                        "unsupported": False, "error": f"{type(e).__name__}: {e}"[:300]}}
-    return {"ok": bool(r["ok"]), "detail": {**r, "plannable": bool(r["ok"]), "unsupported": False, "error": ""}}
-
-
 def plan_check(w: World, task: TaskSpec, L: Layout, prior: Optional[dict] = None) -> dict:
     """reference-solution feasibility: primitives.build_plan on the layout (needs L.checks.nav legs), then the host
     replica of primitives.expand (reach_check.HostPlanner). detail.kind: "ik" (layout problem), "build" /
     "unsupported" (template / planner limitation the layout cannot fix), "crash"."""
-    if getattr(w, "plan_model", "g2") == "g1":
-        return g1_plan_check(w, task, L)
-    if getattr(w, "plan_model", "g2") not in ("g2", "g1") and w._plugin() is not None:
+    if getattr(w, "plan_model", "g2") != "g2" and w._plugin() is not None:
         r = w._plugin().s5_plan_check(w, task, L)       # robot plugin plan check (RobotPlugin.s5_plan_check)
         if r is not None:
             return r

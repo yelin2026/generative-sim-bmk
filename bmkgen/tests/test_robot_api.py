@@ -38,7 +38,7 @@ def toy(tmp_path, monkeypatch):
 
 def test_core_robots_need_no_plugin(monkeypatch):
     monkeypatch.setattr(robot_api, "discover", lambda refresh=False: (_ for _ in ()).throw(AssertionError("discover")))
-    for r in (None, {}, {"preset": "g2"}, robot_presets.expand(None), robot_presets.expand({"preset": "g1"}),
+    for r in (None, {}, {"preset": "g2"}, robot_presets.expand(None),
               {"id": "my_arm", "urdf": "/r.urdf"}, {"hand": "gripper"}):
         assert robot_api.plugin_for(r) is None and robot_api.digest_for(r) == ""
 
@@ -48,7 +48,7 @@ def test_plugin_owns_preset_kind_hand(toy):
     assert r["kind"] == "toy" and robot_api.plugin_for(r) is toy and robot_api.stage_plugin(r) is toy
     assert robot_api.plugin_for({"hand": "toyhand"}) is toy and robot_api.plugin_for({"plugin": "toy"}) is toy
     assert robot_presets.builds_here(r, "s6_build") and not robot_presets.builds_here(r, "s8_oracle")
-    assert robot_api.stance_geom("toy") == {"ITEM_X": (0.3, 0.4)} and robot_api.stance_geom("g1") is None
+    assert robot_api.stance_geom("toy") == {"ITEM_X": (0.3, 0.4)} and robot_api.stance_geom("g2") is None
     assert robot_api.digest_for(r).startswith("toy:")
     with pytest.raises(LookupError):
         robot_api.get("nope")

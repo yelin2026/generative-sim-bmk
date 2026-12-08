@@ -40,23 +40,6 @@ def test_other_robot_from_its_card():
     assert nav.footprint_from_card(c).half_width == 0.2                         # a measured footprint wins
 
 
-def test_g1_profile_reaches_a_counter():
-    from bmkgen import kin
-    from bmkgen.robots import g1 as G1
-    from bmkgen.schema import ArmChain
-    u = kin.URDF(str(G1.URDF))
-    prof = G1.profile(u)
-    assert [a["joints"][:3] for a in prof["arms"]] == [G1.WAIST, G1.WAIST] and all(len(a["joints"]) == 10 for a in prof["arms"])
-    c = RobotCard(robot_id="g1_dex1", usd="", urdf=str(G1.URDF), base_height_m=G1.PELVIS_Z)
-    for a in prof["arms"]:
-        c.arms.append(ArmChain(a["name"], a["base_link"], a["joints"], a["ee_link"], a["ee_offset"], a["tuck"]))
-        c.reach[a["name"]] = {"ik": a["ik"]}
-    counter = 0.86 - G1.PELVIS_Z                       # a 0.86 m counter in the pelvis frame
-    assert kin.reachable(c, "right", [0.40, -0.18, counter], "top")[0]
-    assert kin.reachable(c, "left", [0.40, 0.18, counter], "side")[0]
-    assert not kin.reachable(c, "right", [0.75, -0.18, counter], "top")[0]      # G1 arm: no 0.75 m reach (G2: 1.2 m)
-
-
 def test_side_grasps_need_pad_clearance():
     from bmkgen.schema import Grasp
     from bmkgen.stages.s1_annotate import pad_floor_ok
