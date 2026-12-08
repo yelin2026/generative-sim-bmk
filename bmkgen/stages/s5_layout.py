@@ -113,6 +113,14 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #                     object at the carry pose the oracle picks) against the static scene colliders (primitives.SceneCloud
 #                     of the project scene USD, as oracle_server --scene) >= DRIVE_SCENE_CLEAR_M / CARRY_SCENE_CLEAR_M;
 #                     a failing leg is re-planned (yaw profile, wider A* path) before the layout is rejected
+#   curobo_prefilter  R1 Pro only, off by default: pre (= true) | replay | plan | path | both. Every layout about to be
+#                     accepted (serially, in _fold) is pre-planned by bmkgen/s5_curobo.py in the cuRobo venv (site
+#                     paths.curobo_python, override layout.curobo_python): the reference solution replayed kinematically
+#                     (no grasp plan / grasp cost > s5_curobo.GCOST_MAX rejects), and with pre its approach to the
+#                     pre-grasp checked against the scene + cart + objects in cuRobo (> PATH_PEN_M rejects). 12-08: 0/20
+#                     successful baseline layouts rejected, kept layouts 57 % successful vs 27 %. plan / path / both add
+#                     the MotionGen segment plans / all replayed phases (they reject successful layouts too). The worker
+#                     log is <out>/s5_curobo_worker.log; a worker failure never rejects (the check is skipped)
 PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported": False, "verify_rounds": 3, "workers": 0,
                  "verify_reserve": 1, "give_up_any": None, "plan_attempts_max": 8,
                  "plan_carry_replans_max": 3,  # PLAN_ATTEMPTS_MAX / PLAN_CARRY_REPLANS_MAX
@@ -1625,6 +1633,74 @@ def r1pro_plan_check(w: World, task: TaskSpec, L: Layout) -> dict:
     return {"ok": bool(r["ok"]), "detail": {**r, "plannable": bool(r["ok"]), "unsupported": False, "error": ""}}
 
 
+def curobo_prefilter(w: World, task: TaskSpec, L: Layout) -> Optional[dict]:
+    """layout.curobo_prefilter on an R1 Pro layout that passed every other check (called from _fold, i.e. serially in
+    the main process, once per would-be accepted layout; the parallel sampling workers never start cuRobo):
+    None = keep, else the failed plan check to store"""
+    if not w.cfg.get("curobo_prefilter") or getattr(w, "plan_model", "g2") != "r1pro":
+        return None
+    d = ((L.checks or {}).get("plan") or {}).get("detail") or {}
+    if d.get("kind") == "nav" or not d.get("torso_grasp"):
+        return None
+    from ..robots import r1pro_task
+    p = r1pro_task.plan(task, L, w.metas(), w.meta)
+    if p.get("error") or p.get("kind") != "pick_place":
+        return None
+    r = _r1pro_curobo(w, L, p, dict(d))
+    L.checks["plan"]["detail"]["curobo"] = r.get("curobo")
+    if r["ok"]:
+        return None
+    return {"ok": False, "detail": {**r, "plannable": False}}
+
+
+def _r1pro_curobo(w: World, L: Layout, p: dict, r: dict) -> dict:
+    """layout.curobo_prefilter (R1 Pro): the reference solution pre-planned before any simulation (bmkgen/s5_curobo.py
+    worker in the cuRobo venv). Every mode first replays the oracle kinematically: no grasp plan, or its grasp-plan cost
+    above s5_curobo.GCOST_MAX, rejects (kind curobo_replay). mode replay stops there (12-08: the only part that separated
+    successful from failed baseline layouts on its own); pre (recommended, also `true`) adds the replayed approach to the
+    pre-grasp against the cuRobo scene (> s5_curobo.PATH_PEN_M into cart / shelf / object rejects: curobo_path);
+    plan / path / both also run the MotionGen segment plans / every replayed phase (no effect on the 12-08 baseline)"""
+    import time as _time
+    from .. import s5_curobo, sitecfg
+    from ..robots import r1pro as R1
+    if getattr(w, "_curobo", None) is None:
+        py = w.cfg.get("curobo_python") or sitecfg.path("curobo_python")
+        w._curobo = s5_curobo.Client(py, str(w.ctx.out / "s5_curobo_worker.log"), log=w.ctx.log)
+    metas = w.metas()
+    raw = getattr(w.ctx.p, "raw", None) or {}
+
+    def usd_of(aid):
+        a = metas.get(aid)
+        return (a.usd if a and a.usd else next((x["path"] for x in w.ctx.p.assets if x["id"] == aid), ""))
+    objs = [{"name": pl.prim.rsplit("/", 1)[-1], "usd": usd_of(pl.asset_id), "xyz": [float(v) for v in pl.xyz],
+             "yaw": float(pl.yaw_deg)} for pl in L.placements]
+    for prim, fo in (L.params.get("floor_objects") or {}).items():
+        if any(o["name"] == prim.rsplit("/", 1)[-1] for o in objs):
+            continue
+        objs.append({"name": prim.rsplit("/", 1)[-1], "usd": usd_of(fo.get("asset_id")),
+                     "xyz": [float(fo["xy"][0]), float(fo["xy"][1]), float(fo.get("z", 0.0))], "yaw": float(fo.get("yaw_deg", 0.0))})
+    plan = dict(p, torso_hint={"joints": list(R1.TORSO), "grasp": r.get("torso_grasp"), "place": r.get("torso_place")},
+                _path=str(w.ctx.art / "s6_build" / p.get("task_id", "t") / f"{L.name}_plan_r1pro.json"))
+    t0 = _time.time()
+    mode = str(w.cfg.get("curobo_prefilter"))
+    if mode.lower() in ("true", "1", "yes", "on"):
+        mode = "pre"
+    res = w._curobo.check({"plan": plan, "objects": objs, "bg_usd": (raw.get("scene") or {}).get("usd"),
+                           "path_map": [list(x) for x in w.ctx.p.path_map], "mode": mode})
+    summ = {"ok": bool(res.get("ok", True)), "plan_ok": res.get("plan_ok"), "path_ok": res.get("path_ok"),
+            "reasons": (res.get("reasons") or [])[:8], "error": res.get("error", "")[:200], "secs": round(_time.time() - t0, 2),
+            "mode": mode, "oracle": res.get("oracle")}
+    out = dict(r, curobo=summ)
+    if res.get("error"):
+        return out
+    replay_bad = any(x.startswith("replay:") for x in res.get("reasons") or [])
+    bad_plan = res.get("plan_ok") is False and mode in ("plan", "both")
+    bad_path = res.get("path_ok") is False and mode in ("pre", "path", "both")
+    if replay_bad or bad_plan or bad_path:
+        out.update(ok=False, kind="curobo_replay" if replay_bad else ("curobo_plan" if bad_plan else "curobo_path"))
+    return out
+
+
 def plan_check(w: World, task: TaskSpec, L: Layout) -> dict:
     """reference-solution feasibility: primitives.build_plan on the layout (needs L.checks.nav legs), then the host
     replica of primitives.expand (reach_check.HostPlanner). detail.kind: "ik" (layout problem), "build" /
@@ -2525,6 +2601,12 @@ def _fold(w: World, st: dict, d: dict):
                 return
             if L.checks["plan"]["detail"].get("replans"):
                 bump("replanned")
+            cf = curobo_prefilter(w, st["task"], L)     # R1 Pro: cuRobo pre-plan of the reference solution (serial)
+            if cf is not None:
+                L.checks["plan"] = cf
+                bump("plan")
+                bump(f"plan:{cf['detail'].get('kind') or 'curobo'}")
+                return
         acc.append(L)
 
 
