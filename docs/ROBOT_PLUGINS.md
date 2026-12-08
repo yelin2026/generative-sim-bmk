@@ -54,6 +54,21 @@ open half width, `jaw_q`) and the G2 planner keeps working with the hand as a pi
   submodules); `videos.py` rsyncs `robots/` too.
 - Sim hosts that run a plugin's own episodes (R1 Pro) need the create_bmk copy there **with** `robots/<repo>`.
 
+## Robots x end effectors: generation and evaluation
+
+| robot | end effector | project yaml | runs in | `bmkgen.cli export` package | evaluate_sim_bmk |
+|---|---|---|---|---|---|
+| Agibot G2 | 90d gripper (default) | no `robot:` / `{preset: g2}` | genie_sim (s7-s11 here) | `bmkgen-eval/1` (export_eval) | `tools/bmk.sh install-bmk` + `run` |
+| Agibot G2 | Sharpa Wave | `{hand: sharpa}` / `{preset: g2_sharpa}` (robots/agibot_g2) | genie_sim | `bmkgen-eval/1` + `hand` (requires the hand robot USD) | same; genie robot cfg in genie_sim_maxinsights >= ae3bd24 |
+| Agibot G2 | Wuji (experimental) | `{hand: wuji}` / `{preset: g2_wuji}` | genie_sim | `bmkgen-eval/1` + `hand` | same |
+| Unitree G1 | Dex1 two-finger | `{preset: g1}` (core) | plain Isaac (`tools/g1_accept.py`) | `bmkgen-eval-g1/1` (bmkgen/robots/g1_export.py) | `tools/bmk_package.py install`; `tools/g1/run_episode.py` / `tools/g1/a2a/devbox_batch.sh` |
+| Galaxea R1 Pro | Wuji Hand 2.2 | `{preset: r1pro}` (robots/galaxea_r1pro) | plain Isaac (`robots/galaxea_r1pro/tools/r1_accept.py`) | `bmkgen-eval-r1pro/1` (plugin export) | `tools/bmk_package.py install`; `tools/r1pro/run_episode.py` |
+
+`python3 tools/bmk_package.py check <package> [--validate]` in evaluate_sim_bmk (>= 8af29f9) checks without installing
+that a package of any of the three formats loads on that machine: checksums, manifest, cards, contract, base assets,
+genie robot cfg + robot USD (G2) or the runner files (G1 / R1 Pro), scene USDs and their dependencies.
+Not covered yet: the R1 Pro with its own parallel gripper (only Wuji), the G1 with dexterous hands (only Dex1).
+
 ## Writing a plugin for another robot
 
 ```
