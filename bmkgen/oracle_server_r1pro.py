@@ -106,7 +106,7 @@ class Robot:
                           n_seeds=n_seeds, q_rest=self.q_rest)
         return q, pe, math.degrees(re)
 
-    def ik_safe(self, gtype, T_base, support_z=None, ceiling_z=None, q_free=None):
+    def ik_safe(self, gtype, T_base, support_z=None, ceiling_z=None, q_free=None, wall_fn=None):
         """IK with the s5 body-clearance rules (bmkgen/robots/r1pro_reach.Solver: knee behind the chassis front, elbow
         above the support, torso / upper arm not sinking into the support, arm under the shelf board above).
         12-07 o6: the free IK leaned the torso into a cart (torso_joint3 pushed 1.4 rad off) and swept a shelf"""
@@ -130,10 +130,20 @@ class Robot:
                     seed = dict(q_free, **dict(zip(self.torso, R1.TORSO_POSES[tp])))   # low-shelf grasp (GRS-3)
                     qf, pef, ref = self.ik(gtype, T_base, seed)
                     cands.append((qf, pef + math.radians(ref) * 0.3, pef))
+            if wall_fn is not None and wall_fn(cands[-1][0]) > 1e-4:
+                # 12-08 PLC-3: the elbow sat at the cart rim height (0.80-0.86 m vs rim 0.81) in nearly every grasp, the
+                # rim stopped the forearm (right_arm_joint4 1 rad behind): more seeds (torso pose x upper-arm roll) so
+                # that a posture with the elbow above the rim / clear of the wall can be picked
+                for tp in ("high", "table", "middle", "upright"):
+                    for j3 in (0.0, -0.8, 0.8, -1.5, 1.5):
+                        seed = dict(q_free, **dict(zip(self.torso, R1.TORSO_POSES[tp])))
+                        seed["right_arm_joint3"] = j3
+                        qf, pef, ref = self.ik(gtype, T_base, seed, n_seeds=4)
+                        cands.append((qf, pef + math.radians(ref) * 0.3, pef))
         self._support_z = support_z
         scored = []
         for q, c, pe_ in cands:
-            pen = self.self_near(q) + self.ceiling_pen(q, T_base, ceiling_z)
+            pen = self.self_near(q) + self.ceiling_pen(q, T_base, ceiling_z) + (wall_fn(q) if wall_fn else 0.0)
             if support_z is not None:
                 # what lies below the support starts at the shelf front (~0.12 m before the target) on a shelf, at the
                 # chassis front on a table / cart (GRS-3: the squat torso between chassis and shelf is free air)
@@ -433,7 +443,8 @@ class Oracle:
             wall = self.wall_pen(cont, centre, fing, ap) if cont is not None else 0.0
             if wall > 0.02:
                 continue
-            qg, cost_g, pe_g = self.rob.ik_safe(gtype, Tbi @ Tg, support_z=bottom, ceiling_z=ceil, q_free=q0)
+            wf = (lambda q, _c=cont, _T=Tb: self.seg_wall_pen(_c, q, _T)) if cont is not None else None
+            qg, cost_g, pe_g = self.rob.ik_safe(gtype, Tbi @ Tg, support_z=bottom, ceiling_z=ceil, q_free=q0, wall_fn=wf)
             cost_g += wall
             if cont is not None:
                 cost_g += self.arm_wall_pen(cont, qg, Tb)
@@ -485,6 +496,7 @@ class Oracle:
         if self._cart_size is None:
             return None
         c = objs[name]
+        self._cart_cz = float(c[2])
         yaw = math.atan2(2 * (c[3] * c[6] + c[4] * c[5]), 1 - 2 * (c[5] ** 2 + c[6] ** 2))
         hx, hy = self._cart_size[0] / 2, self._cart_size[1] / 2
         d = np.asarray(p_obj[:2]) - np.asarray(c[:2])
@@ -507,6 +519,48 @@ class Oracle:
             ly = math.sin(-yaw) * d[0] + math.cos(-yaw) * d[1]
             pen += max(0.0, abs(lx) - (hx - margin)) + max(0.0, abs(ly) - (hy - margin))
         return pen
+
+    def cart_boxes(self):
+        """the cart's s0 box colliders (asset.usda /<id>/bmkgen_colliders, cart frame: centre, half extents); parsed from
+        the usda text (no pxr in the oracle process). 12-08 PLC-3: the basket walls end at 0.72 m, the handle box
+        (part0) sits at 0.74-0.81 m across one end: the elbow leaned on the handle and tipped the cart"""
+        if getattr(self, "_cart_boxes", None) is not None:
+            return self._cart_boxes
+        import glob
+        import re
+        self._cart_boxes = []
+        out = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(self.p.get("_path", "")))))
+        for f in glob.glob(os.path.join(out, "artifacts", "s0_ingest", "*cart*", "asset.usda")):
+            txt = open(f).read()
+            for m in re.finditer(r'def Cube "(\w+)"[^{]*\{[^}]*?xformOp:transform:bmkgen = \(([^\n]*)\)\n', txt):
+                nums = [float(v) for v in re.findall(r"-?[0-9.]+(?:e-?[0-9]+)?", m.group(2))]
+                if len(nums) != 16:
+                    continue
+                self._cart_boxes.append((m.group(1), np.array(nums[12:15]), np.array([abs(nums[0]), abs(nums[5]), abs(nums[10])]) / 2))
+            break
+        return self._cart_boxes
+
+    def seg_wall_pen(self, cont, q, Tb, r=0.05):
+        """worst penetration (m) of the right arm (links 3-7, sampled along the segments, radius r) into the cart's box
+        colliders (cart_boxes); 0 without colliders"""
+        boxes = self.cart_boxes()
+        if not boxes:
+            return 0.0
+        c, yaw, hx, hy, rim = cont
+        cz = float(getattr(self, "_cart_cz", rim - 0.41))
+        qq = dict(self.rob.q_rest, **q)
+        P = [(Tb @ self.rob.sv.ch.link_pose(qq, f"right_arm_link{i}"))[:3, 3] for i in range(3, 8)]
+        cy, sy = math.cos(-yaw), math.sin(-yaw)
+        worst = 0.0
+        for a, b in zip(P[:-1], P[1:]):
+            for u in (0.0, 0.25, 0.5, 0.75, 1.0):
+                p = a + (b - a) * u
+                d = p - np.array([c[0], c[1], cz])
+                loc = np.array([cy * d[0] - sy * d[1], sy * d[0] + cy * d[1], d[2]])
+                for _n, ctr, half in boxes:
+                    dist = float(np.linalg.norm(np.maximum(np.abs(loc - ctr) - half, 0.0)))
+                    worst = max(worst, r - dist)
+        return worst
 
     def arm_wall_pen(self, cont, q, Tb, margin=0.03):
         """wrist / forearm (links 5-7) below the basket rim must be inside the basket (12-07 PLC-1 / PLC-3: the wrist
