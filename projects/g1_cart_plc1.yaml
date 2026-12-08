@@ -41,7 +41,7 @@ layout: {host: gpu4b, per_task: 6, min_layouts: 5, n_try: 3000, place_reach_max_
 physics: {host: gpu4b}
 accept: {oracle: {port_base: 23500}}
 # 12-08: reference solution with settle-and-re-solve (pure SONIC; sub-test s1c9s: 5/6 layouts, without it 0/1)
-g1_episode_env: {ORACLE_SETTLE: 1}
+g1_episode_env: {ORACLE_SETTLE: 1, ORACLE_WAIST_FREE: 0}   # waist-yaw IK (g1-waist-ik) turned the waist 28 deg for the toy box: 3/6 vs 5/6 (12-08)
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:
   cmd: tools/run_in_isaac.sh

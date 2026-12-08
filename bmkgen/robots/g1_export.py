@@ -92,6 +92,7 @@ def build(project_path: str, task_id: str, max_layouts: int = 5, dest: str = "",
                                   "layout": v.get("layout")} for k, v in rep["nulls"].items()},
             "card_validate": rep["validate"], "card_compile": rep["compile"], "t_max_s": rep.get("t_max_s"),
             "oracle_max_s": rep.get("oracle_max_s"),
+            "reference_env": {k: str(v) for k, v in (p.raw.get("g1_episode_env") or {}).items()},
             "runner": "evaluate_sim_bmk tools/g1/run_episode.py --scene /geniesim_assets/<scene_usd> --base floating",
             "generator": {"repo": "https://github.com/yelin2026/generative-sim-bmk", "branch": "g1-nine", "commit": _code_version(REPO)},
             "requires": sorted(clo.outside)}
@@ -109,6 +110,9 @@ def build(project_path: str, task_id: str, max_layouts: int = 5, dest: str = "",
 
 
 def readme(info: dict, entries: list) -> str:
+    re_ = info.get("reference_env") or {}
+    env = "".join(f"{k}={v} " for k, v in re_.items())
+    envd = "、".join(f"`{k}={v}`" for k, v in re_.items()) or "无（默认）"
     e0 = entries[0]
     rows = "\n".join(f"| {x['layout']} | {x['task']} | {x['ref']['duration_s']} | {x['ref']['successes']}/{x['ref']['tries']} |"
                      for x in entries)
@@ -133,7 +137,7 @@ def readme(info: dict, entries: list) -> str:
 - 单个 layout（自己的策略服务在 `<host:port>`）：
   `BMK_SPEC=<spec> BMK_CONTRACT=<contract> BMK_BINDINGS='<bindings json>' python3 tools/g1/run_episode.py --task <task> --scene /geniesim_assets/<scene_usd> --base floating --policy <host:port> --max-s <t_max_steps / control_hz>`
 - 批量（Agent2Act 等）：`MANIFEST={info['manifest']} bash tools/g1/a2a/devbox_batch.sh ...`（需要 evaluate_sim_bmk 分支 g1-scene）。
-- 参考解（对比 SONIC 和收尾策略 `REACH_POLICY=1`）：generative-sim-bmk `tools/g1_episode.sh <manifest_g1.json> <task> <out_dir> <port> oracle <gpu>`，计划文件在 `ref/plans/`。
+- 参考解（纯 SONIC）：generative-sim-bmk `{env}tools/g1_episode.sh <manifest_g1.json> <task> <out_dir> <port> oracle <gpu>`，计划文件在 `ref/plans/`。验收时参考解的环境变量：{envd}。
 """
 
 
