@@ -161,6 +161,15 @@ def _rig(ctx, card, cfg) -> dict:
     usd = (card.usd if card else "") or ctx.p.robot.get("usd", "")
     arm = next((x for x in (card.arms if card else []) if x.name.startswith("r")), None) or (card.arms[0] if card and card.arms else None)
     grip = (card.grippers.get(arm.name) if card and arm else None)
+    if (ctx.p.robot or {}).get("kind") == "r1pro":
+        # R1 Pro + Wuji: no gripper rig in physics_tests yet (Wuji grasp tests: tools/r1pro/hand_subtests.py,
+        # bmkgen/robots/r1pro_hand.py; TODO rig): max width 0 -> s1b runs the object-only tests (settle, incline, roll)
+        # usd: the URDF stands in (the s1b remote digest hashes the rig file; nothing loads it without grasp tests)
+        return {"usd": ctx.ctr(ctx.p.robot.get("urdf", "")), "arm": arm.name if arm else "right", "drive_joint": "", "center_link": "", "base_link": "",
+                "pad_links": [], "robot_base_link": "base_link", "max_width_m": 0.0, "drive_max_force": 0.0}
+    if card is not None and (card.control or {}).get("fingers") and arm is not None:     # Unitree G1 Dex1
+        from ..robots import g1 as G1
+        return G1.rig(arm.name, ctx.ctr(usd), cfg.get("gripper_force", (grip.max_force_n if grip else None) or G1.DEX1["max_force_n"]))
     ee = arm.ee_link if arm else "gripper_r_center_link"
     return {"usd": ctx.ctr(usd), "arm": arm.name if arm else "right",
             "drive_joint": grip.joints[0] if grip else "idx72_gripper_r_outer_joint1",

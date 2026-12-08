@@ -247,11 +247,21 @@ class Target:
 _W: dict = {}                      # worker globals (fork)
 
 
+def supported(arm) -> bool:
+    """the map's arm model (link names arm_<s>_link2..6, wrist = 6th arm joint, 7 arm joints) is the G2's"""
+    arm_j = [j for j in arm.joints if "_arm_" in j]
+    return len(arm_j) == 7 and all("_arm_" in j and "idx" in j for j in arm_j)
+
+
 def spec(card, rc) -> dict:
     """everything the map depends on (hashed into the cache key)"""
     side = _side(rc["arm"])
     arm = next(a for a in card.arms if a.name.lower().startswith(side[0]))
-    urdf = Path(card.urdf)
+    if not supported(arm):
+        raise NotImplementedError(f"IRM models the G2 arm only (7 joints idx2x/idx6x_arm_*); {card.robot_id} arm "
+                                  f"{arm.name} has {len(arm.joints)} joints: s4 / s5 fall back to stance checks")
+    from .kin import resolve
+    urdf = Path(resolve(card.urdf))
     return {"version": VERSION, "side": side, "arm": arm.to_dict(), "ik": (card.reach.get(arm.name) or {}).get("ik"),
             "urdf_sha": hashlib.sha256(urdf.read_bytes()).hexdigest() if urdf.exists() else str(urdf),
             "body_state": [round(float(v), 9) for v in rc["init_state"]["body_state"]],

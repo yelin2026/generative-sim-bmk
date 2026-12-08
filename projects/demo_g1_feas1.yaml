@@ -1,0 +1,31 @@
+# Unitree G1 (robot.preset g1, walking Dex1 G1) on the feas1 home scene and objects (fruit, cola bottle, bowl):
+# the G1 reference-solution test project (bmkgen/oracle_server_g1.py)
+name: demo_g1_feas1
+out: "{assets_root}/bmkgen_out/demo_g1_feas1"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/home/home_b_aligned/background.usda"
+  genie_scene_dir: background/home/home_b_aligned
+  enable_collisions: true     # genie scene ships most furniture colliders with collisionEnabled = false (s6 turns them on)
+assets:
+  - {id: apple, path: "{assets_root}/objects/access_fruit/apple/apple.usd"}
+  - {id: orange, path: "{assets_root}/objects/access_fruit/orange/orange.usd"}
+  - {id: orange2, path: "{assets_root}/objects/access_fruit/orange2/orange2.usd"}
+  - {id: cola, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda"}
+  - {id: bowl, path: "{assets_root}/objects/benchmark/bowl/benchmark_bowl_025/Aligned.usda"}
+robot: {preset: g1}
+tasks:
+  templates: [pick_place, put_in_container]
+  require_mobile_share: 1.0
+  max_tasks: 8
+layout: {}
+physics: {host: gpu4, remote: {gpu4: {ssh: mm-dev4b}}}   # gpu4 paths (shared CPFS), second devbox
+llm: {enabled: false}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

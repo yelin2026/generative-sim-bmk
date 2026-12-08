@@ -8,6 +8,7 @@ paths:
   assets_root: /home/yelin/codes/genie_sim_assets           # genie_sim assets (= /geniesim_assets in the container)
   bmk_repo: "{repo}/evaluate_sim_bmk"                # evaluate_sim_bmk submodule (bmk spec, judge hook, runner)
   bmk_mirror: "{genie_sim}/output/evaluate_sim_bmk"     # the copy the container runs
+  g1_loco: "{repo}/evaluate_sim_bmk/unitree_g1_loco"   # Unitree G1 locomotion (robot.preset g1): nested submodule
   curobo_python: /home/yelin/codes/venvs/curobo_bmk/bin/python   # optional cuRobo venv (requirements-curobo.txt)
   scene_cache: ~/.cache/bmkgen/scene_cloud
 container:                                                  # local Isaac Sim 6.2 (tools/run_in_isaac.sh)
@@ -75,6 +76,26 @@ hosts:
       - ["{assets_root}", /geniesim_assets]
     gpus: [0, 1, 2, 3]
     forbidden_gpus: []
+    max_slots_per_gpu: 3                                    # batch cap per GPU (devbox pid limit)
+    s5_workers: 64
+    s5_verify_procs: 48
+  gpu8b:                                                    # 8-GPU devbox mm-dev8 (12-07: R1 Pro session; GPUs 0/6 used by others), same CPFS sim_root
+    ssh: mm-dev8                                           # ~/.ssh/config alias
+    kind: hostenv
+    sim_root: /mnt/training/robot_learning/users/yelin/sim
+    host_python: python3
+    bmkgen_python: "{sim_root}/venvs/bmkgen/bin/python"
+    isaac_python: "{sim_root}/bin/geniesim-host-env.sh python3"
+    host_env: "{sim_root}/bin/geniesim-host-env.sh"
+    tmp_root: "{sim_root}/tmp"
+    genie_versions: "{sim_root}/genie_sim_versions"
+    path_map:
+      - ["{assets_root}", "{sim_root}/genie_sim_assets"]
+      - ["{genie_sim}", "{sim_root}/codes/genie_sim"]
+    isaac_path_map:
+      - ["{assets_root}", /geniesim_assets]
+    gpus: [1, 2, 3, 4, 5, 7]
+    forbidden_gpus: [0, 6]
     max_slots_per_gpu: 3                                    # batch cap per GPU (devbox pid limit)
     s5_workers: 64
     s5_verify_procs: 48
