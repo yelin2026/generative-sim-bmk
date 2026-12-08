@@ -36,6 +36,7 @@ tasks:
 layout: {host: gpu4b, per_task: 12, min_layouts: 5, n_try: 3000}
 physics: {host: gpu4b}
 accept: {oracle: {port_base: 23600}}
+g1_episode_env: {ORACLE_SETTLE: 1, ORACLE_UPRIGHT: 1}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:
   cmd: tools/run_in_isaac.sh

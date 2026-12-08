@@ -92,8 +92,9 @@ TOP_ABOVE_PELVIS_M = -0.07    # top grasp: grip centre down to this below the pe
 
 # 12-07 sub-tests sub_c1D / c2D / c3D looked like 34-40 cm squat drift (SQUAT was off since); 12-08 g1-squat-loco:
 # SONIC squat + reach drifts 1-3 cm, the big numbers were the hand pushing on furniture and the walk-back counted as
-# drift. With the runner's ARM_CONTACT_STOP (oracle ORACLE_ARM_STOP) squatting is on again; G1_SQUAT=0 = standing only.
-SQUAT = os.environ.get("G1_SQUAT", "1") == "1"
+# drift. Squatting works with the runner ARM_CONTACT_STOP (oracle ORACLE_ARM_STOP=1); G1_SQUAT=1 turns it on (default
+# off: the accepted standing packages stay as they are).
+SQUAT = os.environ.get("G1_SQUAT", "0") == "1"
 
 
 def pelvis_for(z_item: float, top: bool = False) -> float:
