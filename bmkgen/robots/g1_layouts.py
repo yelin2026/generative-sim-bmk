@@ -222,6 +222,12 @@ def s_pick_cart(S, tp):
 
 CART_SIDE_GAP_M = 0.12         # robot footprint to the cart side it faces (0.07: the stand stopped short, 12-07)
 CART_WALL_M = 0.012            # item to the basket wall next to the robot
+# riser cartons (12-08, PLC-3 settle check tools/g1_settle_check.py): 8 mm to the wall + the item on the robot-side edge
+# of the top carton threw the cola out of the cart in 9 of 12 layouts during the runner's 0.5 s settle; the cartons
+# also reached under the cart's handle bar collider (x >= 0.249 m in the cart frame, above the rim)
+RISER_WALL_M = 0.02            # riser carton to the long basket wall
+RISER_END_M = 0.04             # riser carton to the short basket walls (and the handle bar above the rim)
+RISER_ITEM_EDGE_M = 0.03       # item footprint at least this far inside the top carton's edges (item at the top centre)
 
 
 def s_cart_place(S, tp):
@@ -291,8 +297,8 @@ def s_cart_place(S, tp):
         hx, hy = (max(ex, ey) / 2, min(ex, ey) / 2)
         side = 1.0 if qy > 0 else -1.0
         wall = min(abs(ilo[1]), abs(ihi[1]))
-        cy = side * max(0.0, wall - hy - 0.008)
-        cx = float(np.clip(qx, ilo[0] + hx + 0.01, ihi[0] - hx - 0.01))
+        cy = side * max(0.0, wall - hy - RISER_WALL_M)
+        cx = float(np.clip(qx, ilo[0] + hx + RISER_END_M, ihi[0] - hx - RISER_END_M))
         cw = cxy + R @ [cx, cy]
         rz = z_floor - float(ra.lo[2]) + 0.003
         risers.append(S5.Placement(S.uprim(rid), rid, (round(float(cw[0]), 4), round(float(cw[1]), 4), round(rz, 4)),
@@ -300,10 +306,10 @@ def s_cart_place(S, tp):
         support = risers[-1].prim
         z_floor = rz + float(ra.hi[2]) + 0.002
         top_c, top_h = (cx, cy), (hx, hy)
-    if risers:                                                # item on the top box, on its robot-side half
-        side = 1.0 if qy > 0 else -1.0
-        qy = top_c[1] + side * max(0.0, top_h[1] - a.radius - 0.012)
-        qx = float(np.clip(qx, top_c[0] - top_h[0] + a.radius + 0.01, top_c[0] + top_h[0] - a.radius - 0.01))
+    if risers:                                                # item at the centre of the top box (across the cart)
+        qy = top_c[1]
+        mx = max(0.0, top_h[0] - a.radius - RISER_ITEM_EDGE_M)
+        qx = float(np.clip(qx, top_c[0] - mx, top_c[0] + mx))
         wq = cxy + R @ [qx, qy]
         zi = z_floor - float(a.lo[2]) + 0.003
     item = S5.Placement(S.uprim(aid), aid, (round(float(wq[0]), 4), round(float(wq[1]), 4), round(zi, 4)),

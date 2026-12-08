@@ -7,7 +7,12 @@ bmkgen/oracle_server_g1.py).
   .venv/bin/python tools/g1_accept.py run P.yaml [P2.yaml ...] --slots mm-dev4b:0,1,2,3 mm-dev8:1,2,3 [--per-gpu 2]
   .venv/bin/python tools/g1_accept.py report P.yaml [...]        # re-read the run results, write the report
   .venv/bin/python tools/g1_accept.py status P.yaml [...]
+  .venv/bin/python tools/g1_accept.py settle P.yaml [...] --slot mm-dev8:0   # physics settle gate (before run)
 
+`settle` (12-08): tools/g1_settle_check.py on one sim host GPU: every layout's scene objects (robot off) for SETTLE_S
+of physics; a layout whose objects move more than SETTLE_TOL_M is unstable (PLC-3: the riser stack shoved the cola
+out of the cart during the runner's 0.5 s settle). Writes <out>/artifacts/g1_accept/settle.json; `run` skips the
+unstable layouts (--ignore-settle runs them), `report` lists them and never accepts them.
 What `run` does per project (all projects share one queue and the slots):
   oracle   every layout of manifest_g1.json: reference solution (oracle_server_g1 --policy oracle), up to --oracle-tries
            episodes until one succeeds (all tries recorded)
@@ -44,6 +49,7 @@ BMKGEN_CODE = os.environ.get("BMKGEN_CODE", f"{SIM}/codes/create_bmk_g1nine")
 NULLS = ("stand_still", "declare_done", "flail")
 PORT_BASE = int(os.environ.get("G1_PORT_BASE", "23100"))
 LOCK = threading.Lock()
+SETTLE_S, SETTLE_TOL_M = 1.0, 0.01
 
 
 def log(msg):
@@ -178,6 +184,50 @@ def results_path(ctx):
     return p / "runs.json"
 
 
+def settle_path(ctx):
+    return ctx.out / "artifacts" / "g1_accept" / "settle.json"
+
+
+def unstable_layouts(ctx):
+    f = settle_path(ctx)
+    if not f.exists():
+        return {}
+    rep = json.loads(f.read_text())
+    return {L: v["worst_m"] for L, v in rep.get("layouts", {}).items() if not v.get("stable")}
+
+
+def cmd_settle(a):
+    host, gpu = a.slot.split(":")
+    for p in a.projects:
+        ctx, man = load(p)
+        W = f"{m(ctx.out)}/g1_runs/_settle"
+        out = f"{W}/settle.json"
+        cmd = (f"mkdir -p {W} && rm -f {out} && cd {BMKGEN_CODE} && {SIM}/bin/geniesim-host-env.sh python3 "
+               f"tools/g1_settle_check.py {m(ctx.out)}/manifest_g1.json --code {EVAL_CODE} --gpu {gpu} "
+               f"--settle-s {SETTLE_S} --tol {SETTLE_TOL_M} --out {out} > {W}/settle.log 2>&1")
+        log(f"{ctx.p.name}: settle check on {host}:{gpu}")
+        sh(host, f"setsid nohup bash -c {shlex.quote(cmd)} < /dev/null > /dev/null 2>&1 &", timeout=60)
+        for _ in range(240):
+            time.sleep(15)
+            rc, txt = sh(host, f"test -f {out} && cat {out} || (grep -c Traceback {W}/settle.log; true)", timeout=60)
+            if rc == 0 and txt.strip().startswith("{"):
+                break
+            if rc == 0 and txt.strip() not in ("", "0"):
+                rc2, t2 = sh(host, f"tail -20 {W}/settle.log")
+                log(f"{ctx.p.name}: settle check failed:\n{t2}")
+                break
+        else:
+            log(f"{ctx.p.name}: settle check timed out")
+            continue
+        if not txt.strip().startswith("{"):
+            continue
+        settle_path(ctx).parent.mkdir(parents=True, exist_ok=True)
+        settle_path(ctx).write_text(txt)
+        rep = json.loads(txt)
+        bad = {L: v["worst_m"] for L, v in rep["layouts"].items() if not v["stable"]}
+        log(f"{ctx.p.name}: {len(rep['layouts']) - len(bad)}/{len(rep['layouts'])} layouts stable; unstable {bad}")
+
+
 def cmd_run(a):
     projs = [load(p) for p in a.projects]
     slots = []
@@ -226,8 +276,11 @@ def cmd_run(a):
             q.put(Job(ctx, tgt, pol, f"null_{pol}"))
 
     for ctx, man in projs:
+        bad = {} if a.ignore_settle else unstable_layouts(ctx)
+        if bad:
+            log(f"{ctx.p.name}: skipping unstable layouts (settle.json) {bad}")
         for e in man:
-            if not want(e):
+            if not want(e) or e["layout"] in bad:
                 continue
             rs = runs_of(ctx, e)
             if any(r.get("success") for r in rs["oracle"]) and not a.rerun_oracle:
@@ -309,13 +362,15 @@ def report(ctx, man, apply_tmax=False):
     from bmkgen import rules
     from bmkgen.stages import s9_judge
     store = json.loads(results_path(ctx).read_text()) if results_path(ctx).exists() else {}
+    bad = unstable_layouts(ctx)
     tasks = {}
     for e in man:
         rs = store.get(e["task"]) or {"oracle": [], "nulls": {}}
         t = tasks.setdefault(e["task_id"], {"template": e["template"], "layouts": {}, "nulls": {}, "spec": e["spec"],
                                             "contract": e.get("contract"), "control_hz": e["control_hz"]})
         succ = [r for r in rs["oracle"] if r.get("success")]
-        t["layouts"][e["layout"]] = {"task": e["task"], "ok": bool(succ), "tries": len(rs["oracle"]),
+        t["layouts"][e["layout"]] = {"task": e["task"], "ok": bool(succ) and e["layout"] not in bad,
+                                     "unstable_m": bad.get(e["layout"]), "tries": len(rs["oracle"]),
                                      "successes": len(succ),
                                      "runs": [{k: r.get(k) for k in ("success", "end_reason", "failure_tags", "steps_used",
                                                                      "wall_s", "run_dir", "first_failed_step")} for r in rs["oracle"]]}
@@ -405,12 +460,16 @@ def main():
     r.add_argument("--rerun-nulls", action="store_true")
     r.add_argument("--no-nulls", action="store_true")
     r.add_argument("--apply-tmax", action="store_true")
+    r.add_argument("--ignore-settle", action="store_true", help="run layouts settle.json marks unstable")
+    st = sub.add_parser("settle")
+    st.add_argument("projects", nargs="+")
+    st.add_argument("--slot", required=True, help="host:gpu (e.g. mm-dev8:0)")
     for name in ("report", "status"):
         s = sub.add_parser(name)
         s.add_argument("projects", nargs="+")
         s.add_argument("--apply-tmax", action="store_true")
     a = ap.parse_args()
-    {"run": cmd_run, "report": cmd_report, "status": cmd_status}[a.cmd](a)
+    {"run": cmd_run, "report": cmd_report, "status": cmd_status, "settle": cmd_settle}[a.cmd](a)
 
 
 if __name__ == "__main__":

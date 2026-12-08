@@ -302,6 +302,22 @@ def _collider(ctx, st, root, meta: AssetMeta, vis):
     keep = bool(cols) and any(x.get("keep_colliders") for x in (getattr(ctx.p, "assets", None) or []) if x.get("id") == meta.asset_id)
     if keep:
         meta.notes.append("keep_colliders: provided colliders kept (no cavity boxes)")
+    # project assets[].solid_collider: one convex hull per mesh, provided colliders off, no cavity boxes (riser cartons
+    # under an item, 12-08 G1 PLC-3: the open carton's thin rim boxes + the other carton's convex decomposition shoved
+    # the stack 4-14 cm during the runner's 0.5 s settle and threw the cola out of the cart in 9 of 12 layouts)
+    if any(x.get("solid_collider") for x in (getattr(ctx.p, "assets", None) or []) if x.get("id") == meta.asset_id):
+        from pxr import Usd
+        for p in cols:
+            UsdPhysics.CollisionAPI(p).CreateCollisionEnabledAttr(False)
+        for p in Usd.PrimRange(root, Usd.TraverseInstanceProxies()):
+            if p.IsA(UsdGeom.Mesh):
+                UsdPhysics.CollisionAPI.Apply(p).CreateCollisionEnabledAttr(True)
+                UsdPhysics.MeshCollisionAPI.Apply(p).CreateApproximationAttr(UsdPhysics.Tokens.convexHull)
+        meta.container_inner = None
+        meta.source.pop("container_inner", None)
+        meta.collider, meta.source["collider"] = "convex_hull", "code"
+        meta.notes.append(f"solid_collider: convex hull per mesh, {len(cols)} provided colliders disabled, no cavity boxes")
+        return
     if cav is not None and rules.COLLIDER_FOR_CAVITY == "boxes" and not keep:
         boxes = geom.cavity_boxes(vis, cav)
         cov = geom.box_coverage(vis, boxes)
