@@ -460,7 +460,10 @@ class Oracle:
                 # approach put the thumb / wrist into the shelf post)
                 cost = cost_g + w_b + w_u + 0.0001 * abs(yd - yaws[0]) + mode_pen
             cand = {"cost": cost, "yaw": yd, "type": gtype, "mode": mode, "Tw": (Tg, Tp, Tl), "qg": qg,
-                    "path_b": path_b, "path_u": path_u, "err": [round(w_b, 4), round(pe_g, 4), round(w_u, 4)]}
+                    "path_b": path_b, "path_u": path_u, "err": [round(w_b, 4), round(pe_g, 4), round(w_u, 4)],
+                    # the per-point search would have stopped here (preference order of the candidate list)
+                    "early": bool(cost < 0.006 and not (alt_top and mode == "side" and abs(yd) >= 45)),
+                    "order": len(allc)}
             allc.append(cand)
             if best is None or cost < best["cost"]:
                 best = cand
@@ -480,7 +483,10 @@ class Oracle:
         into the cart handle (others_disturbed, cart pushed)"""
         # the per-point IK's feasible candidates first (cheapest first), then the ones it rejected (cuRobo searches the
         # torso too and may reach them without collisions)
-        ok_c = sorted(allc, key=lambda c: (c["path_b"] is None, c["cost"]))[:n_max]
+        # the candidates the per-point search accepts at once, in its preference order (front side grasp on a shelf
+        # first: 12-08 GRS-3 L1 the cheapest-first top grasp under the board knocked the can over), then the rest
+        ok_c = (sorted([c for c in allc if c.get("early")], key=lambda c: c["order"])
+                + sorted([c for c in allc if not c.get("early")], key=lambda c: (c["path_b"] is None, c["cost"])))[:n_max]
         if not ok_c:
             return None
         Tbi = np.linalg.inv(self.Tbase(obs))
