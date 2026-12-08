@@ -3,8 +3,9 @@
 # 12-07 Wuji 灵巧手验证（bmkgen/dexhand.py, robot.hand: wuji），派生自 projects/nine_grs.yaml
 # 12-07 23:45 海绵 -> 积木玩具盒：s1b 海绵顶抓转了 5.64 deg（阈值 5）
 # 12-08 00:00 积木玩具盒 -> 小积木（4 cm）：水平捏合的 Wuji 实测张开 54 mm，4.8 cm 的盒子放手时就被碰开
+# 12-08 小积木 -> 立着的护肤品小瓶（skincare_005, 3.4x5.2x9.4 cm）：Wuji 只能顶抓 >=5.6 cm 高、<=5 cm 宽的物体（侧抓要多转 90 度手腕，IRM 无站位）
 name: wuji_grs1_g2m
-out: '{assets_root}/bmkgen_out/20261207_wuji/wuji_grs1_g2m'
+out: '{assets_root}/bmkgen_out/20261208_wuji/wuji_grs1_g2m'
 path_map:
 - - '{assets_root}'
   - /geniesim_assets
@@ -22,15 +23,15 @@ scene:
 assets:
 - id: cola
   path: '{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda'
-- id: block_s
-  path: '{assets_root}/objects/benchmark/building_blocks/benchmark_building_blocks_073/Aligned.usda'
+- id: lotion
+  path: '{assets_root}/objects/benchmark/skincare_products/benchmark_skincare_products_005/Aligned.usda'
   provided:
     annotation:
-      category: block
-      name_zh: 小积木
+      category: skincare
+      name_zh: 护肤品小瓶
       aliases:
-      - small block
-      - toy block
+      - lotion bottle
+      - small skincare bottle
 robot:
   hand: wuji
   id: g2_crsb_90d_wuji
@@ -45,12 +46,12 @@ tasks:
     src: S12
     dst: S19
     bind:
-      obj: block_s
+      obj: lotion
     name_zh: GRS-1 从工作台抓取后移动到另一张台面放下
     zh:
-    - 把工作台上的小积木拿起来，送到收银台上放下
+    - 把工作台上的护肤品小瓶拿起来，送到收银台上放下
     en:
-    - Pick up the small block on the work table, carry it to the checkout counter and put it down.
+    - Pick up the small lotion bottle on the work table, carry it to the checkout counter and put it down.
 layout:
   host: gpu4b
   per_task: 6

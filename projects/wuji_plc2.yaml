@@ -2,8 +2,9 @@
 # PLC-2 灵巧手：可乐放入货架槽位
 # 12-07 Wuji 灵巧手验证（bmkgen/dexhand.py, robot.hand: wuji），派生自 projects/nine_slot.yaml
 # 12-08 00:00 积木玩具盒 -> 小积木（4 cm）：水平捏合的 Wuji 实测张开 54 mm，4.8 cm 的盒子放手时就被碰开
+# 12-08 小积木 -> 立着的护肤品小瓶（skincare_005, 3.4x5.2x9.4 cm）：Wuji 只能顶抓 >=5.6 cm 高、<=5 cm 宽的物体（侧抓要多转 90 度手腕，IRM 无站位）
 name: wuji_plc2_g2m
-out: '{assets_root}/bmkgen_out/20261207_wuji/wuji_plc2_g2m'
+out: '{assets_root}/bmkgen_out/20261208_wuji/wuji_plc2_g2m'
 path_map:
 - - '{assets_root}'
   - /geniesim_assets
@@ -23,15 +24,15 @@ assets:
   path: '{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_002/Aligned.usda'
 - id: can_c
   path: '{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_003/Aligned.usda'
-- id: block_s
-  path: '{assets_root}/objects/benchmark/building_blocks/benchmark_building_blocks_073/Aligned.usda'
+- id: lotion
+  path: '{assets_root}/objects/benchmark/skincare_products/benchmark_skincare_products_005/Aligned.usda'
   provided:
     annotation:
-      category: block
-      name_zh: 小积木
+      category: skincare
+      name_zh: 护肤品小瓶
       aliases:
-      - small block
-      - toy block
+      - lotion bottle
+      - small skincare bottle
 robot:
   hand: wuji
   id: g2_crsb_90d_wuji
@@ -46,15 +47,15 @@ tasks:
     src: checkout_counter_main
     dst: central_gondola_west_south_middle
     bind:
-      obj: block_s
+      obj: lotion
       neighbors:
       - can_b
       - can_c
     name_zh: PLC-2 把商品放到货架指定货位
     zh:
-    - 把小积木放到中间货架中层两瓶饮料中间的空位上
+    - 把护肤品小瓶放到中间货架中层两瓶饮料中间的空位上
     en:
-    - Put the small block into the empty slot between the two bottles on the middle layer of the central gondola.
+    - Put the small lotion bottle into the empty slot between the two bottles on the middle layer of the central gondola.
 layout:
   host: gpu4b
   per_task: 6
