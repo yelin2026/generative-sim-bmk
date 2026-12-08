@@ -6,7 +6,7 @@ them on random targets). The numpy version spends ~0.45 ms of interpreter overhe
 it has, and s5 calls it with 1-16 rows most of the time.
 
 Switch: env BMKGEN_IK (inherited by the s5 workers) or set_backend():
-    numpy (default) | cpu (C++ build) | cuda (GPU, all calls) | auto (GPU for >= AUTO_GPU_ROWS rows, C++ below)
+    numpy (default; s5 uses layout.ik_backend = cpu) | cpu (C++ build) | cuda (GPU, all calls) | auto (GPU for >= AUTO_GPU_ROWS rows, C++ below)
 Fallbacks: no nvcc / no GPU / CUDA init failed -> cpu; no compiler -> numpy (solve() returns None). The libraries are
 built on first use into ~/.cache/bmkgen/ik/<host>-<source hash>/ (g++ ~2 s, nvcc ~20 s; file lock, so forked workers
 wait for one build). CUDA contexts cannot cross fork(): a process initialises its own context on its first GPU call;
