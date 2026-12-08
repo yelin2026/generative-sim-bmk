@@ -2315,6 +2315,10 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
                 seg = arm.chain(q, pts, Rc)
                 down = arm.chain(seg[-1], [above, gd], Rc)
                 out += [_jt(seg, "above", slow=True), _jt(down, "down", slow=True)]
+                from . import dexhand
+                if dexhand.ACTIVE not in (None, "gripper"):
+                    # oracle_server: stop lowering when the item touches down (2-point pinch: it pivots when pressed)
+                    out[-1]["touchdown"] = True
                 q, hand = down[-1], gd
             elif op == "pour":
                 segs, q, hand = _pour(arm, q, hand, Rc, s, gstep, stance, np.asarray(g, float))
