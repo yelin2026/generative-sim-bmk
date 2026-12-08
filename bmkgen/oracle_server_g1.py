@@ -108,8 +108,8 @@ PRECISE = os.environ.get("ORACLE_PRECISE", "0") == "1"
 PRECISE_TOL = (float(os.environ.get("ORACLE_PRECISE_TOL_M", 0.02)), math.radians(3))
 PRECISE_TRIES = 6
 SETTLE = os.environ.get("ORACLE_SETTLE", "0") == "1"
-# ORACLE_UPRIGHT=1 (default): at the place-pre, turn the palm so the held object stands upright again
-UPRIGHT = os.environ.get("ORACLE_UPRIGHT", "1") == "1"
+# ORACLE_UPRIGHT=1 (opt-in, PLC-3 project g1_episode_env): at the place-pre, turn the palm so the held object stands upright again
+UPRIGHT = os.environ.get("ORACLE_UPRIGHT", "0") == "1"
 UPRIGHT_MIN_DEG, UPRIGHT_MAX_DEG = 3.0, 45.0
 
 
