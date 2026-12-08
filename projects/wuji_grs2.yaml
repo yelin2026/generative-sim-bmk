@@ -73,7 +73,7 @@ tasks:
     - Take the small lotion bottle from the shelf and put it into the shopping cart next to you.
 layout:
   host: gpu4
-  per_task: 8
+  per_task: 16
   min_layouts: 5
   n_try: 3000
   shelf_grasp_reach_max_m: 0.625
