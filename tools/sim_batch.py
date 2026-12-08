@@ -1226,12 +1226,17 @@ class Batch:
         else:                          # interleave the hosts so a short queue still uses both
             rank = {kh: sum(1 for x in quota if x[1] == kh[1] and x[0] < kh[0]) for kh in quota}   # (list.sort empties
             quota.sort(key=lambda kh: (rank[kh], self.hosts.index(kh[1])))                          # the list meanwhile)
-        for k, h in quota[:min(self.a.parallel, max(1, n_work))]:
-            if k not in alive:
-                self.pools[h].start(k)
-                time.sleep(self.a.stagger if self.a.stagger < 30 else 30)
+        # workers start one per stagger interval inside the dispatch loop: units run on the first workers while the
+        # others still start (12-08: the 4th of 4 workers came up 2.3 min after the first, no unit ran before it)
+        pending = [(k, h) for k, h in quota[:min(self.a.parallel, max(1, n_work))] if k not in alive]
+        last_start = 0.0
         try:
             while not self.stopping:
+                if pending and time.time() - last_start >= min(self.a.stagger, 30) and \
+                        any(u["state"] == "queued" for u in self.units.values()):
+                    k, h = pending.pop(0)
+                    self.pools[h].start(k)
+                    last_start = time.time()
                 self.poll_workers()
                 self.gate()
                 for wid in self.idle_workers():
@@ -1243,7 +1248,8 @@ class Batch:
                 busy = any(u["state"] in ("running", "syncing") for u in self.units.values())
                 if not busy and not any(u["state"] == "queued" for u in self.units.values()):
                     break
-                if not busy and not self.idle_workers() and not any(w["alive"] and not w["rc"] for w in self.all_workers().values()):
+                if not busy and not pending and not self.idle_workers() and \
+                        not any(w["alive"] and not w["rc"] for w in self.all_workers().values()):
                     self.log("no live worker and nothing running: giving up on the queued units")
                     for u in self.units.values():
                         if u["state"] == "queued":

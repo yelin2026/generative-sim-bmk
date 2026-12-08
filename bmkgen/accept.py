@@ -650,23 +650,53 @@ class Accept:
         return 0
 
     # ------------------------------------------------------------------ genie_sim version + regression probe
-    def videos(self):
-        """replay videos of the accepted episodes (bmkgen/videos.py): per task 1 success + every failure, <out>/videos/index.html;
-        a failure here does not change the acceptance result (summary is written before)"""
-        if self.a.no_videos:
-            self.log("videos: skipped (--no-videos)")
-            return 0
+    def _videos_cmd(self):
+        """(command, None) for the videos step, or (None, why it is skipped)"""
+        if getattr(self.a, "no_videos", False):
+            return None, "videos: skipped (--no-videos)"
         args = []
         if not getattr(self.a, "videos_failures", False):
             picks = self.status.get("bmk_pick")
             if self._bmk_n() > 0 and not picks:
-                self.log("videos: skipped - no task has a passing layout (--videos-failures renders the failures)")
-                return 0
+                return None, "videos: skipped - no task has a passing layout (--videos-failures renders the failures)"
             if picks:
                 pf = self.dir / "bmk_pick.json"
                 pf.write_text(json.dumps(picks, indent=1))
                 args = ["--pick", pf, "--no-failures", "--per-task", str(self._bmk_n())]   # every BMK layout (bmk_report)
-        rc = self.sh([sys.executable, "-m", "bmkgen.cli", "videos", self.project, *args])
+        return [sys.executable, "-m", "bmkgen.cli", "videos", self.project, *args], None
+
+    def _videos_start(self):
+        """start the videos right after select: they need only the oracle episodes and the BMK picks, and run on the
+        sim host while freeze (s10 1-2 min) / summary / export run here (12-08 PLC-1: videos 3.6 min after freeze 1.6 min)"""
+        self._vproc = None
+        st = self.status["steps"].get("videos") or {}
+        if (st.get("done") and getattr(self.a, "resume", False)) or getattr(self.a, "videos_serial", False):
+            return
+        if self.status["steps"].get("sim", {}).get("rc") not in (0, None):
+            return
+        cmd, why = self._videos_cmd()
+        if cmd is None:
+            return
+        self._vlog = self.dir / "videos.log"
+        self.log("videos: started in the background ($ " + " ".join(str(c) for c in cmd) + f"), log {self._vlog}")
+        self._vproc = subprocess.Popen([str(c) for c in cmd], cwd=REPO, stdout=open(self._vlog, "w"),
+                                       stderr=subprocess.STDOUT)
+
+    def videos(self):
+        """replay videos of the accepted episodes (bmkgen/videos.py): per task 1 success + every failure, <out>/videos/index.html;
+        a failure here does not change the acceptance result (summary is written before)"""
+        p = getattr(self, "_vproc", None)
+        if p is not None:
+            rc = p.wait()
+            self.log(f"videos: background run ended (exit {rc}); its log:")
+            self.logf.write(self._vlog.read_text(errors="replace"))
+            self.logf.flush()
+        else:
+            cmd, why = self._videos_cmd()
+            if cmd is None:
+                self.log(why)
+                return 0
+            rc = self.sh(cmd)
         self._video_line(rc)
         return rc
 
@@ -856,6 +886,8 @@ class Accept:
                  f"probe-first {self.a.probe_first}{' (resume)' if self.a.resume else ''}")
         for n in STEPS:
             self.step(n, getattr(self, n))
+            if n == "select":
+                self._videos_start()
         self.log("done")
         return 0
 
@@ -863,6 +895,8 @@ class Accept:
 def add_args(ap):
     ap.add_argument("project")
     ap.add_argument("--no-videos", action="store_true", help="skip the last step (replay videos, bmkgen.cli videos)")
+    ap.add_argument("--videos-serial", action="store_true",
+                    help="render the videos in their own step after export (default: in the background from select on)")
     ap.add_argument("--videos-failures", action="store_true",
                     help="videos of every layout: 1 success + every failure per task (default: the BMK's layouts only)")
     ap.add_argument("--bmk-layouts", type=int, default=None,

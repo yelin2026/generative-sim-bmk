@@ -93,7 +93,10 @@ if a.policy == "oracle" or a.check:
     t0 = time.time()
     if a.scene and (a.policy == "oracle" or a.check):        # --check with --scene = exactly what the episode plans
         try:
-            PR.SCENE = PR.SceneCloud(a.scene)
+            # content-keyed cache (12-08: built per launch it took 85-137 s of every s8 unit; a cache hit ~1 s); one
+            # directory per interpreter since the pickled KD tree / field depend on the python and scipy build
+            cdir = PR.scene_cache_dir() / f"py{sys.version_info[0]}{sys.version_info[1]}"
+            PR.SCENE = PR.SceneCloud.cached(a.scene, str(cdir), log=lambda m: log(event="planner", msg=m))
             log(event="scene", usd=a.scene, triangles=PR.SCENE.n_tri, points=len(PR.SCENE.pts), sec=round(time.time() - t0, 1))
         except Exception as e:  # noqa: BLE001 - plan without the clearance check rather than not at all
             log(event="scene_fail", error=f"{type(e).__name__}: {e}"[:200])
