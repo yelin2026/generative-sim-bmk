@@ -274,6 +274,13 @@ proj("sr33_hall_hri", "hall", [f"sprite_tea={R}/real2sim_5ce1f88e0dc44bdf9c41d10
       t("hri2_ambiguous_remote", "lng_ambiguous", "S03", '{objs: [remote_round, remote_black], clarify_text: "您要哪一个遥控器？"}',
         "把遥控器拿给我", "Bring me the remote control.", "HRI-2 办公走廊：两个遥控器，先问清楚")],
      host="gpu8b", port=25990, title="sr33 办公走廊 间接指令/问遥控器")
+# 12-09: the hallway counter item sector is too shallow for the 15 cm remote (no free spot 1500/1500) and the black
+# remote scan stands on its end -> asset_flat.usda (rotateX 90); HRI-2 on the dining table
+proj("sr33_dining_hri2", "dining", [f"remote_round={R}/real2sim_0dba4d560e849d3bd607f162bf2323a1/asset.usda",
+                                   f"remote_black={R}/real2sim_e9a60cdafff44f2ba3373910e68d6c72/asset_flat.usda"],
+     [t("hri2_ambiguous_remote", "lng_ambiguous", "S01", '{objs: [remote_round, remote_black], clarify_text: "您要哪一个遥控器？"}',
+        "把遥控器拿给我", "Bring me the remote control.", "HRI-2 四人餐厅：两个遥控器，先问清楚")],
+     host="gpu4", port=25995, title="HRI-2 四人餐厅 问遥控器", layout_extra=", irm: false")
 # ---------------------------------------------------------------- hotel gym (NAV-3, FINE-2, GRS-3)
 # 12-09: both gym tables stand against the wall (0 / 1 stances): NAV-3 stops on open floor 0.8-1.8 m from the table
 # facing it (bind.face_dist); GRS-3 (orange juice) and FINE-2 (battery) -> the dining table (user: 换个地方)
