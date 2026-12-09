@@ -458,18 +458,22 @@ class World:
         if key in self._shelf_info:
             return self._shelf_info[key]
         res = None
+        hr_max = float(self.cfg.get("shelf_headroom_m", rules.SHELF_HEADROOM_M))   # layout knob, default rules
         for s in self.meta.surfaces:
             if s.kind != "shelf" or abs(s.top_z - bottom_z) > 0.03:
                 continue
             P = Polygon(s.polygon)
             if not P.buffer(0.02).contains(Point(xy)):
                 continue
-            above = [t.top_z - s.top_z for t in self.meta.surfaces if s.top_z + 0.05 < t.top_z < s.top_z + rules.SHELF_HEADROOM_M
+            above = [t.top_z - s.top_z for t in self.meta.surfaces if s.top_z + 0.05 < t.top_z < s.top_z + hr_max
                      and Polygon(t.polygon).intersection(P).area > 0.3 * P.area]
             if not above:
                 break
             best = None
-            pts = list(s.polygon)
+            # simplified outline: scanned layers have staircase outlines (S08 lobby: 410 vertices, ~3 cm steps along a
+            # diagonal front) whose short axis-aligned steps pass right by the item (front_d ~0 for every spot)
+            Ps = P.simplify(0.04, preserve_topology=True)
+            pts = list(Ps.exterior.coords)[:-1] if Ps.geom_type == "Polygon" and len(Ps.exterior.coords) > 3 else list(s.polygon)
             for a, b in zip(pts, pts[1:] + pts[:1]):
                 dx, dy = b[0] - a[0], b[1] - a[1]
                 L = math.hypot(dx, dy)

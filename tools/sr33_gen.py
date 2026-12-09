@@ -223,7 +223,7 @@ proj("sr33_lobby_grs2", "lobby", [f'{{id: basket, path: "{R}/real2sim_045067700e
 proj("sr33_lobby_spa2", "lobby", [f"coke={R}/real2sim_52c006b9514a11782bf00c2f0bde0f68/asset.usda"],
      [t("spa2_pull_front_coke", "pull_front", "S08", "{obj: coke}", "把货架这一层里面的可乐拿到这一层的最前面",
         "Bring the Coke from the back of this shelf layer to its front edge.", "SPA-2 酒店大厅：可乐从货架深处拉到前沿", dst="S08")],
-     host="gpu8b", port=24850, title="SPA-2 酒店大厅 可乐拉到前沿")
+     host="gpu8b", port=24850, title="SPA-2 酒店大厅 可乐拉到前沿", layout_extra=", shelf_headroom_m: 0.85")
 # LIQ-3: storeroom 2 had no IRM stance at S07 -> hallway pantry counter S03 -> side table S01
 proj("sr33_hall_liq3", "hall", [f'{{id: glass_water, path: "{GL}/asset_fluid.usda", keep_colliders: true, '
                                 f'provided: {{annotation: {{category: cup, name_zh: 烟色玻璃杯, aliases: [glass of water, smoky glass]}}}}}}'],
