@@ -29,7 +29,7 @@ tasks:
   require_mobile_share: 0.0
   capability:
     - {id: hri1_handover_water, template: hri_handover, src: S01, bind: {obj: water, person: person}, name_zh: "HRI-1 四人餐厅：递矿泉水给人", zh: ["把矿泉水递给那边站着的人"], en: ["Hand the bottle of water to the person standing over there."]}
-layout: {host: gpu4, per_task: 4, min_layouts: 1, n_try: 3000}
+layout: {host: gpu4, per_task: 4, min_layouts: 1, n_try: 3000, irm: false}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 24170}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

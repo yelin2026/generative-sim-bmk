@@ -109,7 +109,8 @@ proj("sr33_hall_frc", "hall", [f"tissue={R}/real2sim_f3779b9f030d1d6848f69fc0d05
 proj("sr33_dining_hri1", "dining", [f"water={R}/real2sim_cac08325136228959dc7cd59defc8881/asset.usda", PERSON],
      [t("hri1_handover_water", "hri_handover", "S01", "{obj: water, person: person}", "把矿泉水递给那边站着的人",
         "Hand the bottle of water to the person standing over there.", "HRI-1 四人餐厅：递矿泉水给人")],
-     host="gpu4", port=24170, title="HRI-1 四人餐厅 递水")
+     host="gpu4", port=24170, title="HRI-1 四人餐厅 递水",
+     layout_extra=", irm: false")   # 12-09: IRM reach has no classes for the handover targets (kin reach ok)
 proj("sr33_room_cap", "room", [f'{{id: iron, path: "{R}/real2sim_385b44c65b4986b8b6240c04014e560e/asset.usda", rigid: true}}'],
      [t("grs7_iron", "pick_lift", "S06", "{obj: iron}", "把台面上的熨斗拿起来", "Pick up the iron from the counter.",
         "GRS-7 酒店客房：拿起熨斗")],
