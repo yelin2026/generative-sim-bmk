@@ -17,7 +17,7 @@ assets:
   - {id: cola, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda"}
   - {id: can_b, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_002/Aligned.usda"}
   - {id: can_c, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_003/Aligned.usda"}
-robot: {preset: r1pro}
+robot: {preset: r1pro, hand: wuji}     # Wuji Hand 2.2 (no robot.hand: the R1 Pro gripper)
 tasks:
   templates: []
   require_mobile_share: 0.0

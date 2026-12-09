@@ -59,8 +59,8 @@ tasks:
        name_zh: "PLACE.STACK_BOXES 把盒装商品码到另一件上面", zh: ["把小盒子叠到大盒子上面"], en: ["Stack the small box on top of the big box."]}
     - {id: a2_grasp_carton_bim, template: bim_box_lift, src: checkout_counter_main, bind: {obj: storage_bin},
        name_zh: "GRASP.CARTON_BIMANUAL 双手抱起周转箱", zh: ["用两只手把周转箱抬起来，往旁边挪一点放下"], en: ["Lift the tote with both hands, move it a little sideways and put it down."]}
-layout: {host: gpu4b, per_task: 3, n_try: 400}
-physics: {host: gpu4b}
+layout: {host: gpu8b, per_task: 3, n_try: 400}
+physics: {host: gpu8b}
 accept: {oracle: {port_base: 20440}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:

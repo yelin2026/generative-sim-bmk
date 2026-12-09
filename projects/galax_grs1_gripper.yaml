@@ -1,0 +1,38 @@
+# GRS-1 with the Galaxea R1 Pro's own right parallel gripper (12-08; robots/galaxea_r1pro r1pro_gripper.py): galax_grs1 with
+# robot.hand unset. Robot USD robot/galaxea_r1pro/r1pro_gripper.usda (tools/build_r1pro_wuji.py --ee gripper).
+# Galaxea R1 Pro + Wuji Hand 2.2 version (12-07, robot.preset r1pro, docs/R1PRO.md) of projects/g1_grs.yaml / of projects/nine_grs.yaml: same scene / objects / task, layouts resampled for the R1 Pro
+# 9 类 x 3 BMK（12-04，主会话部分），每个 BMK 5 个 layout：GRS-1 从工作台抓苹果，走到收银台放下（超市 + 工作台）
+name: galax_grs1_r1pro_gripper
+out: "{assets_root}/bmkgen_out/20261208_galax_gripper/galax_grs1_r1pro_gripper"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/store/return_juice_tbl/background.usda"
+  genie_scene_dir: background/sandbox/store/return_juice_tbl
+  genie_scene_usd: background/sandbox/store/return_juice_tbl/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_a2_tbl_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: apple, path: "{assets_root}/objects/access_fruit/apple/apple.usd",
+     provided: {annotation: {category: fruit, name_zh: 苹果, aliases: [apple]}}}
+  - {id: cola, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda"}
+robot: {preset: r1pro}                 # the R1 Pro with its own parallel gripper (default end effector)
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: grs_table_to_counter, template: place_on, src: S12, dst: S19, bind: {obj: apple},
+       name_zh: "GRS-1 从工作台抓取后移动到另一张台面放下", zh: ["把工作台上的苹果拿起来，送到收银台上放下"], en: ["Pick up the apple on the work table, carry it to the checkout counter and put it down."]}
+layout: {host: gpu8b, per_task: 10, min_layouts: 5, n_try: 3000}
+physics: {host: gpu8b, local_fallback: false, workers: 1}   # never Isaac on the workstation; 1 Kit (mm-dev8 pid limit: 2 of 3 Kits aborted 12-07)
+accept: {oracle: {port_base: 24200}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

@@ -32,8 +32,8 @@ tasks:
   capability:
     - {id: frc_drive_screw, template: frc_screw, src: S12, bind: {obj: screw_board, tool: screwdriver, turns: 1},
        name_zh: "FRC-2 用螺丝刀拧螺丝", zh: ["用支架上的螺丝刀把木板上的螺丝顺时针拧紧一圈"], en: ["Take the screwdriver from its holder and drive the screw in the board one turn clockwise."]}
-layout: {host: gpu4b, per_task: 7, min_layouts: 5, n_try: 3000, verify_rounds: 6}
-physics: {host: gpu4b, allow_unverified_grasp: true}
+layout: {host: gpu8b, per_task: 7, min_layouts: 5, n_try: 3000, verify_rounds: 6}
+physics: {host: gpu8b, allow_unverified_grasp: true}
 oracle: {port_base: 21960, gripper_force: 30}   # 12-05: at 15 the screwdriver tilted 4-5 deg in the hand pulling out of the holder and the tip landed 2.4 cm off the screw
 accept: {oracle: {port_base: 21960}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

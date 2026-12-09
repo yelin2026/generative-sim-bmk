@@ -56,7 +56,7 @@ tasks:
     - {id: fine_stack, template: phy_stack, src: bar_inner_low_counter,
        bind: {objs: [block_s], container: block_b, center_cm: 1.0, hold_s: 2.0, release_dz: 0.005, cont_zone_deg: [-80, -25]},
        name_zh: "FINE-3 积木对齐叠放", zh: ["把红色小积木对齐叠到蓝色大积木正上方"], en: ["Stack the small red block squarely on top of the big blue block."]}
-layout: {host: gpu4b, per_task: 8, min_layouts: 5, n_try: 12000, irm_bearing_max_deg: 70}
+layout: {host: gpu8b, per_task: 8, min_layouts: 5, n_try: 12000, irm_bearing_max_deg: 70}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 21420}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

@@ -52,8 +52,8 @@ tasks:
        name_zh: "PLACE.ON_SHELF 把商品放到货架层上的空处", zh: ["把雪碧放到北墙货架下层的空处"], en: ["Put the sprite on the free space of the lower layer of the north wall shelf."]}
     - {id: a2_place_slot, template: place_slot, src: checkout_counter_main, dst: north_wall_shelf_3_lower, bind: {obj: sprite, neighbors: [can_b, can_c]},
        name_zh: "PLACE.TO_SHELF_SLOT 把商品放到货架的指定货位", zh: ["把雪碧放到北墙货架下层两罐饮料中间的空位上"], en: ["Put the sprite into the empty slot between the two cans on the lower layer of the north wall shelf."]}
-layout: {host: gpu4b, per_task: 5, n_try: 600}
-physics: {host: gpu4b}
+layout: {host: gpu8b, per_task: 5, n_try: 600}
+physics: {host: gpu8b}
 accept: {oracle: {port_base: 21040}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:

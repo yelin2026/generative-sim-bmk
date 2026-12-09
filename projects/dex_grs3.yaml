@@ -56,13 +56,13 @@ tasks:
     en:
     - Take the cola from the bottom shelf and put it into the shopping cart next to you (lower your body first).
 layout:
-  host: gpu4b
+  host: gpu8b
   per_task: 6
   min_layouts: 5
   n_try: 4000
   irm_bearing_max_deg: 85
 physics:
-  host: gpu4b
+  host: gpu8b
 accept:
   oracle:
     port_base: 23700

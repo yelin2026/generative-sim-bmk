@@ -16,7 +16,7 @@ scene:
 assets:
   - {id: cola, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda"}
   - {id: shopping_cart, path: "{assets_root}/objects/benchmark/shopping_cart/benchmark_shopping_cart_000/Aligned.usda"}
-robot: {preset: r1pro}
+robot: {preset: r1pro, hand: wuji}     # Wuji Hand 2.2 (no robot.hand: the R1 Pro gripper)
 tasks:
   templates: []
   require_mobile_share: 0.0

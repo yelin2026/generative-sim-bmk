@@ -47,8 +47,8 @@ tasks:
     # round 2b: 5 more shelf-place layouts with the cola (round 2 orange: 1/3, then 0/3: rolled off the layer)
     - {id: a2_place_shelf, template: place_on, src: checkout_counter_main, dst: north_wall_shelf_3_lower, bind: {obj: cola},
        name_zh: "PLACE.ON_SHELF 把商品放到货架层上的空处", zh: ["把可乐放到北墙货架下层的空处"], en: ["Put the cola on the free space of the lower layer of the north wall shelf."]}
-layout: {host: gpu4b, per_task: 5, n_try: 400}
-physics: {host: gpu4b}
+layout: {host: gpu8b, per_task: 5, n_try: 400}
+physics: {host: gpu8b}
 accept: {oracle: {port_base: 20740}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:

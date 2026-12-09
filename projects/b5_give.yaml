@@ -36,8 +36,8 @@ tasks:
        zh: ["把橙子递给那边站着的人"], en: ["Hand the orange to the person standing over there."]}
     - {template: hri_handover, src: bar_inner_low_counter, bind: {obj: sprite, person: person},
        zh: ["顾客要一瓶雪碧，拿过去递给他"], en: ["The customer wants a Sprite - take one over and hand it to them."]}
-layout: {host: gpu4b, per_task: 2, n_try: 400}
-physics: {host: gpu4b}
+layout: {host: gpu8b, per_task: 2, n_try: 400}
+physics: {host: gpu8b}
 accept: {oracle: {port_base: 19900}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:

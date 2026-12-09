@@ -52,8 +52,8 @@ tasks:
        name_zh: "NAV.PUSH_CART 推购物车到指定位置", zh: ["双手扶好购物车，把它推到工作台前"], en: ["Push the shopping cart with both hands to the work table."]}
     - {id: a2_grasp_cart_handle, template: cart_grip, src: S12, bind: {cart: shopping_cart, objs: [cola]},
        name_zh: "GRASP.CART_HANDLE 握住购物车推把", zh: ["双手握住购物车的推把"], en: ["Grip the shopping cart's push bar with both hands."]}
-layout: {host: gpu4b, per_task: 3, n_try: 1200}
-physics: {host: gpu4b}
+layout: {host: gpu8b, per_task: 3, n_try: 1200}
+physics: {host: gpu8b}
 accept: {oracle: {port_base: 21140}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:
