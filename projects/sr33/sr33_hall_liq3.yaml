@@ -1,13 +1,13 @@
 # sr33 (LIQ-3 端水): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
-name: sr33_store_liq
-out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_store_liq"
+name: sr33_hall_liq3
+out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_hall_liq3"
 path_map:
   - ["{assets_root}", /geniesim_assets]
   - ["{genie_sim}", /workspace]
 scene:
-  usd: "{assets_root}/simready/scenes/real2sim/real2sim_fdc99e84f730e368670a552b61dc0b0b/bmk/scene.usda"
-  genie_scene_dir: simready/scenes/real2sim/real2sim_fdc99e84f730e368670a552b61dc0b0b/bmk/genie_g2
-  genie_scene_usd: simready/scenes/real2sim/real2sim_fdc99e84f730e368670a552b61dc0b0b/bmk/genie_g2/background.usda
+  usd: "{assets_root}/simready/scenes/qiyu/8_office_hallway/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/qiyu/8_office_hallway/bmk/genie_g2
+  genie_scene_usd: simready/scenes/qiyu/8_office_hallway/bmk/genie_g2/background.usda
   sim_support: false
   freeze_props: true
   flat_supports: true
@@ -26,8 +26,8 @@ tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
-    - {id: liq3_carry_glass, template: liq_carry, src: S07, dst: S09, bind: {obj: glass_water, fluid: {template: "{assets_root}/simready/objects/real2sim/real2sim_1a695864fd71415ea469effeac11c272/generated/asset_fluid_tpl.usda", max_spill: 0.15}}, name_zh: "LIQ-3 库房2：端一杯水不洒", zh: ["把这杯水端到另一张桌子上放下，别洒出来"], en: ["Carry the glass of water to the other table and put it down without spilling."]}
-layout: {host: gpu4, per_task: 1, min_layouts: 1, n_try: 3000}
+    - {id: liq3_carry_glass, template: liq_carry, src: S03, dst: S01, bind: {obj: glass_water, fluid: {template: "{assets_root}/simready/objects/real2sim/real2sim_1a695864fd71415ea469effeac11c272/generated/asset_fluid_tpl.usda", max_spill: 0.15}}, name_zh: "LIQ-3 办公走廊：端一杯水不洒", zh: ["把这杯水端到另一张桌子上放下，别洒出来"], en: ["Carry the glass of water to the other table and put it down without spilling."]}
+layout: {host: gpu4, per_task: 1, min_layouts: 1, n_try: 3000, irm: false}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 25900}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

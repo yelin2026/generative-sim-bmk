@@ -207,29 +207,40 @@ proj("sr33_tea_cap", "tea", [f"kraft_box={O}/kosmo/kosmo_5_tea_room_20261125_1/d
 # tea-room chiller dropped 12-09 (user): no protruding handle (5 mm lip under the door edge)
 # ---------------------------------------------------------------- storeroom 2 (GRS-2, SPA-2, CNT-2)
 # 12-09: the price tags in sr33_tea_cap found no IRM stance (1322-1498 of 1500) -> own project, random stances + IK check
-proj("sr33_tea_price", "tea", [f"price_blue={K}/PriceBlue/asset.usda", f"price_kraft={K}/PriceKraft/asset.usda",
-                             f"price_white={K}/PriceWhite/asset.usda"],
-     [t("plc5_price_blue", "place_move", "S07", "{obj: price_blue}", "把蓝盒款价签挪到桌上标记的位置",
-        "Move the blue-box price tag to the marked spot on the table.", "PLC-5 茶水与展示区：蓝盒价签放到标记处", dst="S07"),
-      t("plc6_price_kraft", "place_on", "S07", "{obj: price_kraft}", "把牛皮纸盒款价签放到另一张桌子上",
-        "Put the kraft-box price tag on the other table.", "PLC-6 茶水与展示区：牛皮纸盒价签换桌", dst="S06"),
-      t("plc7_price_white", "place_move", "S06", "{obj: price_white}", "把白盒款价签挪到桌上标记的位置",
-        "Move the white-box price tag to the marked spot on the table.", "PLC-7 茶水与展示区：白盒价签放到标记处", dst="S06")],
-     host="gpu8b", port=26100, title="sr33 茶水区 价签", layout_extra=", irm: false",
-     hidden=["PriceBlue", "PriceKraft", "PriceWhite"], tag="cap")
-proj("sr33_store_cap", "store", [f'{{id: basket, path: "{R}/real2sim_045067700e6af67312083e392493dec7/asset.usda", rigid: true}}',
-                                f"shake_caramel={R}/real2sim_601ea1ec843e400aa8ec87d04e6c4656/asset.usda",
-                                f"shake_choc={R}/real2sim_b60e52355c774b5586990d56816c5061/asset.usda",
-                                f"shake_berry={R}/real2sim_de0d62db2b3740239ec5294bbdb70ec8/asset.usda",
-                                f"coke={R}/real2sim_52c006b9514a11782bf00c2f0bde0f68/asset.usda",
-                                f"sprite={R}/real2sim_250924c628a04bf59e77a87e3c4a1b58/asset.usda"],
-     [t("grs2_pick_out_shake", "pick_out", "S07", "{obj: shake_caramel, container: basket, others: [shake_choc, shake_berry]}",
-        "从购物篮里拿出焦糖味的蛋白奶昔", "Take the caramel protein shake out of the shopping basket.", "GRS-2 库房2：从购物篮拿出焦糖奶昔"),
-      t("spa2_pull_front_coke", "pull_front", "S11", "{obj: coke}", "把货架这一层里面的可乐拿到这一层的最前面",
-        "Bring the Coke from the back of this shelf layer to its front edge.", "SPA-2 库房2：可乐从货架深处拉到前沿", dst="S11"),
-      t("cnt2_sprite", "rep_count_report", "S09", "{count_obj: sprite, count: [2, 4], objs: []}", "这里有几罐雪碧？",
-        "How many cans of Sprite are here?", "CNT-2 库房2：数雪碧罐")],
-     host="gpu4", port=24800, title="sr33 库房2 拿奶昔/拉可乐/数雪碧")
+# 12-09 21:50: storeroom 2 is too cramped (S07 0 stances, S09 2, deep shelf S11 no reachable front goal)
+proj("sr33_dining_store", "dining", [f'{{id: basket, path: "{R}/real2sim_045067700e6af67312083e392493dec7/asset.usda", rigid: true}}',
+                                   f"shake_caramel={R}/real2sim_601ea1ec843e400aa8ec87d04e6c4656/asset.usda",
+                                   f"shake_choc={R}/real2sim_b60e52355c774b5586990d56816c5061/asset.usda",
+                                   f"shake_berry={R}/real2sim_de0d62db2b3740239ec5294bbdb70ec8/asset.usda",
+                                   f"sprite={R}/real2sim_250924c628a04bf59e77a87e3c4a1b58/asset.usda"],
+     [t("grs2_pick_out_shake", "pick_out", "S01", "{obj: shake_caramel, container: basket, others: [shake_choc, shake_berry]}",
+        "从购物篮里拿出焦糖味的蛋白奶昔", "Take the caramel protein shake out of the shopping basket.", "GRS-2 四人餐厅：从购物篮拿出焦糖奶昔"),
+      t("cnt2_sprite", "rep_count_report", "S01", "{count_obj: sprite, count: [2, 4], objs: []}", "这里有几罐雪碧？",
+        "How many cans of Sprite are here?", "CNT-2 四人餐厅：数雪碧罐")],
+     host="gpu4", port=24800, title="sr33 四人餐厅 拿奶昔/数雪碧（库房2资产）", layout_extra=", irm: false")
+proj("sr33_lobby_spa2", "lobby", [f"coke={R}/real2sim_52c006b9514a11782bf00c2f0bde0f68/asset.usda"],
+     [t("spa2_pull_front_coke", "pull_front", "S08", "{obj: coke}", "把货架这一层里面的可乐拿到这一层的最前面",
+        "Bring the Coke from the back of this shelf layer to its front edge.", "SPA-2 酒店大厅：可乐从货架深处拉到前沿", dst="S08")],
+     host="gpu8b", port=24850, title="SPA-2 酒店大厅 可乐拉到前沿", layout_extra=", irm: false")
+# LIQ-3: storeroom 2 had no IRM stance at S07 -> hallway pantry counter S03 -> side table S01
+proj("sr33_hall_liq3", "hall", [f'{{id: glass_water, path: "{GL}/asset_fluid.usda", keep_colliders: true, '
+                                f'provided: {{annotation: {{category: cup, name_zh: 烟色玻璃杯, aliases: [glass of water, smoky glass]}}}}}}'],
+     [t("liq3_carry_glass", "liq_carry", "S03",
+        f'{{obj: glass_water, fluid: {{template: "{GL}/asset_fluid_tpl.usda", max_spill: 0.15}}}}',
+        "把这杯水端到另一张桌子上放下，别洒出来", "Carry the glass of water to the other table and put it down without spilling.",
+        "LIQ-3 办公走廊：端一杯水不洒", dst="S01")],
+     host="gpu4", port=25900, title="LIQ-3 端水", robot_extra=LIQ_ROBOT, tag="liq", layout_extra=", irm: false")
+# 12-09 21:50: tea tables S06 / S07 had no goal spot (1214-1245 of 1500) -> dining table; PLC-6 table to table in the hallway
+proj("sr33_dining_price", "dining", [f"price_blue={K}/PriceBlue/asset.usda", f"price_white={K}/PriceWhite/asset.usda"],
+     [t("plc5_price_blue", "place_move", "S01", "{obj: price_blue}", "把蓝盒款价签挪到桌上标记的位置",
+        "Move the blue-box price tag to the marked spot on the table.", "PLC-5 四人餐厅：蓝盒价签放到标记处", dst="S01"),
+      t("plc7_price_white", "place_move", "S01", "{obj: price_white}", "把白盒款价签挪到桌上标记的位置",
+        "Move the white-box price tag to the marked spot on the table.", "PLC-7 四人餐厅：白盒价签放到标记处", dst="S01")],
+     host="gpu4", port=26100, title="sr33 四人餐厅 价签挪位", layout_extra=", irm: false")
+proj("sr33_hall_price", "hall", [f"price_kraft={K}/PriceKraft/asset.usda"],
+     [t("plc6_price_kraft", "place_on", "S01", "{obj: price_kraft}", "把牛皮纸盒款价签放到另一张桌子上",
+        "Put the kraft-box price tag on the other table.", "PLC-6 办公走廊：牛皮纸盒价签换桌", dst="S03")],
+     host="gpu8b", port=26150, title="PLC-6 办公走廊 价签换桌", layout_extra=", irm: false")
 # ---------------------------------------------------------------- warehouse workcell (NAV-1, FRC-2, SPA-3)
 proj("sr33_wh_cap", "wh", [f"beer={R}/real2sim_1e9c7af50f674a17b8db11151c656068/asset.usda",
                           f"stool={R}/real2sim_907a48d6594fe56185508402e6d10cb0/asset.usda",
@@ -364,10 +375,3 @@ proj("sr33_dining_dfm2", "dining", [TOWEL],
         "DFM-2 四人餐厅：毛巾对折")],
      host="gpu8b", port=25800, title="DFM-2 毛巾对折", robot_extra=CLOTH_ROBOT, tag="dfm", layout_extra=", cloth_fwd_max: 0.68")
 GL = R + "/real2sim_1a695864fd71415ea469effeac11c272/generated"
-proj("sr33_store_liq", "store", [f'{{id: glass_water, path: "{GL}/asset_fluid.usda", keep_colliders: true, '
-                                f'provided: {{annotation: {{category: cup, name_zh: 烟色玻璃杯, aliases: [glass of water, smoky glass]}}}}}}'],
-     [t("liq3_carry_glass", "liq_carry", "S07",
-        f'{{obj: glass_water, fluid: {{template: "{GL}/asset_fluid_tpl.usda", max_spill: 0.15}}}}',
-        "把这杯水端到另一张桌子上放下，别洒出来", "Carry the glass of water to the other table and put it down without spilling.",
-        "LIQ-3 库房2：端一杯水不洒", dst="S09")],
-     host="gpu4", port=25900, title="LIQ-3 端水", robot_extra=LIQ_ROBOT, tag="liq")
