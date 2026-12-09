@@ -26,6 +26,7 @@ import glob
 import html
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -128,7 +129,10 @@ def _hostenv_cmd(ctx, jf: Path, stamp: str, log=print):
     except (OSError, ValueError, KeyError):
         log("videos: no sim_version.json: cannot pick the genie_sim version dir on the devbox")
         return None
-    code = f"{h['tmp_root']}/bmkgen_videos_{stamp}"
+    # project + pid: two `videos` runs started in the same second shared bmkgen_videos_<stamp> and overwrote each
+    # other's job files (12-09: JSONDecodeError in remote_1 of both SimReady projects)
+    tag = re.sub(r"[^A-Za-z0-9_-]", "_", str(ctx.p.name))
+    code = f"{h['tmp_root']}/bmkgen_videos_{stamp}_{tag}_{os.getpid()}"
     rj = f"{code}/{jf.name}"
     subprocess.run(["ssh", h["ssh"], f"mkdir -p {code}"], check=True, timeout=120)
     subprocess.run(["rsync", "-a", "--exclude", "__pycache__", "--exclude", ".git", str(REPO / "bmkgen"), str(REPO / "tools")]
