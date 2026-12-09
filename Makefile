@@ -11,10 +11,15 @@ test:
 site-check:
 	$(VENV)/bin/python -m bmkgen.sitecfg check
 
-.PHONY: venv test site-check eval-latest
+.PHONY: venv test site-check latest eval-latest
 
-# evaluate_sim_bmk -> the newest commit of its main branch (.gitmodules: branch = main), with the genie_sim it pins
-eval-latest:
+# every submodule -> the newest commit of its own main branch (.gitmodules: branch = main), at every level:
+# evaluate_sim_bmk and its genie_sim_maxinsights / g2_agent / unitree_g1_loco, and the robot plugins (private: skipped
+# without access). Commit the new pointers (git add evaluate_sim_bmk robots && git commit) so others get them too.
+latest:
 	git submodule update --init --remote evaluate_sim_bmk
-	git -C evaluate_sim_bmk submodule update --init --recursive
-	@git -C evaluate_sim_bmk log --oneline -1
+	git -C evaluate_sim_bmk submodule update --init --recursive --remote
+	-git submodule update --init --remote robots/agibot_g2 robots/galaxea_r1pro robots/unitree_g1
+	@git submodule status --recursive
+
+eval-latest: latest

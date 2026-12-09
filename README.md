@@ -75,20 +75,21 @@ generative-sim-bmk/                  github.com/yelin2026/generative-sim-bmk
 
 genie_sim 只放一份，放在 evaluate_sim_bmk 下面：evaluate_sim_bmk 本身就要钉住它评测用的 genie_sim 版本，generative-sim-bmk 再钉住 evaluate_sim_bmk，这样建 BMK 和评测 BMK 用的一定是同一个 genie_sim，也不会下载两份。要升级 genie_sim：先在 evaluate_sim_bmk 里更新子模块并提交，再在 generative-sim-bmk 里更新 evaluate_sim_bmk 的指向。
 
-evaluate_sim_bmk 子模块跟踪它的 **main 分支**（`.gitmodules` 里 `branch = main`）。git 子模块记录的是一个具体提交（GitHub 上显示成 `evaluate_sim_bmk @ <提交号>`），
-generative-sim-bmk 的 main 钉的是验证过的那个 evaluate_sim_bmk main 提交；evaluate_sim_bmk 的 main 之后又有新改动、而这里的指向还没跟上时，
-用下面一条命令直接换到 evaluate_sim_bmk main 的最新提交（连同它钉住的 genie_sim）：
+所有子模块都跟踪各自仓库的 **main 分支**（`.gitmodules` 里 `branch = main`）：evaluate_sim_bmk、它下面的 genie_sim_maxinsights /
+g2_agent / unitree_g1_loco，以及 robots/ 下的机器人插件。git 子模块记录的是一个具体提交（GitHub 上显示成 `<子模块> @ <提交号>`），
+这里钉的是验证过的、当时各仓库 main 的提交；之后哪个仓库的 main 又有新改动、这里的指向还没跟上时，一条命令把所有层级都换到各自 main 的最新提交：
 
 ```bash
-make eval-latest      # = git submodule update --init --remote evaluate_sim_bmk && git -C evaluate_sim_bmk submodule update --init --recursive
+make latest      # evaluate_sim_bmk（连同它的三个子模块，--recursive --remote）+ robots/*（私有，没有权限时跳过）都到各自 main 的最新提交
 ```
 
-之后 `git status` 会显示 `evaluate_sim_bmk` 有新提交；要让别人也用上，提交这个指向（`git add evaluate_sim_bmk && git commit`）再推送。
+之后 `git status` 会显示有新提交的子模块；要让别人也用上，提交这些指向（`git add evaluate_sim_bmk robots && git commit`）再推送。
+evaluate_sim_bmk 里面的三个子模块指向也要在 evaluate_sim_bmk 仓库里提交推送（它的 README 第 2 节）。
 
 ```bash
 git clone --recurse-submodules git@github.com:yelin2026/generative-sim-bmk.git && cd generative-sim-bmk
 # 已经 clone 过（没带子模块）：git submodule update --init --recursive
-# 用 evaluate_sim_bmk main 最新的改动（不只是这里钉住的提交）：make eval-latest
+# 所有子模块都换到各自 main 的最新提交（不只是这里钉住的提交）：make latest
 # 机器人插件是私有子模块（robots/unitree_g1、robots/galaxea_r1pro、robots/agibot_g2）：没有权限时跳过它们，默认 G2 夹爪照常可用
 # 拉下来的是 evaluate_sim_bmk/（评测代码）和它里面的 evaluate_sim_bmk/genie_sim_maxinsights/（genie_sim 源码）
 tools/setup_venv.sh --test            # 建 .venv，pip install -r requirements.txt，跑全部单元测试（约 1 分钟）
