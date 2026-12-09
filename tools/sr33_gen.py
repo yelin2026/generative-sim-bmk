@@ -82,12 +82,12 @@ def t(i, tmpl, src, bind, zh, en, name_zh, dst=None):
     return f'{{id: {i}, template: {tmpl}, src: {src}{d}, bind: {bind}, name_zh: "{name_zh}", zh: ["{zh}"], en: ["{en}"]}}'
 
 
-def art(name, scene, aid, path, zh, en, title, host, port, arm="left", prov=""):
+def art(name, scene, aid, path, zh, en, title, host, port, arm="left", prov="", hidden=(), tag=None):
     sc = SC[scene]
     tr = (f'  templates: [open_articulated]\n  require_mobile_share: 0.0\n  force_mobile: true\n  max_tasks: 1\n'
           f'  name_zh: "{title}"\n  zh: ["{zh}"]\n  en: ["{en}"]\n')
     proj(name, scene, [f'{{id: {aid}, path: "{path}"{prov}}}'], tasks_raw=tr, host=host, port=port, title=title,
-         robot_extra=f"  arm: {arm}\n", layout_extra=", art_in_place: true")
+         robot_extra=f"  arm: {arm}\n", layout_extra=", art_in_place: true", hidden=hidden, tag=tag)
 
 
 LIQ_ROBOT = "  physics_step: 120           # PBD fluid (GPU dynamics) needs a finer step than the G2m default 60 Hz\n"
@@ -104,24 +104,31 @@ proj("sr33_room_cap", "room", [f"water={R}/real2sim_cac08325136228959dc7cd59defc
         "GRS-7 酒店客房：拿起熨斗"),
       t("hri1_handover_water", "hri_handover", "S06", "{obj: water, person: person}", "把矿泉水递给那边站着的人",
         "Hand the bottle of water to the person standing over there.", "HRI-1 酒店客房：递矿泉水给人"),
-      t("frc1_push_tissue", "nph_push_slide", "S04", "{obj: tissue, push_m: 0.18}", "不要拿起来，把纸巾盒推到标记的位置",
+      t("frc1_push_tissue", "nph_push_slide", "S06", "{obj: tissue, push_m: 0.18}", "不要拿起来，把纸巾盒推到标记的位置",
         "Without picking it up, push the tissue box to the marked spot.", "FRC-1 酒店客房：推纸巾盒到标记处")],
      host="gpu4", port=24100, title="sr33 酒店客房 递水/推纸巾盒", hidden=["Object_06", "Object_05"], tag="cap")
 # ---------------------------------------------------------------- office hallway (ART-2, GRS-1, LIQ-1)
 art("sr33_hall_fridge", "hall", "fridge", f"{A}/scenes/{SC['hall']}/objects/8_office_hallway_fridge/asset.usda",
-    "打开茶水区冰箱的门", "Open the door of the fridge in the pantry corner.", "ART-2 办公走廊：开三门冰箱", "gpu8b", 24200)
+    "打开冰箱的门", "Open the door of the fridge.", "ART-2 办公走廊：开三门冰箱", "gpu8b", 24200,
+    hidden=["Refrigerator"], tag="fridge")   # 12-09: in place the aisle in front is < 0.8 m (G2 0.66 m wide): moved to open floor
 proj("sr33_hall_grs", "hall", [f"milk={R}/real2sim_0caa94e752b24f5daaa2369a3e01a126/asset.usda",
                               f"pepsi={R}/real2sim_2eae73447cfb4bc498f940169de88a25/asset.usda"],
      [t("grs1_milk", "pick_lift", "S03", "{obj: milk, distractors: [pepsi]}", "把台面上的鲜牛奶拿起来",
         "Pick up the carton of fresh milk from the counter.", "GRS-1 办公走廊：拿起鲜牛奶")],
      host="gpu8b", port=24300, title="GRS-1 办公走廊 拿起鲜牛奶")
-proj("sr33_hall_liq", "hall", [f'{{id: bowl_water, path: "{DIN}/robowild_white_serving_bowl/model_fluid.usda", keep_colliders: true, '
-                              f'provided: {{annotation: {{category: bowl, name_zh: 白色餐碗, aliases: [white bowl, bowl of water]}}}}}}'],
-     [t("liq1_carry_bowl", "liq_carry", "S03",
-        f'{{obj: bowl_water, fluid: {{template: "{DIN}/robowild_white_serving_bowl/model_fluid_tpl.usda", max_spill: 0.15}}}}',
-        "把台面上这碗水端到旁边的小桌上放下，别洒出来", "Carry the bowl of water from the counter to the small table and put it down without spilling.",
-        "LIQ-1 办公走廊：端一碗水不洒", dst="S02")],
-     host="gpu8b", port=24400, title="LIQ-1 办公走廊 端水", robot_extra=LIQ_ROBOT)
+# 12-09: the small white cup is graspable only by its handle (body 8.7 cm > G2 9 cm - margin): receiver only.
+# LIQ-1 = pour the smoky glass (also LIQ-3's carry glass) into the small white cup, on the hallway's small table S02
+GL = R + "/real2sim_1a695864fd71415ea469effeac11c272/generated"
+proj("sr33_hall_liq", "hall", [f'{{id: glass_water, path: "{GL}/asset_fluid.usda", keep_colliders: true, '
+                              f'provided: {{annotation: {{category: cup, name_zh: 烟色玻璃杯, aliases: [glass of water, smoky glass]}}}}}}',
+                              f'{{id: white_cup, path: "{U}/revo_small_white_cup/small_white_cup_fluid.usda", keep_colliders: true, '
+                              f'provided: {{annotation: {{category: cup, name_zh: 小白杯, aliases: [small white cup]}}}}}}'],
+     tasks_raw=(f'  templates: [pour]\n  require_mobile_share: 0.0\n  max_tasks: 1\n  pour:\n'
+                f'    template: "{GL}/asset_fluid_tpl.usda"\n'
+                f'    sources: [glass_water]\n    receivers: [white_cup]\n    surfaces: [S03, S02]\n    min_in: 0.6\n    max_spill: 0.15\n'
+                f'    grasp: body\n    put_back: false\n    name_zh: "LIQ-1 办公走廊：玻璃杯的水倒进小白杯"\n'
+                f'    zh: ["把玻璃杯里的水倒进小白杯里"]\n    en: ["Pour the water from the glass into the small white cup."]\n'),
+     host="gpu8b", port=24400, title="LIQ-1 办公走廊 倒水", robot_extra=LIQ_ROBOT)
 # ---------------------------------------------------------------- 8th floor meeting room (FINE-1, CNT-1, HRI-2)
 proj("sr33_m8_cap", "m8", [f"marker={R}/real2sim_34d15c7db1cbd3df7029cf084f8678b8/asset_upright.usda",
                           f"organizer={R}/real2sim_3ba4b796f341c2db3b9e2141adfb6e95/asset.usda",
@@ -147,6 +154,22 @@ proj("sr33_m8_cap", "m8", [f"marker={R}/real2sim_34d15c7db1cbd3df7029cf084f8678b
       t("hri2_ambiguous_remote", "lng_ambiguous", "S03", '{objs: [remote_round, remote_black], clarify_text: "您要哪一个遥控器？"}',
         "把遥控器拿给我", "Bring me the remote control.", "HRI-2 8楼会议室：两个遥控器，先问清楚")],
      host="gpu8b", port=24500, title="sr33 8楼会议室 白板擦/美工刀/投屏器/插笔/数橘子/问遥控器", scene_extra="  min_walkable_m2: 0.6\n", hidden=["Object_09", "Object_13", "Object_07", "Object_15", "Object_03", "Object_04", "Object_16", "Object_14"], tag="cap")
+# 12-09: 8F room S03 has too few stances for these 4 (0/4 layouts each) -> same 8F assets on the hotel lobby S05 (20 stances)
+proj("sr33_lobby_m8x", "lobby", [f"marker={R}/real2sim_34d15c7db1cbd3df7029cf084f8678b8/asset_upright.usda",
+                               f"organizer={R}/real2sim_3ba4b796f341c2db3b9e2141adfb6e95/asset.usda",
+                               f"remote_round={R}/real2sim_0dba4d560e849d3bd607f162bf2323a1/asset.usda",
+                               f"remote_black={R}/real2sim_e9a60cdafff44f2ba3373910e68d6c72/asset.usda",
+                               f"eraser_green={R}/real2sim_7b382cae1a8785d9a982f7faddbcfc19/asset.usda",
+                               f"dongle={R}/real2sim_53793f190723a83c1790e904ba857ef0/asset.usda"],
+     [t("plc8_eraser_green", "place_move", "S05", "{obj: eraser_green}", "把绿边白板擦挪到桌上标记的位置",
+        "Move the green-edged whiteboard eraser to the marked spot on the table.", "PLC-8 酒店大厅：绿边白板擦放到标记处", dst="S05"),
+      t("plc9_dongle", "place_move", "S05", "{obj: dongle}", "把黑色投屏器挪到桌上标记的位置",
+        "Move the black screen-casting dongle to the marked spot on the table.", "PLC-9 酒店大厅：投屏器放到标记处", dst="S05"),
+      t("fine1_marker_organizer", "place_in_upright", "S05", "{objs: [marker], container: organizer}", "把黑帽白板笔竖着插进分格收纳盒里",
+        "Put the black-cap marker upright into the compartment organizer.", "FINE-1 酒店大厅：白板笔竖插收纳盒"),
+      t("hri2_ambiguous_remote", "lng_ambiguous", "S05", '{objs: [remote_round, remote_black], clarify_text: "您要哪一个遥控器？"}',
+        "把遥控器拿给我", "Bring me the remote control.", "HRI-2 酒店大厅：两个遥控器，先问清楚")],
+     host="gpu8b", port=25960, title="sr33 酒店大厅 白板擦/投屏器/插笔/问遥控器（8楼资产）")
 # ---------------------------------------------------------------- tea room (ART-3, PLC-1, SPA-1)
 art("sr33_tea_drawer", "tea", "base_cabinets", f"{A}/scenes/{SC['tea']}/objects/real2sim_9297ed64317d755f3959e290d8cb41fe/asset.usda",
     "把地柜的抽屉拉开", "Pull open a drawer of the base cabinet.", "ART-3 茶水与展示区：拉开地柜抽屉", "gpu8b", 24600, arm="right")
@@ -222,11 +245,11 @@ proj("sr33_gym_cap", "gym", [f"orange2={U}/revo_orange2/orange2.usd",
                             f"battery={O}/real2sim_eval/put_battery/battery_v1/model_simready.usdc",
                             f"holder={O}/real2sim_eval/put_battery/holder_v4/model_simready.usdc",
                             f"oj={R}/real2sim_1a47f770de744fa3a4a4212179715061/asset.usda"],
-     [t("nav3_point_rack", "nav_point", "S02", "{landmark: orange2}", "走到哑铃架旁那张小桌前的指定位置停下",
-        "Drive to the marked point in front of the small table by the dumbbell rack and stop.", "NAV-3 酒店健身房：走到指定点"),
+     [t("nav3_point_rack", "nav_point", "S01", "{landmark: orange2}", "走到墙边那张小桌前的指定位置停下",
+        "Drive to the marked point in front of the small table by the wall and stop.", "NAV-3 酒店健身房：走到指定点"),
       t("fine2_battery", "place_in_upright", "S01", "{objs: [battery], container: holder}", "把电池竖着插进电池座",
         "Insert the battery upright into the battery holder.", "FINE-2 酒店健身房：电池插进电池座"),
-      t("grs3_oj", "pick_lift", "S02", "{obj: oj}", "把桌上的橙汁瓶拿起来", "Pick up the bottle of orange juice from the table.",
+      t("grs3_oj", "pick_lift", "S01", "{obj: oj}", "把桌上的橙汁瓶拿起来", "Pick up the bottle of orange juice from the table.",
         "GRS-3 酒店健身房：拿起橙汁")],
      host="gpu8b", port=25100, title="sr33 酒店健身房 导航/插电池/拿橙汁")
 # ---------------------------------------------------------------- meeting room (PLC-3, FINE-3, FRC-3)
@@ -245,22 +268,23 @@ proj("sr33_meet_cap", "meet", [f"yogurt={R}/real2sim_b4b8f762fbfa7734b1c485922d1
 # ---------------------------------------------------------------- dining room (LIQ-2, PLC-2, DFM-3)
 proj("sr33_dining_liq", "dining", [f'{{id: dark_cup, path: "{DIN}/robowild_dark_handleless_cup/model_fluid.usda", keep_colliders: true, '
                                   f'provided: {{annotation: {{category: cup, name_zh: 深色杯子, aliases: [dark cup, cup of water]}}}}}}',
-                                  f'{{id: white_cup, path: "{U}/revo_small_white_cup/small_white_cup_fluid.usda", keep_colliders: true, '
-                                  f'provided: {{annotation: {{category: cup, name_zh: 小白杯, aliases: [small white cup]}}}}}}'],
+                                  f'{{id: bowl, path: "{DIN}/robowild_white_serving_bowl/model_fluid.usda", keep_colliders: true, '
+                                  f'provided: {{annotation: {{category: bowl, name_zh: 白色餐碗, aliases: [white bowl, serving bowl]}}}}}}'],
      tasks_raw=(f'  templates: [pour]\n  require_mobile_share: 0.0\n  max_tasks: 1\n  pour:\n'
                 f'    template: "{DIN}/robowild_dark_handleless_cup/model_fluid_tpl.usda"\n'
-                f'    sources: [dark_cup]\n    receivers: [white_cup]\n    surfaces: [S01]\n    min_in: 0.6\n    max_spill: 0.15\n'
-                f'    grasp: body\n    put_back: false\n    name_zh: "LIQ-2 四人餐厅：深色杯的水倒进小白杯"\n'
-                f'    zh: ["把深色杯子里的水倒进小白杯里"]\n    en: ["Pour the water from the dark cup into the small white cup."]\n'),
+                f'    sources: [dark_cup]\n    receivers: [bowl]\n    surfaces: [S01]\n    min_in: 0.6\n    max_spill: 0.15\n'
+                f'    grasp: body\n    put_back: false\n    name_zh: "LIQ-2 四人餐厅：深色杯的水倒进白色餐碗"\n'
+                f'    zh: ["把深色杯子里的水倒进白色餐碗里"]\n    en: ["Pour the water from the dark cup into the white bowl."]\n'),
      host="gpu4", port=25300, title="LIQ-2 四人餐厅 倒水", robot_extra=LIQ_ROBOT)
 proj("sr33_dining_plc", "dining", [f"apple={U}/revo_apple/apple.usd", f'{{id: plate, path: "{U}/revo_plate/plate.usd", provided: {{annotation: {{container_inner: {{lo: [-0.10, -0.10, 0.0], hi: [0.10, 0.10, 0.10]}}}}}}}}'],
      [t("plc2_apple_plate", "phy_stack", "S01", "{objs: [apple], container: plate}", "把苹果放到白色圆盘上",
         "Put the apple on the white plate.", "PLC-2 四人餐厅：苹果放到圆盘上")],
      host="gpu4", port=25400, title="PLC-2 四人餐厅 苹果放盘")
-proj("sr33_dining_dfm", "dining", [TOWEL, f"rice_box={R}/real2sim_891254d063e6428ab4025b06b24fc55f/asset.usda"],
-     [t("dfm3_cover_box", "dfm_cloth_cover", "S01", "{obj: towel, container: rice_box}", "用毛巾把桌上的保鲜盒盖住",
-        "Cover the food container on the table with the towel.", "DFM-3 四人餐厅：毛巾盖住保鲜盒")],
-     host="gpu8b", port=25500, title="DFM-3 四人餐厅 毛巾盖盒", robot_extra=CLOTH_ROBOT)
+# 12-09: the dining table (0.93 m, chairs all round) leaves no stance <= 0.4 m from its edge -> meeting room S03 (0.76 m)
+proj("sr33_meet_dfm", "meet", [TOWEL, f"rice_box={R}/real2sim_891254d063e6428ab4025b06b24fc55f/asset.usda"],
+     [t("dfm3_cover_box", "dfm_cloth_cover", "S03", "{obj: towel, container: rice_box}", "用毛巾把桌上的保鲜盒盖住",
+        "Cover the food container on the table with the towel.", "DFM-3 会议室：毛巾盖住保鲜盒")],
+     host="gpu8b", port=25500, title="DFM-3 会议室 毛巾盖盒", robot_extra=CLOTH_ROBOT)
 print("written:", sorted(p.name for p in ROOT.glob("sr33_*.yaml")))
 
 # ---------------------------------------------------------------- 12-09 laundry has no free top (dryers stacked on washers):
@@ -268,7 +292,7 @@ print("written:", sorted(p.name for p in ROOT.glob("sr33_*.yaml")))
 art("sr33_laundry_washer", "laundry", "washer", f"{A}/scenes/{SC['laundry']}/objects/real2sim_ca49945078927bb1f503d30f9caef561/asset.usda",
     "打开洗衣机的门", "Open the door of the washing machine.", "ART-7 酒店洗衣房：开洗衣机门", "gpu4", 25600)
 proj("sr33_lobby_dfm", "lobby", [TOWEL, f"hamper={R}/real2sim_00b1c213a52a53d4e43ce7d4fc42e7ab/asset.usda"],
-     [t("dfm1_towel_hamper", "dfm_cloth_in", "S03", "{obj: towel, container: hamper}", "把桌上的毛巾放进编织收衣篓里",
+     [t("dfm1_towel_hamper", "dfm_cloth_in", "S05", "{obj: towel, container: hamper}", "把桌上的毛巾放进编织收衣篓里",
         "Put the towel on the table into the woven laundry basket.", "DFM-1 酒店大厅：毛巾放进收衣篓")],
      host="gpu8b", port=25700, title="DFM-1 毛巾放进收衣篓", robot_extra=CLOTH_ROBOT)
 proj("sr33_store_dfm", "store", [TOWEL],

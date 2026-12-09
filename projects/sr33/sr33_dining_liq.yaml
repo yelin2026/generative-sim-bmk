@@ -13,7 +13,7 @@ scene:
   flat_supports: true
 assets:
   - {id: dark_cup, path: "{assets_root}/simready/scenes/robowild/dining_room_001/objects/robowild_dark_handleless_cup/model_fluid.usda", keep_colliders: true, provided: {annotation: {category: cup, name_zh: 深色杯子, aliases: [dark cup, cup of water]}}}
-  - {id: white_cup, path: "{assets_root}/simready/objects/usdcraft/261125/revo_small_white_cup/small_white_cup_fluid.usda", keep_colliders: true, provided: {annotation: {category: cup, name_zh: 小白杯, aliases: [small white cup]}}}
+  - {id: bowl, path: "{assets_root}/simready/scenes/robowild/dining_room_001/objects/robowild_white_serving_bowl/model_fluid.usda", keep_colliders: true, provided: {annotation: {category: bowl, name_zh: 白色餐碗, aliases: [white bowl, serving bowl]}}}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
@@ -30,15 +30,15 @@ tasks:
   pour:
     template: "{assets_root}/simready/scenes/robowild/dining_room_001/objects/robowild_dark_handleless_cup/model_fluid_tpl.usda"
     sources: [dark_cup]
-    receivers: [white_cup]
+    receivers: [bowl]
     surfaces: [S01]
     min_in: 0.6
     max_spill: 0.15
     grasp: body
     put_back: false
-    name_zh: "LIQ-2 四人餐厅：深色杯的水倒进小白杯"
-    zh: ["把深色杯子里的水倒进小白杯里"]
-    en: ["Pour the water from the dark cup into the small white cup."]
+    name_zh: "LIQ-2 四人餐厅：深色杯的水倒进白色餐碗"
+    zh: ["把深色杯子里的水倒进白色餐碗里"]
+    en: ["Pour the water from the dark cup into the white bowl."]
 layout: {host: gpu4, per_task: 4, min_layouts: 1, n_try: 3000}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 25300}}

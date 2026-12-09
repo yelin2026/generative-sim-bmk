@@ -1,0 +1,47 @@
+# sr33 (sr33 酒店大厅 白板擦/投屏器/插笔/问遥控器（8楼资产）): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
+name: sr33_lobby_m8x
+out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_lobby_m8x"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk/genie_g2
+  genie_scene_usd: simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+assets:
+  - {id: marker, path: "{assets_root}/simready/objects/real2sim/real2sim_34d15c7db1cbd3df7029cf084f8678b8/asset_upright.usda"}
+  - {id: organizer, path: "{assets_root}/simready/objects/real2sim/real2sim_3ba4b796f341c2db3b9e2141adfb6e95/asset.usda"}
+  - {id: remote_round, path: "{assets_root}/simready/objects/real2sim/real2sim_0dba4d560e849d3bd607f162bf2323a1/asset.usda"}
+  - {id: remote_black, path: "{assets_root}/simready/objects/real2sim/real2sim_e9a60cdafff44f2ba3373910e68d6c72/asset.usda"}
+  - {id: eraser_green, path: "{assets_root}/simready/objects/real2sim/real2sim_7b382cae1a8785d9a982f7faddbcfc19/asset.usda"}
+  - {id: dongle, path: "{assets_root}/simready/objects/real2sim/real2sim_53793f190723a83c1790e904ba857ef0/asset.usda"}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: plc8_eraser_green, template: place_move, src: S05, dst: S05, bind: {obj: eraser_green}, name_zh: "PLC-8 酒店大厅：绿边白板擦放到标记处", zh: ["把绿边白板擦挪到桌上标记的位置"], en: ["Move the green-edged whiteboard eraser to the marked spot on the table."]}
+    - {id: plc9_dongle, template: place_move, src: S05, dst: S05, bind: {obj: dongle}, name_zh: "PLC-9 酒店大厅：投屏器放到标记处", zh: ["把黑色投屏器挪到桌上标记的位置"], en: ["Move the black screen-casting dongle to the marked spot on the table."]}
+    - {id: fine1_marker_organizer, template: place_in_upright, src: S05, bind: {objs: [marker], container: organizer}, name_zh: "FINE-1 酒店大厅：白板笔竖插收纳盒", zh: ["把黑帽白板笔竖着插进分格收纳盒里"], en: ["Put the black-cap marker upright into the compartment organizer."]}
+    - {id: hri2_ambiguous_remote, template: lng_ambiguous, src: S05, bind: {objs: [remote_round, remote_black], clarify_text: "您要哪一个遥控器？"}, name_zh: "HRI-2 酒店大厅：两个遥控器，先问清楚", zh: ["把遥控器拿给我"], en: ["Bring me the remote control."]}
+layout: {host: gpu8b, per_task: 4, min_layouts: 1, n_try: 3000}
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 25960}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "sr33 酒店大厅 白板擦/投屏器/插笔/问遥控器（8楼资产）"}

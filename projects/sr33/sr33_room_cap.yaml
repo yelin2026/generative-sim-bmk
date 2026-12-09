@@ -32,7 +32,7 @@ tasks:
   capability:
     - {id: grs7_iron, template: pick_lift, src: S04, bind: {obj: iron}, name_zh: "GRS-7 酒店客房：拿起熨斗", zh: ["把圆桌上的熨斗拿起来"], en: ["Pick up the iron from the round table."]}
     - {id: hri1_handover_water, template: hri_handover, src: S06, bind: {obj: water, person: person}, name_zh: "HRI-1 酒店客房：递矿泉水给人", zh: ["把矿泉水递给那边站着的人"], en: ["Hand the bottle of water to the person standing over there."]}
-    - {id: frc1_push_tissue, template: nph_push_slide, src: S04, bind: {obj: tissue, push_m: 0.18}, name_zh: "FRC-1 酒店客房：推纸巾盒到标记处", zh: ["不要拿起来，把纸巾盒推到标记的位置"], en: ["Without picking it up, push the tissue box to the marked spot."]}
+    - {id: frc1_push_tissue, template: nph_push_slide, src: S06, bind: {obj: tissue, push_m: 0.18}, name_zh: "FRC-1 酒店客房：推纸巾盒到标记处", zh: ["不要拿起来，把纸巾盒推到标记的位置"], en: ["Without picking it up, push the tissue box to the marked spot."]}
 layout: {host: gpu4, per_task: 4, min_layouts: 1, n_try: 3000}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 24100}}

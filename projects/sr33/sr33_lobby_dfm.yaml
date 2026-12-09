@@ -31,7 +31,7 @@ tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
-    - {id: dfm1_towel_hamper, template: dfm_cloth_in, src: S03, bind: {obj: towel, container: hamper}, name_zh: "DFM-1 酒店大厅：毛巾放进收衣篓", zh: ["把桌上的毛巾放进编织收衣篓里"], en: ["Put the towel on the table into the woven laundry basket."]}
+    - {id: dfm1_towel_hamper, template: dfm_cloth_in, src: S05, bind: {obj: towel, container: hamper}, name_zh: "DFM-1 酒店大厅：毛巾放进收衣篓", zh: ["把桌上的毛巾放进编织收衣篓里"], en: ["Put the towel on the table into the woven laundry basket."]}
 layout: {host: gpu8b, per_task: 4, min_layouts: 1, n_try: 3000}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 25700}}
