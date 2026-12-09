@@ -1,0 +1,40 @@
+# sr33 (LIQ-3 端水): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
+name: sr33_store_liq
+out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_store_liq"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/real2sim/real2sim_fdc99e84f730e368670a552b61dc0b0b/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/real2sim/real2sim_fdc99e84f730e368670a552b61dc0b0b/bmk/genie_g2
+  genie_scene_usd: simready/scenes/real2sim/real2sim_fdc99e84f730e368670a552b61dc0b0b/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+assets:
+  - {id: glass_water, path: "{assets_root}/simready/objects/real2sim/real2sim_1a695864fd71415ea469effeac11c272/generated/asset_fluid.usda", keep_colliders: true, provided: {annotation: {category: cup, name_zh: 烟色玻璃杯, aliases: [glass of water, smoky glass]}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+  physics_step: 120           # PBD fluid (GPU dynamics) needs a finer step than the G2m default 60 Hz
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: liq3_carry_glass, template: liq_carry, src: S07, dst: S09, bind: {obj: glass_water, fluid: {template: "{assets_root}/simready/objects/real2sim/real2sim_1a695864fd71415ea469effeac11c272/generated/asset_fluid_tpl.usda", max_spill: 0.15}}, name_zh: "LIQ-3 库房2：端一杯水不洒", zh: ["把这杯水端到另一张桌子上放下，别洒出来"], en: ["Carry the glass of water to the other table and put it down without spilling."]}
+layout: {host: gpu4, per_task: 4, min_layouts: 1, n_try: 3000}
+physics: {host: gpu4}
+accept: {oracle: {port_base: 25900}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "LIQ-3 端水"}

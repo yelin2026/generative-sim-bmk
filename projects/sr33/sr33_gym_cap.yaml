@@ -1,0 +1,44 @@
+# sr33 (sr33 酒店健身房 导航/插电池/拿橙汁): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
+name: sr33_gym_cap
+out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_gym_cap"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/real2sim/real2sim_d5c8c802f333d2a79a802a2ac4a5e528/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/real2sim/real2sim_d5c8c802f333d2a79a802a2ac4a5e528/bmk/genie_g2
+  genie_scene_usd: simready/scenes/real2sim/real2sim_d5c8c802f333d2a79a802a2ac4a5e528/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+assets:
+  - {id: orange2, path: "{assets_root}/simready/objects/usdcraft/261125/revo_orange2/orange2.usd"}
+  - {id: battery, path: "{assets_root}/simready/objects/real2sim_eval/put_battery/battery_v1/model_simready.usdc"}
+  - {id: holder, path: "{assets_root}/simready/objects/real2sim_eval/put_battery/holder_v4/model_simready.usdc"}
+  - {id: oj, path: "{assets_root}/simready/objects/real2sim/real2sim_1a47f770de744fa3a4a4212179715061/asset.usda"}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: nav3_point_rack, template: nav_point, src: S02, bind: {landmark: orange2}, name_zh: "NAV-3 酒店健身房：走到指定点", zh: ["走到哑铃架旁那张小桌前的指定位置停下"], en: ["Drive to the marked point in front of the small table by the dumbbell rack and stop."]}
+    - {id: fine2_battery, template: place_in_upright, src: S01, bind: {objs: [battery], container: holder}, name_zh: "FINE-2 酒店健身房：电池插进电池座", zh: ["把电池竖着插进电池座"], en: ["Insert the battery upright into the battery holder."]}
+    - {id: grs3_oj, template: pick_lift, src: S02, bind: {obj: oj}, name_zh: "GRS-3 酒店健身房：拿起橙汁", zh: ["把桌上的橙汁瓶拿起来"], en: ["Pick up the bottle of orange juice from the table."]}
+layout: {host: gpu8b, per_task: 4, min_layouts: 1, n_try: 3000}
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 25100}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "sr33 酒店健身房 导航/插电池/拿橙汁"}

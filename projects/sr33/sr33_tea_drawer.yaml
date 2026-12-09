@@ -1,0 +1,43 @@
+# sr33 (ART-3 茶水与展示区：拉开地柜抽屉): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
+name: sr33_tea_drawer
+out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_tea_drawer"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/kosmo/kosmo_5_tea_room_20261125_1/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/kosmo/kosmo_5_tea_room_20261125_1/bmk/genie_g2
+  genie_scene_usd: simready/scenes/kosmo/kosmo_5_tea_room_20261125_1/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+assets:
+  - {id: base_cabinets, path: "{assets_root}/simready/scenes/kosmo/kosmo_5_tea_room_20261125_1/objects/real2sim_9297ed64317d755f3959e290d8cb41fe/asset.usda"}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+  arm: right
+tasks:
+  templates: [open_articulated]
+  require_mobile_share: 0.0
+  force_mobile: true
+  max_tasks: 1
+  name_zh: "ART-3 茶水与展示区：拉开地柜抽屉"
+  zh: ["把地柜的抽屉拉开"]
+  en: ["Pull open a drawer of the base cabinet."]
+layout: {host: gpu8b, per_task: 4, min_layouts: 1, n_try: 3000, art_in_place: true}
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 24600}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "ART-3 茶水与展示区：拉开地柜抽屉"}

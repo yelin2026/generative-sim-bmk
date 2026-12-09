@@ -61,7 +61,8 @@ def profile(usd: str):
     vis = _meshes(root, lambda p: "fillable" not in p.GetName() and not p.HasAPI(UsdPhysics.CollisionAPI)
                   and "visuals" in str(p.GetPath()))
     if not len(F):
-        raise SystemExit(f"{usd}: no OmniGibson fillable mesh")
+        # no OmniGibson fillable mesh (SimReady library assets, 12-09): the cavity from the container's own mesh
+        return (st, root) + mesh_profile(root)
     lo, hi = F.min(0), F.max(0)
     c = (lo[:2] + hi[:2]) / 2
     top = float(vis[:, 2].max())
@@ -81,6 +82,58 @@ def profile(usd: str):
     return st, root, c, slabs, float(lo[2]), top
 
 
+
+def body_prim(root):
+    """the container's rigid body prim (BEHAVIOR: base_link; SimReady: the default prim or Links/<body>)"""
+    from pxr import Usd, UsdPhysics
+    bl = root.GetChild("base_link")
+    if bl:
+        return bl
+    for p in Usd.PrimRange(root):
+        if p.HasAPI(UsdPhysics.RigidBodyAPI):
+            return p
+    return root
+
+
+def mesh_profile(root):
+    """cavity of an open container from its mesh (no fillable meta mesh): centre = bbox centre, inner floor = the highest
+    mesh point near the axis in the lower half, slab radius = the smallest radius of the mesh points in the slab outside
+    the axis core (the inner wall), up to the rim. Collision proxies are left out (thick-base boxes)."""
+    V = _meshes(root, lambda p: "CollisionProx" not in str(p.GetPath()) and "/Collisions" not in str(p.GetPath())
+                and "Collider" not in str(p.GetPath()))
+    if not len(V):
+        V = _meshes(root, lambda p: True)
+    lo, hi = V.min(0), V.max(0)
+    base = V[V[:, 2] <= lo[2] + 0.004]                  # the round foot: a handle does not reach down to it
+    c = (base[:, :2].min(0) + base[:, :2].max(0)) / 2 if len(base) >= 3 else (lo[:2] + hi[:2]) / 2
+    r = np.hypot(V[:, 0] - c[0], V[:, 1] - c[1])
+    R = float(np.percentile(r, 95))
+    top = float(hi[2])
+    core = r < 0.3 * R
+    low = V[:, 2] < (lo[2] + top) / 2
+    TB = _meshes(root, lambda p: "ThickBase" in p.GetName())
+    if (core & low).any():
+        floor = float(V[core & low, 2].max())
+    elif len(TB):                                       # RoboWild dishes: the floor is one big polygon -> its collision base box
+        floor = float(TB[:, 2].max())
+    else:
+        raise SystemExit("no inner floor found (not an open container?)")
+    if (core & (V[:, 2] > floor + 0.01)).any():
+        raise SystemExit(f"closed container: mesh points on the axis above the floor (lid?) at z {V[core & (V[:, 2] > floor + 0.01), 2].min():.3f}")
+    zs = np.arange(floor, top + 1e-6, FLUID_LAYER_H)
+    if top - zs[-1] > 0.002:
+        zs = np.append(zs, top)
+    slabs, r_last = [], None
+    for z0, z1 in zip(zs[:-1], zs[1:]):
+        m = (V[:, 2] >= z0 - 0.002) & (V[:, 2] <= z1 + 0.002) & (r > 0.3 * R)
+        rr = float(r[m].min()) - 0.001 if m.sum() >= 3 else r_last
+        if rr is None:
+            rr = 0.8 * R
+        slabs.append((float(z0), float(z1), rr))
+        r_last = rr
+    return c, slabs, floor, top
+
+
 def write_walls(usd: str, scale: float, bottom_t: float = 0.005, bottom_up: float = 0.0) -> Path:
     from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
     st, root, c, slabs, floor, top = profile(usd)
@@ -94,7 +147,8 @@ def write_walls(usd: str, scale: float, bottom_t: float = 0.005, bottom_up: floa
     UsdGeom.SetStageMetersPerUnit(ost, UsdGeom.GetStageMetersPerUnit(st))
     UsdGeom.SetStageUpAxis(ost, UsdGeom.GetStageUpAxis(st))
     r = ost.GetDefaultPrim()
-    bl = r.GetChild("base_link")
+    bl = body_prim(r)
+    W = np.array(UsdGeom.Xformable(bl).ComputeLocalToWorldTransform(0), float)
     for p in Usd.PrimRange(r):                    # own colliders off, fillable meta link / its joint inactive
         if p.HasAPI(UsdPhysics.CollisionAPI):
             UsdPhysics.CollisionAPI(p).CreateCollisionEnabledAttr(False)
@@ -107,8 +161,12 @@ def write_walls(usd: str, scale: float, bottom_t: float = 0.005, bottom_up: floa
             if "meta__" in p.GetName():
                 p.SetActive(False)
     if abs(scale - 1.0) > 1e-6:
+        if not bl.GetAttribute("xformOp:scale"):
+            raise SystemExit("--scale needs an xformOp:scale on the body (BEHAVIOR base_link)")
         bl.GetAttribute("xformOp:scale").Set(Gf.Vec3f(scale, scale, scale))
     g = UsdGeom.Xform.Define(ost, bl.GetPath().AppendChild("fluid_walls"))
+    if not np.allclose(W, np.eye(4), atol=1e-6):        # body transformed (RoboWild: scale 0.0095): walls in the root frame
+        g.AddTransformOp().Set(Gf.Matrix4d(np.linalg.inv(W).tolist()))
     k = 0
     for li, (z0, z1, rr) in enumerate(slabs):
         rc = rr + FLUID_WALL_GAP + FLUID_WALL_T / 2

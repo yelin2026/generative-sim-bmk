@@ -1,0 +1,42 @@
+# sr33 (ART-5 库房2：开米白色双门冰箱): SimReady internal assets, G2, 1 layout
+name: sr33_store_fridge
+out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_store_fridge"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/real2sim/real2sim_fdc99e84f730e368670a552b61dc0b0b/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/real2sim/real2sim_fdc99e84f730e368670a552b61dc0b0b/bmk/genie_g2
+  genie_scene_usd: simready/scenes/real2sim/real2sim_fdc99e84f730e368670a552b61dc0b0b/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+assets:
+  - {id: fridge_small, path: "{assets_root}/simready/objects/real2sim/real2sim_e8fe076d6b59424a76cd7662af213cb9/asset.usda"}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+  arm: left
+tasks:
+  templates: [open_articulated]
+  require_mobile_share: 0.0
+  force_mobile: true
+  max_tasks: 1
+  name_zh: "ART-5 库房2：开米白色双门冰箱"
+  zh: ["打开库房里那台米白色冰箱的门"]
+  en: ["Open the door of the off-white fridge in the storeroom."]
+layout: {host: gpu4, per_task: 4, min_layouts: 1, n_try: 1500}
+physics: {host: gpu4}
+accept: {oracle: {port_base: 23600}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "ART-5 库房2：开米白色双门冰箱"}

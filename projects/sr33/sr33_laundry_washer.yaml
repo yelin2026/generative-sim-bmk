@@ -1,0 +1,43 @@
+# sr33 (ART-7 酒店洗衣房：开洗衣机门): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
+name: sr33_laundry_washer
+out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_laundry_washer"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/real2sim/real2sim_4e4b1f132b427c2f1333ec04c126887f/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/real2sim/real2sim_4e4b1f132b427c2f1333ec04c126887f/bmk/genie_g2
+  genie_scene_usd: simready/scenes/real2sim/real2sim_4e4b1f132b427c2f1333ec04c126887f/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+assets:
+  - {id: washer, path: "{assets_root}/simready/scenes/real2sim/real2sim_4e4b1f132b427c2f1333ec04c126887f/objects/real2sim_ca49945078927bb1f503d30f9caef561/asset.usda"}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+  arm: left
+tasks:
+  templates: [open_articulated]
+  require_mobile_share: 0.0
+  force_mobile: true
+  max_tasks: 1
+  name_zh: "ART-7 酒店洗衣房：开洗衣机门"
+  zh: ["打开洗衣机的门"]
+  en: ["Open the door of the washing machine."]
+layout: {host: gpu4, per_task: 4, min_layouts: 1, n_try: 3000, art_in_place: true}
+physics: {host: gpu4}
+accept: {oracle: {port_base: 25600}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "ART-7 酒店洗衣房：开洗衣机门"}

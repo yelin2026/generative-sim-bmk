@@ -1,0 +1,46 @@
+# sr33 (sr33 酒店大厅 导航/间接指令/数罐): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
+name: sr33_lobby_cap
+out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_lobby_cap"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk/genie_g2
+  genie_scene_usd: simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+assets:
+  - {id: walkers, path: "{assets_root}/simready/objects/real2sim/real2sim_2f7b53725a124b1d8098c0a29616e52d/asset.usda"}
+  - {id: sprite_tea, path: "{assets_root}/simready/objects/real2sim/real2sim_5ce1f88e0dc44bdf9c41d1026b1f5bb9/asset.usda"}
+  - {id: yili_milk, path: "{assets_root}/simready/objects/real2sim/real2sim_8a79ba13f2004f37b37cacfa8078e401/asset.usda"}
+  - {id: coconut, path: "{assets_root}/simready/objects/real2sim/real2sim_8885fc1c28ce47daa9562783bda678b6/asset.usda"}
+  - {id: tray, path: "{assets_root}/simready/objects/real2sim/real2sim_d6645b5064bc3a452651e19e7459d115/asset.usda"}
+  - {id: pepsi_dubai, path: "{assets_root}/simready/objects/real2sim/real2sim_362681142af048d2b5e1af7002d1a9a8/asset.usda"}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: nav2_goto_walkers, template: nav_goto, src: S03, bind: {landmark: walkers}, name_zh: "NAV-2 酒店大厅：走到放酥饼的桌前", zh: ["走到放黄油酥饼盒的那张桌子前，面朝它停下"], en: ["Go to the table with the box of shortbread and stop facing it."]}
+    - {id: hri3_indirect_fizzy, template: lng_indirect, src: S05, bind: {objs: [sprite_tea], container: tray, distractors: [yili_milk, coconut]}, name_zh: "HRI-3 酒店大厅：想喝带气的→汽水放托盘", zh: ["我想喝点带气的，帮我放到托盘上"], en: ["I'd like something fizzy; put it on the tray for me."]}
+    - {id: cnt3_pepsi_dubai, template: rep_count_report, src: S04, bind: {count_obj: pepsi_dubai, count: [2, 4], objs: []}, name_zh: "CNT-3 酒店大厅：数巧克力饮料罐", zh: ["桌上有几罐巧克力饮料？"], en: ["How many cans of the chocolate drink are on the table?"]}
+layout: {host: gpu4, per_task: 4, min_layouts: 1, n_try: 3000}
+physics: {host: gpu4}
+accept: {oracle: {port_base: 25000}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "sr33 酒店大厅 导航/间接指令/数罐"}

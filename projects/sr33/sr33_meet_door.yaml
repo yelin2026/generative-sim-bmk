@@ -1,0 +1,41 @@
+# sr33 (ART-6 会议室：推开玻璃门): SimReady internal assets, G2, 1 layout
+name: sr33_meet_door
+out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_meet_door"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/kosmo/5_meeting_room/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/kosmo/5_meeting_room/bmk/genie_g2
+  genie_scene_usd: simready/scenes/kosmo/5_meeting_room/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+assets:
+  - {id: glass_door, path: "{assets_root}/simready/scenes/kosmo/5_meeting_room/objects/glass_door/asset.usdc", provided: {annotation: {category: cabinet, name_zh: 玻璃门, aliases: [glass door, door]}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: [open_articulated]
+  require_mobile_share: 0.0
+  force_mobile: true
+  max_tasks: 1
+  name_zh: "ART-6 会议室：推开玻璃门"
+  zh: ["把会议室的玻璃门推开"]
+  en: ["Push the meeting-room glass door open."]
+layout: {host: gpu8b, per_task: 4, min_layouts: 1, n_try: 1500, art_in_place: true}
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 23700}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "ART-6 会议室：推开玻璃门"}

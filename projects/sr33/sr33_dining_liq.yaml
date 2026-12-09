@@ -1,0 +1,52 @@
+# sr33 (LIQ-2 四人餐厅 倒水): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
+name: sr33_dining_liq
+out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_dining_liq"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/robowild/dining_room_001/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/robowild/dining_room_001/bmk/genie_g2
+  genie_scene_usd: simready/scenes/robowild/dining_room_001/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+assets:
+  - {id: dark_cup, path: "{assets_root}/simready/scenes/robowild/dining_room_001/objects/robowild_dark_handleless_cup/model_fluid.usda", keep_colliders: true, provided: {annotation: {category: cup, name_zh: 深色杯子, aliases: [dark cup, cup of water]}}}
+  - {id: white_cup, path: "{assets_root}/simready/objects/usdcraft/261125/revo_small_white_cup/small_white_cup_fluid.usda", keep_colliders: true, provided: {annotation: {category: cup, name_zh: 小白杯, aliases: [small white cup]}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+  physics_step: 120           # PBD fluid (GPU dynamics) needs a finer step than the G2m default 60 Hz
+tasks:
+  templates: [pour]
+  require_mobile_share: 0.0
+  max_tasks: 1
+  pour:
+    template: "{assets_root}/simready/scenes/robowild/dining_room_001/objects/robowild_dark_handleless_cup/model_fluid_tpl.usda"
+    sources: [dark_cup]
+    receivers: [white_cup]
+    surfaces: [S01]
+    min_in: 0.6
+    max_spill: 0.15
+    grasp: body
+    put_back: false
+    name_zh: "LIQ-2 四人餐厅：深色杯的水倒进小白杯"
+    zh: ["把深色杯子里的水倒进小白杯里"]
+    en: ["Pour the water from the dark cup into the small white cup."]
+layout: {host: gpu4, per_task: 4, min_layouts: 1, n_try: 3000}
+physics: {host: gpu4}
+accept: {oracle: {port_base: 25300}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "LIQ-2 四人餐厅 倒水"}

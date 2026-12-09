@@ -1,0 +1,46 @@
+# sr33 (sr33 库房2 拿奶昔/拉可乐/数雪碧): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
+name: sr33_store_cap
+out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_store_cap"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/real2sim/real2sim_fdc99e84f730e368670a552b61dc0b0b/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/real2sim/real2sim_fdc99e84f730e368670a552b61dc0b0b/bmk/genie_g2
+  genie_scene_usd: simready/scenes/real2sim/real2sim_fdc99e84f730e368670a552b61dc0b0b/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+assets:
+  - {id: basket, path: "{assets_root}/simready/objects/real2sim/real2sim_045067700e6af67312083e392493dec7/asset.usda", rigid: true}
+  - {id: shake_caramel, path: "{assets_root}/simready/objects/real2sim/real2sim_601ea1ec843e400aa8ec87d04e6c4656/asset.usda"}
+  - {id: shake_choc, path: "{assets_root}/simready/objects/real2sim/real2sim_b60e52355c774b5586990d56816c5061/asset.usda"}
+  - {id: shake_berry, path: "{assets_root}/simready/objects/real2sim/real2sim_de0d62db2b3740239ec5294bbdb70ec8/asset.usda"}
+  - {id: coke, path: "{assets_root}/simready/objects/real2sim/real2sim_52c006b9514a11782bf00c2f0bde0f68/asset.usda"}
+  - {id: sprite, path: "{assets_root}/simready/objects/real2sim/real2sim_250924c628a04bf59e77a87e3c4a1b58/asset.usda"}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: grs2_pick_out_shake, template: pick_out, src: S07, bind: {obj: shake_caramel, container: basket, others: [shake_choc, shake_berry]}, name_zh: "GRS-2 库房2：从购物篮拿出焦糖奶昔", zh: ["从购物篮里拿出焦糖味的蛋白奶昔"], en: ["Take the caramel protein shake out of the shopping basket."]}
+    - {id: spa2_pull_front_coke, template: pull_front, src: S11, dst: S11, bind: {obj: coke}, name_zh: "SPA-2 库房2：可乐从货架深处拉到前沿", zh: ["把货架这一层里面的可乐拿到这一层的最前面"], en: ["Bring the Coke from the back of this shelf layer to its front edge."]}
+    - {id: cnt2_sprite, template: rep_count_report, src: S09, bind: {count_obj: sprite, count: [2, 4], objs: []}, name_zh: "CNT-2 库房2：数雪碧罐", zh: ["这里有几罐雪碧？"], en: ["How many cans of Sprite are here?"]}
+layout: {host: gpu4, per_task: 4, min_layouts: 1, n_try: 3000}
+physics: {host: gpu4}
+accept: {oracle: {port_base: 24800}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "sr33 库房2 拿奶昔/拉可乐/数雪碧"}
