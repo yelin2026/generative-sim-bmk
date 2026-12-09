@@ -1,6 +1,6 @@
 # [generative-sim-bmk](https://github.com/yelin2026/generative-sim-bmk)
 
-> 旧名 create_bmk：MaxInsights 工作站上的目录（`/home/yelin/codes/create_bmk`）和冻结 manifest 里的 `code.create_bmk` 字段还用这个名字，指的都是本仓库。Python 包名是 `bmkgen`。
+> Python 包名是 `bmkgen`。
 
 > **先看这里：使用说明报告**（主要功能、主要方法、环境镜像包、使用步骤、验收结果）
 > - 在 GitHub 上直接看：[docs/OVERVIEW.md](docs/OVERVIEW.md)
