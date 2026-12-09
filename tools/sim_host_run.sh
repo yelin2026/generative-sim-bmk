@@ -183,7 +183,9 @@ print(f\"GVX={shlex.quote(m['id'])}; ROBOT={shlex.quote(m['assets'].get('robot')
       || { log "seeding $STG failed"; exit 2; }
     for t in $TREES; do
       if [ -d "$EXP/$t" ]; then
-        "${RSYNC[@]}" -rlptc --delete --exclude='bmkgen_*' --exclude=__pycache__ -e "$RSH" "$EXP/$t/" "$P:$STG/$t/"
+        # --force: a directory that became a symlink in the export (evaluate_sim_bmk 12-09: navigation/ -> g2_agent/)
+        # is replaced; without it rsync stops with "cannot delete non-empty directory" and every batch fails to sync
+        "${RSYNC[@]}" -rlptc --delete --force --exclude='bmkgen_*' --exclude=__pycache__ -e "$RSH" "$EXP/$t/" "$P:$STG/$t/"
       else
         "${RSYNC[@]}" -lptc -e "$RSH" "$EXP/$t" "$P:$STG/$t"
       fi
@@ -648,7 +650,8 @@ open(f, \"w\").write(txt)
     "${SSH[@]}" "$P" "M=$(printf '%q' "$P_MIRROR"); mkdir -p \$M/out; [ -e \$M/tools/bmk_bench.sh ] && exit 0
       S=\$(ls -td $SIM/runs/*/code 2>/dev/null | while read -r d; do [ -e \$d/tools/bmk_bench.sh ] && [ -d \$d/bmk ] && { echo \$d; break; }; done)
       [ -n \"\$S\" ] && rsync -a --exclude=/out --exclude=/.git \$S/ \$M/ && echo seeded mirror from \$S >&2; true"
-    "${RSYNC[@]}" -a $SHARED_DEL -e "$RSH" --exclude=/out --exclude=/.git --exclude=__pycache__ --exclude='._*' "$WS_MIRROR/" "$P:$P_MIRROR/"
+    # --force: as the export sync above (a mirror directory that is a symlink on the workstation now)
+    "${RSYNC[@]}" -a $SHARED_DEL --force -e "$RSH" --exclude=/out --exclude=/.git --exclude=__pycache__ --exclude='._*' "$WS_MIRROR/" "$P:$P_MIRROR/"
   fi
   # rsync --chown above already writes the out dir as uid 1234: concurrent slots re-syncing the same task dir used to
   # reset it to the workstation uid (1002, mode 755) while another slot's container wrote into it (PermissionError, 11-27)
