@@ -34,7 +34,7 @@ def hide(scene, tag, prims):
 
 
 def proj(name, scene, assets, tasks=None, host="gpu8b", port=24000, title="", hidden=(), tag=None, robot_extra="",
-         tasks_raw=None, layout_extra="", scene_extra=""):
+         tasks_raw=None, layout_extra="", scene_extra="", n_try=3000):
     v = hide(scene, tag or name.split("_", 1)[1], list(hidden))
     sc = f"{A}/scenes/{SC[scene]}"
     al = []
@@ -62,7 +62,7 @@ scene:
 {scene_extra}assets:
 {chr(10).join(al)}
 {ROBOT}{robot_extra}tasks:
-{tasks_raw}layout: {{host: {host}, per_task: 1, min_layouts: 1, n_try: 3000{layout_extra}}}
+{tasks_raw}layout: {{host: {host}, per_task: 1, min_layouts: 1, n_try: {n_try}{layout_extra}}}
 physics: {{host: {host}}}
 accept: {{oracle: {{port_base: {port}}}}}
 llm: {{enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}}
@@ -299,7 +299,7 @@ proj("sr33_hall_hri", "hall", [f"sprite_tea={R}/real2sim_5ce1f88e0dc44bdf9c41d10
         "我想喝点带气的，帮我放到托盘上", "I'd like something fizzy; put it on the tray for me.", "HRI-3 办公走廊：想喝带气的→汽水放托盘"),
       t("hri2_ambiguous_remote", "lng_ambiguous", "S03", '{objs: [remote_round, remote_black], clarify_text: "您要哪一个遥控器？"}',
         "把遥控器拿给我", "Bring me the remote control.", "HRI-2 办公走廊：两个遥控器，先问清楚")],
-     host="gpu8b", port=25990, title="sr33 办公走廊 间接指令/问遥控器")
+     host="gpu8b", port=25990, title="sr33 办公走廊 间接指令/问遥控器", n_try=12000)
 # 12-09: the hallway counter item sector is too shallow for the 15 cm remote (no free spot 1500/1500) and the black
 # remote scan stands on its end -> asset_flat.usda (rotateX 90); HRI-2 on the dining table
 proj("sr33_dining_hri2", "dining", [f"remote_round={R}/real2sim_0dba4d560e849d3bd607f162bf2323a1/asset.usda",
@@ -324,7 +324,7 @@ proj("sr33_hall_gym", "hall", [f"battery={O}/real2sim_eval/put_battery/battery_v
       t("grs3_oj", "pick_lift", "S03", "{obj: oj}", "把桌上的橙汁瓶拿起来", "Pick up the bottle of orange juice from the table.",
         "GRS-3 办公走廊：拿起橙汁")],
      host="gpu4", port=25970, title="sr33 办公走廊 插电池/拿橙汁（健身房资产）",
-     layout_extra=", irm: false")   # 12-09: IRM finds no stance for the 25 cm OJ bottle; random stances + the IK plan check do
+     layout_extra=", irm: false", n_try=12000)   # 12-09: IRM finds no stance for the 25 cm OJ bottle; random stances + the IK plan check do
 # ---------------------------------------------------------------- meeting room (PLC-3, FINE-3, FRC-3)
 proj("sr33_meet_cap", "meet", [f"yogurt={R}/real2sim_b4b8f762fbfa7734b1c485922d100f66/asset.usda",
                               f"saucer={U}/revo_saucer/saucer.usd",

@@ -32,7 +32,7 @@ tasks:
   capability:
     - {id: hri3_indirect_fizzy, template: lng_indirect, src: S03, bind: {objs: [sprite_tea], container: tray, distractors: [yili_milk, coconut]}, name_zh: "HRI-3 办公走廊：想喝带气的→汽水放托盘", zh: ["我想喝点带气的，帮我放到托盘上"], en: ["I'd like something fizzy; put it on the tray for me."]}
     - {id: hri2_ambiguous_remote, template: lng_ambiguous, src: S03, bind: {objs: [remote_round, remote_black], clarify_text: "您要哪一个遥控器？"}, name_zh: "HRI-2 办公走廊：两个遥控器，先问清楚", zh: ["把遥控器拿给我"], en: ["Bring me the remote control."]}
-layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000}
+layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 12000}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 25990}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
