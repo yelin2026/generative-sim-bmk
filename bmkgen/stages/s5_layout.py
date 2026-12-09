@@ -1916,7 +1916,7 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
 
     # ---------------- robust
     fails, n = [], 0
-    d, dy = rules.ROBUST_PERTURB_M, rules.ROBUST_PERTURB_DEG
+    d, dy = rules.ROBUST_PERTURB_M, float(w.cfg.get("robust_perturb_deg", rules.ROBUST_PERTURB_DEG))   # layout.robust_perturb_deg (12-09: a counter appliance)
     perts = [(d, 0, 0), (-d, 0, 0), (0, d, 0), (0, -d, 0), (0, 0, dy), (0, 0, -dy)]
     for prim in list(plc) + [k for k, f in floor.items() if not f.get("held") and not f.get("fixed")]:   # fixed: never moves
         for (px, py, pyaw) in perts:

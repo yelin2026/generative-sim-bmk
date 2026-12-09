@@ -100,7 +100,7 @@ CLOTH_ROBOT = ("  init_state: {body_state: [-0.6981123166979405, 1.3523379066598
 # tissue push there too; the handover needs open floor for the person -> hotel lobby (S04). The room keeps GRS-7.
 art("sr33_hall_minifridge", "hall", "mini_fridge", f"{A}/scenes/{SC['room']}/objects/real2sim_be0f983236a1ddb422d232c3c4b605ed/asset.usda",
     "打开吧台上迷你冰箱的门", "Open the door of the mini fridge on the counter.", "ART-1 办公走廊：开吧台上的迷你冰箱", "gpu8b", 24000,
-    lx=", art_on_counter: true")
+    lx=", art_on_counter: true, robust_perturb_deg: 10")   # fixed on the counter: +-30 deg yaw jitter is not a real case
 proj("sr33_hall_frc", "hall", [f"tissue={R}/real2sim_f3779b9f030d1d6848f69fc0d05107c9/asset.usda"],
      [t("frc1_push_tissue", "nph_push_slide", "S03", "{obj: tissue, push_m: 0.18}", "不要拿起来，把纸巾盒推到标记的位置",
         "Without picking it up, push the tissue box to the marked spot.", "FRC-1 办公走廊：推纸巾盒到标记处")],
