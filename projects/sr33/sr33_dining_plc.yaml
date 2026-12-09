@@ -13,7 +13,7 @@ scene:
   flat_supports: true
 assets:
   - {id: apple, path: "{assets_root}/simready/objects/usdcraft/261125/revo_apple/apple.usd"}
-  - {id: plate, path: "{assets_root}/simready/objects/usdcraft/261125/revo_plate/plate.usd"}
+  - {id: plate, path: "{assets_root}/simready/objects/usdcraft/261125/revo_plate/plate.usd", provided: {annotation: {container_inner: {lo: [-0.10, -0.10, 0.0], hi: [0.10, 0.10, 0.10]}}}}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
@@ -26,7 +26,7 @@ tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
-    - {id: plc2_apple_plate, template: phy_stack, src: S01, bind: {objs: [apple], container: plate}, name_zh: "PLC-2 四人餐厅：苹果放进圆盘", zh: ["把苹果放到白色圆盘里"], en: ["Put the apple on the white plate."]}
+    - {id: plc2_apple_plate, template: phy_stack, src: S01, bind: {objs: [apple], container: plate}, name_zh: "PLC-2 四人餐厅：苹果放到圆盘上", zh: ["把苹果放到白色圆盘上"], en: ["Put the apple on the white plate."]}
 layout: {host: gpu4, per_task: 4, min_layouts: 1, n_try: 3000}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 25400}}

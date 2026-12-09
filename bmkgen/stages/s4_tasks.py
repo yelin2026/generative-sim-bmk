@@ -90,7 +90,7 @@ def _fits(a: AssetMeta, s) -> bool:
     return _area(s.free_polygon or s.polygon) >= 4 * fx * fy
 
 
-ART_KEYS = {"microwave": ("microwave", "微波炉"), "fridge": ("fridge", "refrigerator", "冰箱", "冷柜", "freezer", "冰柜"),
+ART_KEYS = {"microwave": ("microwave", "微波炉"), "fridge": ("fridge", "refrigerator", "冰箱", "冷柜", "freezer", "冰柜", "washer", "洗衣机"),   # 12-09: front-load washer = floor vertical-hinge door
             "cabinet": ("cabinet", "cupboard", "柜", "nightstand", "dresser", "drawer", "抽屉")}
 DRAWER_OPEN_M = 0.15          # prismatic joints (drawers): judged open at this travel (cards: joint_ge with unit m)
 

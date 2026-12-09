@@ -1,4 +1,4 @@
-# sr33 (sr33 8楼会议室 插笔/数橘子/问遥控器): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
+# sr33 (sr33 8楼会议室 白板擦/美工刀/投屏器/插笔/数橘子/问遥控器): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
 name: sr33_m8_cap
 out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_m8_cap"
 path_map:
@@ -11,6 +11,7 @@ scene:
   sim_support: false
   freeze_props: true
   flat_supports: true
+  min_walkable_m2: 0.6
 assets:
   - {id: marker, path: "{assets_root}/simready/objects/real2sim/real2sim_34d15c7db1cbd3df7029cf084f8678b8/asset_upright.usda"}
   - {id: organizer, path: "{assets_root}/simready/objects/real2sim/real2sim_3ba4b796f341c2db3b9e2141adfb6e95/asset.usda"}
@@ -50,4 +51,4 @@ external:
   bmk_repo: "{bmk_repo}"
   bmk_mirror: "{bmk_mirror}"
   genie_sim: "{genie_sim}"
-report: {name_zh: "sr33 8楼会议室 插笔/数橘子/问遥控器"}
+report: {name_zh: "sr33 8楼会议室 白板擦/美工刀/投屏器/插笔/数橘子/问遥控器"}

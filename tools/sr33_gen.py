@@ -146,7 +146,7 @@ proj("sr33_m8_cap", "m8", [f"marker={R}/real2sim_34d15c7db1cbd3df7029cf084f8678b
         "How many tangerines are on the table?", "CNT-1 8楼会议室：数小橘子"),
       t("hri2_ambiguous_remote", "lng_ambiguous", "S03", '{objs: [remote_round, remote_black], clarify_text: "您要哪一个遥控器？"}',
         "把遥控器拿给我", "Bring me the remote control.", "HRI-2 8楼会议室：两个遥控器，先问清楚")],
-     host="gpu8b", port=24500, title="sr33 8楼会议室 插笔/数橘子/问遥控器", hidden=["Object_09", "Object_13", "Object_07", "Object_15", "Object_03", "Object_04", "Object_16", "Object_14"], tag="cap")
+     host="gpu8b", port=24500, title="sr33 8楼会议室 白板擦/美工刀/投屏器/插笔/数橘子/问遥控器", scene_extra="  min_walkable_m2: 0.6\n", hidden=["Object_09", "Object_13", "Object_07", "Object_15", "Object_03", "Object_04", "Object_16", "Object_14"], tag="cap")
 # ---------------------------------------------------------------- tea room (ART-3, PLC-1, SPA-1)
 art("sr33_tea_drawer", "tea", "base_cabinets", f"{A}/scenes/{SC['tea']}/objects/real2sim_9297ed64317d755f3959e290d8cb41fe/asset.usda",
     "把地柜的抽屉拉开", "Pull open a drawer of the base cabinet.", "ART-3 茶水与展示区：拉开地柜抽屉", "gpu8b", 24600, arm="right")
@@ -208,7 +208,7 @@ proj("sr33_lobby_cap", "lobby", [f"walkers={R}/real2sim_2f7b53725a124b1d8098c0a2
                                 f"sprite_tea={R}/real2sim_5ce1f88e0dc44bdf9c41d1026b1f5bb9/asset.usda",
                                 f"yili_milk={R}/real2sim_8a79ba13f2004f37b37cacfa8078e401/asset.usda",
                                 f"coconut={R}/real2sim_8885fc1c28ce47daa9562783bda678b6/asset.usda",
-                                f"tray={R}/real2sim_d6645b5064bc3a452651e19e7459d115/asset.usda",
+                                f'{{id: tray, path: "{R}/real2sim_d6645b5064bc3a452651e19e7459d115/asset.usda", provided: {{annotation: {{container_inner: {{lo: [-0.14, -0.105, 0.005], hi: [0.14, 0.105, 0.10]}}}}}}}}',
                                 f"pepsi_dubai={R}/real2sim_362681142af048d2b5e1af7002d1a9a8/asset.usda"],
      [t("nav2_goto_walkers", "nav_goto", "S03", "{landmark: walkers}", "走到放黄油酥饼盒的那张桌子前，面朝它停下",
         "Go to the table with the box of shortbread and stop facing it.", "NAV-2 酒店大厅：走到放酥饼的桌前"),
@@ -253,9 +253,9 @@ proj("sr33_dining_liq", "dining", [f'{{id: dark_cup, path: "{DIN}/robowild_dark_
                 f'    grasp: body\n    put_back: false\n    name_zh: "LIQ-2 四人餐厅：深色杯的水倒进小白杯"\n'
                 f'    zh: ["把深色杯子里的水倒进小白杯里"]\n    en: ["Pour the water from the dark cup into the small white cup."]\n'),
      host="gpu4", port=25300, title="LIQ-2 四人餐厅 倒水", robot_extra=LIQ_ROBOT)
-proj("sr33_dining_plc", "dining", [f"apple={U}/revo_apple/apple.usd", f"plate={U}/revo_plate/plate.usd"],
-     [t("plc2_apple_plate", "phy_stack", "S01", "{objs: [apple], container: plate}", "把苹果放到白色圆盘里",
-        "Put the apple on the white plate.", "PLC-2 四人餐厅：苹果放进圆盘")],
+proj("sr33_dining_plc", "dining", [f"apple={U}/revo_apple/apple.usd", f'{{id: plate, path: "{U}/revo_plate/plate.usd", provided: {{annotation: {{container_inner: {{lo: [-0.10, -0.10, 0.0], hi: [0.10, 0.10, 0.10]}}}}}}}}'],
+     [t("plc2_apple_plate", "phy_stack", "S01", "{objs: [apple], container: plate}", "把苹果放到白色圆盘上",
+        "Put the apple on the white plate.", "PLC-2 四人餐厅：苹果放到圆盘上")],
      host="gpu4", port=25400, title="PLC-2 四人餐厅 苹果放盘")
 proj("sr33_dining_dfm", "dining", [TOWEL, f"rice_box={R}/real2sim_891254d063e6428ab4025b06b24fc55f/asset.usda"],
      [t("dfm3_cover_box", "dfm_cloth_cover", "S01", "{obj: towel, container: rice_box}", "用毛巾把桌上的保鲜盒盖住",

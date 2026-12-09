@@ -16,7 +16,7 @@ assets:
   - {id: sprite_tea, path: "{assets_root}/simready/objects/real2sim/real2sim_5ce1f88e0dc44bdf9c41d1026b1f5bb9/asset.usda"}
   - {id: yili_milk, path: "{assets_root}/simready/objects/real2sim/real2sim_8a79ba13f2004f37b37cacfa8078e401/asset.usda"}
   - {id: coconut, path: "{assets_root}/simready/objects/real2sim/real2sim_8885fc1c28ce47daa9562783bda678b6/asset.usda"}
-  - {id: tray, path: "{assets_root}/simready/objects/real2sim/real2sim_d6645b5064bc3a452651e19e7459d115/asset.usda"}
+  - {id: tray, path: "{assets_root}/simready/objects/real2sim/real2sim_d6645b5064bc3a452651e19e7459d115/asset.usda", provided: {annotation: {container_inner: {lo: [-0.14, -0.105, 0.005], hi: [0.14, 0.105, 0.10]}}}}
   - {id: pepsi_dubai, path: "{assets_root}/simready/objects/real2sim/real2sim_362681142af048d2b5e1af7002d1a9a8/asset.usda"}
 robot:
   id: g2_crsb_90d
