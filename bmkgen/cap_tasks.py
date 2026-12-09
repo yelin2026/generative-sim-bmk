@@ -1002,7 +1002,7 @@ def _irm_place_and_stance(S, src, aid, removed, tries=40, kind="grasp"):
     raise S5.SampleError(f"no IRM stance for {aid} on {src.name}")
 
 
-def _face_stance(S, src, aid, removed, tries=60, face=True):
+def _face_stance(S, src, aid, removed, tries=60, face=True, dist=None):
     """nav_goto on surfaces without a stance candidate: the item anywhere on the free surface, the robot base on the main
     walkable area 0.05-0.55 m beyond its front edge distance, facing the item, footprint clear of the scene. Navigation
     needs no arm reach, so no IRM (the IRM found no grasp / place stance at the middle gondola and shelf 1)."""
@@ -1018,7 +1018,10 @@ def _face_stance(S, src, aid, removed, tries=60, face=True):
             break
         for _ in range(30):
             ang = float(S.rng.uniform(-math.pi, math.pi))
-            r = a.radius + front + float(S.rng.uniform(0.10, 0.60))
+            # dist (bind.face_dist, nav_point only, 12-09 gym: both small tables against the wall): stop this far beyond the
+            # front edge distance instead, on open floor facing the landmark; the GOTO_DIST_M reach check is then skipped
+            lo_d, hi_d = dist or (0.10, 0.60)
+            r = a.radius + front + float(S.rng.uniform(lo_d, hi_d))
             q = (p[0] + r * math.cos(ang), p[1] + r * math.sin(ang))
             yaw = math.atan2(p[1] - q[1], p[0] - q[0])
             if not face:                  # side-on to the item (along a narrow aisle): the card checks no heading
@@ -1027,7 +1030,7 @@ def _face_stance(S, src, aid, removed, tries=60, face=True):
                 continue
             if w.grid.rect_clearance(q, yaw, w.fp) < rules.ROBOT_START_CLEARANCE_M + 0.03:
                 continue
-            if max(math.hypot(p[0] - q[0], p[1] - q[1]) - a.radius, 0.0) > GOTO_DIST_M:
+            if dist is None and max(math.hypot(p[0] - q[0], p[1] - q[1]) - a.radius, 0.0) > GOTO_DIST_M:
                 continue
             z = w.plane_z(src, p) - a.lo[2] + 0.002
             pl = S5.Placement(S.uprim(aid), aid, (round(p[0], 4), round(p[1], 4), round(z, 4)),
@@ -1072,7 +1075,9 @@ def _s_goto(S, tp):
         st = S.stance(src, need_area=_need(S, [mark] + distract), removed=removed, radius=min(rmax, 0.06))
         plc = _place_items(S, src, st, [mark], removed)
     except S5.SampleError:
-        pl, st = _face_stance(S, src, mark, removed, face=b.get("face", True))
+        fd = b.get("face_dist") if tp.get("point") else None
+        pl, st = _face_stance(S, src, mark, removed, face=b.get("face", True),
+                              dist=tuple(float(v) for v in fd) if fd else None)
         plc = [pl]
     m = plc[0]
     a = w.asset(mark)

@@ -1325,7 +1325,7 @@ class Sampler:
         aid = self.b["art"]
         a = self.w.asset(aid)
         prims = self.w.scene_prims_of(aid)
-        if a.on_floor and not prims:
+        if a.on_floor and not prims and not self.w.cfg.get("art_on_counter"):   # layout.art_on_counter (12-09 mini fridge 0.53 m on the hotel counter)
             return self._open_floor_art(aid, a)
         sup = None
         if prims:

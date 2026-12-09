@@ -82,12 +82,12 @@ def t(i, tmpl, src, bind, zh, en, name_zh, dst=None):
     return f'{{id: {i}, template: {tmpl}, src: {src}{d}, bind: {bind}, name_zh: "{name_zh}", zh: ["{zh}"], en: ["{en}"]}}'
 
 
-def art(name, scene, aid, path, zh, en, title, host, port, arm="left", prov="", hidden=(), tag=None):
+def art(name, scene, aid, path, zh, en, title, host, port, arm="left", prov="", hidden=(), tag=None, lx=""):
     sc = SC[scene]
     tr = (f'  templates: [open_articulated]\n  require_mobile_share: 0.0\n  force_mobile: true\n  max_tasks: 1\n'
           f'  name_zh: "{title}"\n  zh: ["{zh}"]\n  en: ["{en}"]\n')
     proj(name, scene, [f'{{id: {aid}, path: "{path}"{prov}}}'], tasks_raw=tr, host=host, port=port, title=title,
-         robot_extra=f"  arm: {arm}\n", layout_extra=", art_in_place: true", hidden=hidden, tag=tag)
+         robot_extra=f"  arm: {arm}\n", layout_extra=", art_in_place: true" + lx, hidden=hidden, tag=tag)
 
 
 LIQ_ROBOT = "  physics_step: 120           # PBD fluid (GPU dynamics) needs a finer step than the G2m default 60 Hz\n"
@@ -96,7 +96,8 @@ CLOTH_ROBOT = ("  init_state: {body_state: [-0.6981123166979405, 1.3523379066598
 
 # ---------------------------------------------------------------- hotel room (ART-1, HRI-1, FRC-1)
 art("sr33_room_fridge", "room", "mini_fridge", f"{A}/scenes/{SC['room']}/objects/real2sim_be0f983236a1ddb422d232c3c4b605ed/asset.usda",
-    "打开迷你冰箱的门", "Open the door of the mini fridge.", "ART-1 酒店客房：开迷你冰箱", "gpu4", 24000)
+    "打开台面上迷你冰箱的门", "Open the door of the mini fridge on the counter.", "ART-1 酒店客房：开台面上的迷你冰箱", "gpu4", 24000,
+    lx=", art_on_counter: true")   # 12-09 user: 0.53 m fridge on the floor = handle at 0.4 m; on the counter instead
 proj("sr33_room_cap", "room", [f"water={R}/real2sim_cac08325136228959dc7cd59defc8881/asset.usda", PERSON,
                                f"tissue={R}/real2sim_f3779b9f030d1d6848f69fc0d05107c9/asset.usda",
                                f'{{id: iron, path: "{R}/real2sim_385b44c65b4986b8b6240c04014e560e/asset.usda", rigid: true}}'],
@@ -108,9 +109,7 @@ proj("sr33_room_cap", "room", [f"water={R}/real2sim_cac08325136228959dc7cd59defc
         "Without picking it up, push the tissue box to the marked spot.", "FRC-1 酒店客房：推纸巾盒到标记处")],
      host="gpu4", port=24100, title="sr33 酒店客房 递水/推纸巾盒", hidden=["Object_06", "Object_05"], tag="cap")
 # ---------------------------------------------------------------- office hallway (ART-2, GRS-1, LIQ-1)
-art("sr33_hall_fridge", "hall", "fridge", f"{A}/scenes/{SC['hall']}/objects/8_office_hallway_fridge/asset.usda",
-    "打开冰箱的门", "Open the door of the fridge.", "ART-2 办公走廊：开三门冰箱", "gpu8b", 24200,
-    hidden=["Refrigerator"], tag="fridge")   # 12-09: in place the aisle in front is < 0.8 m (G2 0.66 m wide): moved to open floor
+# ART-2 hallway fridge dropped 12-09 (user): the door has no handle geometry (only the skin + door racks)
 proj("sr33_hall_grs", "hall", [f"milk={R}/real2sim_0caa94e752b24f5daaa2369a3e01a126/asset.usda",
                               f"pepsi={R}/real2sim_2eae73447cfb4bc498f940169de88a25/asset.usda"],
      [t("grs1_milk", "pick_lift", "S03", "{obj: milk, distractors: [pepsi]}", "把台面上的鲜牛奶拿起来",
@@ -241,17 +240,20 @@ proj("sr33_lobby_cap", "lobby", [f"walkers={R}/real2sim_2f7b53725a124b1d8098c0a2
         "桌上有几罐巧克力饮料？", "How many cans of the chocolate drink are on the table?", "CNT-3 酒店大厅：数巧克力饮料罐")],
      host="gpu4", port=25000, title="sr33 酒店大厅 导航/间接指令/数罐")
 # ---------------------------------------------------------------- hotel gym (NAV-3, FINE-2, GRS-3)
-proj("sr33_gym_cap", "gym", [f"orange2={U}/revo_orange2/orange2.usd",
-                            f"battery={O}/real2sim_eval/put_battery/battery_v1/model_simready.usdc",
-                            f"holder={O}/real2sim_eval/put_battery/holder_v4/model_simready.usdc",
-                            f"oj={R}/real2sim_1a47f770de744fa3a4a4212179715061/asset.usda"],
-     [t("nav3_point_rack", "nav_point", "S01", "{landmark: orange2}", "走到墙边那张小桌前的指定位置停下",
-        "Drive to the marked point in front of the small table by the wall and stop.", "NAV-3 酒店健身房：走到指定点"),
-      t("fine2_battery", "place_in_upright", "S01", "{objs: [battery], container: holder}", "把电池竖着插进电池座",
-        "Insert the battery upright into the battery holder.", "FINE-2 酒店健身房：电池插进电池座"),
+# 12-09: both gym tables stand against the wall (0 / 1 stances): NAV-3 stops on open floor 0.8-1.8 m from the table
+# facing it (bind.face_dist); GRS-3 (orange juice) and FINE-2 (battery) -> the dining table (user: 换个地方)
+proj("sr33_gym_cap", "gym", [f"orange2={U}/revo_orange2/orange2.usd"],
+     [t("nav3_point_rack", "nav_point", "S01", "{landmark: orange2, face_dist: [0.8, 1.8]}", "走到场地中间、面朝墙边小桌的指定位置停下",
+        "Drive to the marked point in the middle of the gym, facing the small table by the wall, and stop.", "NAV-3 酒店健身房：走到指定点")],
+     host="gpu8b", port=25100, title="NAV-3 酒店健身房 走到指定点")
+proj("sr33_dining_gym", "dining", [f"battery={O}/real2sim_eval/put_battery/battery_v1/model_simready.usdc",
+                                   f"holder={O}/real2sim_eval/put_battery/holder_v4/model_simready.usdc",
+                                   f"oj={R}/real2sim_1a47f770de744fa3a4a4212179715061/asset.usda"],
+     [t("fine2_battery", "place_in_upright", "S01", "{objs: [battery], container: holder}", "把电池竖着插进电池座",
+        "Insert the battery upright into the battery holder.", "FINE-2 四人餐厅：电池插进电池座"),
       t("grs3_oj", "pick_lift", "S01", "{obj: oj}", "把桌上的橙汁瓶拿起来", "Pick up the bottle of orange juice from the table.",
-        "GRS-3 酒店健身房：拿起橙汁")],
-     host="gpu8b", port=25100, title="sr33 酒店健身房 导航/插电池/拿橙汁")
+        "GRS-3 四人餐厅：拿起橙汁")],
+     host="gpu4", port=25970, title="sr33 四人餐厅 插电池/拿橙汁（健身房资产）")
 # ---------------------------------------------------------------- meeting room (PLC-3, FINE-3, FRC-3)
 proj("sr33_meet_cap", "meet", [f"yogurt={R}/real2sim_b4b8f762fbfa7734b1c485922d100f66/asset.usda",
                               f"saucer={U}/revo_saucer/saucer.usd",
