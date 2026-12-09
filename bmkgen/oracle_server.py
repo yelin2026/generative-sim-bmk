@@ -519,11 +519,15 @@ def step(req):
             st["traj"], st["k"], st["n"], st["alt_used"] = done + w["alt"], 0, 1, True
             log(event="approach_stall", i=st["i"], jerr=jerr, back=len(done), alt=len(w["alt"]))
             adv = False
-        if w.get("touchdown") and st["held_obj"]:
+        carried = st["held_obj"] or (st["grasp_obj"] if st["grip"] == a.closed else None)
+        # held_obj is never set while a grasp object is armed (the grip branch above arms the miss check first), so the
+        # touchdown also uses the object of the last descend with the jaw closed (12-09: no touchdown event in any
+        # 12-08 Wuji / Sharpa run, wuji_grs1 L1 smoke 2 of 3 tipped at the place)
+        if w.get("touchdown") and carried:
             # dexterous-hand place (primitives: plan hand != gripper): the 2-point pinch lets the item pivot, so stop
             # lowering once its bottom is down - the item rises in the hand by TOUCHDOWN_DZ_M (12-08 wuji_grs1 L0/L3/L5:
             # the closing tilted the lotion 4-8 deg, it touched the counter early, the hand kept pressing and it fell)
-            o, g = (tg.get("objects") or {}).get(st["held_obj"]), (tg.get("gripper_center") or {}).get(ARM)
+            o, g = (tg.get("objects") or {}).get(carried), (tg.get("gripper_center") or {}).get(ARM)
             if o is not None and g is not None:
                 rel = float(o[2]) - float(g[2])
                 if st.get("td0") is None or st["n"] == 1:
