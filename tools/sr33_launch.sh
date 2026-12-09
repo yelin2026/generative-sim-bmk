@@ -9,7 +9,7 @@ for n in "$@"; do
   (
     .venv/bin/python -m bmkgen.cli run "$f" --until s5_layout ${SR33_FORCE:+--force $SR33_FORCE} --yes > /tmp/sr33run/$n.s5.log 2>&1
     echo "S5_EXIT $?" >> /tmp/sr33run/$n.s5.log
-    grep -q "S5_EXIT 0" /tmp/sr33run/$n.s5.log && .venv/bin/python -m bmkgen.cli accept "$f" --detach --host "$h" --slots 2 > /tmp/sr33run/$n.accept.log 2>&1
+    grep -q "S5_EXIT 0" /tmp/sr33run/$n.s5.log && .venv/bin/python -m bmkgen.cli accept "$f" --detach --host "$h" --slots 2 --bmk-layouts 1 > /tmp/sr33run/$n.accept.log 2>&1
     echo "ACCEPT_LAUNCH_EXIT $?" >> /tmp/sr33run/$n.accept.log
   ) > /dev/null 2>&1 < /dev/null &
   echo "$n -> $h"

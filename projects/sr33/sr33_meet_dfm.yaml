@@ -32,7 +32,7 @@ tasks:
   require_mobile_share: 0.0
   capability:
     - {id: dfm3_cover_box, template: dfm_cloth_cover, src: S03, bind: {obj: towel, container: rice_box}, name_zh: "DFM-3 会议室：毛巾盖住保鲜盒", zh: ["用毛巾把桌上的保鲜盒盖住"], en: ["Cover the food container on the table with the towel."]}
-layout: {host: gpu8b, per_task: 4, min_layouts: 1, n_try: 3000, cloth_fwd_max: 0.68}
+layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000, cloth_fwd_max: 0.68}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 25500}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

@@ -39,7 +39,7 @@ tasks:
     - {id: plc7_price_white, template: place_move, src: S06, dst: S06, bind: {obj: price_white}, name_zh: "PLC-7 茶水与展示区：白盒价签放到标记处", zh: ["把白盒款价签挪到桌上标记的位置"], en: ["Move the white-box price tag to the marked spot on the table."]}
     - {id: plc1_kraft_box, template: place_on, src: S04, dst: S05, bind: {obj: kraft_box}, name_zh: "PLC-1 茶水与展示区：牛皮纸盒换桌", zh: ["把牛皮纸包装盒放到另一张桌子上"], en: ["Put the kraft-paper box on the other table."]}
     - {id: spa1_cube_on_box, template: phy_stack, src: S03, bind: {objs: [aruco_cube], container: white_box}, name_zh: "SPA-1 茶水与展示区：方块放到白盒上面", zh: ["把小方块放到白色盒子的上面"], en: ["Put the small cube on top of the white box."]}
-layout: {host: gpu8b, per_task: 4, min_layouts: 1, n_try: 3000}
+layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 24700}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

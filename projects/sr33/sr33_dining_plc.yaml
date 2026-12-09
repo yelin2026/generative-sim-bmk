@@ -27,7 +27,7 @@ tasks:
   require_mobile_share: 0.0
   capability:
     - {id: plc2_apple_plate, template: phy_stack, src: S01, bind: {objs: [apple], container: plate}, name_zh: "PLC-2 四人餐厅：苹果放到圆盘上", zh: ["把苹果放到白色圆盘上"], en: ["Put the apple on the white plate."]}
-layout: {host: gpu4, per_task: 4, min_layouts: 1, n_try: 3000}
+layout: {host: gpu4, per_task: 1, min_layouts: 1, n_try: 3000}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 25400}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

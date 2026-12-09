@@ -31,7 +31,7 @@ tasks:
   require_mobile_share: 0.0
   capability:
     - {id: dfm2_fold_towel, template: dfm_cloth_fold, src: S05, bind: {obj: towel}, name_zh: "DFM-2 库房2：毛巾对折", zh: ["把铺平的毛巾对折"], en: ["Fold the spread-out towel in half."]}
-layout: {host: gpu8b, per_task: 4, min_layouts: 1, n_try: 3000, cloth_fwd_max: 0.68}
+layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000, cloth_fwd_max: 0.68}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 25800}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

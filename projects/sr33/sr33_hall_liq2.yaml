@@ -39,7 +39,7 @@ tasks:
     name_zh: "LIQ-2 办公走廊：深色杯的水倒进白色餐碗"
     zh: ["把深色杯子里的水倒进白色餐碗里"]
     en: ["Pour the water from the dark cup into the white bowl."]
-layout: {host: gpu4, per_task: 4, min_layouts: 1, n_try: 3000}
+layout: {host: gpu4, per_task: 1, min_layouts: 1, n_try: 3000}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 25300}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

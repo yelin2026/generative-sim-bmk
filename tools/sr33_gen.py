@@ -62,7 +62,7 @@ scene:
 {scene_extra}assets:
 {chr(10).join(al)}
 {ROBOT}{robot_extra}tasks:
-{tasks_raw}layout: {{host: {host}, per_task: 4, min_layouts: 1, n_try: 3000{layout_extra}}}
+{tasks_raw}layout: {{host: {host}, per_task: 1, min_layouts: 1, n_try: 3000{layout_extra}}}
 physics: {{host: {host}}}
 accept: {{oracle: {{port_base: {port}}}}}
 llm: {{enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}}

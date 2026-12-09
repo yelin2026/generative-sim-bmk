@@ -41,7 +41,7 @@ tasks:
     - {id: fine1_marker_organizer, template: place_in_upright, src: S03, bind: {objs: [marker], container: organizer}, name_zh: "FINE-1 8楼会议室：白板笔竖插收纳盒", zh: ["把黑帽白板笔竖着插进分格收纳盒里"], en: ["Put the black-cap marker upright into the compartment organizer."]}
     - {id: cnt1_tangerines, template: rep_count_report, src: S03, bind: {count_obj: tangerine, count: [2, 4], objs: []}, name_zh: "CNT-1 8楼会议室：数小橘子", zh: ["桌上有几个小橘子？"], en: ["How many tangerines are on the table?"]}
     - {id: hri2_ambiguous_remote, template: lng_ambiguous, src: S03, bind: {objs: [remote_round, remote_black], clarify_text: "您要哪一个遥控器？"}, name_zh: "HRI-2 8楼会议室：两个遥控器，先问清楚", zh: ["把遥控器拿给我"], en: ["Bring me the remote control."]}
-layout: {host: gpu8b, per_task: 4, min_layouts: 1, n_try: 3000}
+layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 24500}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

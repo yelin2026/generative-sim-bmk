@@ -30,7 +30,7 @@ tasks:
   name_zh: "ART-7 酒店洗衣房：开洗衣机门"
   zh: ["打开洗衣机的门"]
   en: ["Open the door of the washing machine."]
-layout: {host: gpu4, per_task: 4, min_layouts: 1, n_try: 3000, art_in_place: true}
+layout: {host: gpu4, per_task: 1, min_layouts: 1, n_try: 3000, art_in_place: true}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 25600}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

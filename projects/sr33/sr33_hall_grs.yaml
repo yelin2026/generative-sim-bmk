@@ -27,7 +27,7 @@ tasks:
   require_mobile_share: 0.0
   capability:
     - {id: grs1_milk, template: pick_lift, src: S03, bind: {obj: milk, distractors: [pepsi]}, name_zh: "GRS-1 办公走廊：拿起鲜牛奶", zh: ["把台面上的鲜牛奶拿起来"], en: ["Pick up the carton of fresh milk from the counter."]}
-layout: {host: gpu8b, per_task: 4, min_layouts: 1, n_try: 3000}
+layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 24300}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

@@ -32,7 +32,7 @@ tasks:
   require_mobile_share: 0.0
   capability:
     - {id: dfm1_towel_hamper, template: dfm_cloth_in, src: S01, bind: {obj: towel, container: hamper}, name_zh: "DFM-1 四人餐厅：毛巾放进收衣篓", zh: ["把桌上的毛巾放进编织收衣篓里"], en: ["Put the towel on the table into the woven laundry basket."]}
-layout: {host: gpu8b, per_task: 4, min_layouts: 1, n_try: 3000, cloth_fwd_max: 0.68}
+layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000, cloth_fwd_max: 0.68}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 25700}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

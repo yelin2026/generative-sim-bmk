@@ -34,7 +34,7 @@ tasks:
     - {id: plc9_dongle, template: place_move, src: S05, dst: S05, bind: {obj: dongle}, name_zh: "PLC-9 酒店大厅：投屏器放到标记处", zh: ["把黑色投屏器挪到桌上标记的位置"], en: ["Move the black screen-casting dongle to the marked spot on the table."]}
     - {id: fine1_marker_organizer, template: place_in_upright, src: S05, bind: {objs: [marker], container: organizer}, name_zh: "FINE-1 酒店大厅：白板笔竖插收纳盒", zh: ["把黑帽白板笔竖着插进分格收纳盒里"], en: ["Put the black-cap marker upright into the compartment organizer."]}
     - {id: hri2_ambiguous_remote, template: lng_ambiguous, src: S05, bind: {objs: [remote_round, remote_black], clarify_text: "您要哪一个遥控器？"}, name_zh: "HRI-2 酒店大厅：两个遥控器，先问清楚", zh: ["把遥控器拿给我"], en: ["Bring me the remote control."]}
-layout: {host: gpu8b, per_task: 4, min_layouts: 1, n_try: 3000}
+layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 25960}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

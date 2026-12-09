@@ -30,7 +30,7 @@ tasks:
   name_zh: "ART-3 茶水与展示区：拉开地柜抽屉"
   zh: ["把地柜的抽屉拉开"]
   en: ["Pull open a drawer of the base cabinet."]
-layout: {host: gpu8b, per_task: 4, min_layouts: 1, n_try: 3000, art_in_place: true}
+layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000, art_in_place: true}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 24600}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

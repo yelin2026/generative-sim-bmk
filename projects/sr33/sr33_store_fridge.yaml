@@ -29,7 +29,7 @@ tasks:
   name_zh: "ART-5 库房2：开米白色双门冰箱"
   zh: ["打开库房里那台米白色冰箱的门"]
   en: ["Open the door of the off-white fridge in the storeroom."]
-layout: {host: gpu4, per_task: 4, min_layouts: 1, n_try: 1500}
+layout: {host: gpu4, per_task: 1, min_layouts: 1, n_try: 1500}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 23600}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
