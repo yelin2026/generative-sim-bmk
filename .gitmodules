@@ -1,6 +1,7 @@
 [submodule "evaluate_sim_bmk"]
 	path = evaluate_sim_bmk
 	url = https://github.com/yelin2026/evaluate_sim_bmk.git
+	branch = main
 [submodule "robots/galaxea_r1pro"]
 	path = robots/galaxea_r1pro
 	url = git@github.com:yelin2026/bmk-robot-galaxea-r1pro.git
