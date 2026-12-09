@@ -355,3 +355,30 @@ def test_keep_sig_follows_scene(tmp_path):
     s1 = accept.layout_sig(out, e)
     e2 = dict(e, objects=[{"name": "Coke", "xyz": [0, 0, 0.757]}])
     assert s0 != s1 != accept.layout_sig(out, e2) and s1 == accept.layout_sig(out, dict(e))
+
+
+def test_plates_under_shifted_world(tmp_path):
+    """plates are world coordinates; a scene whose /World is translated (real2sim floor shift) must not move them
+    (12-09: the hotel plates floated 1.32 m above the tables)"""
+    pytest.importorskip("pxr")
+    from shapely.geometry import box
+    from pxr import Usd, UsdGeom
+    from bmkgen import genie_task
+    (tmp_path / "bg.usda").write_text('#usda 1.0\n(\n    defaultPrim = "World"\n)\ndef Xform "World"\n{\n'
+                                      '    double3 xformOp:translate = (0, 0, 1.5)\n    uniform token[] xformOpOrder = ["xformOp:translate"]\n}\n')
+
+    class P:
+        path_map = [(str(tmp_path), "/geniesim_assets")]
+        name = "t"
+
+    class C:
+        p = P()
+        out = tmp_path / "out"
+    pl = [{"name": "desk", "poly": box(0, 0, 1, 0.5), "plane": [0.0, 0.0, 0.75], "offset": 0.007}]
+    rel = genie_task.write_wrapper(C(), "w", "bg.usda", [], [], [], {}, pl)
+    f = tmp_path / rel
+    f.write_text(f.read_text().replace("/geniesim_assets", str(tmp_path)))
+    st = Usd.Stage.Open(str(f))
+    r = UsdGeom.BBoxCache(0, ["default", "render", "proxy", "guide"]).ComputeWorldBound(
+        st.GetPrimAtPath("/World/BmkFlatSupports/desk")).ComputeAlignedRange()
+    assert r.GetMax()[2] == pytest.approx(0.757, abs=1e-4)

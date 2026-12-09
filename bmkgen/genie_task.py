@@ -922,6 +922,20 @@ def flat_plates(ctx, scene: SceneMeta, moved: List[str]) -> List[dict]:
     return out
 
 
+def world_xform(scene_path: str):
+    """local-to-world matrix of /World in a scene layer (row-vector Gf.Matrix4d list), None for identity / unreadable"""
+    try:
+        from pxr import Gf, Usd, UsdGeom
+        st = Usd.Stage.Open(scene_path)
+        w = st.GetPrimAtPath("/World") if st else None
+        if not w:
+            return None
+        M = UsdGeom.Xformable(w).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+        return None if Gf.IsClose(M, Gf.Matrix4d(1.0), 1e-9) else [list(M.GetRow(i)) for i in range(4)]
+    except Exception:  # noqa: BLE001 - plates then in world coordinates as before
+        return None
+
+
 def plate_mesh(poly, plane, offset: float, thick: float):
     """prism over a (multi)polygon: top on z = a x + b y + c + offset, `thick` deep. Returns (points, counts, indices)"""
     from shapely.geometry import Polygon
@@ -1028,6 +1042,14 @@ def write_wrapper(ctx, name: str, scene_usd: str, moved: List[str], freeze: Opti
         root = Sdf.CreatePrimInLayer(layer, "/World/BmkFlatSupports")
         root.specifier = Sdf.SpecifierDef
         root.typeName = "Xform"
+        # the plates are in world coordinates (s2), but they sit under /World, which may carry its own transform (SimReady
+        # real2sim scenes: the floor shift, hotel +1.32 m; 12-09 the plates floated 1.32 m above the tables): undo it
+        Mw = world_xform(str(Path(host_root) / scene_usd) if host_root else scene_usd)
+        if Mw is not None:
+            from pxr import Gf
+            Sdf.AttributeSpec(root, "xformOp:transform", Sdf.ValueTypeNames.Matrix4d).default = Gf.Matrix4d(Mw).GetInverse()
+            Sdf.AttributeSpec(root, "xformOpOrder", Sdf.ValueTypeNames.TokenArray, variability=Sdf.VariabilityUniform).default = \
+                Vt.TokenArray(["xformOp:transform"])
         for pt in plates:
             P, C, I = plate_mesh(pt["poly"], pt["plane"], pt["offset"], rules.FLAT_SUPPORT_THICK_M)
             if not C:
