@@ -606,6 +606,7 @@ class World:
                      "source": "default"}
         info = AssetInfo(aid, lo, hi, cat, inner, handle, front, slide)
         info.grip_d = float(grip_d or 0.0)
+        info.sweep = (ah or {}).get("sweep") if path else None   # art_handle.sweep {hinge: [x, y], width: m}: one door of a run
         self.assets[aid] = info
         return info
 
@@ -1917,7 +1918,8 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
             if prim in moved or prim == mw.prim:
                 continue
             from shapely.geometry import box
-            if o["bbox_hi"][2] > mw.xyz[2] - 0.15 and box(o["bbox_lo"][0], o["bbox_lo"][1], o["bbox_hi"][0], o["bbox_hi"][1]).intersects(sweep):
+            if (o["bbox_hi"][2] > mw.xyz[2] - 0.15 and o["bbox_lo"][2] < mw.xyz[2] + float(a.hi[2])    # 12-09: above the door top = clear
+                    and box(o["bbox_lo"][0], o["bbox_lo"][1], o["bbox_hi"][0], o["bbox_hi"][1]).intersects(sweep)):
                 hit.append(prim)
         cl["door_sweep_blocked_by"] = hit
         ok &= not hit
@@ -2005,6 +2007,10 @@ def _door_sweep(mw: Placement, a: AssetInfo, door: dict):
     cen = (a.hi + a.lo)[:2] / 2
     hinge = cen + f * abs(np.dot(f, half)) + lat * hs * abs(np.dot(lat, half))
     R = 2 * abs(np.dot(lat, half)) * 0.95
+    sw = getattr(a, "sweep", None)
+    if sw:            # 12-09: a run of doors (tea-room base cabinets 5.4 m): the opened door's own hinge and width
+        hinge = np.asarray(sw["hinge"][:2], float)
+        R = float(sw["width"]) * 0.95
     pts = [hinge]
     closed = -lat * hs
     for t in np.radians(np.linspace(0, 110, 12)):

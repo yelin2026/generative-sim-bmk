@@ -12,7 +12,7 @@ scene:
   freeze_props: true
   flat_supports: true
 assets:
-  - {id: base_cabinets, path: "{assets_root}/simready/scenes/kosmo/kosmo_5_tea_room_20261125_1/objects/real2sim_9297ed64317d755f3959e290d8cb41fe/asset.usda", art_handle: {handle: [4.028, -0.012, 0.741], front: [0.0, -1.0]}}
+  - {id: base_cabinets, path: "{assets_root}/simready/scenes/kosmo/kosmo_5_tea_room_20261125_1/objects/real2sim_9297ed64317d755f3959e290d8cb41fe/asset.usda", art_handle: {handle: [4.028, -0.012, 0.741], front: [0.0, -1.0], sweep: {hinge: [3.61, -0.012], width: 0.45}}}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
@@ -31,7 +31,7 @@ tasks:
   zh: ["打开地柜的柜门"]
   en: ["Open a door of the base cabinet."]
   art_joint: Bay05_Left
-layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000, art_in_place: true}
+layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000, art_in_place: true, robust_perturb_deg: 10}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 24600}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

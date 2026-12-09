@@ -180,7 +180,8 @@ proj("sr33_lobby_m8x", "lobby", [f"marker={R}/real2sim_34d15c7db1cbd3df7029cf084
 # derived front was -x (no pull prim) -> Bay05 left door, knob + front given (assets[].art_handle, tasks.art_joint)
 art("sr33_tea_drawer", "tea", "base_cabinets", f"{A}/scenes/{SC['tea']}/objects/real2sim_9297ed64317d755f3959e290d8cb41fe/asset.usda",
     "打开地柜的柜门", "Open a door of the base cabinet.", "ART-3 茶水与展示区：打开地柜柜门", "gpu8b", 24600, arm="right",
-    prov=", art_handle: {handle: [4.028, -0.012, 0.741], front: [0.0, -1.0]}", joint="Bay05_Left")
+    prov=", art_handle: {handle: [4.028, -0.012, 0.741], front: [0.0, -1.0], sweep: {hinge: [3.61, -0.012], width: 0.45}}",
+    joint="Bay05_Left", lx=", robust_perturb_deg: 10")   # sweep: the bay's door, not the 5.4 m run; the run never turns 30 deg
 proj("sr33_tea_cap", "tea", [f"kraft_box={O}/kosmo/kosmo_5_tea_room_20261125_1/display/KraftBox/asset.usda",
                             f"white_box={O}/kosmo/kosmo_5_tea_room_20261125_1/display/WhiteBox/asset.usda",
                             f"aruco_cube={O}/usdcraft/261125/aruco_cube_1x1x1_56/aruco_cube_1x1x1_56.usd",
