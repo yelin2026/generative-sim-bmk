@@ -208,16 +208,10 @@ proj("sr33_tea_cap", "tea", [f"kraft_box={O}/kosmo/kosmo_5_tea_room_20261125_1/d
 # ---------------------------------------------------------------- storeroom 2 (GRS-2, SPA-2, CNT-2)
 # 12-09: the price tags in sr33_tea_cap found no IRM stance (1322-1498 of 1500) -> own project, random stances + IK check
 # 12-09 21:50: storeroom 2 is too cramped (S07 0 stances, S09 2, deep shelf S11 no reachable front goal)
-proj("sr33_dining_store", "dining", [f'{{id: basket, path: "{R}/real2sim_045067700e6af67312083e392493dec7/asset.usda", rigid: true}}',
-                                   f"shake_caramel={R}/real2sim_601ea1ec843e400aa8ec87d04e6c4656/asset.usda",
-                                   f"shake_choc={R}/real2sim_b60e52355c774b5586990d56816c5061/asset.usda",
-                                   f"shake_berry={R}/real2sim_de0d62db2b3740239ec5294bbdb70ec8/asset.usda",
-                                   f"sprite={R}/real2sim_250924c628a04bf59e77a87e3c4a1b58/asset.usda"],
-     [t("grs2_pick_out_shake", "pick_out", "S01", "{obj: shake_caramel, container: basket, others: [shake_choc, shake_berry]}",
-        "从购物篮里拿出焦糖味的蛋白奶昔", "Take the caramel protein shake out of the shopping basket.", "GRS-2 四人餐厅：从购物篮拿出焦糖奶昔"),
-      t("cnt2_sprite", "rep_count_report", "S01", "{count_obj: sprite, count: [2, 4], objs: []}", "这里有几罐雪碧？",
+proj("sr33_dining_store", "dining", [f"sprite={R}/real2sim_250924c628a04bf59e77a87e3c4a1b58/asset.usda"],
+     [t("cnt2_sprite", "rep_count_report", "S01", "{count_obj: sprite, count: [2, 4], objs: []}", "这里有几罐雪碧？",
         "How many cans of Sprite are here?", "CNT-2 四人餐厅：数雪碧罐")],
-     host="gpu4", port=24800, title="sr33 四人餐厅 拿奶昔/数雪碧（库房2资产）", layout_extra=", irm: false")
+     host="gpu4", port=24800, title="sr33 四人餐厅 数雪碧（库房2资产）", layout_extra=", irm: false")
 # 12-09 22:00: GRS-2 on the 0.93 m dining table: IK 1499/1500 (hand into the basket at ~1.2 m) -> lobby table S05 (0.75 m, 20 stances)
 proj("sr33_lobby_grs2", "lobby", [f'{{id: basket, path: "{R}/real2sim_045067700e6af67312083e392493dec7/asset.usda", rigid: true}}',
                                  f"shake_caramel={R}/real2sim_601ea1ec843e400aa8ec87d04e6c4656/asset.usda",
@@ -229,7 +223,7 @@ proj("sr33_lobby_grs2", "lobby", [f'{{id: basket, path: "{R}/real2sim_045067700e
 proj("sr33_lobby_spa2", "lobby", [f"coke={R}/real2sim_52c006b9514a11782bf00c2f0bde0f68/asset.usda"],
      [t("spa2_pull_front_coke", "pull_front", "S08", "{obj: coke}", "把货架这一层里面的可乐拿到这一层的最前面",
         "Bring the Coke from the back of this shelf layer to its front edge.", "SPA-2 酒店大厅：可乐从货架深处拉到前沿", dst="S08")],
-     host="gpu8b", port=24850, title="SPA-2 酒店大厅 可乐拉到前沿", layout_extra=", irm: false")
+     host="gpu8b", port=24850, title="SPA-2 酒店大厅 可乐拉到前沿")
 # LIQ-3: storeroom 2 had no IRM stance at S07 -> hallway pantry counter S03 -> side table S01
 proj("sr33_hall_liq3", "hall", [f'{{id: glass_water, path: "{GL}/asset_fluid.usda", keep_colliders: true, '
                                 f'provided: {{annotation: {{category: cup, name_zh: 烟色玻璃杯, aliases: [glass of water, smoky glass]}}}}}}'],

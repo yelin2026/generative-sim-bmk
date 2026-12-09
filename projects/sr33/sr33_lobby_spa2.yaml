@@ -26,7 +26,7 @@ tasks:
   require_mobile_share: 0.0
   capability:
     - {id: spa2_pull_front_coke, template: pull_front, src: S08, dst: S08, bind: {obj: coke}, name_zh: "SPA-2 酒店大厅：可乐从货架深处拉到前沿", zh: ["把货架这一层里面的可乐拿到这一层的最前面"], en: ["Bring the Coke from the back of this shelf layer to its front edge."]}
-layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000, irm: false}
+layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 24850}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
