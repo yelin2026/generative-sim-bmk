@@ -30,7 +30,7 @@ pip 装不了、需要事先准备的东西：
 | Python 3.10 | 流水线本身（`.venv`） | 工作站用的是 Ubuntu 自带的 3.10.12 |
 | genie_sim 源码（[genie_sim_maxinsights](https://github.com/yelin2026/genie_sim_maxinsights)） | 机器人 URDF / 配置、genie 逆解、benchmark 运行器；s6 往里写 `bmkgen_*` 任务文件 | 嵌套子模块 `evaluate_sim_bmk/genie_sim_maxinsights/`，`--recurse-submodules` 一起拉下来，版本由 evaluate_sim_bmk 钉住（建 BMK 和评测用同一份 genie_sim）；也可以单独 `git clone https://github.com/yelin2026/genie_sim_maxinsights.git`。站点键 `paths.genie_sim`（`sites/example.yaml` 默认指向嵌套子模块），容器里是 `/workspace` |
 | genie_sim 资产目录（含 kosmo 场景、G2 机器人 USD、物体） | 场景和物体 | 站点键 `paths.assets_root`，容器里是 `/geniesim_assets`；输出目录也放在它下面，宿主机和容器都能看到 |
-| geniesim4 镜像（Isaac Sim 6.2 + genie_sim 运行环境） | 仿真阶段 | 镜像地址见下面“拉取仿真镜像”。工作站：一个正在运行的 docker 容器（默认名 `geniesim4`，用户 `isaac-sim`，挂载上面两个目录）；没有 docker 的机器（例如多卡开发机）：解开的 rootfs + `geniesim-host-env.sh`，见 `tools/devbox_isaac.sh` |
+| geniesim4 镜像（Isaac Sim 6.2 + genie_sim 运行环境） | 仿真阶段 | 公司镜像 `registry.maxinsights.ai/internal/robot-learning/geniesim4:v2`，拉取和起容器见下面“拉取仿真镜像”。工作站：一个正在运行的 docker 容器（默认名 `geniesim4`，用户 `isaac-sim`，挂载上面两个目录）；没有 docker 的机器（例如多卡开发机）：解开的 rootfs + `geniesim-host-env.sh`，见 `tools/devbox_isaac.sh` |
 | evaluate_sim_bmk（git 子模块 `evaluate_sim_bmk/`，[github.com/yelin2026/evaluate_sim_bmk](https://github.com/yelin2026/evaluate_sim_bmk)）及其镜像副本 | bmk 规格格式、校验器、判定 hook、runner | `paths.bmk_repo`（默认就是子模块）；容器里运行的副本 `paths.bmk_mirror`（默认 `<genie_sim>/output/evaluate_sim_bmk`） |
 | 大模型（默认 Gemini，可换任意模型，见第 6 节） | s1 / s3 / s8 修复里的大模型提议 | 默认 Gemini：`gcloud auth application-default login --no-launch-browser`（Vertex AI），或设 `GEMINI_API_KEY`；没有凭据时大模型自动关闭，相应条目进审核队列 |
 | 可选：多卡 GPU 仿真机的 ssh 访问 | 批量并行跑 s7 / s8 / s9（`accept`）、s5 远程采样 | 在站点文件 `hosts:` 里配置（ssh 目标、远程目录、可用 GPU，见 docs/SITE.md）；没有也行，全部在本机容器里跑 |
@@ -38,20 +38,30 @@ pip 装不了、需要事先准备的东西：
 
 ### 拉取仿真镜像
 
-| 镜像 | 大小 | 用在哪 |
-|---|---|---|
-| `registry.agibot.com/genie-sim/geniesim4:latest` | 31.7 GB | 智元官方仓库，工作站的 `geniesim4` 容器就是它（2026-12-09 核对） |
-| `yonhdee/genie_sim:geniesim4` | 31.7 GB | Docker Hub 上的同名镜像，大小和上面相同（官方仓库拉不到时用；没有逐字节比对过） |
-| `geniesim4-maxmerlin:v2` | 49.2 GB | 在上面基础上加了 MaxMerlin 开发机用的依赖，只在本地构建、没有推到任何仓库；开发机上用的是它解开的 rootfs（CPFS `$SIM/rootfs`，见 docs/SITE.md） |
+**公司内部镜像（首选）**：
 
 ```bash
-docker pull registry.agibot.com/genie-sim/geniesim4:latest
-# 起容器（名字、用户、两个挂载和站点文件 sites/maxinsights_ws.yaml 的 container 一节一致）
+docker login registry.maxinsights.ai          # 公司镜像仓库账号（只需登录一次）
+docker pull registry.maxinsights.ai/internal/robot-learning/geniesim4:v2
+```
+
+起容器（名字、两个挂载和站点文件 `sites/maxinsights_ws.yaml` 的 `container` 一节一致）：
+
+```bash
 docker run -d --name geniesim4 --gpus all --network host \
   -v <genie_sim 源码>:/workspace -v <genie_sim 资产目录>:/geniesim_assets \
-  registry.agibot.com/genie-sim/geniesim4:latest sleep infinity
+  registry.maxinsights.ai/internal/robot-learning/geniesim4:v2 sleep infinity
 .venv/bin/python -m bmkgen.sitecfg check      # 检查容器、路径是否就绪
 ```
+
+没有 docker 的机器（多卡开发机）用解开的 rootfs（CPFS `$SIM/rootfs`），见 docs/SITE.md 和 `tools/devbox_isaac.sh`。
+
+公司仓库访问不了时的备用（genie_sim 官方运行环境，不含公司镜像里加的依赖）：
+
+| 镜像 | 大小 | 说明 |
+|---|---|---|
+| `registry.agibot.com/genie-sim/geniesim4:latest` | 31.7 GB | 智元官方仓库 |
+| `yonhdee/genie_sim:geniesim4` | 31.7 GB | Docker Hub 上的同名镜像，大小和官方相同（没有逐字节比对过） |
 
 ## 2. 安装
 
