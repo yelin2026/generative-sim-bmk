@@ -1886,6 +1886,8 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
     for p in L.placements:
         if not p.support or p.support.startswith("/"):
             continue
+        if w.cfg.get("art_in_place") and p.prim in w.scene_prims_of(p.asset_id):
+            continue        # the scene's own articulated object left where it stands (12-09 tea-room chiller: own footprint)
         a = w.asset(p.asset_id)
         try:
             s = w.surface(p.support, task.bindings.get("surface_hints"))
