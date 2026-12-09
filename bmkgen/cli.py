@@ -18,6 +18,7 @@
     python -m bmkgen.cli videos P.yaml [--all] [--tasks ..]          # replay videos of the s8 episodes + videos/index.html
     python -m bmkgen.cli bmk-report P.yaml [P2.yaml ..] [--dest DIR]   # what each BMK is: instruction, rules, videos, commands
     python -m bmkgen.cli export P.yaml [--select all] [--variants] [--install]   # evaluation package for evaluate_sim_bmk (bmkgen/export_eval.py)
+    python -m bmkgen.cli eval P.yaml [--report [RUN_ID]]       # evaluate the BMK: package, install, bmk.sh run / report (bmkgen/eval_bmk.py)
 """
 import argparse
 import json
@@ -98,6 +99,8 @@ def main(argv=None):
     v.add_argument("project")
     t = sub.add_parser("tmax")
     t.add_argument("project")
+    from . import eval_bmk
+    eval_bmk.add_parser(sub)                     # eval: package -> install -> evaluate_sim_bmk run / report
     x = sub.add_parser("export", help="evaluation package for evaluate_sim_bmk (bmkgen/export_eval.py)")
     x.add_argument("project")
     x.add_argument("--select", choices=["passed", "all"], default="passed",
@@ -127,6 +130,8 @@ def main(argv=None):
         done = s9_judge.apply_t_max(Ctx(Project.load(a.project), llm_enabled=False))
         print(json.dumps(done, indent=1))
         sys.exit(0)
+    if a.cmd == "eval":
+        sys.exit(eval_bmk.run(a))
     if a.cmd == "export":
         from . import export_eval
         pick = json.loads(Path(a.pick).read_text()) if a.pick else None

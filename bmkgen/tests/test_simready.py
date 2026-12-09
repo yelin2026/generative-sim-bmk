@@ -287,8 +287,8 @@ def test_flat_plates(tmp_path):
 
 
 def test_screen_cleanup():
-    """splat_prune: a flat dark opaque rectangle (TV) hides the non-dark splats on / behind it; a framed picture (mostly
-    colourful in its plane) and the room in front are left alone (hotel guest room TV 12-09)"""
+    """splat_prune: a flat dark opaque rectangle (TV) gets a black cover panel on its room side; a framed picture
+    (mostly colourful in its plane) does not (hotel guest room TV 12-09)"""
     rng = np.random.default_rng(1)
 
     def plane(n, cx, cy, cz, w, h, dy=0.0):
@@ -333,9 +333,19 @@ def test_screen_cleanup():
     with um.patch("pxr.UsdGeom.Xformable") as X:
         X.return_value.ComputeLocalToWorldTransform.return_value = np.eye(4)
         res = simready.splat_prune(St(), 0.0, log=lambda *a: None)
-    hidden = res["opacities"] == 0
-    assert hidden[4000:4800].mean() > 0.9                   # reflection behind the TV
-    assert not hidden[:4000].any() and not hidden[4800:].any()   # TV itself, room, picture untouched
+    assert len(res["screens"]) == 1
+    sc = res["screens"][0]
+    assert sc["normal"][1] > 0.9                                # facing the room (+y), not the reflection behind
+    assert sc["size_m"][0] == pytest.approx(1.6, abs=0.08) and sc["size_m"][1] == pytest.approx(0.9, abs=0.06)
+    pytest.importorskip("pxr")
+    f = __import__("pathlib").Path(__import__("tempfile").mkdtemp()) / "covers.usda"
+    simready._write_prune_layer(f, res, np.eye(4).tolist())
+    from pxr import Usd, UsdGeom
+    st = Usd.Stage.Open(str(f))
+    m = st.GetPrimAtPath("/World/BmkScreenCovers/Screen_00")
+    pts = np.array(UsdGeom.Mesh(m).GetPointsAttr().Get())
+    assert pts[:, 1].mean() == pytest.approx(-1.7 + simready.SCREEN_COVER_OFFSET_M, abs=0.01)   # just in front of the screen
+    assert not m.HasAPI(__import__("pxr").UsdPhysics.CollisionAPI)                               # visual only
 
 
 def test_keep_sig_follows_scene(tmp_path):
@@ -382,3 +392,45 @@ def test_plates_under_shifted_world(tmp_path):
     r = UsdGeom.BBoxCache(0, ["default", "render", "proxy", "guide"]).ComputeWorldBound(
         st.GetPrimAtPath("/World/BmkFlatSupports/desk")).ComputeAlignedRange()
     assert r.GetMax()[2] == pytest.approx(0.757, abs=1e-4)
+
+
+def test_eval_one_command(tmp_path, monkeypatch):
+    """bmkgen.cli eval: package -> install (once) -> bmk.sh run with the package's MANIFEST, run id recorded; --report
+    takes the last run without an id"""
+    import argparse
+    import subprocess
+    from bmkgen import eval_bmk
+    out, repo = tmp_path / "out", tmp_path / "evaluate_sim_bmk"
+    (out / "eval_package").mkdir(parents=True)
+    (repo / "tools").mkdir(parents=True)
+    (repo / "tools" / "bmk.sh").write_text("")
+    man = "configs/bmkgen/proj_g2m/manifest.json"
+    (out / "eval_package" / "BMK_PACKAGE.json").write_text(json.dumps({"project": "proj_g2m", "manifest": man, "tasks": 1, "layouts": 5}))
+
+    class P:
+        name = "proj_g2m"
+    monkeypatch.setattr(eval_bmk, "_project", lambda path: (P(), out, repo))
+    inst = []
+
+    def fake_install(project, info, log=print):
+        inst.append(info["dir"])
+        (repo / man).parent.mkdir(parents=True, exist_ok=True)
+        (repo / man).write_text("[]")
+        return 0
+    monkeypatch.setattr("bmkgen.export_eval.install_local", fake_install)
+    calls = []
+
+    def fake_run(cmd, cwd=None, env=None, **kw):
+        calls.append((cmd, env.get("MANIFEST"), env.get("POLICY")))
+        return subprocess.CompletedProcess(cmd, 0, stdout="starting...\n20261209_150000_x\n", stderr="")
+    monkeypatch.setattr(eval_bmk.subprocess, "run", fake_run)
+    ap = argparse.ArgumentParser()
+    eval_bmk.add_parser(ap.add_subparsers(dest="cmd"))
+    assert eval_bmk.run(ap.parse_args(["eval", "p.yaml", "--policy", "idle"])) == 0
+    assert calls[-1][0][2] == "run" and calls[-1][1] == man and calls[-1][2] == "idle"
+    runs = json.loads((out / "eval_runs.json").read_text())
+    assert runs[-1]["run_id"] == "20261209_150000_x" and runs[-1]["manifest"] == man
+    assert eval_bmk.run(ap.parse_args(["eval", "p.yaml"])) == 0
+    assert len(inst) == 1                                   # same package: not installed twice
+    assert eval_bmk.run(ap.parse_args(["eval", "p.yaml", "--report"])) == 0
+    assert calls[-1][0][2:] == ["report", "proj_g2m", "20261209_150000_x"] and calls[-1][1] == man

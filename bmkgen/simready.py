@@ -325,10 +325,10 @@ SCREEN_MAX_THICK_M = 0.03      # flat (smallest principal spread)
 SCREEN_MAX_TILT = 0.2          # vertical: |normal z| below this
 SCREEN_WIDTH_M = (0.5, 3.0)    # TV / monitor sizes
 SCREEN_ASPECT = (1.3, 2.3)     # 16:9 = 1.78, 16:10 = 1.6, 21:9 = 2.33
-SCREEN_INSET_M = 0.03          # the cleaned rectangle stays this far inside the screen's outline
-SCREEN_FRONT_M = 0.015         # hidden: non-dark splats from this far in front of the screen plane ...
-SCREEN_BEHIND_M = 0.60         # ... to this far behind it
-SCREEN_BRIGHT_LUM = 0.2        # "non-dark"
+SCREEN_INSET_M = 0.03          # in-plane dark share measured this far inside the screen's outline
+SCREEN_COVER_INSET_M = 0.01    # the black cover panel stays this far inside the outline (the bezel stays visible)
+SCREEN_COVER_OFFSET_M = 0.006  # ... and this far in front of the screen plane, on the room side
+SCREEN_COVER_COLOR = (0.012, 0.012, 0.014)
 SCREEN_DARK_SHARE = 0.6        # in-plane opaque splats inside the rectangle: at least this share dark (a framed picture is not)
 
 
@@ -372,72 +372,93 @@ def _screens(P, lum, op, log=print) -> List[dict]:
         if share < SCREEN_DARK_SHARE:
             log(f"[simready] not a screen ({share:.0%} dark in plane): {len(X)} dark splats at {np.round(c, 2).tolist()}")
             continue
-        out.append({"centre": c, "normal": nrm, "u": u, "v": v, "half_u": wd / 2 - SCREEN_INSET_M,
-                    "half_v": ht / 2 - SCREEN_INSET_M, "n": int(len(X))})
+        out.append({"centre": c, "normal": nrm, "u": u, "v": v, "half_u": wd / 2, "half_v": ht / 2, "n": int(len(X)),
+                    "dark_share": round(share, 3)})
         log(f"[simready] screen: {len(X)} dark splats ({share:.0%} of the plane), centre {np.round(c, 2).tolist()}, {wd:.2f} x {ht:.2f} m")
     return out
 
 
 def splat_prune(stage, fz: float, objects_scope: str = "/World/Objects", log=print) -> Optional[dict]:
-    """reflective screens in 3D Gaussian splat backgrounds. A glossy black TV reconstructs as dark splats on its plane
-    plus semi-transparent bright splats on and behind it (the window's reflection: hotel guest room 12-09, 1100 bright
-    splats 2-40 cm behind the screen, the collision mesh has a 65 cm deep recess there too). Seen from the robot's
-    lower, closer head camera they show through as a white patch. A screen is black: inside each detected screen
-    rectangle (_screens) the non-dark splats from SCREEN_FRONT_M in front to SCREEN_BEHIND_M behind the plane get
-    opacity 0. (A visibility test against the colliders / opaque splats from interior viewpoints did not separate them:
-    from some angle they are seen through the thin dark layer.) Returns {prim, opacities, pruned, screens} or None."""
+    """reflective screens in 3D Gaussian splat backgrounds get an opaque black cover panel. A glossy black TV
+    reconstructs as a thin, partly transparent layer of dark splats with the room's reflection spread on and behind it
+    (hotel guest room 12-09: a white patch and coloured blobs in the robot's head camera, the collision mesh has a 65 cm
+    deep recess there too). Hiding splats did not work: removing the grey in-plane ones let the mirror room deeper behind
+    show through, and a visibility test from interior viewpoints could not separate them. A visual-only black quad just
+    in front of each detected screen (_screens) is depth-composited with the splats like any mesh and covers all of it.
+    Returns {screens: [{centre, normal, u, v, size_m, side, ...}]} (world coordinates of the given stage) or None."""
     import numpy as np
     from pxr import UsdGeom
-    gs = [p for p in stage.Traverse() if p.GetTypeName() == "ParticleField3DGaussianSplat"]
-    out = None
-    for g in gs:
+    out = []
+    for g in [p for p in stage.Traverse() if p.GetTypeName() == "ParticleField3DGaussianSplat"]:
         M = np.asarray(UsdGeom.Xformable(g).ComputeLocalToWorldTransform(0), float)
         P = np.asarray(g.GetAttribute("positions").Get(), float) @ M[:3, :3] + M[3, :3]
         op = np.asarray(g.GetAttribute("opacities").Get(), float)
         shc = g.GetAttribute("radiance:sphericalHarmonicsCoefficients").Get()
         if shc is None or len(shc) < len(P):
             continue
-        sh = np.asarray(shc, float)[: len(P)]       # degree 0: one coefficient per splat (DC)
         deg = g.GetAttribute("radiance:sphericalHarmonicsDegree").Get() or 0
-        if deg:                                     # coefficients interleaved per splat: take every (deg+1)^2-th
-            sh = np.asarray(shc, float).reshape(len(P), -1, 3)[:, 0]
+        sh = np.asarray(shc, float).reshape(len(P), -1, 3)[:, 0] if deg else np.asarray(shc, float)[: len(P)]
         lum = (0.5 + 0.2820948 * sh).mean(1)
-        hide = np.zeros(len(P), bool)
-        scr = _screens(P, lum, op, log)
-        for sc in scr:
+        for sc in _screens(P, lum, op, log):
             d = P - sc["centre"]
             a, b, z = d @ sc["u"], d @ sc["v"], d @ sc["normal"]
             near = (np.abs(a) < sc["half_u"]) & (np.abs(b) < sc["half_v"])
             # room side: more splats on that side in a 3 m band around the screen, the screen rectangle left out (the
             # reflection behind the screen can outnumber the room inside it; behind the wall next to it is unscanned)
             band = (np.abs(a) < 3.0) & (np.abs(b) < 3.0) & ~near
-            side = 1.0 if np.sum(band & (z > 0.05) & (z < 3.0)) >= np.sum(band & (z < -0.05) & (z > -3.0)) else -1.0
-            zf = z * side
-            m = near & (zf < SCREEN_FRONT_M) & (zf > -SCREEN_BEHIND_M) & (lum > SCREEN_BRIGHT_LUM) & (op > 0)
-            sc.update(hidden=int(m.sum()))
-            hide |= m
-        if not hide.any():
-            continue
-        log(f"[simready] splat cleanup {g.GetPath()}: {int(hide.sum())} non-dark splats hidden on / behind {len(scr)} screen(s)")
-        out = {"prim": str(g.GetPath()), "opacities": np.where(hide, 0.0, op).astype(np.float32), "pruned": int(hide.sum()),
-               "views": 0, "screens": [{"centre": np.round(x["centre"], 3).tolist(), "normal": np.round(x["normal"], 3).tolist(),
-                                        "size_m": [round(2 * x["half_u"] + 2 * SCREEN_INSET_M, 2), round(2 * x["half_v"] + 2 * SCREEN_INSET_M, 2)],
-                                        "dark_splats": x["n"], "hidden": x["hidden"]} for x in scr]}
-    return out
+            sc["side"] = 1.0 if np.sum(band & (z > 0.05) & (z < 3.0)) >= np.sum(band & (z < -0.05) & (z > -3.0)) else -1.0
+            out.append(sc)
+    if not out:
+        return None
+    log(f"[simready] screen covers: {len(out)} black panel(s)")
+    return {"screens": [{"centre": np.round(x["centre"], 4).tolist(), "normal": np.round(x["normal"] * x["side"], 4).tolist(),
+                         "u": np.round(x["u"], 5).tolist(), "v": np.round(x["v"], 5).tolist(),
+                         "size_m": [round(2 * x["half_u"], 3), round(2 * x["half_v"], 3)], "dark_splats": x["n"],
+                         "dark_share": x["dark_share"]} for x in out]}
 
 
-def _write_prune_layer(path: Path, res: dict) -> None:
-    from pxr import Sdf, Vt
+def _write_prune_layer(path: Path, res: dict, world_inv=None) -> None:
+    """visual-only black quads (no collider) under /World/BmkScreenCovers; world_inv = inverse local-to-world of /World
+    (row-vector 4x4: the wrapper's floor shift), so the panels land on the screens"""
+    import numpy as np
+    from pxr import Gf, Sdf, UsdShade, Vt
     lay = Sdf.Layer.CreateNew(str(path))
-    lay.documentation = (f"bmkgen simready import: opacity 0 for {res['pruned']} non-dark gaussians on / behind "
-                         f"{len(res.get('screens') or [])} reflective screen(s) (bmkgen/simready.py splat_prune)")
-    spec = Sdf.CreatePrimInLayer(lay, Sdf.Path(res["prim"]))
-    p = spec
-    while p and p.path != Sdf.Path.absoluteRootPath:
-        p.specifier = Sdf.SpecifierOver
-        p = p.nameParent
-    a = Sdf.AttributeSpec(spec, "opacities", Sdf.ValueTypeNames.FloatArray)
-    a.default = Vt.FloatArray.FromNumpy(res["opacities"])
+    lay.documentation = (f"bmkgen simready import: {len(res['screens'])} black cover panel(s) on reflective screens of the 3D "
+                         f"Gaussian splat background (bmkgen/simready.py splat_prune)")
+    root = Sdf.CreatePrimInLayer(lay, "/World/BmkScreenCovers")
+    root.specifier, root.typeName = Sdf.SpecifierDef, "Xform"
+    lay.GetPrimAtPath("/World").specifier = Sdf.SpecifierOver
+    mat = Sdf.CreatePrimInLayer(lay, "/World/BmkScreenCovers/Black")
+    mat.specifier, mat.typeName = Sdf.SpecifierDef, "Material"
+    sh = Sdf.CreatePrimInLayer(lay, "/World/BmkScreenCovers/Black/Shader")
+    sh.specifier, sh.typeName = Sdf.SpecifierDef, "Shader"
+    Sdf.AttributeSpec(sh, "info:id", Sdf.ValueTypeNames.Token, variability=Sdf.VariabilityUniform).default = "UsdPreviewSurface"
+    Sdf.AttributeSpec(sh, "inputs:diffuseColor", Sdf.ValueTypeNames.Color3f).default = Gf.Vec3f(*SCREEN_COVER_COLOR)
+    Sdf.AttributeSpec(sh, "inputs:roughness", Sdf.ValueTypeNames.Float).default = 0.35
+    Sdf.AttributeSpec(sh, "outputs:surface", Sdf.ValueTypeNames.Token)
+    out = Sdf.AttributeSpec(mat, "outputs:surface", Sdf.ValueTypeNames.Token)
+    out.connectionPathList.explicitItems = [Sdf.Path("/World/BmkScreenCovers/Black/Shader.outputs:surface")]
+    Wi = np.asarray(world_inv, float) if world_inv is not None else np.eye(4)
+    for k, sc in enumerate(res["screens"]):
+        c, n, u, v = (np.asarray(sc[x], float) for x in ("centre", "normal", "u", "v"))
+        hu, hv = sc["size_m"][0] / 2 - SCREEN_COVER_INSET_M, sc["size_m"][1] / 2 - SCREEN_COVER_INSET_M
+        c = c + n * SCREEN_COVER_OFFSET_M
+        q = np.array([c - hu * u - hv * v, c + hu * u - hv * v, c + hu * u + hv * v, c - hu * u + hv * v])
+        q = q @ Wi[:3, :3] + Wi[3, :3]
+        if np.dot(np.cross(q[1] - q[0], q[2] - q[0]), n @ Wi[:3, :3]) < 0:     # face the room
+            q = q[::-1]
+        ms = Sdf.CreatePrimInLayer(lay, f"/World/BmkScreenCovers/Screen_{k:02d}")
+        ms.specifier, ms.typeName = Sdf.SpecifierDef, "Mesh"
+        ms.SetInfo("apiSchemas", Sdf.TokenListOp.Create(prependedItems=["MaterialBindingAPI"]))
+        Sdf.AttributeSpec(ms, "points", Sdf.ValueTypeNames.Point3fArray).default = Vt.Vec3fArray([Gf.Vec3f(*map(float, p)) for p in q])
+        Sdf.AttributeSpec(ms, "faceVertexCounts", Sdf.ValueTypeNames.IntArray).default = Vt.IntArray([4])
+        Sdf.AttributeSpec(ms, "faceVertexIndices", Sdf.ValueTypeNames.IntArray).default = Vt.IntArray([0, 1, 2, 3])
+        Sdf.AttributeSpec(ms, "doubleSided", Sdf.ValueTypeNames.Bool, variability=Sdf.VariabilityUniform).default = True
+        Sdf.AttributeSpec(ms, "primvars:displayColor", Sdf.ValueTypeNames.Color3fArray).default = Vt.Vec3fArray([Gf.Vec3f(*SCREEN_COVER_COLOR)])
+        rel = Sdf.RelationshipSpec(ms, "material:binding")
+        rel.targetPathList.explicitItems = [Sdf.Path("/World/BmkScreenCovers/Black")]
+        cd = dict(sc)
+        ms.customData = {"bmk_screen": json.dumps(cd)}
     lay.Save()
 
 
@@ -514,12 +535,15 @@ def import_scene(entry: Path, objects_scope: str = "/World/Objects", proxy: bool
     _write_wrapper(src, wrapper, dz, _proxy_usda(proxies))
     prune = None
     if splats:
-        pl = d / "splat_prune.usdc"
+        pl = d / "screen_covers.usda"
         if pl.exists():
             pl.unlink()
-        prune = splat_prune(Usd.Stage.Open(str(wrapper)), 0.0, objects_scope)    # wrapper frame: floor at 0
+        stw = Usd.Stage.Open(str(wrapper))
+        prune = splat_prune(stw, 0.0, objects_scope)    # wrapper frame: floor at 0
         if prune:
-            _write_prune_layer(pl, prune)
+            from pxr import UsdGeom
+            Mw = UsdGeom.Xformable(stw.GetPrimAtPath("/World")).ComputeLocalToWorldTransform(0).GetInverse()
+            _write_prune_layer(pl, prune, [list(Mw.GetRow(r)) for r in range(4)])
             _write_wrapper(src, wrapper, dz, _proxy_usda(proxies), over_layers=[pl.name])
     st2 = Usd.Stage.Open(str(wrapper))
     bodies = _rigid_bodies(st2, objects_scope)

@@ -350,7 +350,54 @@ def build(project_path: str, select: str = "passed", variants: bool = False, des
         info["tarball"] = str(tgz)
         log(f"[export] {tgz} ({tgz.stat().st_size / 1e6:.1f} MB)")
     info["dir"] = str(root)
+    if not dest:                       # the default place evaluate_sim_bmk looks in (BMK=<project> bash tools/bmk.sh run)
+        try:
+            info["published"] = str(publish(p, name, root, info.get("tarball"), out, log=log))
+        except OSError as e:           # read-only / full assets root: the package in <out> is still there
+            log(f"[export] not published to the default package dir: {e}")
     return info
+
+
+def packages_dir(p) -> Path:
+    """default package directory shared with evaluate_sim_bmk: <assets root>/bmk_packages (env BMKGEN_BMK_PACKAGES /
+    site paths.bmk_packages override); evaluate_sim_bmk's BMK_PACKAGES defaults to the same <ASSETS_DIR>/bmk_packages"""
+    env = os.environ.get("BMKGEN_BMK_PACKAGES")
+    if env:
+        return Path(env).expanduser()
+    try:
+        from . import sitecfg
+        v = sitecfg.get("paths.bmk_packages")
+        if v:
+            return Path(str(v)).expanduser()
+    except Exception:  # noqa: BLE001 - no site file: the assets root default
+        pass
+    assets, _ = _roots(p)
+    return Path(assets) / "bmk_packages"
+
+
+def publish(p, name: str, root: Path, tarball, out: Path, log=print) -> Path:
+    """<packages dir>/<name>/: eval_package/ (the unpacked package, replaced), eval_package_<name>.tar.gz, the creation
+    report bmk_report/ when the out dir has one, SOURCE.json (where it came from)"""
+    d = packages_dir(p) / name
+    d.mkdir(parents=True, exist_ok=True)
+    tmp = d / ".eval_package.part"
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    shutil.copytree(root, tmp, symlinks=True)
+    if (d / "eval_package").exists():
+        shutil.rmtree(d / "eval_package")
+    tmp.rename(d / "eval_package")
+    if tarball and Path(tarball).exists():
+        shutil.copy2(tarball, d / Path(tarball).name)
+    rep = Path(out) / "bmk_report"
+    if (rep / "index.html").exists():
+        if (d / "bmk_report").exists():
+            shutil.rmtree(d / "bmk_report")
+        shutil.copytree(rep, d / "bmk_report")
+    (d / "SOURCE.json").write_text(json.dumps({"project": name, "out": str(out), "package": str(root),
+                                               "published": time.strftime("%Y-%m-%dT%H:%M:%S")}, indent=1) + "\n")
+    log(f"[export] published -> {d} (evaluate_sim_bmk: BMK={name} bash tools/bmk.sh run \"<deadline>\")")
+    return d
 
 
 def install_local(project_path: str, info: dict, log=print) -> int:

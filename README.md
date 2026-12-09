@@ -30,11 +30,28 @@ pip 装不了、需要事先准备的东西：
 | Python 3.10 | 流水线本身（`.venv`） | 工作站用的是 Ubuntu 自带的 3.10.12 |
 | genie_sim 源码（[genie_sim_maxinsights](https://github.com/yelin2026/genie_sim_maxinsights)） | 机器人 URDF / 配置、genie 逆解、benchmark 运行器；s6 往里写 `bmkgen_*` 任务文件 | 嵌套子模块 `evaluate_sim_bmk/genie_sim_maxinsights/`，`--recurse-submodules` 一起拉下来，版本由 evaluate_sim_bmk 钉住（建 BMK 和评测用同一份 genie_sim）；也可以单独 `git clone https://github.com/yelin2026/genie_sim_maxinsights.git`。站点键 `paths.genie_sim`（`sites/example.yaml` 默认指向嵌套子模块），容器里是 `/workspace` |
 | genie_sim 资产目录（含 kosmo 场景、G2 机器人 USD、物体） | 场景和物体 | 站点键 `paths.assets_root`，容器里是 `/geniesim_assets`；输出目录也放在它下面，宿主机和容器都能看到 |
-| geniesim4 镜像（Isaac Sim 6.2 + genie_sim 运行环境） | 仿真阶段 | 工作站：一个正在运行的 docker 容器（默认名 `geniesim4`，用户 `isaac-sim`，挂载上面两个目录）；没有 docker 的机器（例如多卡开发机）：解开的 rootfs + `geniesim-host-env.sh`，见 `tools/devbox_isaac.sh` |
+| geniesim4 镜像（Isaac Sim 6.2 + genie_sim 运行环境） | 仿真阶段 | 镜像地址见下面“拉取仿真镜像”。工作站：一个正在运行的 docker 容器（默认名 `geniesim4`，用户 `isaac-sim`，挂载上面两个目录）；没有 docker 的机器（例如多卡开发机）：解开的 rootfs + `geniesim-host-env.sh`，见 `tools/devbox_isaac.sh` |
 | evaluate_sim_bmk（git 子模块 `evaluate_sim_bmk/`，[github.com/yelin2026/evaluate_sim_bmk](https://github.com/yelin2026/evaluate_sim_bmk)）及其镜像副本 | bmk 规格格式、校验器、判定 hook、runner | `paths.bmk_repo`（默认就是子模块）；容器里运行的副本 `paths.bmk_mirror`（默认 `<genie_sim>/output/evaluate_sim_bmk`） |
 | 大模型（默认 Gemini，可换任意模型，见第 6 节） | s1 / s3 / s8 修复里的大模型提议 | 默认 Gemini：`gcloud auth application-default login --no-launch-browser`（Vertex AI），或设 `GEMINI_API_KEY`；没有凭据时大模型自动关闭，相应条目进审核队列 |
 | 可选：多卡 GPU 仿真机的 ssh 访问 | 批量并行跑 s7 / s8 / s9（`accept`）、s5 远程采样 | 在站点文件 `hosts:` 里配置（ssh 目标、远程目录、可用 GPU，见 docs/SITE.md）；没有也行，全部在本机容器里跑 |
 | 可选：CUDA 12.x nvcc | cuRobo GPU 逆解（`requirements-curobo.txt`） | 目前只有 `tools/bench_reach.py` 和测试用到，没有它不影响流水线 |
+
+### 拉取仿真镜像
+
+| 镜像 | 大小 | 用在哪 |
+|---|---|---|
+| `registry.agibot.com/genie-sim/geniesim4:latest` | 31.7 GB | 智元官方仓库，工作站的 `geniesim4` 容器就是它（2026-12-09 核对） |
+| `yonhdee/genie_sim:geniesim4` | 31.7 GB | Docker Hub 上的同名镜像，大小和上面相同（官方仓库拉不到时用；没有逐字节比对过） |
+| `geniesim4-maxmerlin:v2` | 49.2 GB | 在上面基础上加了 MaxMerlin 开发机用的依赖，只在本地构建、没有推到任何仓库；开发机上用的是它解开的 rootfs（CPFS `$SIM/rootfs`，见 docs/SITE.md） |
+
+```bash
+docker pull registry.agibot.com/genie-sim/geniesim4:latest
+# 起容器（名字、用户、两个挂载和站点文件 sites/maxinsights_ws.yaml 的 container 一节一致）
+docker run -d --name geniesim4 --gpus all --network host \
+  -v <genie_sim 源码>:/workspace -v <genie_sim 资产目录>:/geniesim_assets \
+  registry.agibot.com/genie-sim/geniesim4:latest sleep infinity
+.venv/bin/python -m bmkgen.sitecfg check      # 检查容器、路径是否就绪
+```
 
 ## 2. 安装
 
@@ -258,7 +275,18 @@ assets:
 - **evaluate_sim_bmk 是评测代码**：批量起回合（`tools/bmk.sh run`）、在 genie_sim 里挂判定钩子按判定卡判成败、汇总成功率和报告。
 - **本仓库建 BMK 时就用 evaluate_sim_bmk 的判定钩子**：s7–s9 跑 genie_sim 时挂的是它的 `bmk/adapters/geniesim_launch.py`（本仓库的 `bmkgen/sim_launch.py` 只在外面加了提速选项）。所以参考解成功率和之后被测策略的成功率是同一把尺子量出来的。
 
-两边的交接物是**评测包**：
+两边的交接物是**评测包**。建 BMK 的机器上也要评测时，一条命令就够，不用自己找评测包、也不用手写 `MANIFEST`：
+
+```bash
+.venv/bin/python -m bmkgen.cli eval projects/my_scene.yaml            # 评测包 -> 装进 evaluate_sim_bmk 子模块 -> bmk.sh run
+.venv/bin/python -m bmkgen.cli eval projects/my_scene.yaml --report   # 最近一次评测的报告（也可以给 run id）
+#   它从项目文件自己找：结果目录（out:）、最近一次验收导出的评测包 <out>/eval_package/（没有就按最近一次验收选的 layout 导出）、
+#   evaluate_sim_bmk（external.bmk_repo）、MANIFEST（评测包 BMK_PACKAGE.json 里记的 configs/bmkgen/<项目>/manifest.json）；
+#   同一个评测包只装一次；每次评测的 run id 记在 <out>/eval_runs.json
+#   常用参数：--policy（被测方，默认 Agent2Act + Gemini）、--filter（任务正则）、--site（BMK_SITE）、--hours / --deadline、--dry-run
+```
+
+在别的机器上评测（或想一步步来）时，按下面手动交接：
 
 ```bash
 # 本仓库（建 BMK 的机器）
