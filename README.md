@@ -207,6 +207,49 @@ BMKGEN_LLM_BACKEND=openai BMKGEN_LLM_MODEL=gpt-5 .venv/bin/python -m bmkgen.cli 
 - 旧写法仍然有效：`assets[].meta`（等同 `normalized`）、`scene.scene_meta`、`robot.card`。
 - 字段格式见 `bmkgen/provided.py` 开头的说明和 `bmkgen/schema.py`（AssetMeta、SceneMeta、RobotCard、Grasp）。
 
+
+### 7.1 SimReady 资产库（内部资产浏览器）的输入（2026-12-08）
+
+内部资产浏览器（例如 `http://192.168.30.56:8796/`，索引 `/api/assets`，下载 `/api/download?name=<id>` 得到 ZIP）的条目格式和 bmkgen 原来的输入不一样。`bmkgen/simready.py` 把它转换成 bmkgen 的输入，不改资产本身：
+
+```bash
+# 能访问资产库的机器上：下载 + 解包 + 转换（保持资产库的目录结构：<dest>/scenes/..., <dest>/objects/...）
+.venv/bin/python -m bmkgen.simready fetch --server http://192.168.30.56:8796 --dest ~/codes/genie_sim_assets/simready \
+    scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/scene.usda objects/real2sim/real2sim_8147f64c59c24de396c0e792ea8473c5/asset.usda
+# 工作站访问不了资产库（403）：在别的机器下载 ZIP，拷过来后
+.venv/bin/python -m bmkgen.simready unpack --dest ~/codes/genie_sim_assets/simready --id <资产库 id> <ZIP>
+.venv/bin/python -m bmkgen.simready import <条目目录> ...       # 只重新生成转换结果
+```
+
+| 资产库给的 | 和 bmkgen 的差别 | 转换 |
+|---|---|---|
+| 物体 `asset.json`：中英文名、类别、别名、尺寸、质量、摩擦、恢复系数、质心、刚体 / 关节 / 碰撞体路径 | 类别很粗（beverage / appliance / food），bmkgen 要自己的类别（bottle / microwave / fridge …）；没有 sidecar | 在 `asset.usda` 旁写 `bmk_provided.json`（第 7 节）：`annotation`（按名称映射类别，铰接类在前，“瓶”在“可乐 → 罐”名字规则之前；英文别名，`name_en` 在前）+ `physics.params`。手写的 sidecar（没有 `simready` 一节）不覆盖 |
+| 场景 `scene.json` / `objects.json` / `objects/<id>/` | real2sim 场景保留采集坐标系，地面不在 z = 0（酒店客房 -1.32 m）；genie 机器人出生、判定钩子、导航都假设地面在 0 | `bmk/scene.usda`：引用场景的 `/World` 并整体平移到地面 z = 0（地面 = 水平碰撞面面积直方图最低的大面，地板做成盒子时取顶面）；地面已在 0 的场景直接 sub-layer |
+| 3DGS 场景里家具没有碰撞体，只有每个物体下面一小块支撑面（办公走廊：8 块 `*WorktopSupport`） | s2 找不到台面（只剩几块小面），导航图上台面不存在，机器人会开进台面 | 把同高度、相邻的支撑块合成一个不可见的家具盒（`/World/BmkSupportProxy/Furniture_NN`，box Mesh 碰撞体，从地面到支撑块底下 2 mm；顶面按支撑块顶面拟合平面，扫描台面不水平时仍是一个连续台面） |
+| 刚体 | 判定钩子在回合开始时再加 PhysX 接触报告会让铰接体重建 | `bmk/genie_g2/background.usda`：sub-layer `bmk/scene.usda`，给 `/World/Objects` 下所有刚体预先加 `PhysxContactReportAPI`（genie 场景目录 = `bmk/genie_g2`） |
+| 场景物体实例 → 资产库 id | | `bmk/simready_import.json`：实例路径、资产 id、名称、类别、sidecar、地面平移量、家具盒 |
+
+项目文件（例：`projects/simready_hotel_coke.yaml`、`projects/simready_hallway_mw.yaml`）：
+
+```yaml
+scene:
+  usd: "{assets_root}/simready/scenes/<...>/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/<...>/bmk/genie_g2
+  genie_scene_usd: simready/scenes/<...>/bmk/genie_g2/background.usda
+assets:
+  - {id: coke, path: "{assets_root}/simready/objects/real2sim/<id>/asset.usda"}     # sidecar 自动读到
+```
+
+为这类资产在流水线里补的处理（12-08）：
+
+- s0：铰接体上比 `rules.ART_DOOR_MIN_SIZE_M`（10 cm）小的限位转动关节是旋钮，不当门（不找把手、不加门铰链摩擦、不做 door_force；SimReady 微波炉两个旋钮的把手是 Cylinder 碰撞体，door_force 曾因此崩溃）。
+- s1b：资产提供了估计里没有的参数（铰接体的 restitution）时也给 `bounds`（原来 KeyError）。
+- s1b door_force：把手路径下没有几何体时记失败、继续测别的关节，不再崩溃。
+- s5 场景点云：USDZ 包里的图层（`x.usdz[inner.usda]`）按包文件算哈希。
+- s5 微波炉摆放：台面空闲多边形是射线格子拼成的，斜放的台面边缘是锯齿，容差放宽到 0.75 格。
+- `layout.art_in_place: true`：场景自带的铰接体留在原位（扫描 / 3DGS 场景里它就在那儿），layout 只变机器人站位和起点。
+- `tasks.force_mobile: true`：所有任务都从别处开过去（open_articulated 原来永远不移动；微波炉固定时 layout 几乎相同，全被判重复）；台面上的铰接体移动任务也会按 `start_for` 选起点了。
+
 ## 8. 评测：交给 evaluate_sim_bmk 跑
 
 建 BMK（本仓库）和评测 BMK（[evaluate_sim_bmk](https://github.com/yelin2026/evaluate_sim_bmk)）分在两个仓库，用的是同一套判定和同一个仿真：

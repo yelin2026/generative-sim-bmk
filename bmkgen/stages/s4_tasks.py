@@ -893,6 +893,10 @@ def run(ctx) -> dict:
         if c["template"] == "pour" and pour_cfg(cfg).get("zh"):      # tasks.pour.zh / en: the project's wording
             zh, en = list(pour_cfg(cfg)["zh"]), list(pour_cfg(cfg).get("en") or en)
         caps = list(tp["capabilities"])
+        # tasks.force_mobile: every task starts away from its first site and drives there (templates whose candidates
+        # are never mobile, e.g. open_articulated: a fixed scene microwave has near-identical layouts otherwise)
+        if cfg.get("force_mobile") and (card is None or card.mobile):
+            c = dict(c, mobile=True)
         if c["mobile"] and "MOB" not in caps:
             caps.append("MOB")
         spec = TaskSpec(task_id=task_id, template=c["template"], name_zh=(pour_cfg(cfg).get("name_zh") if c["template"] == "pour" else None) or c.get("name_zh") or zh[0],

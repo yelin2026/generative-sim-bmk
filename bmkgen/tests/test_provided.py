@@ -101,6 +101,7 @@ def test_s1b_apply_provided():
     assert e["params"]["mass_kg"] == {"value": 0.3, "source": "provided", "range": [0.28, 0.32]}
     sf = e["params"]["static_friction"]
     assert sf["value"] == 0.9 and sf["source"] == "provided" and sf["range"][0] <= 0.9 <= sf["range"][1]
+    assert sf["bounds"] == [0.9, 0.9]          # a new parameter gets bounds too (the Isaac job reads them)
     assert apply_provided(m, e, {"verified": True})["skip_tests"]
     assert apply_provided(m, e, {"usd": "/x/physics.usda"}) == {"params": [], "skip_tests": True, "usd": "/x/physics.usda"}
 

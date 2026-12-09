@@ -1401,7 +1401,8 @@ def scene_key(usd: str, z_range=(0.05, 2.3), memo: Optional[dict] = None, cache_
             pass
         return key
     layers, _assets, _unres = UsdUtils.ComputeAllDependencies(str(usd))
-    files = sorted({l.realPath for l in layers if l.realPath})
+    # a layer inside a USDZ package has realPath "pkg.usdz[inner.usda]" (SimReady 3DGS backgrounds): hash the package file
+    files = sorted({re.sub(r"\[.*\]$", "", l.realPath) for l in layers if l.realPath})
     h = hashlib.sha256(_json.dumps({"v": SCENE_CACHE_VERSION, "sample": SceneCloud.SAMPLE_M, "field": SceneCloud.FIELD_M,
                                     "dedup": SceneCloud.DEDUP_M,
                                     "pad": SceneCloud.FIELD_PAD_M, "z": list(z_range)}).encode())

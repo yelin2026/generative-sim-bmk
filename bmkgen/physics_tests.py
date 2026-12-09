@@ -595,6 +595,10 @@ def test_door_force(a, values):
         hp = collision_points(st, hpath)
         if not len(hp):
             hp = mesh_points(st, hpath)
+        if not len(hp):             # no geometry at the handle path: report the joint, test the others
+            out["joints"][j["name"]] = {"pass": False, "error": f"no handle geometry at {hpath}", "open_force_n": None,
+                                        "too_light": False, "too_stiff": False, "drift_fail": False}
+            continue
         h_w = (hp.min(0) + hp.max(0)) / 2
         h_local = np.linalg.inv(T1) @ np.r_[h_w, 1.0]
         lever = float(np.linalg.norm(np.cross(axis_w, h_w - piv_w)))

@@ -1,0 +1,41 @@
+# SimReady 资产库（内部资产，http://192.168.30.56:8796/ 12-08）测试 BMK 2：打开“办公走廊与茶水区”的微波炉。
+# 场景里的微波炉（/World/Objects/Microwave，资产库 objects/usdcraft/8_office_hallway/microwave）由 s5 在台面上重新摆放；
+# 台面在 3DGS 里没有碰撞体，只有物体下的 WorktopSupport 小块：bmkgen/simready.py 生成不可见的台面盒（BmkSupportProxy）
+name: simready_hallway_mw_g2m
+out: "{assets_root}/bmkgen_out/20261208_simready/simready_hallway_mw_g2m"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/qiyu/8_office_hallway/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/qiyu/8_office_hallway/bmk/genie_g2
+  genie_scene_usd: simready/scenes/qiyu/8_office_hallway/bmk/genie_g2/background.usda
+  sim_support: false      # s2 Isaac collider probe: needs the WS GPU (shared); s7 hold episodes check support
+assets:
+  - {id: microwave, path: "{assets_root}/simready/scenes/qiyu/8_office_hallway/objects/8_office_hallway_microwave/asset.usda"}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+  # hinge left of the handle (asset x -0.216), the door swings to the robot's left: left arm, as ART-2 (nine_art_mw 12-05)
+  arm: left
+tasks:
+  templates: [open_articulated]
+  require_mobile_share: 0.0
+  force_mobile: true            # the robot starts elsewhere in the hallway (microwave fixed: else all layouts are duplicates)
+  max_tasks: 1
+layout: {host: gpu8b, per_task: 6, min_layouts: 5, n_try: 1500, art_in_place: true, door_handle_y: [-0.08, 0.12]}   # microwave stays where the scan has it
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 23100}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "SR-2 办公走廊 开微波炉"}

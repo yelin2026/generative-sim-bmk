@@ -1,0 +1,43 @@
+# SimReady 资产库（内部资产，http://192.168.30.56:8796/ 12-08）测试 BMK 1：酒店客房，把一张桌子上的可口可乐瓶移到另一张桌子上。
+# 输入由 bmkgen/simready.py 从资产库 ZIP 转换（地面平移到 z = 0、genie 场景外壳、物体 bmk_provided.json），见 docs/USAGE.md 7.x
+name: simready_hotel_coke_g2m
+out: "{assets_root}/bmkgen_out/20261208_simready/simready_hotel_coke_g2m"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/bmk/genie_g2
+  genie_scene_usd: simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/bmk/genie_g2/background.usda
+  sim_support: false      # s2 Isaac collider probe: needs the WS GPU (shared); s7 hold episodes check support
+  freeze_props: true      # the room's own props stay put (chair casters / swivel turned 10 deg in s7 hold)
+assets:
+  # 资产库：可口可乐经典 300 mL 瓶 objects/real2sim/real2sim_8147f64c59c24de396c0e792ea8473c5（sidecar 给类别 / 名称 / 质量 / 摩擦）
+  - {id: coke, path: "{assets_root}/simready/objects/real2sim/real2sim_8147f64c59c24de396c0e792ea8473c5/asset.usda",
+     provided: {annotation: {aliases: [coca-cola bottle, coke bottle, coca-cola classic 300 ml bottle]}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:              # s2 surfaces: S05 round_side_table (0.75 m, window) -> S07 south_cabinet_top (0.90 m, desk under the TV, kettle)
+    - {id: coke_table_to_desk, template: place_on, src: round_side_table, dst: south_cabinet_top, bind: {obj: coke},
+       name_zh: "SR-1 酒店客房：可乐从圆桌移到电视下的桌子", zh: ["把圆桌上的可口可乐拿到电视下面的桌子上"],
+       en: ["Move the Coca-Cola bottle from the round table to the desk under the TV."]}
+layout: {host: gpu8b, per_task: 10, min_layouts: 5, n_try: 3000}   # 12-08: oracle place on the small desk strip next to the kettle succeeds ~4/7 (same geometry passes and fails)
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 23000}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "SR-1 酒店客房 可乐换桌"}
