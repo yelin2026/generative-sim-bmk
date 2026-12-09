@@ -98,9 +98,7 @@ CLOTH_ROBOT = ("  init_state: {body_state: [-0.6981123166979405, 1.3523379066598
 # 12-09: the hotel room is too tight for the G2 (counters <= 0.4 m2, 2-15 stances; the 43 x 39 cm mini fridge does not
 # fit on them). User: put the mini fridge on the water bar -> hallway pantry counter S03 (2.5 m2, 34 stances), the
 # tissue push there too; the handover needs open floor for the person -> hotel lobby (S04). The room keeps GRS-7.
-art("sr33_hall_minifridge", "hall", "mini_fridge", f"{A}/scenes/{SC['room']}/objects/real2sim_be0f983236a1ddb422d232c3c4b605ed/asset.usda",
-    "打开吧台上迷你冰箱的门", "Open the door of the mini fridge on the counter.", "ART-1 办公走廊：开吧台上的迷你冰箱", "gpu8b", 24000,
-    lx=", art_on_counter: true, robust_perturb_deg: 10, door_handle_x: [0.66, 0.80]")   # fixed on the counter: +-30 deg yaw jitter is not a real case
+# ART-1 mini fridge dropped 12-09 (user): no handle geometry (plain door slab; the 'handle' was the inner bottle ledge)
 proj("sr33_hall_frc", "hall", [f"tissue={R}/real2sim_f3779b9f030d1d6848f69fc0d05107c9/asset.usda"],
      [t("frc1_push_tissue", "nph_push_slide", "S03", "{obj: tissue, push_m: 0.18}", "不要拿起来，把纸巾盒推到标记的位置",
         "Without picking it up, push the tissue box to the marked spot.", "FRC-1 办公走廊：推纸巾盒到标记处")],
@@ -205,8 +203,7 @@ proj("sr33_tea_cap", "tea", [f"kraft_box={O}/kosmo/kosmo_5_tea_room_20261125_1/d
         "Put the small cube on top of the white box.", "SPA-1 茶水与展示区：方块放到白盒上面")],
      host="gpu8b", port=24700, title="sr33 茶水区 展示牌/价签/牛皮纸盒/方块叠放",
      hidden=["BlueInfo", "Catalogue", "PriceBlue", "PriceKraft", "PriceWhite"], tag="cap")
-art("sr33_tea_fridge", "tea", "fridge_tea", f"{A}/scenes/{SC['tea']}/objects/real2sim_a53b20dbac26390c08384badfb2cc4d3/asset.usda",
-    "打开茶水间的冰箱门", "Open the door of the tea-room fridge.", "ART-4 茶水与展示区：开三门冰箱", "gpu8b", 24650)
+# tea-room chiller dropped 12-09 (user): no protruding handle (5 mm lip under the door edge)
 # ---------------------------------------------------------------- storeroom 2 (GRS-2, SPA-2, CNT-2)
 proj("sr33_store_cap", "store", [f'{{id: basket, path: "{R}/real2sim_045067700e6af67312083e392493dec7/asset.usda", rigid: true}}',
                                 f"shake_caramel={R}/real2sim_601ea1ec843e400aa8ec87d04e6c4656/asset.usda",
