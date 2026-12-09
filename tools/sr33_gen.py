@@ -231,13 +231,13 @@ proj("sr33_hall_liq3", "hall", [f'{{id: glass_water, path: "{GL}/asset_fluid.usd
         "LIQ-3 办公走廊：端一杯水不洒", dst="S01")],
      host="gpu4", port=25900, title="LIQ-3 端水", robot_extra=LIQ_ROBOT, tag="liq", layout_extra=", irm: false")
 # 12-09 21:50: tea tables S06 / S07 had no goal spot (1214-1245 of 1500) -> dining table; PLC-6 table to table in the hallway
-proj("sr33_dining_price", "dining", [f"price_blue={K}/PriceBlue/asset.usda", f"price_white={K}/PriceWhite/asset.usda"],
+proj("sr33_dining_price", "dining", [f'{{id: price_blue, path: "{K}/PriceBlue/asset.usda", provided: {{annotation: {{grasps: [{{pos: [0.0, 0.0, 0.125], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.012, kind: top, score: 0.9, source: provided}}, {{pos: [0.0, 0.05, 0.125], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.012, kind: top, score: 0.85, source: provided}}, {{pos: [0.0, -0.05, 0.125], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.012, kind: top, score: 0.85, source: provided}}]}}}}}}', f'{{id: price_white, path: "{K}/PriceWhite/asset.usda", provided: {{annotation: {{grasps: [{{pos: [0.0, 0.0, 0.125], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.012, kind: top, score: 0.9, source: provided}}, {{pos: [0.0, 0.05, 0.125], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.012, kind: top, score: 0.85, source: provided}}, {{pos: [0.0, -0.05, 0.125], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.012, kind: top, score: 0.85, source: provided}}]}}}}}}'],
      [t("plc5_price_blue", "place_move", "S01", "{obj: price_blue}", "把蓝盒款价签挪到桌上标记的位置",
         "Move the blue-box price tag to the marked spot on the table.", "PLC-5 四人餐厅：蓝盒价签放到标记处", dst="S01"),
       t("plc7_price_white", "place_move", "S01", "{obj: price_white}", "把白盒款价签挪到桌上标记的位置",
         "Move the white-box price tag to the marked spot on the table.", "PLC-7 四人餐厅：白盒价签放到标记处", dst="S01")],
      host="gpu4", port=26100, title="sr33 四人餐厅 价签挪位", layout_extra=", irm: false")
-proj("sr33_hall_price", "hall", [f"price_kraft={K}/PriceKraft/asset.usda"],
+proj("sr33_hall_price", "hall", [f'{{id: price_kraft, path: "{K}/PriceKraft/asset.usda", provided: {{annotation: {{grasps: [{{pos: [0.0, 0.0, 0.125], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.012, kind: top, score: 0.9, source: provided}}, {{pos: [0.0, 0.05, 0.125], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.012, kind: top, score: 0.85, source: provided}}, {{pos: [0.0, -0.05, 0.125], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.012, kind: top, score: 0.85, source: provided}}]}}}}}}'],
      [t("plc6_price_kraft", "place_on", "S01", "{obj: price_kraft}", "把牛皮纸盒款价签放到另一张桌子上",
         "Put the kraft-box price tag on the other table.", "PLC-6 办公走廊：牛皮纸盒价签换桌", dst="S03")],
      host="gpu8b", port=26150, title="PLC-6 办公走廊 价签换桌", layout_extra=", irm: false")

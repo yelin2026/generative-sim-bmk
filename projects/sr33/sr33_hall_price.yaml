@@ -12,7 +12,7 @@ scene:
   freeze_props: true
   flat_supports: true
 assets:
-  - {id: price_kraft, path: "{assets_root}/simready/objects/kosmo/kosmo_5_tea_room_20261125_1/display/PriceKraft/asset.usda"}
+  - {id: price_kraft, path: "{assets_root}/simready/objects/kosmo/kosmo_5_tea_room_20261125_1/display/PriceKraft/asset.usda", provided: {annotation: {grasps: [{pos: [0.0, 0.0, 0.125], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.012, kind: top, score: 0.9, source: provided}, {pos: [0.0, 0.05, 0.125], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.012, kind: top, score: 0.85, source: provided}, {pos: [0.0, -0.05, 0.125], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.012, kind: top, score: 0.85, source: provided}]}}}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
