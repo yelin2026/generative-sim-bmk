@@ -276,10 +276,11 @@ proj("sr33_hall_hri", "hall", [f"sprite_tea={R}/real2sim_5ce1f88e0dc44bdf9c41d10
 # ---------------------------------------------------------------- hotel gym (NAV-3, FINE-2, GRS-3)
 # 12-09: both gym tables stand against the wall (0 / 1 stances): NAV-3 stops on open floor 0.8-1.8 m from the table
 # facing it (bind.face_dist); GRS-3 (orange juice) and FINE-2 (battery) -> the dining table (user: 换个地方)
-proj("sr33_gym_cap", "gym", [f"orange2={U}/revo_orange2/orange2.usd"],
-     [t("nav3_point_rack", "nav_point", "S01", "{landmark: orange2, face_dist: [0.8, 1.8]}", "走到场地中间、面朝墙边小桌的指定位置停下",
-        "Drive to the marked point in the middle of the gym, facing the small table by the wall, and stop.", "NAV-3 酒店健身房：走到指定点")],
-     host="gpu8b", port=25100, title="NAV-3 酒店健身房 走到指定点")
+# 12-09: the gym's two tables are too small for the landmark (0.06 / 0.11 m2 free) -> the small lobby table S06 (user: 换个地方)
+proj("sr33_lobby_nav3", "lobby", [f"orange2={U}/revo_orange2/orange2.usd"],
+     [t("nav3_point_rack", "nav_goto", "S06", "{landmark: orange2}", "走到放着橙子的小桌旁边，面朝它停下",
+        "Go to the small table with the orange on it and stop facing it.", "NAV-3 酒店大厅：走到放橙子的小桌旁")],
+     host="gpu8b", port=25100, title="NAV-3 酒店大厅 走到小桌旁")
 proj("sr33_dining_gym", "dining", [f"battery={O}/real2sim_eval/put_battery/battery_v1/model_simready.usdc",
                                    f"holder={O}/real2sim_eval/put_battery/holder_v4/model_simready.usdc",
                                    f"oj={R}/real2sim_1a47f770de744fa3a4a4212179715061/asset.usda"],

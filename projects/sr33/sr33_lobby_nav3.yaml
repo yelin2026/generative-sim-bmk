@@ -1,13 +1,13 @@
-# sr33 (NAV-3 酒店健身房 走到指定点): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
-name: sr33_gym_cap
-out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_gym_cap"
+# sr33 (NAV-3 酒店大厅 走到小桌旁): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
+name: sr33_lobby_nav3
+out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_lobby_nav3"
 path_map:
   - ["{assets_root}", /geniesim_assets]
   - ["{genie_sim}", /workspace]
 scene:
-  usd: "{assets_root}/simready/scenes/real2sim/real2sim_d5c8c802f333d2a79a802a2ac4a5e528/bmk/scene.usda"
-  genie_scene_dir: simready/scenes/real2sim/real2sim_d5c8c802f333d2a79a802a2ac4a5e528/bmk/genie_g2
-  genie_scene_usd: simready/scenes/real2sim/real2sim_d5c8c802f333d2a79a802a2ac4a5e528/bmk/genie_g2/background.usda
+  usd: "{assets_root}/simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk/genie_g2
+  genie_scene_usd: simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk/genie_g2/background.usda
   sim_support: false
   freeze_props: true
   flat_supports: true
@@ -25,7 +25,7 @@ tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
-    - {id: nav3_point_rack, template: nav_point, src: S01, bind: {landmark: orange2, face_dist: [0.8, 1.8]}, name_zh: "NAV-3 酒店健身房：走到指定点", zh: ["走到场地中间、面朝墙边小桌的指定位置停下"], en: ["Drive to the marked point in the middle of the gym, facing the small table by the wall, and stop."]}
+    - {id: nav3_point_rack, template: nav_goto, src: S06, bind: {landmark: orange2}, name_zh: "NAV-3 酒店大厅：走到放橙子的小桌旁", zh: ["走到放着橙子的小桌旁边，面朝它停下"], en: ["Go to the small table with the orange on it and stop facing it."]}
 layout: {host: gpu8b, per_task: 4, min_layouts: 1, n_try: 3000}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 25100}}
@@ -36,4 +36,4 @@ external:
   bmk_repo: "{bmk_repo}"
   bmk_mirror: "{bmk_mirror}"
   genie_sim: "{genie_sim}"
-report: {name_zh: "NAV-3 酒店健身房 走到指定点"}
+report: {name_zh: "NAV-3 酒店大厅 走到小桌旁"}
