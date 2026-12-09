@@ -29,7 +29,7 @@ tasks:
   capability:
     - {id: fine2_battery, template: place_in_upright, src: S01, bind: {objs: [battery], container: holder}, name_zh: "FINE-2 四人餐厅：电池插进电池座", zh: ["把电池竖着插进电池座"], en: ["Insert the battery upright into the battery holder."]}
     - {id: grs3_oj, template: pick_lift, src: S01, bind: {obj: oj}, name_zh: "GRS-3 四人餐厅：拿起橙汁", zh: ["把桌上的橙汁瓶拿起来"], en: ["Pick up the bottle of orange juice from the table."]}
-layout: {host: gpu4, per_task: 4, min_layouts: 1, n_try: 3000}
+layout: {host: gpu4, per_task: 4, min_layouts: 1, n_try: 3000, irm: false}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 25970}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

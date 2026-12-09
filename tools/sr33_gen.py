@@ -286,7 +286,8 @@ proj("sr33_dining_gym", "dining", [f"battery={O}/real2sim_eval/put_battery/batte
         "Insert the battery upright into the battery holder.", "FINE-2 四人餐厅：电池插进电池座"),
       t("grs3_oj", "pick_lift", "S01", "{obj: oj}", "把桌上的橙汁瓶拿起来", "Pick up the bottle of orange juice from the table.",
         "GRS-3 四人餐厅：拿起橙汁")],
-     host="gpu4", port=25970, title="sr33 四人餐厅 插电池/拿橙汁（健身房资产）")
+     host="gpu4", port=25970, title="sr33 四人餐厅 插电池/拿橙汁（健身房资产）",
+     layout_extra=", irm: false")   # 12-09: IRM finds no stance for the 25 cm OJ bottle; random stances + the IK plan check do
 # ---------------------------------------------------------------- meeting room (PLC-3, FINE-3, FRC-3)
 proj("sr33_meet_cap", "meet", [f"yogurt={R}/real2sim_b4b8f762fbfa7734b1c485922d100f66/asset.usda",
                               f"saucer={U}/revo_saucer/saucer.usd",
