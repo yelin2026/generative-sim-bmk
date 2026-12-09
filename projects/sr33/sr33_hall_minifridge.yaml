@@ -1,13 +1,13 @@
-# sr33 (ART-1 酒店客房：开台面上的迷你冰箱): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
-name: sr33_room_fridge
-out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_room_fridge"
+# sr33 (ART-1 办公走廊：开吧台上的迷你冰箱): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
+name: sr33_hall_minifridge
+out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_hall_minifridge"
 path_map:
   - ["{assets_root}", /geniesim_assets]
   - ["{genie_sim}", /workspace]
 scene:
-  usd: "{assets_root}/simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/bmk/scene.usda"
-  genie_scene_dir: simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/bmk/genie_g2
-  genie_scene_usd: simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/bmk/genie_g2/background.usda
+  usd: "{assets_root}/simready/scenes/qiyu/8_office_hallway/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/qiyu/8_office_hallway/bmk/genie_g2
+  genie_scene_usd: simready/scenes/qiyu/8_office_hallway/bmk/genie_g2/background.usda
   sim_support: false
   freeze_props: true
   flat_supports: true
@@ -27,11 +27,11 @@ tasks:
   require_mobile_share: 0.0
   force_mobile: true
   max_tasks: 1
-  name_zh: "ART-1 酒店客房：开台面上的迷你冰箱"
-  zh: ["打开台面上迷你冰箱的门"]
+  name_zh: "ART-1 办公走廊：开吧台上的迷你冰箱"
+  zh: ["打开吧台上迷你冰箱的门"]
   en: ["Open the door of the mini fridge on the counter."]
-layout: {host: gpu4, per_task: 4, min_layouts: 1, n_try: 3000, art_in_place: true, art_on_counter: true}
-physics: {host: gpu4}
+layout: {host: gpu8b, per_task: 4, min_layouts: 1, n_try: 3000, art_in_place: true, art_on_counter: true}
+physics: {host: gpu8b}
 accept: {oracle: {port_base: 24000}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:
@@ -40,4 +40,4 @@ external:
   bmk_repo: "{bmk_repo}"
   bmk_mirror: "{bmk_mirror}"
   genie_sim: "{genie_sim}"
-report: {name_zh: "ART-1 酒店客房：开台面上的迷你冰箱"}
+report: {name_zh: "ART-1 办公走廊：开吧台上的迷你冰箱"}

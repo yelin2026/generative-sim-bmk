@@ -782,9 +782,9 @@ def _s_cloth_put(S, tp):
     yaw = st[2] + math.pi / 2 + math.radians(float(S.rng.uniform(-CLOTH_YAW_JITTER_DEG, CLOTH_YAW_JITTER_DEG)))
     # both inside the right arm's top-down reach (tools/cloth_reachmap.py, waist leant -0.45: base y -0.40 .. 0.05):
     # the towel ahead, the container on the right of it
-    tpl, tpoly = _place_rect(S, src, st, tid, removed, _box_zone(st, CLOTH_FWD, CLOTH_LAT), yaw, edge=0.03)
+    tpl, tpoly = _place_rect(S, src, st, tid, removed, _box_zone(st, (CLOTH_FWD[0], float((w.ctx.p.raw.get("layout") or {}).get("cloth_fwd_max", CLOTH_FWD[1]))), CLOTH_LAT), yaw, edge=0.03)
     cyaw = st[2] + math.radians(float(S.rng.uniform(-10, 10))) + (math.pi / 2 if ca.size[0] > ca.size[1] else 0.0)
-    cpl, cpoly = _place_rect(S, src, st, cid, removed, _box_zone(st, CONT_FWD, CONT_LAT), cyaw, avoid=[tpoly])
+    cpl, cpoly = _place_rect(S, src, st, cid, removed, _box_zone(st, (CONT_FWD[0], float((w.ctx.p.raw.get("layout") or {}).get("cont_fwd_max", CONT_FWD[1]))), CONT_LAT), cyaw, avoid=[tpoly])
     top = tpl.xyz[2] + float(ta.lo[2])
     tgt = _container_target(S, ca, cpl)
     # reach prefilter on the pinch only: the release above the container is decided by the genie IK check (s5 verify)

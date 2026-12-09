@@ -1,22 +1,17 @@
-# sr33 (sr33 酒店客房 递水/推纸巾盒): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
+# sr33 (GRS-7 酒店客房 拿熨斗): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
 name: sr33_room_cap
 out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_room_cap"
 path_map:
   - ["{assets_root}", /geniesim_assets]
   - ["{genie_sim}", /workspace]
 scene:
-  usd: "{assets_root}/simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/bmk_cap/scene.usda"
-  genie_scene_dir: simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/bmk_cap/genie_g2
-  genie_scene_usd: simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/bmk_cap/genie_g2/background.usda
+  usd: "{assets_root}/simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/bmk/genie_g2
+  genie_scene_usd: simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/bmk/genie_g2/background.usda
   sim_support: false
   freeze_props: true
   flat_supports: true
 assets:
-  - {id: water, path: "{assets_root}/simready/objects/real2sim/real2sim_cac08325136228959dc7cd59defc8881/asset.usda"}
-  - {id: person, path: "{assets_root}/objects/bmkgen_human/mannequin_receive_right/receiving.usda",
-     pose: {from: "{assets_root}/objects/behavior1k_dec/mannequin/nphsfp/usd/standing.usda", kind: receive, side: right},
-     provided: {annotation: {category: person, name_zh: 顾客, aliases: [person, customer]}, physics: {verified: true}}}
-  - {id: tissue, path: "{assets_root}/simready/objects/real2sim/real2sim_f3779b9f030d1d6848f69fc0d05107c9/asset.usda"}
   - {id: iron, path: "{assets_root}/simready/objects/real2sim/real2sim_385b44c65b4986b8b6240c04014e560e/asset.usda", rigid: true}
 robot:
   id: g2_crsb_90d
@@ -30,9 +25,7 @@ tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
-    - {id: grs7_iron, template: pick_lift, src: S04, bind: {obj: iron}, name_zh: "GRS-7 酒店客房：拿起熨斗", zh: ["把圆桌上的熨斗拿起来"], en: ["Pick up the iron from the round table."]}
-    - {id: hri1_handover_water, template: hri_handover, src: S06, bind: {obj: water, person: person}, name_zh: "HRI-1 酒店客房：递矿泉水给人", zh: ["把矿泉水递给那边站着的人"], en: ["Hand the bottle of water to the person standing over there."]}
-    - {id: frc1_push_tissue, template: nph_push_slide, src: S06, bind: {obj: tissue, push_m: 0.18}, name_zh: "FRC-1 酒店客房：推纸巾盒到标记处", zh: ["不要拿起来，把纸巾盒推到标记的位置"], en: ["Without picking it up, push the tissue box to the marked spot."]}
+    - {id: grs7_iron, template: pick_lift, src: S06, bind: {obj: iron}, name_zh: "GRS-7 酒店客房：拿起熨斗", zh: ["把台面上的熨斗拿起来"], en: ["Pick up the iron from the counter."]}
 layout: {host: gpu4, per_task: 4, min_layouts: 1, n_try: 3000}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 24100}}
@@ -43,4 +36,4 @@ external:
   bmk_repo: "{bmk_repo}"
   bmk_mirror: "{bmk_mirror}"
   genie_sim: "{genie_sim}"
-report: {name_zh: "sr33 酒店客房 递水/推纸巾盒"}
+report: {name_zh: "GRS-7 酒店客房 拿熨斗"}

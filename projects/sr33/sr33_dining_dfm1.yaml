@@ -1,13 +1,13 @@
 # sr33 (DFM-1 毛巾放进收衣篓): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
-name: sr33_lobby_dfm
-out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_lobby_dfm"
+name: sr33_dining_dfm1
+out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_dining_dfm1"
 path_map:
   - ["{assets_root}", /geniesim_assets]
   - ["{genie_sim}", /workspace]
 scene:
-  usd: "{assets_root}/simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk/scene.usda"
-  genie_scene_dir: simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk/genie_g2
-  genie_scene_usd: simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk/genie_g2/background.usda
+  usd: "{assets_root}/simready/scenes/robowild/dining_room_001/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/robowild/dining_room_001/bmk/genie_g2
+  genie_scene_usd: simready/scenes/robowild/dining_room_001/bmk/genie_g2/background.usda
   sim_support: false
   freeze_props: true
   flat_supports: true
@@ -31,8 +31,8 @@ tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
-    - {id: dfm1_towel_hamper, template: dfm_cloth_in, src: S05, bind: {obj: towel, container: hamper}, name_zh: "DFM-1 酒店大厅：毛巾放进收衣篓", zh: ["把桌上的毛巾放进编织收衣篓里"], en: ["Put the towel on the table into the woven laundry basket."]}
-layout: {host: gpu8b, per_task: 4, min_layouts: 1, n_try: 3000}
+    - {id: dfm1_towel_hamper, template: dfm_cloth_in, src: S01, bind: {obj: towel, container: hamper}, name_zh: "DFM-1 四人餐厅：毛巾放进收衣篓", zh: ["把桌上的毛巾放进编织收衣篓里"], en: ["Put the towel on the table into the woven laundry basket."]}
+layout: {host: gpu8b, per_task: 4, min_layouts: 1, n_try: 3000, cloth_fwd_max: 0.68}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 25700}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

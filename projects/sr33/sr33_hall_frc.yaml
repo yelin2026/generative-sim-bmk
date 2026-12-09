@@ -1,0 +1,39 @@
+# sr33 (FRC-1 办公走廊 推纸巾盒): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
+name: sr33_hall_frc
+out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_hall_frc"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/qiyu/8_office_hallway/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/qiyu/8_office_hallway/bmk/genie_g2
+  genie_scene_usd: simready/scenes/qiyu/8_office_hallway/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+assets:
+  - {id: tissue, path: "{assets_root}/simready/objects/real2sim/real2sim_f3779b9f030d1d6848f69fc0d05107c9/asset.usda"}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: frc1_push_tissue, template: nph_push_slide, src: S03, bind: {obj: tissue, push_m: 0.18}, name_zh: "FRC-1 办公走廊：推纸巾盒到标记处", zh: ["不要拿起来，把纸巾盒推到标记的位置"], en: ["Without picking it up, push the tissue box to the marked spot."]}
+layout: {host: gpu8b, per_task: 4, min_layouts: 1, n_try: 3000}
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 24150}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "FRC-1 办公走廊 推纸巾盒"}

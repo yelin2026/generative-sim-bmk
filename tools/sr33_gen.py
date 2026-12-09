@@ -95,19 +95,24 @@ CLOTH_ROBOT = ("  init_state: {body_state: [-0.6981123166979405, 1.3523379066598
                "  posture: false\n")
 
 # ---------------------------------------------------------------- hotel room (ART-1, HRI-1, FRC-1)
-art("sr33_room_fridge", "room", "mini_fridge", f"{A}/scenes/{SC['room']}/objects/real2sim_be0f983236a1ddb422d232c3c4b605ed/asset.usda",
-    "打开台面上迷你冰箱的门", "Open the door of the mini fridge on the counter.", "ART-1 酒店客房：开台面上的迷你冰箱", "gpu4", 24000,
-    lx=", art_on_counter: true")   # 12-09 user: 0.53 m fridge on the floor = handle at 0.4 m; on the counter instead
-proj("sr33_room_cap", "room", [f"water={R}/real2sim_cac08325136228959dc7cd59defc8881/asset.usda", PERSON,
-                               f"tissue={R}/real2sim_f3779b9f030d1d6848f69fc0d05107c9/asset.usda",
-                               f'{{id: iron, path: "{R}/real2sim_385b44c65b4986b8b6240c04014e560e/asset.usda", rigid: true}}'],
-     [t("grs7_iron", "pick_lift", "S04", "{obj: iron}", "把圆桌上的熨斗拿起来", "Pick up the iron from the round table.",
-        "GRS-7 酒店客房：拿起熨斗"),
-      t("hri1_handover_water", "hri_handover", "S06", "{obj: water, person: person}", "把矿泉水递给那边站着的人",
-        "Hand the bottle of water to the person standing over there.", "HRI-1 酒店客房：递矿泉水给人"),
-      t("frc1_push_tissue", "nph_push_slide", "S06", "{obj: tissue, push_m: 0.18}", "不要拿起来，把纸巾盒推到标记的位置",
-        "Without picking it up, push the tissue box to the marked spot.", "FRC-1 酒店客房：推纸巾盒到标记处")],
-     host="gpu4", port=24100, title="sr33 酒店客房 递水/推纸巾盒", hidden=["Object_06", "Object_05"], tag="cap")
+# 12-09: the hotel room is too tight for the G2 (counters <= 0.4 m2, 2-15 stances; the 43 x 39 cm mini fridge does not
+# fit on them). User: put the mini fridge on the water bar -> hallway pantry counter S03 (2.5 m2, 34 stances), the
+# tissue push there too; the handover needs open floor for the person -> hotel lobby (S04). The room keeps GRS-7.
+art("sr33_hall_minifridge", "hall", "mini_fridge", f"{A}/scenes/{SC['room']}/objects/real2sim_be0f983236a1ddb422d232c3c4b605ed/asset.usda",
+    "打开吧台上迷你冰箱的门", "Open the door of the mini fridge on the counter.", "ART-1 办公走廊：开吧台上的迷你冰箱", "gpu8b", 24000,
+    lx=", art_on_counter: true")
+proj("sr33_hall_frc", "hall", [f"tissue={R}/real2sim_f3779b9f030d1d6848f69fc0d05107c9/asset.usda"],
+     [t("frc1_push_tissue", "nph_push_slide", "S03", "{obj: tissue, push_m: 0.18}", "不要拿起来，把纸巾盒推到标记的位置",
+        "Without picking it up, push the tissue box to the marked spot.", "FRC-1 办公走廊：推纸巾盒到标记处")],
+     host="gpu8b", port=24150, title="FRC-1 办公走廊 推纸巾盒")
+proj("sr33_lobby_hri1", "lobby", [f"water={R}/real2sim_cac08325136228959dc7cd59defc8881/asset.usda", PERSON],
+     [t("hri1_handover_water", "hri_handover", "S04", "{obj: water, person: person}", "把矿泉水递给那边站着的人",
+        "Hand the bottle of water to the person standing over there.", "HRI-1 酒店大厅：递矿泉水给人")],
+     host="gpu4", port=24170, title="HRI-1 酒店大厅 递水")
+proj("sr33_room_cap", "room", [f'{{id: iron, path: "{R}/real2sim_385b44c65b4986b8b6240c04014e560e/asset.usda", rigid: true}}'],
+     [t("grs7_iron", "pick_lift", "S06", "{obj: iron}", "把台面上的熨斗拿起来", "Pick up the iron from the counter.",
+        "GRS-7 酒店客房：拿起熨斗")],
+     host="gpu4", port=24100, title="GRS-7 酒店客房 拿熨斗")
 # ---------------------------------------------------------------- office hallway (ART-2, GRS-1, LIQ-1)
 # ART-2 hallway fridge dropped 12-09 (user): the door has no handle geometry (only the skin + door racks)
 proj("sr33_hall_grs", "hall", [f"milk={R}/real2sim_0caa94e752b24f5daaa2369a3e01a126/asset.usda",
@@ -302,21 +307,23 @@ proj("sr33_dining_plc", "dining", [f"apple={U}/revo_apple/apple.usd", f'{{id: pl
 proj("sr33_meet_dfm", "meet", [TOWEL, f"rice_box={R}/real2sim_891254d063e6428ab4025b06b24fc55f/asset.usda"],
      [t("dfm3_cover_box", "dfm_cloth_cover", "S03", "{obj: towel, container: rice_box}", "用毛巾把桌上的保鲜盒盖住",
         "Cover the food container on the table with the towel.", "DFM-3 会议室：毛巾盖住保鲜盒")],
-     host="gpu8b", port=25500, title="DFM-3 会议室 毛巾盖盒", robot_extra=CLOTH_ROBOT)
+     host="gpu8b", port=25500, title="DFM-3 会议室 毛巾盖盒", robot_extra=CLOTH_ROBOT, layout_extra=", cloth_fwd_max: 0.68")
 print("written:", sorted(p.name for p in ROOT.glob("sr33_*.yaml")))
 
 # ---------------------------------------------------------------- 12-09 laundry has no free top (dryers stacked on washers):
 # laundry -> washer door (ART-7); DFM-1 -> hotel lobby, DFM-2 + LIQ-3 -> storeroom 2
 art("sr33_laundry_washer", "laundry", "washer", f"{A}/scenes/{SC['laundry']}/objects/real2sim_ca49945078927bb1f503d30f9caef561/asset.usda",
     "打开洗衣机的门", "Open the door of the washing machine.", "ART-7 酒店洗衣房：开洗衣机门", "gpu4", 25600)
-proj("sr33_lobby_dfm", "lobby", [TOWEL, f"hamper={R}/real2sim_00b1c213a52a53d4e43ce7d4fc42e7ab/asset.usda"],
-     [t("dfm1_towel_hamper", "dfm_cloth_in", "S05", "{obj: towel, container: hamper}", "把桌上的毛巾放进编织收衣篓里",
-        "Put the towel on the table into the woven laundry basket.", "DFM-1 酒店大厅：毛巾放进收衣篓")],
-     host="gpu8b", port=25700, title="DFM-1 毛巾放进收衣篓", robot_extra=CLOTH_ROBOT)
+# 12-09: the lobby tables (<= 0.9 m2 free, stance >= 0.47 m from the edge) fit the towel or the 40 x 35 cm hamper, not
+# both -> the dining table (1.86 m2, 63 stances); layout.cloth_fwd_max 0.68 (towel centre ahead, default 0.62)
+proj("sr33_dining_dfm1", "dining", [TOWEL, f"hamper={R}/real2sim_00b1c213a52a53d4e43ce7d4fc42e7ab/asset.usda"],
+     [t("dfm1_towel_hamper", "dfm_cloth_in", "S01", "{obj: towel, container: hamper}", "把桌上的毛巾放进编织收衣篓里",
+        "Put the towel on the table into the woven laundry basket.", "DFM-1 四人餐厅：毛巾放进收衣篓")],
+     host="gpu8b", port=25700, title="DFM-1 毛巾放进收衣篓", robot_extra=CLOTH_ROBOT, layout_extra=", cloth_fwd_max: 0.68")
 proj("sr33_store_dfm", "store", [TOWEL],
      [t("dfm2_fold_towel", "dfm_cloth_fold", "S05", "{obj: towel}", "把铺平的毛巾对折", "Fold the spread-out towel in half.",
         "DFM-2 库房2：毛巾对折")],
-     host="gpu8b", port=25800, title="DFM-2 毛巾对折", robot_extra=CLOTH_ROBOT, tag="dfm")
+     host="gpu8b", port=25800, title="DFM-2 毛巾对折", robot_extra=CLOTH_ROBOT, tag="dfm", layout_extra=", cloth_fwd_max: 0.68")
 GL = R + "/real2sim_1a695864fd71415ea469effeac11c272/generated"
 proj("sr33_store_liq", "store", [f'{{id: glass_water, path: "{GL}/asset_fluid.usda", keep_colliders: true, '
                                 f'provided: {{annotation: {{category: cup, name_zh: 烟色玻璃杯, aliases: [glass of water, smoky glass]}}}}}}'],
