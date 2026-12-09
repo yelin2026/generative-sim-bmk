@@ -1,13 +1,13 @@
-# sr33 (LIQ-2 四人餐厅 倒水): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
-name: sr33_dining_liq
-out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_dining_liq"
+# sr33 (LIQ-2 办公走廊 倒水): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
+name: sr33_hall_liq2
+out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_hall_liq2"
 path_map:
   - ["{assets_root}", /geniesim_assets]
   - ["{genie_sim}", /workspace]
 scene:
-  usd: "{assets_root}/simready/scenes/robowild/dining_room_001/bmk/scene.usda"
-  genie_scene_dir: simready/scenes/robowild/dining_room_001/bmk/genie_g2
-  genie_scene_usd: simready/scenes/robowild/dining_room_001/bmk/genie_g2/background.usda
+  usd: "{assets_root}/simready/scenes/qiyu/8_office_hallway/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/qiyu/8_office_hallway/bmk/genie_g2
+  genie_scene_usd: simready/scenes/qiyu/8_office_hallway/bmk/genie_g2/background.usda
   sim_support: false
   freeze_props: true
   flat_supports: true
@@ -31,12 +31,12 @@ tasks:
     template: "{assets_root}/simready/scenes/robowild/dining_room_001/objects/robowild_dark_handleless_cup/model_fluid_tpl.usda"
     sources: [dark_cup]
     receivers: [bowl]
-    surfaces: [S01]
+    surfaces: [S03]
     min_in: 0.6
     max_spill: 0.15
     grasp: body
     put_back: false
-    name_zh: "LIQ-2 四人餐厅：深色杯的水倒进白色餐碗"
+    name_zh: "LIQ-2 办公走廊：深色杯的水倒进白色餐碗"
     zh: ["把深色杯子里的水倒进白色餐碗里"]
     en: ["Pour the water from the dark cup into the white bowl."]
 layout: {host: gpu4, per_task: 4, min_layouts: 1, n_try: 3000}
@@ -49,4 +49,4 @@ external:
   bmk_repo: "{bmk_repo}"
   bmk_mirror: "{bmk_mirror}"
   genie_sim: "{genie_sim}"
-report: {name_zh: "LIQ-2 四人餐厅 倒水"}
+report: {name_zh: "LIQ-2 办公走廊 倒水"}

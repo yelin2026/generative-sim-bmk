@@ -303,16 +303,17 @@ proj("sr33_meet_cap", "meet", [f"yogurt={R}/real2sim_b4b8f762fbfa7734b1c485922d1
         "Hold the tissue box by both sides with both hands, lift it and set it down beside.", "FRC-3 会议室：双手夹抬纸巾盒")],
      host="gpu8b", port=25200, title="sr33 会议室 放杯托/插笔/双手夹抬")
 # ---------------------------------------------------------------- dining room (LIQ-2, PLC-2, DFM-3)
-proj("sr33_dining_liq", "dining", [f'{{id: dark_cup, path: "{DIN}/robowild_dark_handleless_cup/model_fluid.usda", keep_colliders: true, '
+# 12-09: dining S01 reach 0/2464 (cup + bowl not both in reach from the table edge) -> hallway counter (LIQ-1 pour 4/4 there)
+proj("sr33_hall_liq2", "hall", [f'{{id: dark_cup, path: "{DIN}/robowild_dark_handleless_cup/model_fluid.usda", keep_colliders: true, '
                                   f'provided: {{annotation: {{category: cup, name_zh: 深色杯子, aliases: [dark cup, cup of water]}}}}}}',
                                   f'{{id: bowl, path: "{DIN}/robowild_white_serving_bowl/model_fluid.usda", keep_colliders: true, '
                                   f'provided: {{annotation: {{category: bowl, name_zh: 白色餐碗, aliases: [white bowl, serving bowl]}}}}}}'],
      tasks_raw=(f'  templates: [pour]\n  require_mobile_share: 0.0\n  max_tasks: 1\n  pour:\n'
                 f'    template: "{DIN}/robowild_dark_handleless_cup/model_fluid_tpl.usda"\n'
-                f'    sources: [dark_cup]\n    receivers: [bowl]\n    surfaces: [S01]\n    min_in: 0.6\n    max_spill: 0.15\n'
-                f'    grasp: body\n    put_back: false\n    name_zh: "LIQ-2 四人餐厅：深色杯的水倒进白色餐碗"\n'
+                f'    sources: [dark_cup]\n    receivers: [bowl]\n    surfaces: [S03]\n    min_in: 0.6\n    max_spill: 0.15\n'
+                f'    grasp: body\n    put_back: false\n    name_zh: "LIQ-2 办公走廊：深色杯的水倒进白色餐碗"\n'
                 f'    zh: ["把深色杯子里的水倒进白色餐碗里"]\n    en: ["Pour the water from the dark cup into the white bowl."]\n'),
-     host="gpu4", port=25300, title="LIQ-2 四人餐厅 倒水", robot_extra=LIQ_ROBOT)
+     host="gpu4", port=25300, title="LIQ-2 办公走廊 倒水", robot_extra=LIQ_ROBOT)
 proj("sr33_dining_plc", "dining", [f"apple={U}/revo_apple/apple.usd", f'{{id: plate, path: "{U}/revo_plate/plate.usd", provided: {{annotation: {{container_inner: {{lo: [-0.10, -0.10, 0.0], hi: [0.10, 0.10, 0.10]}}}}}}}}'],
      [t("plc2_apple_plate", "phy_stack", "S01", "{objs: [apple], container: plate}", "把苹果放到白色圆盘上",
         "Put the apple on the white plate.", "PLC-2 四人餐厅：苹果放到圆盘上")],
