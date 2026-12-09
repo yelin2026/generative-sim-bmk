@@ -174,6 +174,9 @@ CARRY_DRIVE_YAW_DEG = 30.0
 CARRY_DRIVE_CHUNK = 30             # control steps per inference while holding (free driving: 90)
 
 # ---------------------------------------------------------------- arm-aware drive clearance (stage s5, 2026-11-26)
+ARM_ARM_CLEAR_M = 0.02             # left vs right arm capsules (primitives.arms_gap) along every two-arm motion: genie's G2 has
+                                   # no self-collision, so arms planned one at a time passed through each other unstopped
+                                   # (12-09 DFM-2 towel fold L0/L1: the right forearm swept across the left on the approach)
 DRIVE_SCENE_CLEAR_M = 0.04         # base box + both arms (+ held object) vs static scene colliders along every drive leg
                                    # (cola L1 fell in a 0.78 m bar aisle: the idle left arm stood 0.46 m out to the side
                                    # and the base turned while driving; s5 only kept the base centre 0.37 m clear)

@@ -664,6 +664,7 @@ CLOTH_FOLD_OVER_M = 0.01      # fold: carry the corner this far past the near co
                               # the top layer then sprang back towards the fold to 6.3 cm)
 CLOTH_RETREAT_UP_M = 0.30     # fold: hands this high above the table before going home
 CLOTH_YAWS = (0.0, 90.0, 45.0, -45.0, 135.0)   # top-down hand: finger axis in the base frame
+CLOTH_ARM_CANDS = 6     # two-arm cloth fold: branches kept per arm, paired cheapest first under rules.ARM_ARM_CLEAR_M
 
 
 def _cloth_world(cpl, am, lx, ly, dz=0.0):
@@ -755,19 +756,25 @@ def _plan_cloth(plan: dict, s: dict, stance, q0, home, log):
     waist = plan["init_state"]["body_state"]
     sides = list(s["hands"])
     rng = np.random.default_rng(0)
-    sel, errs = {}, []
+    cands, errs, arms = {}, [], {}
+    arms_all = {sd: Arm(sd, waist, plan["ik_cfg"], plan.get("posture")) for sd in ("left", "right")}
+    two = len(sides) > 1
     for sd in sides:
         arm = Arm(sd, waist, plan["ik_cfg"], plan.get("posture"))     # project robot.posture (false: filter off) like every other planner
+        arms[sd] = arm
         P = [np.array(_yaw_to_base(stance, ph["pts"][sd])) for ph in phases]
-        done = False
+        found = []
         for yd in CLOTH_YAWS:
-            if done:
+            if len(found) >= CLOTH_ARM_CANDS:
                 break
             Rc = frame([0, 0, -1], [math.cos(math.radians(yd)), math.sin(math.radians(yd)), 0])
             seen = set()
-            for _ in range(160):
+            for it in range(160):
+                if len(found) >= CLOTH_ARM_CANDS:
+                    break
                 seed = np.array(q0, float)
-                seed[arm.sl] = rng.uniform(arm.lo, arm.hi)
+                if it:                       # the start posture first: the branch nearest home moves least on the way
+                    seed[arm.sl] = rng.uniform(arm.lo, arm.hi)
                 try:
                     q = arm.solve(P[0], Rc, seed)
                 except arm.IKErr:
@@ -777,7 +784,7 @@ def _plan_cloth(plan: dict, s: dict, stance, q0, home, log):
                     continue
                 seen.add(key)
                 try:
-                    app = arm.interp(q0, q)
+                    app = _detour(arm, arms_all, q0, q)
                     segs, qq, Rk = [], q, Rc
                     for a_, b_ in zip(P[:-1], P[1:]):
                         # the hand may turn about the vertical between phases (the cloth pin keeps world offsets, the
@@ -795,16 +802,44 @@ def _plan_cloth(plan: dict, s: dict, stance, q0, home, log):
                             raise last
                         segs.append(seg)
                         qq = seg[-1]
-                    hm = arm.interp(qq, home)
+                    hm = _detour(arm, arms_all, qq, home)
                 except PlanError as e:
                     errs.append(f"{sd} yaw {yd:g}: {e}"[:100])
                     continue
-                sel[sd] = (arm, app, segs, hm)
-                log(f"[primitives] cloth {s.get('mode')} {sd}: finger yaw {yd:g}, start {np.round(P[0], 3).tolist()}")
-                done = True
-                break
-        if sd not in sel:
+                cost = float(np.abs(np.asarray(q)[arm.sl] - np.asarray(q0, float)[arm.sl]).max()) + arm.posture_cost([q, qq])
+                found.append((cost, yd, (arm, app, segs, hm)))
+        if not found:
             raise PlanError(f"cloth {s.get('mode')}: no {sd}-arm branch through the phases: " + "; ".join(errs[-3:]))
+        cands[sd] = sorted(found, key=lambda v: v[0])
+
+    def merged(pick):
+        """the executed trajectory of this choice of branches (approach, phases, home), as the steps below build it"""
+        tr = _merge_arms(q0, [(v[0], v[1]) for v in pick.values()])
+        q = tr[-1]
+        for i in range(len(phases) - 1):
+            t = _merge_arms(q, [(v[0], v[2][i]) for v in pick.values()])
+            tr += t
+            q = t[-1]
+        return tr + _merge_arms(q, [(v[0], v[3]) for v in pick.values()])
+
+    # the arms are solved one at a time (a lone arm may sweep through the resting one too): keep the cheapest choice
+    # whose capsules stay rules.ARM_ARM_CLEAR_M apart along the whole executed motion
+    import itertools
+    combos = sorted((sum(cands[sd][k][0] for sd, k in zip(sides, ks)), ks)
+                    for ks in itertools.product(*[range(len(cands[sd])) for sd in sides]))
+    sel, worst = None, None
+    for _, ks in combos:
+        pick = {sd: cands[sd][k][2] for sd, k in zip(sides, ks)}
+        gap, at = arms_gap(arms_all, merged(pick), stride=2)
+        if gap >= rules.ARM_ARM_CLEAR_M:
+            sel = pick
+            log(f"[primitives] cloth {s.get('mode')} {'+'.join(sides)}: branch {ks} of {[len(cands[sd]) for sd in sides]}, "
+                f"finger yaw {[cands[sd][k][1] for sd, k in zip(sides, ks)]}, arms {gap:.3f} m apart")
+            break
+        worst = gap if worst is None else max(worst, gap)
+    if sel is None:
+        raise PlanError(f"cloth {s.get('mode')}: the two arms come within {worst:.3f} m of each other "
+                        f"(< {rules.ARM_ARM_CLEAR_M} m) on every branch choice ({len(combos)})")
     both = len(sides) > 1
     grip = lambda g, n: ({"kind": "grip", "grip": g, "n": n, "both": True} if both else _grip(g, n))  # noqa: E731
     out = [_jt(_merge_arms(q0, [(v[0], v[1]) for v in sel.values()]), "cloth_approach")]
@@ -1424,6 +1459,54 @@ def arm_capsules(L):
         n = max(1, int(np.ceil(np.linalg.norm(b - a) / 0.03)))
         pts += [a + (b - a) * k / n for k in range(n + 1)]
     return np.array(pts), np.full(len(pts), ARM_LINK_RADIUS_M)
+
+
+def _detour(arm, arms_all: dict, qa, qb):
+    """joint path qa -> qb of one arm that keeps rules.ARM_ARM_CLEAR_M from the other arm (held as in qa): the straight
+    joint interpolation first, then two-leg detours that move the shoulder (first 2 / 3 / 4 joints) or the wrist first.
+    12-09 DFM-1 / DFM-3: the right hand crossed to y +0.22 halfway through home -> pre-grasp, through the resting left
+    arm, although both end postures were clear. Returns the straight path when none clears (the caller's check rejects)"""
+    import numpy as np
+    qa, qb = np.asarray(qa, float), np.asarray(qb, float)
+    idx = list(range(arm.sl.start, arm.sl.stop))
+    tries, first_err = [None], None
+    for k in (2, 3, 4):
+        tries += [idx[:k], idx[k:]]
+    straight = None
+    for sub in tries:
+        try:
+            if sub is None:
+                path = arm.interp(qa, qb)
+                straight = path
+            else:
+                qm = qa.copy()
+                qm[sub] = qb[sub]
+                path = arm.interp(qa, qm) + arm.interp(qm, qb)
+        except PlanError as e:
+            first_err = first_err or e
+            continue
+        if arms_gap(arms_all, path, stride=2)[0] >= rules.ARM_ARM_CLEAR_M:
+            return path
+    if straight is None:
+        raise first_err
+    return straight
+
+
+def arms_gap(arms: dict, traj, stride: int = 1):
+    """(smallest surface gap [m], its index in traj) between the left and right arm capsules (arm_capsules of
+    Arm.link_points: shoulder .. gripper centre, ARM_LINK_RADIUS_M) over the 14-joint postures traj. The two arms are
+    planned one at a time and genie's G2 has no self-collision, so arms that cross in joint space are not stopped in
+    the sim (rules.ARM_ARM_CLEAR_M)"""
+    import numpy as np
+    best, at = float("inf"), -1
+    for k in range(0, len(traj), max(1, int(stride))):
+        a, ra = arm_capsules(arms["left"].link_points(traj[k]))
+        b, rb = arm_capsules(arms["right"].link_points(traj[k]))
+        d = np.linalg.norm(a[:, None, :] - b[None, :, :], axis=2) - ra[:, None] - rb[None, :]
+        g = float(d.min())
+        if g < best:
+            best, at = g, k
+    return best, at
 
 
 def object_points(hand, obj):

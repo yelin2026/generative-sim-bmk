@@ -385,6 +385,21 @@ class FollowCam:
         return list(self.eye), target
 
 
+def foreign_refs(inputs: dict, out_root: str) -> List[str]:
+    """bmkgen_out paths in the task's background / scene.usda that belong to another out dir of the same project name
+    (out_root = the run's project out, container path). The genie task files are shared by name: a copy of the project
+    elsewhere rewrites them, and the replay then loads the copy's scene (12-05 ART-1 L1-L4: fridge missing)"""
+    import re
+    rel = str(out_root).replace("/geniesim_assets/", "", 1).strip("/")
+    name = rel.rsplit("/", 1)[-1]
+    txt = str(inputs.get("background") or "")
+    sc = Path(str(inputs.get("scene") or ""))
+    if sc.is_file():
+        txt += "\n" + sc.read_text(errors="replace")
+    refs = set(re.findall(r"bmkgen_out/[^\"'@\s,\]\)]+", txt))
+    return sorted(r for r in refs if f"/{name}/" in f"/{r}" and not (r + "/").startswith(rel + "/"))
+
+
 def task_inputs(task: str, genie_root: str = GENIE_ROOT, assets_root: str = ASSETS_ROOT) -> dict:
     """background scene, task scene.usda, robot USD + base prim of a genie eval task"""
     gs = Path(genie_root) / GS_REL
@@ -715,6 +730,11 @@ def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
         size = LIQUID_MIN_SIZE           # liquid tasks: at 480 x 360 the glass / stream are a few pixels
     frames = read_frames(hook, period, episode_end(result))
     inputs = ep.get("inputs") or task_inputs(task)       # hand-built genie tasks: give background / scene / robot directly
+    if ep.get("out_root") and not ep.get("inputs"):
+        bad = foreign_refs(inputs, ep["out_root"])
+        if bad:
+            raise RuntimeError(f"{task}: its genie task files point into another copy of the project ({bad[0]} ...), not "
+                               f"{ep['out_root']}; rerun s6 of the project, then render again")
     rec = {"hook": str(hook), "out": str(out), "task": task, "frames": len(frames), "speed": speed, "fps": fps,
            "sim_s": round(frames[-1]["t"] - frames[0]["t"], 2), "success": res.get("success"),
            "end_reason": res.get("end_reason"), "inputs": inputs, "read_s": round(time.time() - t0, 1)}

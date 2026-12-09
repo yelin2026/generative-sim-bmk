@@ -734,6 +734,31 @@ def robot_spawn_z(usd: Optional[str], start) -> float:
     return round(max(0.0, max(h) + ROBOT_SPAWN_CLEAR_M), 4) if h else 0.0
 
 
+def scene_owner(scene_usd: str) -> str:
+    """the out dir (relative to the assets root) a bmkgen task scene belongs to: bmkgen_out/.../<project>/scenes/x.usda
+    -> bmkgen_out/.../<project>; '' for scenes that are not bmkgen task scenes"""
+    s = str(scene_usd or "").replace("/geniesim_assets/", "", 1).lstrip("/")
+    return s.rsplit("/scenes/", 1)[0] if s.startswith("bmkgen_out/") and "/scenes/" in s else ""
+
+
+def check_owner(task_json: Path, scene_usd: str):
+    """genie task files are named after the project (bmkgen_<name>_*), not its out dir: a copy of a project with the same
+    name and another out (12-05 fastpath_test/nine_frg_g2m) overwrote the files of bmkgen_out/20261204/nine_frg_g2m, so
+    its videos and its re-exported package pointed at the copy (fridge missing). Refuse unless
+    BMKGEN_GENIE_TAKEOVER=1 (then the other project's genie files are this project's from now on)."""
+    if not task_json.exists() or os.environ.get("BMKGEN_GENIE_TAKEOVER") == "1":
+        return
+    try:
+        old = scene_owner(json.loads(task_json.read_text())["scene"]["scene_usd"])
+    except (ValueError, KeyError, TypeError):
+        return
+    new = scene_owner(scene_usd)
+    if old and new and old != new:
+        raise RuntimeError(f"genie task {task_json.stem} belongs to {old}, this project writes {new}: two projects with "
+                           f"the same name would overwrite each other's genie files. Rename this project (name:) or set "
+                           f"BMKGEN_GENIE_TAKEOVER=1 to take the task over")
+
+
 def write_task_files(gs: Path, name: str, rc: dict, start, scene_usd: str, scene_dir: str, objs: List[dict],
                      acts: List[tuple], instruction: str, t_max_steps: int, start_z: float = 0.0,
                      app: Optional[dict] = None) -> List[Path]:
@@ -764,6 +789,7 @@ def write_task_files(gs: Path, name: str, rc: dict, start, scene_usd: str, scene
     }
     files = []
     p = gs / f"benchmark/config/eval_tasks/{name}.json"
+    check_owner(p, scene_usd)
     p.write_text(json.dumps(ev, indent=2)); files.append(p)
     p = gs / f"config/{name}.yaml"
     ak = {"physics_step": int(rc["physics_step"]), "enable_rate_limit": True, "enable_ros": False, **(app or {})}

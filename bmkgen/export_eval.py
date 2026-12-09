@@ -275,6 +275,13 @@ def build(project_path: str, select: str = "passed", variants: bool = False, des
     (pdir / "manifest.json").write_text(json.dumps(entries, indent=1, ensure_ascii=False))
     # bmkgen-made assets outside the out dir (objects/bmkgen_*: FEM cloth towels bmkgen/cloth.py, posed people
     # bmkgen/human_pose.py) travel with the package: the whole asset dir, not a base asset the evaluating machine has
+    # a project of the same name with another out dir rewrote the genie files (12-05 ART-1 package -> fastpath_test copy)
+    own = out.name
+    foreign = sorted(r for r in clo.outside if r.startswith("bmkgen_out/") and f"/{own}/" in f"/{r}")
+    if foreign:
+        raise RuntimeError(f"the genie task files point into another out dir of project {own}: {foreign[:3]} ... "
+                           f"({len(foreign)} files). Another copy of this project overwrote them; rerun s6 of this project "
+                           f"(--force s6_build) before exporting")
     for cr in [r for r in clo.outside if r.startswith("objects/bmkgen_")]:
         clo.outside.pop(cr)
         src = clo.assets / cr
