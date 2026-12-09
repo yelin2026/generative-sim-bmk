@@ -282,10 +282,24 @@ def pick_surfaces(entry: dict, usable: List, used: Dict[str, int]):
 
 
 # ============================================================================= s5 samplers
+def _stance_samplers(robot) -> bool:
+    """the store samplers without an IRM (robots/g1_layouts.py) with the stance geometry of a robot plugin
+    (RobotPlugin.stance_geom: Unitree G1, Galaxea R1 Pro)"""
+    k = (robot or {}).get("kind")
+    if k in (None, "", "g2", "generic"):
+        return False
+    from . import robot_api
+    p = robot_api.stage_plugin(robot)
+    return bool(p is not None and p.uses_stance_samplers(robot))
+
+
 def sample(S):
     """s5_layout.Sampler -> Layout for a capability template"""
     tp = CAP_TEMPLATES[S.t.template]
     fn = globals()["_s_" + tp["sampler"]]
+    if _stance_samplers(S.w.ctx.p.robot):   # G1 / plugin robots (R1 Pro): no IRM, own stance rules (robots/g1_layouts.py)
+        from .robots import g1_layouts
+        fn = g1_layouts.SAMPLERS.get(tp["sampler"], fn)
     L = fn(S, tp)
     if tp["sampler"] in IRM_RESTANCE:
         L = _irm_restance(S, L)

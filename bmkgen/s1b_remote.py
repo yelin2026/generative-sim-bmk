@@ -114,6 +114,7 @@ export BMKGEN_GPU=$G
 echo "[s1b_remote] GPU $G ($F MB free, allowed {" ".join(allowed)}), {len(jobs)} Kit processes"
 CODE=$(mktemp -d /tmp/bmkgen_s1b_XXXXXX)      # local copy, like tools/devbox_isaac.sh (Kit started from CPFS aborted now and then)
 cp -r {q(rdir)}/code/bmkgen $CODE/
+[ -d {q(rdir)}/code/robots ] && cp -r {q(rdir)}/code/robots $CODE/     # robot plugins (bmkgen/robot_api.py)
 one() {{   # one Kit process; a run without a result file is tried again, 3 tries ("terminate called" or a traceback at
            # SimulationApp start on the loaded devbox, 2026-11-28: 1-3 of 3 starts failed at load 120-250)
   for t in 1 2 3; do

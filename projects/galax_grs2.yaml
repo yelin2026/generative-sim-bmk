@@ -1,0 +1,36 @@
+# Galaxea R1 Pro + Wuji Hand 2.2 version (12-07, robot.preset r1pro, docs/R1PRO.md) of projects/g1_cart_grs2.yaml / of projects/nine_cart_grs2.yaml: same scene / objects / task, layouts resampled for the R1 Pro
+# 9 类 GRS-2 货架 -> 购物车 (12-04): shelf front grasp on the north wall lower layer, drop into the cart parked beside
+name: galax_grs2_r1pro
+out: "{assets_root}/bmkgen_out/20261204_galax/galax_grs2_r1pro"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/store/return_juice/background.usda"
+  genie_scene_dir: background/sandbox/store/return_juice
+  genie_scene_usd: background/sandbox/store/return_juice/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_store_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: cola, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda"}
+  - {id: shopping_cart, path: "{assets_root}/objects/benchmark/shopping_cart/benchmark_shopping_cart_000/Aligned.usda"}
+robot: {preset: r1pro}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: grs2_shelf_to_cart, template: shelf_to_cart, src: north_wall_shelf_3_lower, bind: {objs: [cola], container: shopping_cart},
+       name_zh: "GRS-2 货架→购物车：从货架层上拿一瓶饮料放进购物车", zh: ["把货架上的可乐拿下来，放进旁边的购物车里"],
+       en: ["Take the cola from the shelf and put it into the shopping cart next to you."]}
+layout: {host: gpu8b, per_task: 6, min_layouts: 5, n_try: 3000}
+physics: {host: gpu8b, local_fallback: false, workers: 1}   # never Isaac on the workstation; 1 Kit (mm-dev8 pid limit: 2 of 3 Kits aborted 12-07)
+accept: {oracle: {port_base: 24300}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

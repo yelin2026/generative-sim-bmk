@@ -25,6 +25,33 @@ import sys
 from pathlib import Path
 
 
+def _robot_export(a):
+    """evaluation packages of robot plugins that do not run in genie_sim (RobotPlugin.export; G1: bmkgen-eval-g1/1,
+    R1 Pro: bmkgen-eval-r1pro/1), one package per task. None = genie (export_eval)"""
+    from . import robot_api
+    from .pipeline import Ctx, Project
+    p = Project.load(a.project)
+    r = p.robot or {}
+    plug = robot_api.stage_plugin(r)
+    if plug is None:
+        return None
+    build = lambda tid: plug.export(a.project, tid, max_layouts=a.max_layouts or 5, dest=a.dest or "")      # noqa: E731
+    ctx = Ctx(p, llm_enabled=False)
+    tf = ctx.art / "s4_tasks" / "tasks.json"
+    tids = [t["task_id"] for t in json.loads(tf.read_text())] if tf.exists() else []
+    if not tids:
+        print(f"no tasks in {tf}", file=sys.stderr)
+        return 1
+    bad = 0
+    for tid in tids:
+        try:
+            build(tid)
+        except Exception as e:  # noqa: BLE001 - a task without an accepted layout: the others still export
+            print(f"[export] {tid}: {type(e).__name__}: {e}", file=sys.stderr)
+            bad += 1
+    return 0 if bad < len(tids) else 1
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["batch"]:                    # 8-GPU host batch driver (tools/sim_batch.py), its own arguments
@@ -103,6 +130,9 @@ def main(argv=None):
     if a.cmd == "export":
         from . import export_eval
         pick = json.loads(Path(a.pick).read_text()) if a.pick else None
+        other = _robot_export(a)          # G1 / robot plugins (R1 Pro): their own package format, one per task
+        if other is not None:
+            sys.exit(other)
         if a.per_task:
             infos = export_eval.build_per_task(a.project, select=a.select, variants=a.variants, dest=a.dest, tar=not a.no_tar,
                                                max_layouts=a.max_layouts, pick=pick)

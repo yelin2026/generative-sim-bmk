@@ -97,6 +97,12 @@ def run(ctx) -> dict:
             except Exception as e:
                 errors[f"{t.task_id}/{L.name}"] = f"{type(e).__name__}: {e}"
         keep[t.task_id] = ok
+    from .. import robot_api
+    plug = robot_api.stage_plugin(getattr(ctx.p, "robot", None))
+    if plug is not None:            # robot plugin (robots/<repo>): its task files / manifest / plans; None = genie G2
+        res = plug.s6_build(ctx, tasks, keep, scene, assets, card, errors)
+        if res is not None:
+            return res
     man = genie_task.build_all(ctx, tasks, keep, scene, assets, card)
     if mark_hold_provided(ctx, man):
         (ctx.out / "manifest_g2m.json").write_text(json.dumps(man, indent=1, ensure_ascii=False))
@@ -116,3 +122,4 @@ def run(ctx) -> dict:
     ctx.log(f"[s6] {len(man)} genie tasks for {sum(1 for t in tasks if keep[t.task_id])} specs; {len(errors)} layouts failed")
     return {"ok": bool(man), "genie_tasks": len(man), "failed": errors,
             "tasks": [m["task"] for m in man], "sim_version": sv}
+

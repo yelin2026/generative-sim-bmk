@@ -159,6 +159,16 @@ def _card(ctx) -> Optional[RobotCard]:
 def _rig(ctx, card, cfg) -> dict:
     """gripper rig for the grasp tests, from the robot card (G2 link naming: gripper_<s>_{center,base,support}_link)"""
     usd = (card.usd if card else "") or ctx.p.robot.get("usd", "")
+    from .. import robot_api
+    plug = robot_api.stage_plugin(ctx.p.robot)
+    if plug is not None:                 # robot plugin (robots/<repo>): its rig, None = the code below
+        rg = plug.s1b_rig(ctx, card, cfg)
+        if rg is not None:
+            return rg
+    from .. import dexhand
+    h = dexhand.name_of(ctx.p.robot)
+    if h != "gripper":                   # dexterous hand: its links / drive (bmkgen/dexhand.py)
+        return dexhand.rig(h, ctx.ctr(usd), "right", float(cfg.get("gripper_force", dexhand.preset(h)["grip_force"])))
     arm = next((x for x in (card.arms if card else []) if x.name.startswith("r")), None) or (card.arms[0] if card and card.arms else None)
     grip = (card.grippers.get(arm.name) if card and arm else None)
     ee = arm.ee_link if arm else "gripper_r_center_link"

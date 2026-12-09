@@ -628,16 +628,21 @@ def run(ctx) -> dict:
     r = ctx.p.robot
     out = ctx.path(STAGE, "robot_card.json").parent
     gs_root = ctx.p.external.get("genie_sim", "")
-    urdf_path = ctx.local(r["urdf"])
+    from .. import robot_api
+    plug = robot_api.stage_plugin(r)                        # robot plugin (robots/<repo>: Unitree G1, Galaxea R1 Pro ...)
+    urdf_path = ctx.local(r.get("urdf") or (plug.s3_default_urdf(r) if plug is not None else "") or "")
     urdf = kin.URDF(urdf_path, search_roots=[ctx.local(gs_root) + "/source"] if gs_root else [])
-    g2 = _is_g2(urdf)
-    prof = _g2_profile(ctx, urdf) if g2 else _generic_profile(ctx, urdf)
+    pprof = plug.s3_profile(ctx, r, urdf) if plug is not None else None
+    r1 = pprof is not None                                  # plugin profile: the plugin's card hooks below
+    g2 = not r1 and _is_g2(urdf)
+    prof = _g2_profile(ctx, urdf) if g2 else pprof if r1 else _generic_profile(ctx, urdf)
     if not prof["arms"]:
         return {"ok": False, "reason": "no arm chain found (see review item s3_robot.arms)"}
-    ctx.log(f"[{STAGE}] {'G2 profile' if g2 else 'generic profile'}: arms {[a['name'] for a in prof['arms']]}, "
+    ctx.log(f"[{STAGE}] {'G2 profile' if g2 else f'{plug.name} plugin profile' if r1 else 'generic profile'}: arms {[a['name'] for a in prof['arms']]}, "
             f"{len(prof['arms'][0]['joints'])} joints per chain")
 
-    card = RobotCard(robot_id=r.get("id", urdf.name), usd=r.get("usd", ""), urdf=r["urdf"], root_prim="/genie" if g2 else "/World/Robot")
+    card = RobotCard(robot_id=r.get("id", urdf.name), usd=r.get("usd", ""), urdf=r.get("urdf") or ((plug.s3_urdf_ref(r) or urdf_path) if r1 else urdf_path),
+                     root_prim="/genie" if g2 else "/World/Robot")
     src = card.source
     # ---- base
     fp = _footprint(urdf, prof)
@@ -647,7 +652,20 @@ def run(ctx) -> dict:
     card.base_height_m = round(fp.get("base_height", 0.0), 4)
     card.footprint_radius_m = round(fp.get("radius", 0.25), 3)
     src.update(mobile="provided", base="code", base_height_m="code", footprint_radius_m="code")
-    if usd_z is not None and abs(usd_z - card.base_height_m) > 0.005:
+    for k in ("base_height_m", "footprint_radius_m"):        # own robots: values the URDF cannot tell (mount height)
+        if r.get(k) is not None:
+            setattr(card, k, float(r[k]))
+            src[k] = "provided"
+    if r1:                                                # plugin robot: its base values (RobotPlugin.s3_base)
+        plug.s3_base(ctx, r, card, src)
+    elif r.get("base"):
+        card.base, src["base"] = str(r["base"]), "provided"
+    if not g2 and not r1 and r.get("base_height_m") is None and not prof["wheel_links"]:
+        ctx.review.add(f"{STAGE}.mount_height", STAGE, "Height of the robot base_link above the floor is unknown (no wheels in "
+                       "the URDF; reach maps assume 0 m): set robot.base_height_m (a table-top arm: the table height)",
+                       proposed=0.0, source="default")
+        card.todo.append("base_height_m")
+    if usd_z is not None and abs(usd_z - card.base_height_m) > 0.005 and not (r1 and not plug.s3_check_usd_z):
         ctx.review.add(f"{STAGE}.base_height", STAGE, f"base_link height from the wheels {card.base_height_m} m differs from the "
                        f"USD root translate {usd_z} m: which one does the simulator use?", proposed=usd_z, source="code")
         card.todo.append("base_height_m")
@@ -659,6 +677,10 @@ def run(ctx) -> dict:
     # ---- grippers
     gw_all = {}
     for side, g in prof["grippers"].items():
+        pg = plug.s3_gripper(ctx, r, side, g) if r1 else None
+        if pg is not None:                                  # plugin robot: its gripper / hand values
+            card.grippers[side], gw_all[side] = pg
+            continue
         w = _gripper_widths(urdf, g)
         mx = w.get("open_q", {}).get("width")
         mn = w.get("closed_q", {}).get("width", 0.0)
@@ -688,11 +710,17 @@ def run(ctx) -> dict:
         "platform": r.get("platform"), "robot_cfg": r.get("robot_cfg"),
         "base": {"footprint": fp, "usd_root_z": usd_z},
     }
+    if r1:
+        pc = plug.s3_control(ctx, r, prof, usd_z)
+        if pc is not None:
+            card.control = pc
     src["control"] = "code"
-    card.cameras = _cameras(urdf, r.get("robot_cfg", "")) if g2 else []
+    card.cameras = _cameras(urdf, r.get("robot_cfg", "")) if g2 else (plug.s3_cameras(ctx, r) or []) if r1 else []
     src["cameras"] = "provided" if card.cameras else "default"
     # ---- FK check vs genie
-    fkc = fk_check_genie(ctx, urdf, prof["arms"]) if g2 else {"ok": None, "reason": "no reference FK for this robot"}
+    fkc = fk_check_genie(ctx, urdf, prof["arms"]) if g2 else {"ok": None, "reason": (
+        plug.s3_fk_note(r) or "no reference FK for this robot") if r1
+        else "no reference FK for this robot"}
     (out / "fk_check.json").write_text(json.dumps(fkc, indent=1))
     if fkc.get("ok") is not True:
         ctx.review.add(f"{STAGE}.fk_check", STAGE, "FK of the URDF chain was not confirmed against the simulator's FK",
@@ -727,6 +755,8 @@ def run(ctx) -> dict:
     # ---- spec sheet
     gw = {"max_width_m": card.grippers[card.arms[0].name].max_width_m} if card.grippers else {}
     card.spec_sheet = spec_sheet(ctx, card, gw)
+    if r1:                                                  # plugin robot: measured values (e.g. footprint_m)
+        plug.s3_spec_sheet(ctx, r, card)
     src["spec_sheet"] = "llm" if card.spec_sheet.get("status") == "ok" else "default"
     (out / "spec_sheet.json").write_text(json.dumps(card.spec_sheet, ensure_ascii=False, indent=1))
     card.todo = sorted(set(card.todo))

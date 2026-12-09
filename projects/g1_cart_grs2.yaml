@@ -1,0 +1,38 @@
+# Unitree G1 version (12-07) of projects/nine_cart_grs2.yaml: same scene / objects / task, robot.preset g1, layouts resampled for the G1
+# 9 类 GRS-2 货架 -> 购物车 (12-04): shelf front grasp on the north wall lower layer, drop into the cart parked beside
+name: g1_cart_grs2
+out: "{assets_root}/bmkgen_out/20261204_unitree/g1_cart_grs2"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/store/return_juice/background.usda"
+  genie_scene_dir: background/sandbox/store/return_juice
+  genie_scene_usd: background/sandbox/store/return_juice/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_store_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: cola, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda"}
+  - {id: shopping_cart, path: "{assets_root}/objects/benchmark/shopping_cart/benchmark_shopping_cart_000/Aligned.usda"}
+robot: {preset: g1}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: grs2_shelf_to_cart, template: shelf_to_cart, src: north_wall_shelf_3_lower, bind: {objs: [cola], container: shopping_cart},
+       name_zh: "GRS-2 货架→购物车：从货架层上拿一瓶饮料放进购物车", zh: ["把货架上的可乐拿下来，放进旁边的购物车里"],
+       en: ["Take the cola from the shelf and put it into the shopping cart next to you."]}
+# shelf_grasp_reach_max_m: accept 20261205_001714 - level shelf grasp approach stalled for every item 0.630-0.631 m ahead of
+# the base (L2 L3 L5), succeeded at 0.593-0.620 (L0 L1 L4 L6 L7)
+layout: {host: gpu4, per_task: 6, min_layouts: 5, n_try: 3000, shelf_grasp_reach_max_m: 0.625}
+physics: {host: gpu4b}
+accept: {oracle: {port_base: 23300}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

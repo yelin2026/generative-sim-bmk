@@ -17,6 +17,7 @@
 - 参考手册（全部命令、项目字段、各阶段产物）：`docs/USAGE.md`
 - 设计（架构、阶段接口、数据结构）：`docs/design.html`
 - 本机配置（主机、路径、容器、GPU）：`docs/SITE.md`
+- 机器人插件（宇树 G1、星海图 R1 Pro、智元 G2 灵巧手，submodule `robots/`；默认 G2 夹爪不需要插件）：`docs/ROBOT_PLUGINS.md`
 - 开发约定：`CONTRIBUTING.md`
 
 ## 1. 前提
@@ -50,6 +51,7 @@ genie_sim 只放一份，放在 evaluate_sim_bmk 下面：evaluate_sim_bmk 本�
 ```bash
 git clone --recurse-submodules git@github.com:yelin2026/generative-sim-bmk.git && cd generative-sim-bmk
 # 已经 clone 过（没带子模块）：git submodule update --init --recursive
+# 机器人插件是私有子模块（robots/unitree_g1、robots/galaxea_r1pro、robots/agibot_g2）：没有权限时跳过它们，默认 G2 夹爪照常可用
 # 拉下来的是 evaluate_sim_bmk/（评测代码）和它里面的 evaluate_sim_bmk/genie_sim_maxinsights/（genie_sim 源码）
 tools/setup_venv.sh --test            # 建 .venv，pip install -r requirements.txt，跑全部单元测试（约 1 分钟）
 cp sites/example.yaml ~/.config/bmkgen/site.yaml   # 新机器：写上本机的 genie_sim / 资产 / 容器（见 docs/SITE.md）

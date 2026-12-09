@@ -7,6 +7,7 @@ paths:
   assets_root: "{home}/codes/genie_sim_assets"
   bmk_repo: "{repo}/evaluate_sim_bmk"   # submodule (git clone --recurse-submodules)
   bmk_mirror: "{genie_sim}/output/evaluate_sim_bmk"
+  g1_loco: "{repo}/evaluate_sim_bmk/unitree_g1_loco"      # Unitree G1 locomotion (robot.preset g1); or e.g. ~/g1_loco_share/g1_loco_20261130
   curobo_python: "{home}/venvs/curobo_bmk/bin/python"     # optional; missing = CPU fallback
 container:
   name: geniesim4                                         # docker container running the genie_sim / Isaac Sim 6.2 image
@@ -23,6 +24,7 @@ hosts:
   gpu8: null                                              # drop the workstation's remote hosts
   gpu4: null
   gpu4b: null
+  gpu8b: null
   # my-gpu-box:                                           # a remote multi-GPU host for batch runs (sim_batch) / s5 / s1b
   #   ssh: me@gpu-box
   #   kind: hostenv                                       # ctr (containerd + rootfs) | hostenv (image rootfs on the host)

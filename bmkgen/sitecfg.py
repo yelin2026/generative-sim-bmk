@@ -42,6 +42,7 @@ DEFAULTS: Dict[str, Any] = {
         "assets_root": "/home/yelin/codes/genie_sim_assets",            # genie_sim assets (= /geniesim_assets in the container)
         "bmk_repo": "{repo}/evaluate_sim_bmk",                       # evaluate_sim_bmk submodule (bmk spec, judge hook, runner)
         "bmk_mirror": "{genie_sim}/output/evaluate_sim_bmk",       # the copy the container runs
+        "g1_loco": "{repo}/evaluate_sim_bmk/unitree_g1_loco",       # Unitree G1 locomotion (robot.preset g1): nested submodule
         "curobo_python": "/home/yelin/codes/venvs/curobo_bmk/bin/python",   # optional cuRobo venv (requirements-curobo.txt)
         "scene_cache": "~/.cache/bmkgen/scene_cloud",
     },
@@ -106,6 +107,24 @@ DEFAULTS: Dict[str, Any] = {
             "forbidden_gpus": [],
             "max_slots_per_gpu": 3,                                     # batch cap when --host-slots does not name it (pid limit)
             "s5_workers": 64,                                           # devbox pid limit, see s5_remote
+            "s5_verify_procs": 48,
+        },
+        "gpu8b": {                                                    # 8-GPU devbox mm-dev8 (12-07, R1 Pro BMKs), same CPFS sim_root
+            "ssh": "mm-dev8",
+            "kind": "hostenv",
+            "sim_root": "/mnt/training/robot_learning/users/yelin/sim",
+            "host_python": "python3",
+            "bmkgen_python": "{sim_root}/venvs/bmkgen/bin/python",
+            "isaac_python": "{sim_root}/bin/geniesim-host-env.sh python3",
+            "host_env": "{sim_root}/bin/geniesim-host-env.sh",
+            "tmp_root": "{sim_root}/tmp",
+            "genie_versions": "{sim_root}/genie_sim_versions",
+            "path_map": [["{assets_root}", "{sim_root}/genie_sim_assets"], ["{genie_sim}", "{sim_root}/codes/genie_sim"]],
+            "isaac_path_map": [["{assets_root}", "/geniesim_assets"]],
+            "gpus": [1, 2, 3, 4, 5, 7],
+            "forbidden_gpus": [0, 6],
+            "max_slots_per_gpu": 3,
+            "s5_workers": 64,
             "s5_verify_procs": 48,
         },
     },
@@ -269,7 +288,7 @@ def shell_env(devbox: Optional[str] = None) -> Dict[str, str]:
     return {k: str(v) for k, v in e.items() if v}
 
 
-PROJECT_VARS = ("home", "genie_sim", "assets_root", "bmk_repo", "bmk_mirror")
+PROJECT_VARS = ("home", "genie_sim", "assets_root", "bmk_repo", "bmk_mirror", "g1_loco")
 
 
 def project_vars() -> Dict[str, str]:
@@ -279,7 +298,7 @@ def project_vars() -> Dict[str, str]:
 
 
 def expand_project(d: Dict[str, Any]) -> Dict[str, Any]:
-    """a project dict with {genie_sim} {assets_root} {bmk_repo} {bmk_mirror} {home} replaced by the site's values
+    """a project dict with {genie_sim} {assets_root} {bmk_repo} {bmk_mirror} {g1_loco} {home} replaced by the site's values
     (other {...} text is left alone), path_map defaulting to the site's container.path_map and external.{bmk_repo,
     bmk_mirror, genie_sim} to the site paths. A project written with absolute paths comes back unchanged."""
     v = project_vars()

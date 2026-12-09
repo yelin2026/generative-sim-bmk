@@ -264,6 +264,9 @@ def null_step(q):
     return res
 
 
+TOUCHDOWN_DZ_M = 0.003     # place 'down' with touchdown: the held item rose this much relative to the hand -> stop
+
+
 def obj_hand_dist(tg, obj):
     o, g = (tg.get("objects") or {}).get(obj), (tg.get("gripper_center") or {}).get(ARM)
     if o is None or g is None:
@@ -516,6 +519,19 @@ def step(req):
             st["traj"], st["k"], st["n"], st["alt_used"] = done + w["alt"], 0, 1, True
             log(event="approach_stall", i=st["i"], jerr=jerr, back=len(done), alt=len(w["alt"]))
             adv = False
+        if w.get("touchdown") and st["held_obj"]:
+            # dexterous-hand place (primitives: plan hand != gripper): the 2-point pinch lets the item pivot, so stop
+            # lowering once its bottom is down - the item rises in the hand by TOUCHDOWN_DZ_M (12-08 wuji_grs1 L0/L3/L5:
+            # the closing tilted the lotion 4-8 deg, it touched the counter early, the hand kept pressing and it fell)
+            o, g = (tg.get("objects") or {}).get(st["held_obj"]), (tg.get("gripper_center") or {}).get(ARM)
+            if o is not None and g is not None:
+                rel = float(o[2]) - float(g[2])
+                if st.get("td0") is None or st["n"] == 1:
+                    st["td0"] = rel
+                elif rel - st["td0"] > TOUCHDOWN_DZ_M and not adv:
+                    st["jhold"] = np.array(q, float) if len(q) == 14 else st["jhold"]
+                    st["k"], adv = len(traj), True
+                    log(event="touchdown", i=st["i"], n=st["n"], rise_mm=round((rel - st["td0"]) * 1000, 1))
         info.update(name=w["name"], k=st["k"], jerr=jerr, hand_b=(tg.get("gripper_center") or {}).get(ARM))
         if len(q) == 14:                      # recorded arm joints: s8 posture check (bmkgen/posture.recorded_segments)
             info["q"] = [round(float(v), 4) for v in q]

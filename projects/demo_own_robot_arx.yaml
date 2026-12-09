@@ -1,0 +1,37 @@
+# Own-robot example (capability level "kinematic"): a robot with URDF only and no simulator backend.
+# The pipeline builds tasks, judge cards, layouts and reach maps (s0..s5) and stops before the simulator stages
+# (review item pipeline.kinematic_only). Robot: ARX dual arm from genie_sim on a mobile base.
+# Same scene and objects as feas3_fine_grip.yaml.
+name: demo_own_robot_arx
+out: "{assets_root}/bmkgen_out/demo_own_robot_arx"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/laboratory/laboratory_2/background.usda"
+  genie_scene_dir: background/laboratory/laboratory_2
+assets:
+  - {id: pen, path: "{assets_root}/objects/benchmark/pen/benchmark_pen_000/Aligned.usda"}
+  - {id: pen_cup, path: "{assets_root}/objects/iros/pen_cup/iros_pen_cup_000/Aligned.usda"}
+  - {id: keycap, path: "{assets_root}/objects/benchmark/keycap/benchmark_keycap_002/Aligned.usda"}
+  - {id: block, path: "{assets_root}/objects/benchmark/building_blocks/benchmark_building_blocks_000/Aligned.usda"}
+  - {id: screwdriver, path: "{assets_root}/objects/behavior1k_dec/screwdriver/irtslw/usd/irtslw.usd"}
+  - {id: tray, path: "{assets_root}/objects/benchmark/material_tray/benchmark_material_tray_000/Aligned.usda"}
+robot:
+  id: arx_dual
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/arx/arx.urdf"
+  mobile: true               # on a mobile base (Aloha-style); with mobile: false this lab has no one-stance task (s4 says so)
+  base_height_m: 0.80        # mounted 0.80 m up: the URDF cannot tell (s3 asks for it when missing)
+tasks:
+  templates: [put_in_container, pick_place]
+  require_mobile_share: 0.5
+  max_tasks: 8
+layout: {}
+physics: {}
+llm: {enabled: false}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

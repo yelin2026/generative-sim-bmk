@@ -164,6 +164,50 @@ def gripper_width(ctx):
     return DEFAULT_GRIPPER_MAX_W, "default"
 
 
+def gripper_pad_tip(ctx) -> float:
+    p = ctx.art / "s3_robot" / "robot_card.json"
+    try:
+        return float((RobotCard.load(p).control or {}).get("pad_tip_m") or 0.0) if p.exists() else 0.0
+    except Exception:
+        return 0.0
+
+
+def gripper_pad_width(ctx) -> float:
+    """finger pad width of the robot's gripper when its card names one (robot_card control.pad_width_m: the G1 Dex1 pads
+    are 28.4 mm); 0 = unknown (G2: no filter)"""
+    p = ctx.art / "s3_robot" / "robot_card.json"
+    try:
+        return float((RobotCard.load(p).control or {}).get("pad_width_m") or 0.0) if p.exists() else 0.0
+    except Exception:
+        return 0.0
+
+
+PAD_FLOOR_CLEAR_M = 0.003       # side grasps: the pads' lowest point at least this far above the object's bottom
+TIP_FLOOR_CLEAR_M = 0.004       # top grasps: fingertips at least this far above the support (the planner's descent)
+MIN_PAD_CONTACT_M = 0.008       # ... and at least this much pad length on the object above that
+
+
+def top_height_ok(g, bottom_z: float, top_z: float, pad_tip: float) -> bool:
+    """a near-vertical approach on a table: the fingertips stop TIP_FLOOR_CLEAR_M above the support, the pads' contact
+    zone ends pad_tip before the tips, so the object must rise MIN_PAD_CONTACT_M above that (G1 Dex1: >= 14.5 mm; the
+    11 mm keycap is not top-graspable from a table: s1b's narrow pedestal lets the tips pass below it, a table does not)"""
+    if abs(float(np.asarray(g.approach, float)[2])) < 0.5:
+        return True
+    return top_z - bottom_z >= TIP_FLOOR_CLEAR_M + pad_tip + MIN_PAD_CONTACT_M
+
+
+def pad_floor_ok(g, bottom_z: float, pad_w: float) -> bool:
+    """a near-horizontal approach (|approach z| < 0.5) puts the pad width axis (closing x approach) close to vertical:
+    the pads then reach pad_w / 2 below the grasp point and would sit in the support (11-30 Dex1 sub-test T4: a 15 mm
+    box pinched from the side on a table -> pads 6.7 mm inside the table, PhysX blow-up at the first step). Top grasps
+    pass: their depth is the planner's choice"""
+    ap, cl = np.asarray(g.approach, float), np.asarray(g.closing, float)
+    if abs(ap[2]) >= 0.5:
+        return True
+    x = np.cross(cl, ap)
+    return float(g.pos[2]) - pad_w / 2 * abs(float(x[2]) / max(np.linalg.norm(x), 1e-9)) >= bottom_z + PAD_FLOOR_CLEAR_M
+
+
 # ----------------------------------------------------------------------------- one asset
 def annotate_one(ctx, m: AssetMeta, maxw: float, wsrc: str, pool=None):
     """pass 1 (everything but the physics values): returns (meta, mesh, future of the material votes).
@@ -598,6 +642,23 @@ def _grasps(ctx, m: AssetMeta, st, vis, maxw, wsrc):
                 gs = sorted(gs, key=lambda g: -g.score)[:24]
                 m.notes.append(f"box colliders: {n0} mesh grasps -> {sum(g.source == 'code' for g in gs)} on the boxes, "
                                f"+{sum(g.source == 'code:colliders' for g in gs)} sampled on the boxes")
+    pad_w = gripper_pad_width(ctx)
+    if pad_w and not m.articulated:
+        lo, hi = geom.bbox(vis)
+        bottom, top = float(lo[2]), float(hi[2])
+        n0 = len(gs)
+        gs = [g for g in gs if pad_floor_ok(g, bottom, pad_w)]
+        if len(gs) < n0:
+            m.notes.append(f"{n0 - len(gs)} side grasps dropped: the {pad_w * 1000:.1f} mm pads would reach into the support "
+                           f"(grasp point < {pad_w / 2 * 1000 + PAD_FLOOR_CLEAR_M * 1000:.0f} mm above the bottom)")
+        pad_tip = gripper_pad_tip(ctx)
+        if pad_tip:
+            n1 = len(gs)
+            gs = [g for g in gs if top_height_ok(g, bottom, top, pad_tip)]
+            if len(gs) < n1:
+                m.notes.append(f"{n1 - len(gs)} top grasps dropped: object {1000 * (top - bottom):.0f} mm tall, the pads reach "
+                               f"it only {1000 * (TIP_FLOOR_CLEAR_M + pad_tip):.1f} mm above the support (need "
+                               f"{1000 * MIN_PAD_CONTACT_M:.0f} mm contact)")
     m.grasps = gs
     m.source["grasps"] = "code"
     m.source["gripper_width"] = wsrc

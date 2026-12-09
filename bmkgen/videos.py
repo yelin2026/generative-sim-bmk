@@ -131,8 +131,9 @@ def _hostenv_cmd(ctx, jf: Path, stamp: str, log=print):
     code = f"{h['tmp_root']}/bmkgen_videos_{stamp}"
     rj = f"{code}/{jf.name}"
     subprocess.run(["ssh", h["ssh"], f"mkdir -p {code}"], check=True, timeout=120)
-    subprocess.run(["rsync", "-a", "--exclude", "__pycache__", str(REPO / "bmkgen"), str(REPO / "tools"), f"{h['ssh']}:{code}/"],
-                   check=True, timeout=600)
+    subprocess.run(["rsync", "-a", "--exclude", "__pycache__", "--exclude", ".git", str(REPO / "bmkgen"), str(REPO / "tools")]
+                   + ([str(REPO / "robots")] if (REPO / "robots").is_dir() else []) + [f"{h['ssh']}:{code}/"],
+                   check=True, timeout=600)    # robots/: robot plugin submodules (bmkgen/robot_api.py)
     subprocess.run(["scp", "-q", str(jf), f"{h['ssh']}:{rj}"], check=True, timeout=120)
     gpus = [str(g) for g in h.get("gpus") or [0] if str(g) not in {str(x) for x in h.get("forbidden_gpus") or []}]
     q = subprocess.run(["ssh", h["ssh"], "nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits"],

@@ -1,0 +1,72 @@
+# GRS-1 灵巧手：工作台抓苹果送到收银台
+# 12-07 Sharpa Wave 灵巧手验证（bmkgen/dexhand.py, robot.hand: sharpa），派生自 projects/nine_grs.yaml
+name: dex_grs1_g2m
+out: '{assets_root}/bmkgen_out/20261207_sharpa/dex_grs1_g2m'
+path_map:
+- - '{assets_root}'
+  - /geniesim_assets
+- - '{genie_sim}'
+  - /workspace
+scene:
+  usd: '{assets_root}/background/sandbox/store/return_juice_tbl/background.usda'
+  genie_scene_dir: background/sandbox/store/return_juice_tbl
+  genie_scene_usd: background/sandbox/store/return_juice_tbl/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided:
+    scene_meta: '{assets_root}/bmkgen_out/mk_a2_tbl_g2m/artifacts/s2_scene/scene_meta.json'
+assets:
+- id: apple
+  path: '{assets_root}/objects/access_fruit/apple/apple.usd'
+  provided:
+    annotation:
+      category: fruit
+      name_zh: 苹果
+      aliases:
+      - apple
+- id: cola
+  path: '{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda'
+robot:
+  hand: sharpa
+  id: g2_crsb_90d_sharpa
+  platform: g2_crsb_90d
+  mobile: true
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+  - id: grs_table_to_counter
+    template: place_on
+    src: S12
+    dst: S19
+    bind:
+      obj: apple
+    name_zh: GRS-1 从工作台抓取后移动到另一张台面放下
+    zh:
+    - 把工作台上的苹果拿起来，送到收银台上放下
+    en:
+    - Pick up the apple on the work table, carry it to the checkout counter and put it down.
+layout:
+  host: gpu4b
+  per_task: 6
+  min_layouts: 5
+  n_try: 3000
+physics:
+  host: gpu4b
+accept:
+  oracle:
+    port_base: 23600
+llm:
+  enabled: true
+  backend: gemini
+  model: gemini-4-argon
+  fallback_models:
+  - gemini-4-hydrogen
+  effort: high
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: '{bmk_repo}'
+  bmk_mirror: '{bmk_mirror}'
+  genie_sim: '{genie_sim}'

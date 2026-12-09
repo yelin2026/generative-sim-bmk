@@ -61,7 +61,8 @@ from . import s1b_physics
 needs_isaac = False
 SIM_VERSION = True                  # the input hash includes the genie_sim / G2 control version (bmkgen/sim_version.py)
 PROJECT_KEYS: list = ["assets", "robot", "layout"]   # layout: 12-05, its per_task / knobs changed nothing before
-CODE_DEPS: list = ["nav.py", "kin.py", "reach_check.py", "primitives.py", "genie_task.py", "irm.py", "cap_tasks.py", "posture.py"]
+CODE_DEPS: list = ["nav.py", "kin.py", "reach_check.py", "primitives.py", "genie_task.py", "irm.py", "cap_tasks.py", "posture.py", "robots/g1_layouts.py",
+]          # robot plugins (robots/<repo>): their files are hashed through pipeline._plugin_digest
 
 PKG = Path(__file__).resolve().parents[1]
 FIXTURE = PKG / "tests" / "fixtures" / "kosmo_tasks.json"
@@ -138,6 +139,8 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #                     of the plan check); constraint_raw_share of the draws (seeded) stay unconstrained. The cart park gap
 #                     / stance >= FLOOR_OBJ_DRIVE_CLEAR_M from the cart applies always. 12-08 A/B (6 workers): plc3 12/12
 #                     in 124 vs 1226 tries, CPU -91 %; grs3 6/6 vs 5/6, CPU -76 %; other templates unchanged
+#   (robot plugins read their own layout keys here, e.g. curobo_prefilter / curobo_python of the R1 Pro
+#                     plugin robots/galaxea_r1pro: RobotPlugin.s5_accept_check)
 PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported": False, "verify_rounds": 3, "workers": 0,
                  "verify_reserve": 1, "give_up_any": None, "plan_attempts_max": 8,
                  "plan_carry_replans_max": 3,  # PLAN_ATTEMPTS_MAX / PLAN_CARRY_REPLANS_MAX
@@ -174,6 +177,31 @@ VERIFY_RESERVE = 1               # with verify_expand: sample per_task + this ma
 FALLBACK_R = (0.35, 0.75)        # horizontal distance from the base centre
 FALLBACK_Z = (0.60, 1.30)        # height above the floor
 FALLBACK_ANG = {"right": (-100.0, 40.0), "left": (-40.0, 100.0)}   # deg, 0 = straight ahead, + = left
+
+
+ZONE_ANG_OTHER_DEG = 40.0        # sector half angle for robots other than the G2 (shorter arms: +-60 deg puts objects
+                                 # beside the body, out of reach; 11-30 G1 / ARX demos)
+
+
+def reach_zone(card, fp=None):
+    """(object ring, stance-to-edge range, sector half angle) for the robot: the G2 constants for a G2 card (genie root
+    prim /genie) or a card without reach summaries; else from the card's counter-height top-grasp reach xmax (s3
+    summary counter_slice_x_range; side reach when there is no top reach) and the footprint front f: the base stands
+    >= f + ROBOT_START_CLEARANCE_M from the edge, objects lie between 5 cm past that and 0.95 xmax within
+    +-ZONE_ANG_OTHER_DEG, the stance range ends 10 cm short of the ring's outer radius (an object >= 10 cm in from the edge)"""
+    if card is None or card.root_prim == "/genie":
+        return ZONE_R, rules.STANCE_TO_EDGE_M, ZONE_ANG_DEG
+    def _x(ap):
+        xs = [((v.get("summary") or {}).get(ap) or {}).get("counter_slice_x_range") for v in (card.reach or {}).values()
+              if isinstance(v, dict)]
+        return max((x[1] for x in xs if x), default=None)
+    xmax = _x("top") or _x("side")
+    if not xmax:
+        return ZONE_R, rules.STANCE_TO_EDGE_M, ZONE_ANG_DEG
+    front = fp.front if fp is not None else float(card.footprint_radius_m or 0.25)
+    lo = round(front + rules.ROBOT_START_CLEARANCE_M, 3)
+    zone = (round(lo + 0.05, 3), round(max(lo + 0.10, 0.95 * float(xmax)), 3))
+    return zone, (lo, round(max(lo, zone[1] - 0.10), 3)), ZONE_ANG_OTHER_DEG
 
 
 # ============================================================================= reach
@@ -288,6 +316,7 @@ class World:
         cp = ctx.art / "s3_robot" / "robot_card.json"
         self.card = RobotCard.load(cp) if cp.exists() else None
         self.fp = nav.footprint_from_card(self.card)
+        self.zone_r, self.stance_dist, self.zone_ang = reach_zone(self.card, self.fp)
         self.assets: Dict[str, AssetInfo] = {}
         self._stances: Dict[str, list] = {}
         self._dfield: Dict[tuple, np.ndarray] = {}
@@ -312,7 +341,16 @@ class World:
         self._planner = None
         self._scene = None
         self._irm = None
-        if self.reach_model == "kin":
+        self.plan_model = "g2"
+        if self.card is not None and self._plugin() is not None:
+            # robot plugin (robots/<repo>: Unitree G1, Galaxea R1 Pro + Wuji ...): its plan model (reference-solution IK), stance ring and
+            # cfg switches (RobotPlugin.s5_setup); s5_plan_check decides each layout
+            self._plugin().s5_setup(self)
+        elif self.reach_model == "kin" and self.card.root_prim != "/genie":
+            # the plan check runs the reference-solution planner (bmkgen/primitives.py): G2 arms and genie robot config
+            ctx.log(f"[s5] plan check off: the reference-solution planner models the G2 only ({self.card.robot_id})")
+            self.cfg["plan_check"] = False
+        elif self.reach_model == "kin":
             try:
                 from .. import genie_task
                 self.rc = genie_task.robot_cfg(ctx.p, self.card)
@@ -325,6 +363,13 @@ class World:
                 self.cfg["plan_check"] = False
 
     # ---------------------------------------------------------------- planner model
+    def _plugin(self):
+        """robot plugin owning this robot's stage logic (bmkgen/robot_api.py), None for the core robots"""
+        if not hasattr(self, "_plug"):
+            from .. import robot_api
+            self._plug = robot_api.stage_plugin(getattr(self.ctx.p, "robot", None))
+        return self._plug
+
     def metas(self) -> Dict[str, AssetMeta]:
         """s1 AssetMeta of every annotated asset (what primitives.build_plan reads)"""
         if self._metas is None:
@@ -558,7 +603,7 @@ class World:
     def stances(self, s: Surface) -> list:
         """stance candidates of a surface that connect to the main walkable region (not behind walls)"""
         if s.name not in self._stances:
-            c = nav.stance_candidates(s, self.fp.front, rules.STANCE_TO_EDGE_M, self.grid, step=0.10, n_dist=4, fp=self.fp)
+            c = nav.stance_candidates(s, self.fp.front, self.stance_dist, self.grid, step=0.10, n_dist=4, fp=self.fp)
             self._stances[s.name] = [q for q in c if self.on_main(q["xy"])]
         return self._stances[s.name]
 
@@ -873,7 +918,7 @@ class Sampler:
             raise SampleError(f"no stance at {s.name}")
         if need_area > 0:
             reg = self.w.free_region(s, removed).buffer(-(radius + rules.PLACE_EDGE_MARGIN_M))
-            c = [q for q in c if reg.intersection(_sector(q["xy"], q["yaw"])).area >= need_area]
+            c = [q for q in c if reg.intersection(_sector(q["xy"], q["yaw"], self.w.zone_r, self.w.zone_ang)).area >= need_area]
             if not c:     # told apart from "no stance": 12-05 HRI-3 moved to a table whose sectors were all too small
                 raise SampleError(f"no stance at {s.name} with a free placing sector >= {need_area:.3f} m2")
         if need_targets is not None:
@@ -885,7 +930,7 @@ class Sampler:
 
     def place_objs(self, s: Surface, stance, aids, removed=(), taken=None, prims=None) -> List[Placement]:
         region = self.w.free_region(s, removed)
-        zone = _sector(stance[:2], stance[2])
+        zone = _sector(stance[:2], stance[2], self.w.zone_r, self.w.zone_ang)
         out, taken = [], list(taken or [])
         for aid in aids:
             a = self.w.asset(aid)
@@ -963,7 +1008,7 @@ class Sampler:
             st2 = self.stance(dst, need_area=0.005, removed=removed, radius=a.radius)
         else:
             st2 = st1
-        region = self.w.free_region(dst, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M)).intersection(_sector(st2[:2], st2[2]))
+        region = self.w.free_region(dst, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M)).intersection(_sector(st2[:2], st2[2], self.w.zone_r, self.w.zone_ang))
         if dst.name == src.name:
             region = region.difference(_pt(plc[0].xyz[:2]).buffer(0.30))
         g = _sample_point(self.rng, region)
@@ -1180,7 +1225,7 @@ class Sampler:
         found = None
         for _ in range(POUR_STANCE_TRIES):          # the reach sector of one stance is small (11-30: mostly 0.01-0.09 m2)
             st = self.stance(src, need_area=POUR_MIN_AREA_M2, removed=removed, radius=min(ja.radius, ca.radius))
-            zone = _sector(st[:2], st[2])
+            zone = _sector(st[:2], st[2], self.w.zone_r, self.w.zone_ang)
             reg_j = region.buffer(-(ja.radius + rules.PLACE_EDGE_MARGIN_M)).intersection(zone)
             reg_c = region.buffer(-(ca.radius + rules.PLACE_EDGE_MARGIN_M)).intersection(zone)
             if reg_j.is_empty or reg_c.is_empty:
@@ -1428,7 +1473,7 @@ class Sampler:
         L.params["sites"][0]["targets"].append({"kind": "grasp", "obj": pin.prim, "local": [0, 0, 0], "approach": [float(-a.front[0]), float(-a.front[1]), 0.0]})
         dst = self.surf("dst")
         st2 = self.stance(dst)
-        g = _sample_point(self.rng, self.w.free_region(dst).buffer(-(oa.radius + rules.PLACE_EDGE_MARGIN_M)).intersection(_sector(st2[:2], st2[2])))
+        g = _sample_point(self.rng, self.w.free_region(dst).buffer(-(oa.radius + rules.PLACE_EDGE_MARGIN_M)).intersection(_sector(st2[:2], st2[2], self.w.zone_r, self.w.zone_ang)))
         if g is None:
             raise SampleError(f"no goal spot on {dst.name}")
         L.params["sites"].append({"stance": _st(st2), "targets": [{"kind": "place", "obj": None,
@@ -1585,6 +1630,10 @@ def plan_check(w: World, task: TaskSpec, L: Layout, prior: Optional[dict] = None
     """reference-solution feasibility: primitives.build_plan on the layout (needs L.checks.nav legs), then the host
     replica of primitives.expand (reach_check.HostPlanner). detail.kind: "ik" (layout problem), "build" /
     "unsupported" (template / planner limitation the layout cannot fix), "crash"."""
+    if getattr(w, "plan_model", "g2") != "g2" and w._plugin() is not None:
+        r = w._plugin().s5_plan_check(w, task, L)       # robot plugin plan check (RobotPlugin.s5_plan_check)
+        if r is not None:
+            return r
     from .. import genie_task, reach_check
     legs = ((L.checks.get("nav") or {}).get("detail") or {}).get("legs") or []
     keys = genie_task.layout_nav(task, L).get("site_keys") or []
@@ -1739,6 +1788,10 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
         st = (s["stance"][0], s["stance"][1], math.radians(s["stance"][2]))
         for tg in s["targets"]:
             p = _target_xyz(tg, plc, floor, stance=st)
+            if getattr(w, "plan_model", "g2") != "g2":     # G1 / plugin robots: their plan check (oracle IK) decides reach
+                det.append({"site": si, "kind": tg["kind"], "obj": tg.get("obj"), "xyz": [round(v, 3) for v in p],
+                            "ok": True, "model": f"{w.plan_model}: plan check"})
+                continue
             r = _reach_tg(w, tg, plc, floor, st, p, None, rules.REACH_MARGIN_M, gcls)
             det.append({"site": si, "kind": tg["kind"], "obj": tg.get("obj"), "xyz": [round(v, 3) for v in p], **r})
             ok &= r["ok"]
@@ -1855,7 +1908,7 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
             for si, s in enumerate(sites):
                 st = (s["stance"][0], s["stance"][1], math.radians(s["stance"][2]))
                 for tg in s["targets"]:
-                    if tg.get("obj") != prim:
+                    if tg.get("obj") != prim or getattr(w, "plan_model", "g2") != "g2":   # plan check jitter
                         continue
                     n += 1
                     p = _target_xyz(tg, plc, floor, (prim, np.array([px, py]), pyaw), stance=st)
@@ -2179,7 +2232,7 @@ def _run(ctx) -> dict:
     if prev is not None:
         ctx.log(f"[s5] incremental: kept {sum(len(v['acc']) for v in states.values())} layouts, resampling "
                 f"{sum(not v['done'] for v in states.values())} tasks ({prev['n_rejected']} rejected layouts)")
-    if w.cfg.get("plan_check"):
+    if w.cfg.get("plan_check") and w.plan_model == "g2":
         w.scene()                            # built once before the sampling workers fork
         w.irm_map()
     _feas_warm(ctx, w, states)
@@ -2530,6 +2583,13 @@ def _fold(w: World, st: dict, d: dict):
                 return
             if L.checks["plan"]["detail"].get("replans"):
                 bump("replanned")
+            plug = getattr(w, "_plugin", lambda: None)()   # robot plugin check before acceptance (serial; R1 Pro: the
+            cf = plug.s5_accept_check(w, st["task"], L) if plug is not None else None   # cuRobo pre-plan)
+            if cf is not None:
+                L.checks["plan"] = cf
+                bump("plan")
+                bump(f"plan:{cf['detail'].get('kind') or 'curobo'}")
+                return
         acc.append(L)
 
 

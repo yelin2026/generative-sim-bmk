@@ -1,0 +1,41 @@
+# Galaxea R1 Pro + Wuji Hand 2.2 version (12-07, robot.preset r1pro, docs/R1PRO.md) of projects/g1_cart_plc1.yaml / of projects/nine_cart_plc1.yaml: same scene / objects / task, layouts resampled for the R1 Pro
+# 9 类 PLC-1 购物车 -> 货架. CHANGED for the R1 Pro (12-07): the original puts a LYING toy box into the shelf after turning
+# it upright in the air (bind.lie); here the box stands UPRIGHT in the cart basket and goes cart -> shelf layer upright (same
+# scene, cart, box, shelf layer). No in-hand turn on the Wuji reference solution yet; the shelf board above
+# (0.49 m headroom) is checked by robots/r1pro_reach (ceiling_z)
+name: galax_plc1_r1pro
+out: "{assets_root}/bmkgen_out/20261204_galax/galax_plc1_r1pro"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/store/return_juice/background.usda"
+  genie_scene_dir: background/sandbox/store/return_juice
+  genie_scene_usd: background/sandbox/store/return_juice/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_store_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: toy_box, path: "{assets_root}/objects/benchmark/box/benchmark_box_002/Aligned.usda",
+     provided: {annotation: {category: box, name_zh: 积木玩具盒, aliases: [toy box, building block box]}}}
+  - {id: shopping_cart, path: "{assets_root}/objects/benchmark/shopping_cart/benchmark_shopping_cart_000/Aligned.usda"}
+robot: {preset: r1pro}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: plc1_cart_to_shelf, template: cart_to_surface, src: north_wall_shelf_3_lower, dst: north_wall_shelf_3_lower,
+       bind: {obj: toy_box, container: shopping_cart},
+       name_zh: "PLC-1 购物车→货架：把购物车里的商品放回货架层", zh: ["购物车里立着一个积木玩具盒，把它拿出来，立着放回面前的货架上"],
+       en: ["A toy box stands in the shopping cart. Take it out and put it back upright on the shelf in front of you."]}
+layout: {host: gpu8b, per_task: 18, min_layouts: 5, n_try: 3000, place_reach_max_m: 0.95, verify_rounds: 6}
+physics: {host: gpu8b, local_fallback: false, workers: 1}   # never Isaac on the workstation; 1 Kit (mm-dev8 pid limit: 2 of 3 Kits aborted 12-07)
+accept: {oracle: {port_base: 24500}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

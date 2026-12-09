@@ -35,6 +35,38 @@ import numpy as np
 from . import kin_fast as _fast
 from . import rules
 
+PKG_PREFIX = "bmkgen:"          # robot files shipped in the package (bmkgen/robots/*): valid on every host the code runs on
+PLUGIN_PREFIX = "robots:"       # robot files of a robot plugin package: robots:<bmk_robot_*>/<file> (bmkgen/robot_api.py)
+
+
+def _plugin_dirs():
+    import os
+    root = Path(__file__).resolve().parents[1] / "robots"
+    out = sorted(d for d in root.iterdir() if d.is_dir()) if root.is_dir() else []
+    return out + [Path(os.path.expanduser(e)) for e in os.environ.get("BMKGEN_ROBOT_PLUGINS", "").split(os.pathsep) if e]
+
+
+def resolve(path) -> str:
+    """'bmkgen:robots/x.urdf' -> <this package>/robots/x.urdf; 'robots:bmk_robot_unitree_g1/data/g1_dex1.urdf' -> that file
+    of the installed plugin (robots/<repo>/ or BMKGEN_ROBOT_PLUGINS, without importing it); any other path unchanged.
+    A 'bmkgen:robots/<file>' that moved into a plugin package (cards written before the G1 split) is looked up there."""
+    s = str(path)
+    if s.startswith(PKG_PREFIX):
+        p = Path(__file__).resolve().parent / s[len(PKG_PREFIX):]
+        if p.exists():
+            return str(p)
+        for d in _plugin_dirs():
+            for q in sorted(d.glob(f"bmk_robot_*/data/{p.name}")) + sorted(d.glob(f"bmk_robot_*/{p.name}")):
+                return str(q)
+        return str(p)
+    if s.startswith(PLUGIN_PREFIX):
+        rel = s[len(PLUGIN_PREFIX):]
+        for d in _plugin_dirs():
+            if (d / rel).exists():
+                return str(d / rel)
+        return rel
+    return s
+
 
 # ----------------------------------------------------------------------------- small math
 def rpy_matrix(rpy) -> np.ndarray:
@@ -95,7 +127,7 @@ class URDF:
     """minimal URDF reader: joints (origin, axis, limits) and link geometry (meshes / primitives)"""
 
     def __init__(self, path, package_dirs: Optional[Dict[str, str]] = None, search_roots: Sequence[str] = ()):
-        self.path = Path(path)
+        self.path = Path(resolve(path))
         self.root = ET.parse(self.path).getroot()
         self.name = self.root.get("name", "")
         self.package_dirs = dict(package_dirs or {})
