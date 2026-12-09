@@ -7,7 +7,7 @@ recorded states are, and write <out>/videos/index.html.
     python -m bmkgen.cli videos P.yaml --index-only          # only rebuild index.html from the videos on disk
     python -m bmkgen.cli videos P.yaml --pick pick.json --no-failures   # only these layouts ({task: [layout, ...]}:
                                                              # accept's default, the BMK's own layouts)
-    options: --per-task N (successes per task, default 1), --no-failures, --speed 2 --fps 15 --size 480 360,
+    options: --per-task N (successes per task, default 1), --no-failures, --speed 2 --fps 20 --size 960 720,
              --parallel 4 (8-GPU host jobs at once), --force (render again), --dry-run (list, render nothing)
 
 Where an episode is rendered: its run dir has the full states.jsonl locally -> tools/run_in_isaac.sh (the local
@@ -303,8 +303,8 @@ def main(argv=None) -> int:
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--pick", help="json file {task: [layout, ...]}: only these layouts (accept: the BMK's layouts)")
     ap.add_argument("--speed", type=float, default=2.0)
-    ap.add_argument("--fps", type=int, default=15)
-    ap.add_argument("--size", type=int, nargs=2, default=[480, 360])
+    ap.add_argument("--fps", type=int, default=20)
+    ap.add_argument("--size", type=int, nargs=2, default=[960, 720])
     ap.add_argument("--parallel", type=int, default=4)
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--dry-run", action="store_true")

@@ -3,7 +3,7 @@
     python3 -m bmkgen.render_replay <job.json>        # inside the Isaac container (tools/run_in_isaac.sh / tools/sim_host_run.sh)
     python3 -m bmkgen.render_replay --one <episode.json>   # one episode in this process (what the job loop runs)
 
-job.json = {"episodes": [episode, ...], "speed": 2.0, "fps": 15, "size": [480, 360]}
+job.json = {"episodes": [episode, ...], "speed": 2.0, "fps": 20, "size": [960, 720]}
 episode  = {"hook": <hook dir: states.jsonl, snapshots.jsonl, meta.json, result.json>, "out": <mp4>,
             "title": "...", "task": <genie task name, default meta.json task>}
 Each episode runs in its own Kit process (a fresh stage per scene; a crash costs one video), sequentially on the GPU
@@ -72,7 +72,10 @@ SPLAT_NEAR_M = (0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5)   # sample points along th
 SPLAT_MAX_DENSITY = 0.5      # sum of opacity x gaussian falloff at a sample point (fine_stack L0: floater 3.4, clear 0)
 FOLLOW_FOCAL_MM, FOLLOW_APERTURE_MM = 14.0, 20.955     # follow camera: focal length, horizontal aperture (USD default)
 FRUSTUM_RAYS = 0.85          # rays through the image centre, edges and corners at this fraction of the half field of view
-DEFAULTS = {"speed": 2.0, "fps": 15, "size": [480, 360]}   # ~2 MB per 90 s of video (8-GPU host -> workstation is slow)
+DEFAULTS = {"speed": 2.0, "fps": 20, "size": [960, 720]}   # 12-09 HD (was 480x360 / 15 fps / crf 30, ~2 MB per 90 s for the slow
+                                                           # 8-GPU host link; devboxes write to CPFS, no transfer limit)
+VIDEO_CRF = int(os.environ.get("BMKGEN_VIDEO_CRF", "20"))      # libx264 quality (lower = sharper; was 30)
+VIDEO_PRESET = os.environ.get("BMKGEN_VIDEO_PRESET", "medium")
 
 
 # ----------------------------------------------------------------------------- recorded frames (no Isaac)
@@ -405,7 +408,7 @@ class Encoder:
         self.tmp = path.with_suffix(".part.mp4")
         self.path = path
         cmd = ["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
-               "-r", str(fps), "-i", "-", "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
+               "-r", str(fps), "-i", "-", "-an", "-c:v", "libx264", "-preset", VIDEO_PRESET, "-crf", str(VIDEO_CRF),
                "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(self.tmp)]
         self.cv = None
         if os.environ.get("BMKGEN_VIDEO_ENCODER") == "cv2":   # hosts whose ffmpeg cannot load its libraries (devbox host mode)
