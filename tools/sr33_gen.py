@@ -206,6 +206,17 @@ proj("sr33_tea_cap", "tea", [f"kraft_box={O}/kosmo/kosmo_5_tea_room_20261125_1/d
      hidden=["BlueInfo", "Catalogue", "PriceBlue", "PriceKraft", "PriceWhite"], tag="cap")
 # tea-room chiller dropped 12-09 (user): no protruding handle (5 mm lip under the door edge)
 # ---------------------------------------------------------------- storeroom 2 (GRS-2, SPA-2, CNT-2)
+# 12-09: the price tags in sr33_tea_cap found no IRM stance (1322-1498 of 1500) -> own project, random stances + IK check
+proj("sr33_tea_price", "tea", [f"price_blue={K}/PriceBlue/asset.usda", f"price_kraft={K}/PriceKraft/asset.usda",
+                             f"price_white={K}/PriceWhite/asset.usda"],
+     [t("plc5_price_blue", "place_move", "S07", "{obj: price_blue}", "把蓝盒款价签挪到桌上标记的位置",
+        "Move the blue-box price tag to the marked spot on the table.", "PLC-5 茶水与展示区：蓝盒价签放到标记处", dst="S07"),
+      t("plc6_price_kraft", "place_on", "S07", "{obj: price_kraft}", "把牛皮纸盒款价签放到另一张桌子上",
+        "Put the kraft-box price tag on the other table.", "PLC-6 茶水与展示区：牛皮纸盒价签换桌", dst="S06"),
+      t("plc7_price_white", "place_move", "S06", "{obj: price_white}", "把白盒款价签挪到桌上标记的位置",
+        "Move the white-box price tag to the marked spot on the table.", "PLC-7 茶水与展示区：白盒价签放到标记处", dst="S06")],
+     host="gpu8b", port=26100, title="sr33 茶水区 价签", layout_extra=", irm: false",
+     hidden=["PriceBlue", "PriceKraft", "PriceWhite"], tag="cap")
 proj("sr33_store_cap", "store", [f'{{id: basket, path: "{R}/real2sim_045067700e6af67312083e392493dec7/asset.usda", rigid: true}}',
                                 f"shake_caramel={R}/real2sim_601ea1ec843e400aa8ec87d04e6c4656/asset.usda",
                                 f"shake_choc={R}/real2sim_b60e52355c774b5586990d56816c5061/asset.usda",
