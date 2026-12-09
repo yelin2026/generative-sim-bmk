@@ -1,4 +1,4 @@
-# sr33 (ART-3 茶水与展示区：拉开地柜抽屉): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
+# sr33 (ART-3 茶水与展示区：打开地柜柜门): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
 name: sr33_tea_drawer
 out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_tea_drawer"
 path_map:
@@ -12,7 +12,7 @@ scene:
   freeze_props: true
   flat_supports: true
 assets:
-  - {id: base_cabinets, path: "{assets_root}/simready/scenes/kosmo/kosmo_5_tea_room_20261125_1/objects/real2sim_9297ed64317d755f3959e290d8cb41fe/asset.usda"}
+  - {id: base_cabinets, path: "{assets_root}/simready/scenes/kosmo/kosmo_5_tea_room_20261125_1/objects/real2sim_9297ed64317d755f3959e290d8cb41fe/asset.usda", art_handle: {handle: [4.028, -0.012, 0.741], front: [0.0, -1.0]}}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
@@ -27,9 +27,10 @@ tasks:
   require_mobile_share: 0.0
   force_mobile: true
   max_tasks: 1
-  name_zh: "ART-3 茶水与展示区：拉开地柜抽屉"
-  zh: ["把地柜的抽屉拉开"]
-  en: ["Pull open a drawer of the base cabinet."]
+  name_zh: "ART-3 茶水与展示区：打开地柜柜门"
+  zh: ["打开地柜的柜门"]
+  en: ["Open a door of the base cabinet."]
+  art_joint: Bay05_Left
 layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000, art_in_place: true}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 24600}}
@@ -40,4 +41,4 @@ external:
   bmk_repo: "{bmk_repo}"
   bmk_mirror: "{bmk_mirror}"
   genie_sim: "{genie_sim}"
-report: {name_zh: "ART-3 茶水与展示区：拉开地柜抽屉"}
+report: {name_zh: "ART-3 茶水与展示区：打开地柜柜门"}

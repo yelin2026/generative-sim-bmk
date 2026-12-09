@@ -584,6 +584,12 @@ class World:
                 lo, hi, handle, front, slide, grip_d = _usd_info(self.ctx.local(path))
             except Exception as e:  # noqa: BLE001
                 self.ctx.log(f"[s5] bbox of {aid} from {path} failed: {e}")
+        # project assets[].art_handle {handle: [x, y, z], front: [x, y]} (asset frame, m): the door to open on a run of
+        # doors (12-09 tea-room base cabinets: no pull prim, the first door at the wall end gave front -x)
+        ah = next((a.get("art_handle") for a in (self.ctx.p.assets or []) if a.get("id") == aid and a.get("art_handle")), None)
+        if ah:
+            handle = np.asarray(ah["handle"], float)
+            front = tuple(float(v) for v in ah["front"][:2])
         if meta is not None and any(meta.size_m):
             sz = np.asarray(meta.size_m, float)
             if lo is None:

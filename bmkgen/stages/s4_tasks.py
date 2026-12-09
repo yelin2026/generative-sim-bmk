@@ -216,7 +216,8 @@ def enumerate_candidates(assets, scene, card, allowed, cfg=None):
                     if _fits(a, s) and _fits(r, s):
                         add("pour", {"obj": a.asset_id, "container": r.asset_id, "src": s.name}, False)
     for a in arts:
-        j = _art_joint(a)
+        # tasks.art_joint: the joint to open by name (12-09 tea-room base cabinet run: the first door is against the wall)
+        j = next((x for x in a.joints if x.name == (cfg or {}).get("art_joint")), None) or _art_joint(a)
         if "open_articulated" in allowed:
             add("open_articulated", {"art": a.asset_id, "joint": j.name}, False)
             if j.kind == "prismatic":

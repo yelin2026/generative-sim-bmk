@@ -82,10 +82,10 @@ def t(i, tmpl, src, bind, zh, en, name_zh, dst=None):
     return f'{{id: {i}, template: {tmpl}, src: {src}{d}, bind: {bind}, name_zh: "{name_zh}", zh: ["{zh}"], en: ["{en}"]}}'
 
 
-def art(name, scene, aid, path, zh, en, title, host, port, arm="left", prov="", hidden=(), tag=None, lx=""):
+def art(name, scene, aid, path, zh, en, title, host, port, arm="left", prov="", hidden=(), tag=None, lx="", joint=None):
     sc = SC[scene]
     tr = (f'  templates: [open_articulated]\n  require_mobile_share: 0.0\n  force_mobile: true\n  max_tasks: 1\n'
-          f'  name_zh: "{title}"\n  zh: ["{zh}"]\n  en: ["{en}"]\n')
+          f'  name_zh: "{title}"\n  zh: ["{zh}"]\n  en: ["{en}"]\n' + (f'  art_joint: {joint}\n' if joint else ''))
     proj(name, scene, [f'{{id: {aid}, path: "{path}"{prov}}}'], tasks_raw=tr, host=host, port=port, title=title,
          robot_extra=f"  arm: {arm}\n", layout_extra=", art_in_place: true" + lx, hidden=hidden, tag=tag)
 
@@ -178,8 +178,11 @@ proj("sr33_lobby_m8x", "lobby", [f"marker={R}/real2sim_34d15c7db1cbd3df7029cf084
         "把遥控器拿给我", "Bring me the remote control.", "HRI-2 酒店大厅：两个遥控器，先问清楚")],
      host="gpu8b", port=25960, title="sr33 酒店大厅 白板擦/投屏器/插笔/问遥控器（8楼资产）")
 # ---------------------------------------------------------------- tea room (ART-3, PLC-1, SPA-1)
+# 12-09: the base cabinet run has 12 hinged doors (knobs), no drawer; its first door sits at the wall end and the
+# derived front was -x (no pull prim) -> Bay05 left door, knob + front given (assets[].art_handle, tasks.art_joint)
 art("sr33_tea_drawer", "tea", "base_cabinets", f"{A}/scenes/{SC['tea']}/objects/real2sim_9297ed64317d755f3959e290d8cb41fe/asset.usda",
-    "把地柜的抽屉拉开", "Pull open a drawer of the base cabinet.", "ART-3 茶水与展示区：拉开地柜抽屉", "gpu8b", 24600, arm="right")
+    "打开地柜的柜门", "Open a door of the base cabinet.", "ART-3 茶水与展示区：打开地柜柜门", "gpu8b", 24600, arm="right",
+    prov=", art_handle: {handle: [4.028, -0.012, 0.741], front: [0.0, -1.0]}", joint="Bay05_Left")
 proj("sr33_tea_cap", "tea", [f"kraft_box={O}/kosmo/kosmo_5_tea_room_20261125_1/display/KraftBox/asset.usda",
                             f"white_box={O}/kosmo/kosmo_5_tea_room_20261125_1/display/WhiteBox/asset.usda",
                             f"aruco_cube={O}/usdcraft/261125/aruco_cube_1x1x1_56/aruco_cube_1x1x1_56.usd",
