@@ -346,9 +346,10 @@ proj("sr33_dining_dfm1", "dining", [TOWEL, f"hamper={R}/real2sim_00b1c213a52a53d
      [t("dfm1_towel_hamper", "dfm_cloth_in", "S01", "{obj: towel, container: hamper}", "把桌上的毛巾放进编织收衣篓里",
         "Put the towel on the table into the woven laundry basket.", "DFM-1 四人餐厅：毛巾放进收衣篓")],
      host="gpu8b", port=25700, title="DFM-1 毛巾放进收衣篓", robot_extra=CLOTH_ROBOT, layout_extra=", cloth_fwd_max: 0.68")
-proj("sr33_store_dfm", "store", [TOWEL],
-     [t("dfm2_fold_towel", "dfm_cloth_fold", "S05", "{obj: towel}", "把铺平的毛巾对折", "Fold the spread-out towel in half.",
-        "DFM-2 库房2：毛巾对折")],
+# 12-09: storeroom 2 S05 has no stance (cramped shelves, 0-2 stances except a 1.53 m shelf) -> dining table
+proj("sr33_dining_dfm2", "dining", [TOWEL],
+     [t("dfm2_fold_towel", "dfm_cloth_fold", "S01", "{obj: towel}", "把铺平的毛巾对折", "Fold the spread-out towel in half.",
+        "DFM-2 四人餐厅：毛巾对折")],
      host="gpu8b", port=25800, title="DFM-2 毛巾对折", robot_extra=CLOTH_ROBOT, tag="dfm", layout_extra=", cloth_fwd_max: 0.68")
 GL = R + "/real2sim_1a695864fd71415ea469effeac11c272/generated"
 proj("sr33_store_liq", "store", [f'{{id: glass_water, path: "{GL}/asset_fluid.usda", keep_colliders: true, '
