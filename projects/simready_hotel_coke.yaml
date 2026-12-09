@@ -11,6 +11,7 @@ scene:
   genie_scene_usd: simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/bmk/genie_g2/background.usda
   sim_support: false      # s2 Isaac collider probe: needs the WS GPU (shared); s7 hold episodes check support
   freeze_props: true      # the room's own props stay put (chair casters / swivel turned 10 deg in s7 hold)
+  flat_supports: true     # flat plates on the scanned tables (the coke rocked 2-5 deg on 3 tilted facets and crept 8 mm, 12-09)
 assets:
   # 资产库：可口可乐经典 300 mL 瓶 objects/real2sim/real2sim_8147f64c59c24de396c0e792ea8473c5（sidecar 给类别 / 名称 / 质量 / 摩擦）
   - {id: coke, path: "{assets_root}/simready/objects/real2sim/real2sim_8147f64c59c24de396c0e792ea8473c5/asset.usda",

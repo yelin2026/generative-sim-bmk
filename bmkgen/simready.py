@@ -317,6 +317,130 @@ def _proxy_usda(proxies: List[dict]) -> str:
     return "".join(s)
 
 
+SCREEN_DARK_LUM = 0.08         # screen splats: mean SH-DC colour below this ...
+SCREEN_OPACITY = 0.5           # ... and at least this opaque
+SCREEN_VOXEL_M = 0.05          # connected components of dark splats on this grid
+SCREEN_MIN_SPLATS = 500
+SCREEN_MAX_THICK_M = 0.03      # flat (smallest principal spread)
+SCREEN_MAX_TILT = 0.2          # vertical: |normal z| below this
+SCREEN_WIDTH_M = (0.5, 3.0)    # TV / monitor sizes
+SCREEN_ASPECT = (1.3, 2.3)     # 16:9 = 1.78, 16:10 = 1.6, 21:9 = 2.33
+SCREEN_INSET_M = 0.03          # the cleaned rectangle stays this far inside the screen's outline
+SCREEN_FRONT_M = 0.015         # hidden: non-dark splats from this far in front of the screen plane ...
+SCREEN_BEHIND_M = 0.60         # ... to this far behind it
+SCREEN_BRIGHT_LUM = 0.2        # "non-dark"
+SCREEN_DARK_SHARE = 0.6        # in-plane opaque splats inside the rectangle: at least this share dark (a framed picture is not)
+
+
+def _screens(P, lum, op, log=print) -> List[dict]:
+    """flat dark rectangles of opaque splats (TVs, monitors): [{centre, normal, u, v, half_u, half_v, n}]"""
+    import numpy as np
+    from scipy import ndimage
+    dk = (lum < SCREEN_DARK_LUM) & (op >= SCREEN_OPACITY)
+    Q = P[dk]
+    if len(Q) < SCREEN_MIN_SPLATS:
+        return []
+    ij = np.floor((Q - Q.min(0)) / SCREEN_VOXEL_M).astype(np.int64)
+    if np.prod(ij.max(0) + 1) > 4e8:            # a far-away environment shell: keep the grid to the 20 m around the median
+        keep = np.all(np.abs(Q - np.median(Q, 0)) < 20, axis=1)
+        Q, ij = Q[keep], None
+        ij = np.floor((Q - Q.min(0)) / SCREEN_VOXEL_M).astype(np.int64)
+    G = np.zeros(ij.max(0) + 1, bool)
+    G[tuple(ij.T)] = True
+    lab, _ = ndimage.label(G, structure=np.ones((3, 3, 3)))
+    L = lab[tuple(ij.T)]
+    out = []
+    for k in np.nonzero(np.bincount(L) >= SCREEN_MIN_SPLATS)[0]:
+        if k == 0:
+            continue
+        X = Q[L == k]
+        c = X.mean(0)
+        w, V = np.linalg.eigh(np.cov((X - c).T))
+        nrm, v, u = V[:, 0], V[:, 1], V[:, 2]
+        if math.sqrt(max(w[0], 0)) > SCREEN_MAX_THICK_M or abs(nrm[2]) > SCREEN_MAX_TILT:
+            continue
+        a, b = (X - c) @ u, (X - c) @ v
+        a0, a1 = np.percentile(a, [2, 98])
+        b0, b1 = np.percentile(b, [2, 98])
+        wd, ht = a1 - a0, b1 - b0
+        if not (SCREEN_WIDTH_M[0] <= wd <= SCREEN_WIDTH_M[1] and ht > 0 and SCREEN_ASPECT[0] <= wd / ht <= SCREEN_ASPECT[1]):
+            continue
+        c = c + u * (a0 + a1) / 2 + v * (b0 + b1) / 2
+        d = P - c
+        inr = (np.abs(d @ u) < wd / 2 - SCREEN_INSET_M) & (np.abs(d @ v) < ht / 2 - SCREEN_INSET_M) & (np.abs(d @ nrm) < 0.02) & (op >= SCREEN_OPACITY)
+        share = float(np.mean(lum[inr] < SCREEN_DARK_LUM * 2)) if inr.any() else 0.0
+        if share < SCREEN_DARK_SHARE:
+            log(f"[simready] not a screen ({share:.0%} dark in plane): {len(X)} dark splats at {np.round(c, 2).tolist()}")
+            continue
+        out.append({"centre": c, "normal": nrm, "u": u, "v": v, "half_u": wd / 2 - SCREEN_INSET_M,
+                    "half_v": ht / 2 - SCREEN_INSET_M, "n": int(len(X))})
+        log(f"[simready] screen: {len(X)} dark splats ({share:.0%} of the plane), centre {np.round(c, 2).tolist()}, {wd:.2f} x {ht:.2f} m")
+    return out
+
+
+def splat_prune(stage, fz: float, objects_scope: str = "/World/Objects", log=print) -> Optional[dict]:
+    """reflective screens in 3D Gaussian splat backgrounds. A glossy black TV reconstructs as dark splats on its plane
+    plus semi-transparent bright splats on and behind it (the window's reflection: hotel guest room 12-09, 1100 bright
+    splats 2-40 cm behind the screen, the collision mesh has a 65 cm deep recess there too). Seen from the robot's
+    lower, closer head camera they show through as a white patch. A screen is black: inside each detected screen
+    rectangle (_screens) the non-dark splats from SCREEN_FRONT_M in front to SCREEN_BEHIND_M behind the plane get
+    opacity 0. (A visibility test against the colliders / opaque splats from interior viewpoints did not separate them:
+    from some angle they are seen through the thin dark layer.) Returns {prim, opacities, pruned, screens} or None."""
+    import numpy as np
+    from pxr import UsdGeom
+    gs = [p for p in stage.Traverse() if p.GetTypeName() == "ParticleField3DGaussianSplat"]
+    out = None
+    for g in gs:
+        M = np.asarray(UsdGeom.Xformable(g).ComputeLocalToWorldTransform(0), float)
+        P = np.asarray(g.GetAttribute("positions").Get(), float) @ M[:3, :3] + M[3, :3]
+        op = np.asarray(g.GetAttribute("opacities").Get(), float)
+        shc = g.GetAttribute("radiance:sphericalHarmonicsCoefficients").Get()
+        if shc is None or len(shc) < len(P):
+            continue
+        sh = np.asarray(shc, float)[: len(P)]       # degree 0: one coefficient per splat (DC)
+        deg = g.GetAttribute("radiance:sphericalHarmonicsDegree").Get() or 0
+        if deg:                                     # coefficients interleaved per splat: take every (deg+1)^2-th
+            sh = np.asarray(shc, float).reshape(len(P), -1, 3)[:, 0]
+        lum = (0.5 + 0.2820948 * sh).mean(1)
+        hide = np.zeros(len(P), bool)
+        scr = _screens(P, lum, op, log)
+        for sc in scr:
+            d = P - sc["centre"]
+            a, b, z = d @ sc["u"], d @ sc["v"], d @ sc["normal"]
+            near = (np.abs(a) < sc["half_u"]) & (np.abs(b) < sc["half_v"])
+            # room side: more splats on that side in a 3 m band around the screen, the screen rectangle left out (the
+            # reflection behind the screen can outnumber the room inside it; behind the wall next to it is unscanned)
+            band = (np.abs(a) < 3.0) & (np.abs(b) < 3.0) & ~near
+            side = 1.0 if np.sum(band & (z > 0.05) & (z < 3.0)) >= np.sum(band & (z < -0.05) & (z > -3.0)) else -1.0
+            zf = z * side
+            m = near & (zf < SCREEN_FRONT_M) & (zf > -SCREEN_BEHIND_M) & (lum > SCREEN_BRIGHT_LUM) & (op > 0)
+            sc.update(hidden=int(m.sum()))
+            hide |= m
+        if not hide.any():
+            continue
+        log(f"[simready] splat cleanup {g.GetPath()}: {int(hide.sum())} non-dark splats hidden on / behind {len(scr)} screen(s)")
+        out = {"prim": str(g.GetPath()), "opacities": np.where(hide, 0.0, op).astype(np.float32), "pruned": int(hide.sum()),
+               "views": 0, "screens": [{"centre": np.round(x["centre"], 3).tolist(), "normal": np.round(x["normal"], 3).tolist(),
+                                        "size_m": [round(2 * x["half_u"] + 2 * SCREEN_INSET_M, 2), round(2 * x["half_v"] + 2 * SCREEN_INSET_M, 2)],
+                                        "dark_splats": x["n"], "hidden": x["hidden"]} for x in scr]}
+    return out
+
+
+def _write_prune_layer(path: Path, res: dict) -> None:
+    from pxr import Sdf, Vt
+    lay = Sdf.Layer.CreateNew(str(path))
+    lay.documentation = (f"bmkgen simready import: opacity 0 for {res['pruned']} non-dark gaussians on / behind "
+                         f"{len(res.get('screens') or [])} reflective screen(s) (bmkgen/simready.py splat_prune)")
+    spec = Sdf.CreatePrimInLayer(lay, Sdf.Path(res["prim"]))
+    p = spec
+    while p and p.path != Sdf.Path.absoluteRootPath:
+        p.specifier = Sdf.SpecifierOver
+        p = p.nameParent
+    a = Sdf.AttributeSpec(spec, "opacities", Sdf.ValueTypeNames.FloatArray)
+    a.default = Vt.FloatArray.FromNumpy(res["opacities"])
+    lay.Save()
+
+
 def _rigid_bodies(stage, scope: str = "/World/Objects") -> List[str]:
     from pxr import UsdPhysics
     root = stage.GetPrimAtPath(scope)
@@ -325,11 +449,13 @@ def _rigid_bodies(stage, scope: str = "/World/Objects") -> List[str]:
     return [p.GetPath().pathString for p in __import__("pxr").Usd.PrimRange(root) if p.HasAPI(UsdPhysics.RigidBodyAPI)]
 
 
-def _write_wrapper(scene_usd: Path, out: Path, dz: float, children: str = "") -> None:
-    """children: prim specs (4-space indented) put under World"""
+def _write_wrapper(scene_usd: Path, out: Path, dz: float, children: str = "", over_layers: List[str] = ()) -> None:
+    """children: prim specs (4-space indented) put under World; over_layers: layer files (relative to out) sub-layered
+    above the scene (local opinions: stronger than the scene's own and its references)"""
     rel = Path(__import__("os").path.relpath(scene_usd, out.parent)).as_posix()
+    ov = "".join(f"        @{x}@,\n" for x in over_layers)
     if abs(dz) < FLOOR_EPS_M:
-        body = f'    subLayers = [\n        @{rel}@\n    ]\n    upAxis = "Z"\n)\n'
+        body = f'    subLayers = [\n{ov}        @{rel}@\n    ]\n    upAxis = "Z"\n)\n'
         out.write_text(f'#usda 1.0\n(\n    defaultPrim = "World"\n    doc = "bmkgen simready import: scene used as is '
                        f'(floor at z = 0)"\n    kilogramsPerUnit = 1\n    metersPerUnit = 1\n{body}'
                        + (f'\nover "World"\n{{\n{children}}}\n' if children else ""))
@@ -338,7 +464,8 @@ def _write_wrapper(scene_usd: Path, out: Path, dz: float, children: str = "") ->
         '#usda 1.0\n(\n    defaultPrim = "World"\n'
         f'    doc = """bmkgen simready import: the scene\'s World moved by dz = {dz:+.4f} m so the floor is at z = 0\n'
         '    (genie robot spawn, judge hook and nav grid assume a floor at 0)"""\n'
-        '    kilogramsPerUnit = 1\n    metersPerUnit = 1\n    upAxis = "Z"\n)\n\n'
+        '    kilogramsPerUnit = 1\n    metersPerUnit = 1\n    upAxis = "Z"\n'
+        + (f'    subLayers = [\n{ov.rstrip(chr(10)).rstrip(",")}\n    ]\n' if ov else '') + ')\n\n'
         f'def Xform "World" (\n    prepend references = @{rel}@\n)\n{{\n'
         f'    double3 xformOp:translate = (0, 0, {dz:.6f})\n    uniform token[] xformOpOrder = ["xformOp:translate"]\n'
         f'{children}}}\n')
@@ -370,7 +497,7 @@ def _write_genie_bg(scene_wrapper: Path, out: Path, bodies: List[str]) -> None:
         a.default = 0.0
     out.write_text(lay.ExportToString())
 
-def import_scene(entry: Path, objects_scope: str = "/World/Objects", proxy: bool = True) -> dict:
+def import_scene(entry: Path, objects_scope: str = "/World/Objects", proxy: bool = True, splats: bool = True) -> dict:
     """bmk/scene.usda (floor at 0), bmk/genie_g2/background.usda, bmk/simready_import.json, object sidecars"""
     from pxr import Usd
     scene_json = json.loads((entry / "scene.json").read_text()) if (entry / "scene.json").exists() else {}
@@ -385,6 +512,15 @@ def import_scene(entry: Path, objects_scope: str = "/World/Objects", proxy: bool
     (d / "genie_g2").mkdir(parents=True, exist_ok=True)
     wrapper = d / "scene.usda"
     _write_wrapper(src, wrapper, dz, _proxy_usda(proxies))
+    prune = None
+    if splats:
+        pl = d / "splat_prune.usdc"
+        if pl.exists():
+            pl.unlink()
+        prune = splat_prune(Usd.Stage.Open(str(wrapper)), 0.0, objects_scope)    # wrapper frame: floor at 0
+        if prune:
+            _write_prune_layer(pl, prune)
+            _write_wrapper(src, wrapper, dz, _proxy_usda(proxies), over_layers=[pl.name])
     st2 = Usd.Stage.Open(str(wrapper))
     bodies = _rigid_bodies(st2, objects_scope)
     _write_genie_bg(wrapper, d / "genie_g2" / "background.usda", bodies)
@@ -406,7 +542,8 @@ def import_scene(entry: Path, objects_scope: str = "/World/Objects", proxy: bool
             "scene_usd": str(wrapper.resolve()), "genie_scene_usd": str((d / "genie_g2" / "background.usda").resolve()),
             "floor_z_source": round(fz, 4), "dz": round(dz, 4), "background": scene_json.get("background"),
             "checks": (scene_json.get("checks") or {}).get("status"), "rigid_bodies": bodies, "objects": objs,
-            "support_proxies": [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in p.items()} for p in proxies]}
+            "support_proxies": [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in p.items()} for p in proxies],
+            "splat_prune": {k: v for k, v in (prune or {}).items() if k != "opacities"} or None}
     (d / "simready_import.json").write_text(json.dumps(info, ensure_ascii=False, indent=1) + "\n")
     return info
 
@@ -492,6 +629,7 @@ def main(argv=None) -> int:
         if info["kind"] == "scene":
             brief["objects"] = [(o["prim"], o["name_zh"], o["category"]) for o in info["objects"]]
             brief["rigid_bodies"] = len(info["rigid_bodies"])
+            brief["splat_prune"] = info.get("splat_prune")
             brief["support_proxies"] = [{k: p[k] for k in ("center", "yaw_deg", "half", "z_hi")} for p in info["support_proxies"]]
         print(json.dumps({k: v for k, v in brief.items() if v is not None}, ensure_ascii=False, indent=1))
     return 0

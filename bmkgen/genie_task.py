@@ -898,6 +898,62 @@ def scene_prop_arts(ctx, scene_usd: str) -> dict:
     return _ARTS[scene_usd]
 
 
+def flat_plates(ctx, scene: SceneMeta, moved: List[str]) -> List[dict]:
+    """scene.flat_supports: a flat plate collider on every table / counter of s2, at its fitted plane +
+    rules.FLAT_SUPPORT_OFFSET_M, outline inset, minus the footprints of the scene objects standing on it (they keep
+    their own contact). A scanned table's collision mesh is a few large tilted triangles (hotel round table: 3 facets
+    under a bottle, up to 5.5 deg): a 6 cm bottle base rocked 2-5 deg and crept 8 mm before the gripper reached it."""
+    from shapely.geometry import Polygon, box
+    f = ctx.art / "s2_scene" / "scene_extra.json"
+    extra = json.loads(f.read_text()) if f.exists() else {}
+    out = []
+    for srf in scene.surfaces:
+        if srf.kind not in ("table", "counter"):
+            continue
+        e = (extra.get("surfaces") or {}).get(srf.name) or {}
+        plane = e.get("plane") or [0.0, 0.0, float(srf.top_z)]
+        P = Polygon(srf.polygon).buffer(0).simplify(0.01).buffer(-rules.FLAT_SUPPORT_INSET_M)
+        for prim, o in (extra.get("objects") or {}).items():
+            if o.get("support") == srf.name and prim not in moved:
+                P = P.difference(box(o["bbox_lo"][0], o["bbox_lo"][1], o["bbox_hi"][0], o["bbox_hi"][1]).buffer(0.01))
+        if P.is_empty or P.area < 0.02:
+            continue
+        out.append({"name": srf.name, "poly": P, "plane": [float(v) for v in plane[:3]], "offset": rules.FLAT_SUPPORT_OFFSET_M})
+    return out
+
+
+def plate_mesh(poly, plane, offset: float, thick: float):
+    """prism over a (multi)polygon: top on z = a x + b y + c + offset, `thick` deep. Returns (points, counts, indices)"""
+    from shapely.geometry import Polygon
+    from shapely.ops import triangulate
+    pts, cnt, idx = [], [], []
+    a, b, c = plane
+
+    def vid(x, y, top):
+        pts.append((float(x), float(y), float(a * x + b * y + c + offset - (0.0 if top else thick))))
+        return len(pts) - 1
+    polys = list(poly.geoms) if poly.geom_type == "MultiPolygon" else [poly]
+    for pg in polys:
+        if pg.geom_type != "Polygon" or pg.area < 1e-4:
+            continue
+        for t in triangulate(pg):
+            if not pg.contains(t.representative_point()):
+                continue
+            xy = list(t.exterior.coords)[:3]
+            if Polygon(xy).exterior.is_ccw is False:
+                xy = xy[::-1]
+            idx += [vid(x, y, True) for x, y in xy]
+            cnt.append(3)
+            idx += [vid(x, y, False) for x, y in xy[::-1]]
+            cnt.append(3)
+        for ring in [pg.exterior] + list(pg.interiors):
+            cs = list(ring.coords)
+            for (x0, y0), (x1, y1) in zip(cs[:-1], cs[1:]):
+                idx += [vid(x0, y0, False), vid(x1, y1, False), vid(x1, y1, True), vid(x0, y0, True)]
+                cnt.append(4)
+    return pts, cnt, idx
+
+
 _OFF: Dict[str, List[str]] = {}
 
 
@@ -920,7 +976,7 @@ def disabled_colliders(ctx, scene_usd: str) -> List[str]:
 
 
 def write_wrapper(ctx, name: str, scene_usd: str, moved: List[str], freeze: Optional[List[str]] = None,
-                  enable: Optional[List[str]] = None, lock: Optional[dict] = None) -> str:
+                  enable: Optional[List[str]] = None, lock: Optional[dict] = None, plates: Optional[List[dict]] = None) -> str:
     """<out>/scenes/<name>.usda = genie background + `active = false` on the moved scene prims (+ kinematic on the
     `freeze` prims: project scene.freeze_props); returns the path relative to the assets root (genie's convention)"""
     from pxr import Sdf
@@ -967,6 +1023,25 @@ def write_wrapper(ctx, name: str, scene_usd: str, moved: List[str], freeze: Opti
         ps = _over(prim)
         a = ps.attributes.get("physics:kinematicEnabled") or Sdf.AttributeSpec(ps, "physics:kinematicEnabled", Sdf.ValueTypeNames.Bool)
         a.default = True
+    if plates:                          # scene.flat_supports (flat_plates)
+        from pxr import Vt
+        root = Sdf.CreatePrimInLayer(layer, "/World/BmkFlatSupports")
+        root.specifier = Sdf.SpecifierDef
+        root.typeName = "Xform"
+        for pt in plates:
+            P, C, I = plate_mesh(pt["poly"], pt["plane"], pt["offset"], rules.FLAT_SUPPORT_THICK_M)
+            if not C:
+                continue
+            ms = Sdf.CreatePrimInLayer(layer, f"/World/BmkFlatSupports/{re.sub(r'[^A-Za-z0-9_]', '_', pt['name'])}")
+            ms.specifier = Sdf.SpecifierDef
+            ms.typeName = "Mesh"
+            ms.SetInfo("apiSchemas", Sdf.TokenListOp.Create(prependedItems=["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]))
+            for n, tp, v in (("points", Sdf.ValueTypeNames.Point3fArray, Vt.Vec3fArray(P)),
+                             ("faceVertexCounts", Sdf.ValueTypeNames.IntArray, Vt.IntArray(C)),
+                             ("faceVertexIndices", Sdf.ValueTypeNames.IntArray, Vt.IntArray(I)),
+                             ("physics:approximation", Sdf.ValueTypeNames.Token, "none"),
+                             ("visibility", Sdf.ValueTypeNames.Token, "invisible")):
+                Sdf.AttributeSpec(ms, n, tp).default = v
     for prim in enable or []:           # scene.enable_collisions
         if any(prim == m or prim.startswith(m + "/") for m in moved):
             continue
@@ -1032,8 +1107,14 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
     freeze = scene_props(ctx, scene_usd) if p.scene.get("freeze_props") else []
     lock = scene_prop_arts(ctx, scene_usd) if p.scene.get("freeze_props") else {}
     enable = disabled_colliders(ctx, scene_usd) if p.scene.get("enable_collisions") else []
-    if moved or freeze or enable or lock:     # scene objects re-placed by s5 (e.g. the microwave): deactivate them in a per-layout scene wrapper
-        scene_usd = write_wrapper(ctx, name, scene_usd, moved, freeze, enable, lock)
+    plates = flat_plates(ctx, scene, moved) if p.scene.get("flat_supports") else []
+    if plates:                         # objects on a plated surface start on the plate (s5 placed them on the plane)
+        on = {pt["name"]: pt["offset"] for pt in plates}
+        for o, pl in zip(objs, layout.placements):
+            if pl.support in on:
+                o["xyz"][2] = round(o["xyz"][2] + on[pl.support], 5)
+    if moved or freeze or enable or lock or plates:     # scene objects re-placed by s5 (e.g. the microwave): deactivate them in a per-layout scene wrapper
+        scene_usd = write_wrapper(ctx, name, scene_usd, moved, freeze, enable, lock, plates)
     ov = p.scene.get("physics_overrides")
     bnd = task_bindings(task, layout)
     fl, app = None, None

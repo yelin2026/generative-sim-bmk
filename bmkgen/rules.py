@@ -43,6 +43,10 @@ MIN_HINGE_STATIC_FRICTION_NM = 1.5
 ART_DOOR_MIN_SIZE_M = 0.10        # a limited revolute joint whose moving link is smaller than this (largest bbox side) is a
                                   # knob / dial, not a door: no handle, no hinge friction rule, no door_force test
                                   # (SimReady office microwave 12-08: power / timer knobs 4 cm, handles = Cylinder shafts)
+FLAT_SUPPORT_OFFSET_M = 0.007     # scene.flat_supports: plate top this far above the s2 plane of a table / counter (scanned
+                                  # hotel round table: the collision mesh pokes up to 6.2 mm above its fitted plane)
+FLAT_SUPPORT_THICK_M = 0.02
+FLAT_SUPPORT_INSET_M = 0.01       # plate outline this far inside the surface outline
 MIN_SLIDE_STATIC_FRICTION_N = 2.0   # prismatic joints (drawers): joint friction floor (s1b physics.usda); a 1 kg drawer holds on a 10 deg tilt
 
 # ---------------------------------------------------------------- grasps

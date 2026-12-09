@@ -76,6 +76,10 @@ DEFAULTS = {"speed": 2.0, "fps": 20, "size": [960, 720]}   # 12-09 HD (was 480x3
                                                            # 8-GPU host link; devboxes write to CPFS, no transfer limit)
 VIDEO_CRF = int(os.environ.get("BMKGEN_VIDEO_CRF", "20"))      # libx264 quality (lower = sharper; was 30)
 VIDEO_PRESET = os.environ.get("BMKGEN_VIDEO_PRESET", "medium")
+# RTX anti-aliasing (/rtx/post/aa/op: 0 off, 1 TAA, 2 FXAA, 3 DLSS, 4 DLAA). Kit's default DLSS renders at a lower internal
+# resolution and reconstructs over time: smeared furniture for a few frames after the view moves and a noisy PET bottle
+# (SimReady hotel 12-09); DLAA keeps the native resolution (the ego videos switched 12-07)
+VIDEO_AA = int(os.environ.get("BMKGEN_VIDEO_AA", "4"))
 
 
 # ----------------------------------------------------------------------------- recorded frames (no Isaac)
@@ -720,6 +724,8 @@ def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
     try:
         from isaacsim.core.utils.extensions import enable_extension
         enable_extension("omni.replicator.core")
+        import carb
+        carb.settings.get_settings().set_int("/rtx/post/aa/op", int(ep.get("aa", VIDEO_AA)))
         app.update()
         rp = Replay(inputs, meta, frames[0], size, hook=hook)
         rec.update(views=list(rp.views), missing_objects=rp.missing, articulations=list(rp.arts), root_setup=rp.root_setup,

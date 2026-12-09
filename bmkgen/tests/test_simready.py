@@ -252,3 +252,87 @@ def test_freeze_props_articulated(tmp_path):
     st = Usd.Stage.Open(str(tmp_path / rel))
     assert not st.GetPrimAtPath("/World/Objects/Chair/Model/Links/base").HasAPI(UsdPhysics.ArticulationRootAPI)
     assert lay.GetPrimAtPath("/World/Objects/Stool").attributes["physics:kinematicEnabled"].default is True
+
+
+def test_flat_plates(tmp_path):
+    """scene.flat_supports: one plate per table / counter at plane + offset, minus the footprints of the scene objects on
+    it; objects on the surface would start on the plate (hotel round table 12-09: the bottle rocked on 3 tilted facets)"""
+    pytest.importorskip("pxr")
+    pytest.importorskip("shapely")
+    from bmkgen import genie_task, rules
+    from bmkgen.schema import SceneMeta, Surface
+    art = tmp_path / "artifacts"
+    (art / "s2_scene").mkdir(parents=True)
+    sq = [[0, 0], [1, 0], [1, 0.6], [0, 0.6]]
+    (art / "s2_scene" / "scene_extra.json").write_text(json.dumps({
+        "surfaces": {"desk": {"plane": [0.0, 0.01, 0.75]}, "shelf_a": {"plane": [0, 0, 1.2]}},
+        "objects": {"/World/Objects/Kettle": {"support": "desk", "bbox_lo": [0.1, 0.1, 0.75], "bbox_hi": [0.3, 0.3, 1.0]}}}))
+    meta = SceneMeta(scene_id="s", scene_usd="", collision_usd="", floor_z=0.0)
+    meta.surfaces = [Surface("desk", 0.75, sq, sq, "table", "code"), Surface("shelf_a", 1.2, sq, sq, "shelf", "code")]
+
+    class C:
+        art = tmp_path / "artifacts"
+    pl = genie_task.flat_plates(C(), meta, [])
+    assert [p["name"] for p in pl] == ["desk"]                       # shelves get no plate
+    poly = pl[0]["poly"]
+    assert not poly.contains(__import__("shapely.geometry", fromlist=["Point"]).Point(0.2, 0.2))   # kettle footprint cut out
+    assert poly.area == pytest.approx((1 - 2 * rules.FLAT_SUPPORT_INSET_M) * (0.6 - 2 * rules.FLAT_SUPPORT_INSET_M) - 0.22 * 0.22, abs=0.01)
+    P, Cn, I = genie_task.plate_mesh(poly, pl[0]["plane"], pl[0]["offset"], rules.FLAT_SUPPORT_THICK_M)
+    z = np.array(P)[:, 2]
+    top = 0.75 + 0.01 * np.array(P)[:, 1] + rules.FLAT_SUPPORT_OFFSET_M
+    assert np.all(np.isclose(z, top) | np.isclose(z, top - rules.FLAT_SUPPORT_THICK_M))
+    assert sum(Cn) == len(I) and max(I) < len(P)
+    pl2 = genie_task.flat_plates(C(), meta, ["/World/Objects/Kettle"])  # a moved scene object leaves no hole
+    assert pl2[0]["poly"].area > poly.area
+
+
+def test_screen_cleanup():
+    """splat_prune: a flat dark opaque rectangle (TV) hides the non-dark splats on / behind it; a framed picture (mostly
+    colourful in its plane) and the room in front are left alone (hotel guest room TV 12-09)"""
+    rng = np.random.default_rng(1)
+
+    def plane(n, cx, cy, cz, w, h, dy=0.0):
+        return np.c_[cx + rng.uniform(-w / 2, w / 2, n), np.full(n, cy + dy) + rng.normal(0, 0.003, n), cz + rng.uniform(-h / 2, h / 2, n)]
+    tv = plane(4000, 0, -1.7, 1.3, 1.6, 0.9)
+    refl = plane(800, 0, -1.7, 1.3, 1.2, 0.6, dy=-0.15)          # reflection behind the screen
+    room = np.c_[rng.uniform(-1, 1, 3000), rng.uniform(-1.6, 1.0, 3000), rng.uniform(0, 2, 3000)]   # in front (room side)
+    pic_dark = plane(800, 3, 1.8, 1.8, 0.6, 0.45)
+    pic_col = plane(3200, 3, 1.8, 1.8, 0.6, 0.45)
+    P = np.concatenate([tv, refl, room, pic_dark, pic_col])
+    lum = np.concatenate([np.full(4000, 0.03), np.full(800, 0.8), np.full(3000, 0.6), np.full(800, 0.03), np.full(3200, 0.5)])
+    op = np.full(len(P), 0.9)
+    scr = simready._screens(P, lum, op, log=lambda *a: None)
+    assert len(scr) == 1 and abs(scr[0]["centre"][1] + 1.7) < 0.02     # the TV, not the picture
+    sh = ((lum - 0.5) / 0.2820948)[:, None].repeat(3, 1)
+
+    class Attr:
+        def __init__(self, v):
+            self.v = v
+
+        def Get(self):
+            return self.v
+
+    class G:                                       # a minimal ParticleField prim
+        def __init__(self):
+            self.a = {"positions": P, "opacities": op, "radiance:sphericalHarmonicsCoefficients": sh,
+                      "radiance:sphericalHarmonicsDegree": 0}
+
+        def GetTypeName(self):
+            return "ParticleField3DGaussianSplat"
+
+        def GetAttribute(self, n):
+            return Attr(self.a[n])
+
+        def GetPath(self):
+            return "/World/G"
+
+    class St:
+        def Traverse(self):
+            return [G()]
+    import unittest.mock as um
+    with um.patch("pxr.UsdGeom.Xformable") as X:
+        X.return_value.ComputeLocalToWorldTransform.return_value = np.eye(4)
+        res = simready.splat_prune(St(), 0.0, log=lambda *a: None)
+    hidden = res["opacities"] == 0
+    assert hidden[4000:4800].mean() > 0.9                   # reflection behind the TV
+    assert not hidden[:4000].any() and not hidden[4800:].any()   # TV itself, room, picture untouched
