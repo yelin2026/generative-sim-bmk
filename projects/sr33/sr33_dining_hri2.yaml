@@ -27,7 +27,7 @@ tasks:
   require_mobile_share: 0.0
   capability:
     - {id: hri2_ambiguous_remote, template: lng_ambiguous, src: S01, bind: {objs: [remote_round, remote_black], clarify_text: "您要哪一个遥控器？"}, name_zh: "HRI-2 四人餐厅：两个遥控器，先问清楚", zh: ["把遥控器拿给我"], en: ["Bring me the remote control."]}
-layout: {host: gpu4, per_task: 4, min_layouts: 1, n_try: 3000, irm: false}
+layout: {host: gpu4, per_task: 4, min_layouts: 1, n_try: 3000, irm: false, zone_r: [0.40, 0.92]}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 25995}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

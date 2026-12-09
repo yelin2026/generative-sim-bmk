@@ -497,7 +497,8 @@ def _place_items(S, src, st, aids, removed, polys=(), taken=()):
     """items in the stance sector, clear of the given footprints (containers) and of each other"""
     S5 = _S5()
     w = S.w
-    region = w.free_region(src, removed).intersection(S5._sector(st[:2], st[2], r=ITEM_ZONE_R, ang=ITEM_ZONE_DEG))
+    zr = tuple(w.cfg["zone_r"]) if w.cfg.get("zone_r") else ITEM_ZONE_R   # layout.zone_r (12-09)
+    region = w.free_region(src, removed).intersection(S5._sector(st[:2], st[2], r=zr, ang=ITEM_ZONE_DEG))
     out, taken = [], list(taken)
     for aid in aids:
         a = w.asset(aid)

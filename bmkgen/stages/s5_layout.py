@@ -331,6 +331,10 @@ class World:
             pass
         # planner model (bmkgen/primitives.py expand): one arm, waist pinned at the init body_state
         self.cfg = dict(PLAN_DEFAULTS, **((getattr(ctx.p, "raw", None) or {}).get("layout") or {}))
+        if self.cfg.get("zone_r"):                     # layout.zone_r [lo, hi] m (12-09: long items on a table the stance keeps 0.49 m off)
+            self.zone_r = tuple(float(v) for v in self.cfg["zone_r"])
+        if self.cfg.get("zone_ang"):                   # layout.zone_ang deg (same)
+            self.zone_ang = float(self.cfg["zone_ang"])
         # layouts drawn per task: project layout.per_task, default rules.LAYOUTS_SAMPLED (8): the BMK takes the first
         # accept.bmk_layouts (5) that pass s8, the rest are reserves the batch only runs when a layout fails (oracle.enough)
         rules.LAYOUTS_PER_TASK = int(self.cfg.get("per_task") or rules.LAYOUTS_SAMPLED)

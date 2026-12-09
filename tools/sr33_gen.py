@@ -281,7 +281,7 @@ proj("sr33_dining_hri2", "dining", [f"remote_round={R}/real2sim_0dba4d560e849d3b
                                    f"remote_black={R}/real2sim_e9a60cdafff44f2ba3373910e68d6c72/asset_flat.usda"],
      [t("hri2_ambiguous_remote", "lng_ambiguous", "S01", '{objs: [remote_round, remote_black], clarify_text: "您要哪一个遥控器？"}',
         "把遥控器拿给我", "Bring me the remote control.", "HRI-2 四人餐厅：两个遥控器，先问清楚")],
-     host="gpu4", port=25995, title="HRI-2 四人餐厅 问遥控器", layout_extra=", irm: false")
+     host="gpu4", port=25995, title="HRI-2 四人餐厅 问遥控器", layout_extra=", irm: false, zone_r: [0.40, 0.92]")   # long remotes: the 0.49 m stance leaves 0.2 m of table in the default zone
 # ---------------------------------------------------------------- hotel gym (NAV-3, FINE-2, GRS-3)
 # 12-09: both gym tables stand against the wall (0 / 1 stances): NAV-3 stops on open floor 0.8-1.8 m from the table
 # facing it (bind.face_dist); GRS-3 (orange juice) and FINE-2 (battery) -> the dining table (user: 换个地方)
