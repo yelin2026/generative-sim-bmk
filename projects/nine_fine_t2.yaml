@@ -45,7 +45,7 @@ tasks:
     - {id: t3_pen_mid, template: place_in_upright, src: bar_inner_low_counter,
        bind: {objs: [pen], container: pen_cup, end_upright_deg: 30, grip_up_frac: 0.0},
        name_zh: "T3b 笔 中间抓", zh: ["把桌上的笔插进笔筒里"], en: ["Put the pen into the pen holder."]}
-layout: {host: gpu4b, per_task: 3, min_layouts: 2, n_try: 5000}
+layout: {host: gpu8b, per_task: 3, min_layouts: 2, n_try: 5000}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 21470}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

@@ -30,8 +30,8 @@ tasks:
   capability:
     - {id: frc_tighten_cap, template: frc_tighten, src: S12, bind: {obj: twist_bottle},
        name_zh: "FRC-1 拧紧瓶盖", zh: ["工作台上这瓶饮料的瓶盖是松的，把瓶盖顺时针拧紧"], en: ["The cap of the bottle on the work table is loose; screw it tight (clockwise)."]}
-layout: {host: gpu4b, per_task: 7, min_layouts: 5, n_try: 3000, verify_rounds: 6}
-physics: {host: gpu4b, allow_unverified_grasp: true}
+layout: {host: gpu8b, per_task: 7, min_layouts: 5, n_try: 3000, verify_rounds: 6}
+physics: {host: gpu8b, allow_unverified_grasp: true}
 oracle: {port_base: 21900, gripper_force: 15}
 accept: {oracle: {port_base: 21900}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

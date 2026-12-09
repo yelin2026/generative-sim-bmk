@@ -33,8 +33,8 @@ tasks:
        bind: {obj: toy_box, container: shopping_cart, lie: true},
        name_zh: "PLC-1 购物车→货架：把购物车里的商品放回货架层", zh: ["购物车里倒放着一个积木玩具盒，把它拿出来，立着放回面前的货架上"],
        en: ["A toy box lies on its side in the shopping cart. Take it out and put it back upright on the shelf in front of you."]}
-layout: {host: gpu4b, per_task: 6, min_layouts: 5, n_try: 3000, place_reach_max_m: 0.95, verify_rounds: 6}
-physics: {host: gpu4b}
+layout: {host: gpu8b, per_task: 6, min_layouts: 5, n_try: 3000, place_reach_max_m: 0.95, verify_rounds: 6}
+physics: {host: gpu8b}
 accept: {oracle: {port_base: 22400}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:

@@ -50,8 +50,8 @@ tasks:
   capability:
     - {id: a2_nav_carry_carton, template: bim_carry, src: south_middle_table, dst: west_side_table, bind: {obj: storage_bin},
        name_zh: "NAV.CARRY_CARTON 双手抱箱走到指定位置", zh: ["用两只手抬起工作台上的周转箱，搬到另一张工作台上放下"], en: ["Lift the tote on the work table with both hands, carry it to the other work table and put it down there."]}
-layout: {host: gpu4b, per_task: 4, min_layouts: 2, n_try: 3000}
-physics: {host: gpu4b}
+layout: {host: gpu8b, per_task: 4, min_layouts: 2, n_try: 3000}
+physics: {host: gpu8b}
 accept: {oracle: {port_base: 24380}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:

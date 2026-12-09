@@ -26,8 +26,8 @@ tasks:
        en: ["Take the cola from the bottom shelf and put it into the shopping cart next to you (lower your body first)."]}
 # irm_bearing_max_deg: crouched, the IRM reaches the gondola bottom layer (level shelf grasp) only side-on, right arm
 # towards the shelf (bearing 70-80 deg, 0.8-0.9 m); the 55 deg default left 2 layouts in 12000 tries (12-05)
-layout: {host: gpu4b, per_task: 6, min_layouts: 5, n_try: 4000, irm_bearing_max_deg: 85}
-physics: {host: gpu4b}
+layout: {host: gpu8b, per_task: 6, min_layouts: 5, n_try: 4000, irm_bearing_max_deg: 85}
+physics: {host: gpu8b}
 accept: {oracle: {port_base: 23400}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:

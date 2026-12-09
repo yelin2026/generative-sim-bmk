@@ -33,7 +33,7 @@ tasks:
   capability:
     - {id: hri_handover_orange, template: hri_handover, src: center_north_island_table, bind: {obj: orange, person: person},
        name_zh: "HRI-1 把物品递到人手里", zh: ["把橙子递给那边站着的人"], en: ["Hand the orange to the person standing over there."]}
-layout: {host: gpu4b, per_task: 6, min_layouts: 5, n_try: 1500}
+layout: {host: gpu8b, per_task: 6, min_layouts: 5, n_try: 1500}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 21460}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

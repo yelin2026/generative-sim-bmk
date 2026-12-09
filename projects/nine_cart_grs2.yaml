@@ -33,7 +33,7 @@ tasks:
 # shelf_grasp_reach_max_m: accept 20261205_001714 - level shelf grasp approach stalled for every item 0.630-0.631 m ahead of
 # the base (L2 L3 L5), succeeded at 0.593-0.620 (L0 L1 L4 L6 L7)
 layout: {host: gpu4, per_task: 6, min_layouts: 5, n_try: 3000, shelf_grasp_reach_max_m: 0.625}
-physics: {host: gpu4b}
+physics: {host: gpu8b}
 accept: {oracle: {port_base: 22300}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:

@@ -28,8 +28,8 @@ tasks:
   templates: [pick_place, put_in_container]
   require_mobile_share: 0.0
   max_tasks: 4
-layout: {host: gpu4b, per_task: 2, n_try: 400}
-physics: {host: gpu4b}
+layout: {host: gpu8b, per_task: 2, n_try: 400}
+physics: {host: gpu8b}
 accept: {oracle: {port_base: 19780}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:
