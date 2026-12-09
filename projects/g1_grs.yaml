@@ -18,13 +18,17 @@ assets:
      provided: {annotation: {category: fruit, name_zh: 苹果, aliases: [apple]}}}
   - {id: cola, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda"}
 robot: {preset: g1}
+# G1 (12-07): the reference solution grasps standing only (SONIC squatting drifted 34-40 cm while the arm reached,
+# sub-tests sub_c1D / c2D / c3D), i.e. items with their centre >= ~0.85 m:
+# source S16 (shelf layer 0.836 m) instead of the S12 work table (0.716 m): top grasps of the apple from the low
+# table knocked it off in 10 of 10 layouts (12-07 batch 3); the level-palm grasp needs the item at >= ~0.81 m
 tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
-    - {id: grs_table_to_counter, template: place_on, src: S12, dst: S19, bind: {obj: apple},
-       name_zh: "GRS-1 从工作台抓取后移动到另一张台面放下", zh: ["把工作台上的苹果拿起来，送到收银台上放下"], en: ["Pick up the apple on the work table, carry it to the checkout counter and put it down."]}
-layout: {host: gpu4, per_task: 6, min_layouts: 5, n_try: 3000}
+    - {id: grs_table_to_counter, template: place_on, src: S16, dst: S19, bind: {obj: apple},
+       name_zh: "GRS-1 从工作台抓取后移动到另一张台面放下", zh: ["把货架上的苹果拿起来，送到收银台上放下"], en: ["Pick up the apple on the shelf, carry it to the checkout counter and put it down."]}
+layout: {host: gpu4, per_task: 10, min_layouts: 5, n_try: 3000}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 23200}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

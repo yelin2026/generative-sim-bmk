@@ -18,13 +18,16 @@ assets:
   - {id: can_b, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_002/Aligned.usda"}
   - {id: can_c, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_003/Aligned.usda"}
 robot: {preset: g1}
+# G1 (12-07): cola from the wall shelf lower layer (0.836 m) into a slot on the checkout counter: the stocked shelf
+# layers have no room for a slot + neighbours; on the gondola middle layer (1.04 m, cola at 1.10 m)
+# the G1 dropped the cola, knocked the neighbours or fell in 6 of 6 layouts
 tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
-    - {id: plc_shelf_slot, template: place_slot, src: checkout_counter_main, dst: central_gondola_west_south_middle, bind: {obj: cola, neighbors: [can_b, can_c]},
-       name_zh: "PLC-2 把商品放到货架指定货位", zh: ["把可乐放到中间货架中层两瓶饮料中间的空位上"], en: ["Put the cola into the empty slot between the two bottles on the middle layer of the central gondola."]}
-layout: {host: gpu4, per_task: 6, min_layouts: 5, n_try: 3000, place_reach_max_m: 0.95}
+    - {id: plc_shelf_slot, template: place_slot, src: north_wall_shelf_3_lower, dst: checkout_counter_main, bind: {obj: cola, neighbors: [can_b, can_c]},
+       name_zh: "PLC-2 把商品放到指定货位（两瓶之间的空位）", zh: ["把墙边货架下层的可乐拿过来，放到收银台上两瓶饮料中间的空位上"], en: ["Take the cola from the lower layer of the wall shelf and put it into the empty slot between the two bottles on the checkout counter."]}
+layout: {host: gpu4, per_task: 10, min_layouts: 5, n_try: 3000, place_reach_max_m: 0.95}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 23700}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

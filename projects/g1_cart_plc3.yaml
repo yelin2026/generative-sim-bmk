@@ -16,17 +16,27 @@ scene:
 assets:
   - {id: cola, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda"}
   - {id: shopping_cart, path: "{assets_root}/objects/benchmark/shopping_cart/benchmark_shopping_cart_000/Aligned.usda"}
+  - {id: carton_c, path: "{assets_root}/objects/benchmark/carton/benchmark_carton_003/Aligned.usda",
+     solid_collider: true, provided: {annotation: {category: box, name_zh: 纸箱, aliases: [carton]}, physics: {params: {mass_kg: 2.0}, verified: true}}}
+  - {id: carton_b, path: "{assets_root}/objects/benchmark/carton/benchmark_carton_001/Aligned.usda",
+     solid_collider: true, provided: {annotation: {category: box, name_zh: 纸箱, aliases: [carton]}, physics: {params: {mass_kg: 3.0}, verified: true}}}
 robot: {preset: g1}
+# G1 (12-07): the basket floor (0.47 m) is out of the standing G1's reach and squatting drifts 34-40 cm
+# (sub-tests sub_c3D): two cartons stacked in the basket (0.087 + 0.229 m) raise the item to ~0.79 m, side grasp
+# standing over the rim (0.73 m); top grasps into the basket were out of reach from the cart side (12-07 plc*_e)
+# 12-08: risers solid_collider (one convex hull: the open carton_b rim boxes + carton_c convex decomposition shoved the
+# stack and threw the cola out in 9/12 layouts, tools/g1_settle_check.py), cola at the centre of the top carton
 tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
-    - {id: plc3_cart_to_checkout, template: cart_to_surface, src: checkout_counter_main, dst: checkout_counter_main, bind: {obj: cola, container: shopping_cart},
+    - {id: plc3_cart_to_checkout, template: cart_to_surface, src: checkout_counter_main, dst: checkout_counter_main, bind: {obj: cola, container: shopping_cart, riser: [carton_b, carton_c]},
        name_zh: "PLC-3 购物车→收银台：把购物车里的商品放到收银台上", zh: ["把购物车里的可乐拿出来，放到收银台台面上"],
        en: ["Take the cola out of the shopping cart and put it on the checkout counter."]}
 layout: {host: gpu8b, per_task: 12, min_layouts: 5, n_try: 3000}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 23600}}
+g1_episode_env: {ORACLE_SETTLE: 1, ORACLE_UPRIGHT: 1}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:
   cmd: tools/run_in_isaac.sh

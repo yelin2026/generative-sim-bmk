@@ -17,16 +17,20 @@ assets:
   - {id: cola, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda"}
   - {id: shopping_cart, path: "{assets_root}/objects/benchmark/shopping_cart/benchmark_shopping_cart_000/Aligned.usda"}
 robot: {preset: g1}
+# G1 (12-07): the reference solution grasps standing only (SONIC squatting drifted 34-40 cm while the arm reached,
+# sub-tests sub_c1D / c2D / c3D), i.e. items with their centre >= ~0.85 m:
+# GRS-3 on G1: wall shelf 4 lower layer (0.843 m; the lower store layers 0.37-0.77 m have no G1 stance or need a squat; GRS-2 is shelf 3 at
+# 0.836 m) instead of the gondola bottom layer (0.594 m, G2 crouched)
 tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
-    - {id: grs3_low_shelf_to_cart, template: shelf_to_cart, src: central_gondola_east_north_bottom, bind: {objs: [cola], container: shopping_cart},
-       name_zh: "GRS-3 低层货架→购物车：下蹲从货架底层拿商品放进购物车", zh: ["把货架最下面一层的可乐拿出来放进旁边的购物车里（需要先把身体降低）"],
-       en: ["Take the cola from the bottom shelf and put it into the shopping cart next to you (lower your body first)."]}
+    - {id: grs3_low_shelf_to_cart, template: shelf_to_cart, src: north_wall_shelf_4_lower, bind: {objs: [cola], container: shopping_cart},
+       name_zh: "GRS-3 低层货架→购物车：从4号墙边货架下层拿商品放进购物车", zh: ["把4号墙边货架下层的可乐拿出来放进旁边的购物车里"],
+       en: ["Take the cola from the lower layer of wall shelf 4 and put it into the shopping cart next to you."]}
 # irm_bearing_max_deg: crouched, the IRM reaches the gondola bottom layer (level shelf grasp) only side-on, right arm
 # towards the shelf (bearing 70-80 deg, 0.8-0.9 m); the 55 deg default left 2 layouts in 12000 tries (12-05)
-layout: {host: gpu8b, per_task: 6, min_layouts: 5, n_try: 4000, irm_bearing_max_deg: 85}
+layout: {host: gpu8b, per_task: 10, min_layouts: 5, n_try: 4000, irm_bearing_max_deg: 85}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 23400}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
