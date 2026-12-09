@@ -1,13 +1,13 @@
-# sr33 (sr33 四人餐厅 插电池/拿橙汁（健身房资产）): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
-name: sr33_dining_gym
-out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_dining_gym"
+# sr33 (sr33 办公走廊 插电池/拿橙汁（健身房资产）): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
+name: sr33_hall_gym
+out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_hall_gym"
 path_map:
   - ["{assets_root}", /geniesim_assets]
   - ["{genie_sim}", /workspace]
 scene:
-  usd: "{assets_root}/simready/scenes/robowild/dining_room_001/bmk/scene.usda"
-  genie_scene_dir: simready/scenes/robowild/dining_room_001/bmk/genie_g2
-  genie_scene_usd: simready/scenes/robowild/dining_room_001/bmk/genie_g2/background.usda
+  usd: "{assets_root}/simready/scenes/qiyu/8_office_hallway/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/qiyu/8_office_hallway/bmk/genie_g2
+  genie_scene_usd: simready/scenes/qiyu/8_office_hallway/bmk/genie_g2/background.usda
   sim_support: false
   freeze_props: true
   flat_supports: true
@@ -27,8 +27,8 @@ tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
-    - {id: fine2_battery, template: place_in_upright, src: S01, bind: {objs: [battery], container: holder}, name_zh: "FINE-2 四人餐厅：电池插进电池座", zh: ["把电池竖着插进电池座"], en: ["Insert the battery upright into the battery holder."]}
-    - {id: grs3_oj, template: pick_lift, src: S01, bind: {obj: oj}, name_zh: "GRS-3 四人餐厅：拿起橙汁", zh: ["把桌上的橙汁瓶拿起来"], en: ["Pick up the bottle of orange juice from the table."]}
+    - {id: fine2_battery, template: place_in_upright, src: S03, bind: {objs: [battery], container: holder}, name_zh: "FINE-2 办公走廊：电池插进电池座", zh: ["把电池竖着插进电池座"], en: ["Insert the battery upright into the battery holder."]}
+    - {id: grs3_oj, template: pick_lift, src: S03, bind: {obj: oj}, name_zh: "GRS-3 办公走廊：拿起橙汁", zh: ["把桌上的橙汁瓶拿起来"], en: ["Pick up the bottle of orange juice from the table."]}
 layout: {host: gpu4, per_task: 4, min_layouts: 1, n_try: 3000, irm: false}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 25970}}
@@ -39,4 +39,4 @@ external:
   bmk_repo: "{bmk_repo}"
   bmk_mirror: "{bmk_mirror}"
   genie_sim: "{genie_sim}"
-report: {name_zh: "sr33 四人餐厅 插电池/拿橙汁（健身房资产）"}
+report: {name_zh: "sr33 办公走廊 插电池/拿橙汁（健身房资产）"}

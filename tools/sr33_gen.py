@@ -106,10 +106,11 @@ proj("sr33_hall_frc", "hall", [f"tissue={R}/real2sim_f3779b9f030d1d6848f69fc0d05
         "Without picking it up, push the tissue box to the marked spot.", "FRC-1 办公走廊：推纸巾盒到标记处")],
      host="gpu8b", port=24150, title="FRC-1 办公走廊 推纸巾盒")
 # 12-09: lobby S04 reach 0/1500 (the person has no open floor next to the table) -> dining table S01 (open floor round it)
-proj("sr33_dining_hri1", "dining", [f"water={R}/real2sim_cac08325136228959dc7cd59defc8881/asset.usda", PERSON],
-     [t("hri1_handover_water", "hri_handover", "S01", "{obj: water, person: person}", "把矿泉水递给那边站着的人",
-        "Hand the bottle of water to the person standing over there.", "HRI-1 四人餐厅：递矿泉水给人")],
-     host="gpu4", port=24170, title="HRI-1 四人餐厅 递水",
+# 12-09 21:00: dining S01 grasp IK 0/1353 -> hallway counter, the person in the corridor
+proj("sr33_hall_hri1", "hall", [f"water={R}/real2sim_cac08325136228959dc7cd59defc8881/asset.usda", PERSON],
+     [t("hri1_handover_water", "hri_handover", "S03", "{obj: water, person: person}", "把矿泉水递给那边站着的人",
+        "Hand the bottle of water to the person standing over there.", "HRI-1 办公走廊：递矿泉水给人")],
+     host="gpu4", port=24170, title="HRI-1 办公走廊 递水",
      layout_extra=", irm: false")   # 12-09: IRM reach has no classes for the handover targets (kin reach ok)
 proj("sr33_room_cap", "room", [f'{{id: iron, path: "{R}/real2sim_385b44c65b4986b8b6240c04014e560e/asset.usda", rigid: true}}'],
      [t("grs7_iron", "pick_lift", "S06", "{obj: iron}", "把台面上的熨斗拿起来", "Pick up the iron from the counter.",
@@ -289,14 +290,15 @@ proj("sr33_lobby_nav3", "lobby", [f"orange2={U}/revo_orange2/orange2.usd"],
      [t("nav3_point_rack", "nav_goto", "S04", "{landmark: orange2}", "走到放着橙子的桌子旁边，面朝它停下",
         "Go to the table with the orange on it and stop facing it.", "NAV-3 酒店大厅：走到放橙子的桌旁")],
      host="gpu8b", port=25100, title="NAV-3 酒店大厅 走到小桌旁")
-proj("sr33_dining_gym", "dining", [f"battery={O}/real2sim_eval/put_battery/battery_v1/model_simready.usdc",
+# 12-09 21:00: dining S01 IK 0/937 (OJ), 0/789 (battery) -> hallway counter (milk pick, 2 pours pass there)
+proj("sr33_hall_gym", "hall", [f"battery={O}/real2sim_eval/put_battery/battery_v1/model_simready.usdc",
                                    f"holder={O}/real2sim_eval/put_battery/holder_v4/model_simready.usdc",
                                    f"oj={R}/real2sim_1a47f770de744fa3a4a4212179715061/asset.usda"],
-     [t("fine2_battery", "place_in_upright", "S01", "{objs: [battery], container: holder}", "把电池竖着插进电池座",
-        "Insert the battery upright into the battery holder.", "FINE-2 四人餐厅：电池插进电池座"),
-      t("grs3_oj", "pick_lift", "S01", "{obj: oj}", "把桌上的橙汁瓶拿起来", "Pick up the bottle of orange juice from the table.",
-        "GRS-3 四人餐厅：拿起橙汁")],
-     host="gpu4", port=25970, title="sr33 四人餐厅 插电池/拿橙汁（健身房资产）",
+     [t("fine2_battery", "place_in_upright", "S03", "{objs: [battery], container: holder}", "把电池竖着插进电池座",
+        "Insert the battery upright into the battery holder.", "FINE-2 办公走廊：电池插进电池座"),
+      t("grs3_oj", "pick_lift", "S03", "{obj: oj}", "把桌上的橙汁瓶拿起来", "Pick up the bottle of orange juice from the table.",
+        "GRS-3 办公走廊：拿起橙汁")],
+     host="gpu4", port=25970, title="sr33 办公走廊 插电池/拿橙汁（健身房资产）",
      layout_extra=", irm: false")   # 12-09: IRM finds no stance for the 25 cm OJ bottle; random stances + the IK plan check do
 # ---------------------------------------------------------------- meeting room (PLC-3, FINE-3, FRC-3)
 proj("sr33_meet_cap", "meet", [f"yogurt={R}/real2sim_b4b8f762fbfa7734b1c485922d100f66/asset.usda",
