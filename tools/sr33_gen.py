@@ -260,6 +260,18 @@ proj("sr33_lobby_b", "lobby", [f"walkers={R}/real2sim_2f7b53725a124b1d8098c0a296
       t("hri2_ambiguous_remote", "lng_ambiguous", "S04", '{objs: [remote_round, remote_black], clarify_text: "您要哪一个遥控器？"}',
         "把遥控器拿给我", "Bring me the remote control.", "HRI-2 酒店大厅：两个遥控器，先问清楚")],
      host="gpu8b", port=25980, title="sr33 酒店大厅 导航/间接指令/问遥控器")
+# 12-09: lobby S04 / S05 are cluttered (no free placing sector for 2-4 items) -> HRI-3 / HRI-2 on the hallway counter
+proj("sr33_hall_hri", "hall", [f"sprite_tea={R}/real2sim_5ce1f88e0dc44bdf9c41d1026b1f5bb9/asset.usda",
+                              f"yili_milk={R}/real2sim_8a79ba13f2004f37b37cacfa8078e401/asset.usda",
+                              f"coconut={R}/real2sim_8885fc1c28ce47daa9562783bda678b6/asset.usda",
+                              f'{{id: tray, path: "{R}/real2sim_d6645b5064bc3a452651e19e7459d115/asset.usda", provided: {{annotation: {{container_inner: {{lo: [-0.14, -0.105, 0.005], hi: [0.14, 0.105, 0.10]}}}}}}}}',
+                              f"remote_round={R}/real2sim_0dba4d560e849d3bd607f162bf2323a1/asset.usda",
+                              f"remote_black={R}/real2sim_e9a60cdafff44f2ba3373910e68d6c72/asset.usda"],
+     [t("hri3_indirect_fizzy", "lng_indirect", "S03", "{objs: [sprite_tea], container: tray, distractors: [yili_milk, coconut]}",
+        "我想喝点带气的，帮我放到托盘上", "I'd like something fizzy; put it on the tray for me.", "HRI-3 办公走廊：想喝带气的→汽水放托盘"),
+      t("hri2_ambiguous_remote", "lng_ambiguous", "S03", '{objs: [remote_round, remote_black], clarify_text: "您要哪一个遥控器？"}',
+        "把遥控器拿给我", "Bring me the remote control.", "HRI-2 办公走廊：两个遥控器，先问清楚")],
+     host="gpu8b", port=25990, title="sr33 办公走廊 间接指令/问遥控器")
 # ---------------------------------------------------------------- hotel gym (NAV-3, FINE-2, GRS-3)
 # 12-09: both gym tables stand against the wall (0 / 1 stances): NAV-3 stops on open floor 0.8-1.8 m from the table
 # facing it (bind.face_dist); GRS-3 (orange juice) and FINE-2 (battery) -> the dining table (user: 换个地方)
