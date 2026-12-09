@@ -225,7 +225,7 @@ proj("sr33_lobby_grs2", "lobby", [f'{{id: basket, path: "{R}/real2sim_045067700e
                                  f"shake_berry={R}/real2sim_de0d62db2b3740239ec5294bbdb70ec8/asset.usda"],
      [t("grs2_pick_out_shake", "pick_out", "S05", "{obj: shake_caramel, container: basket, others: [shake_choc, shake_berry]}",
         "从购物篮里拿出焦糖味的蛋白奶昔", "Take the caramel protein shake out of the shopping basket.", "GRS-2 酒店大厅：从购物篮拿出焦糖奶昔")],
-     host="gpu8b", port=24870, title="GRS-2 酒店大厅 从购物篮拿奶昔", layout_extra=", irm: false")
+     host="gpu8b", port=24870, title="GRS-2 酒店大厅 从购物篮拿奶昔", layout_extra=", irm: false, zone_r: [0.40, 0.85]")
 proj("sr33_lobby_spa2", "lobby", [f"coke={R}/real2sim_52c006b9514a11782bf00c2f0bde0f68/asset.usda"],
      [t("spa2_pull_front_coke", "pull_front", "S08", "{obj: coke}", "把货架这一层里面的可乐拿到这一层的最前面",
         "Bring the Coke from the back of this shelf layer to its front edge.", "SPA-2 酒店大厅：可乐从货架深处拉到前沿", dst="S08")],
