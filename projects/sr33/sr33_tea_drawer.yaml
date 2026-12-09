@@ -31,7 +31,7 @@ tasks:
   zh: ["打开地柜的柜门"]
   en: ["Open a door of the base cabinet."]
   art_joint: Bay05_Left
-layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000, art_in_place: true, robust_perturb_deg: 10}
+layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000, art_in_place: true, robust_perturb_deg: 10, door_handle_x: [0.65, 0.80]}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 24600}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
