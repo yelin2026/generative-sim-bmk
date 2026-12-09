@@ -4,7 +4,7 @@ Robot-specific code that is not the default robot lives in its own repository, a
 
 | submodule | repository | plugin | robots |
 |---|---|---|---|
-| `robots/galaxea_r1pro` | `yelin2026/bmk-robot-galaxea-r1pro` (private) | `galaxea_r1pro` | Galaxea R1 Pro + Wuji Hand 2.2 (preset `r1pro`) |
+| `robots/galaxea_r1pro` | `yelin2026/bmk-robot-galaxea-r1pro` (private) | `galaxea_r1pro` | Galaxea R1 Pro + its gripper (preset `r1pro`) or Wuji Hand 2.2 (`hand: wuji`) |
 | `robots/agibot_g2` | `yelin2026/bmk-robot-agibot-g2` (private) | `agibot_g2` | Agibot G2 + Sharpa Wave (`robot.hand: sharpa`), + Wuji (`wuji`, experimental) |
 | `robots/unitree_g1` | `yelin2026/bmk-robot-unitree-g1` (private) | `unitree_g1` | Unitree G1 + Dex1 gripper (preset `g1`; dexterous hands not supported) |
 
@@ -63,12 +63,13 @@ open half width, `jaw_q`) and the G2 planner keeps working with the hand as a pi
 | Agibot G2 | Sharpa Wave | `{hand: sharpa}` / `{preset: g2_sharpa}` (robots/agibot_g2) | genie_sim | `bmkgen-eval/1` + `hand` (requires the hand robot USD) | same; genie robot cfg in genie_sim_maxinsights >= ae3bd24 |
 | Agibot G2 | Wuji (experimental) | `{hand: wuji}` / `{preset: g2_wuji}` | genie_sim | `bmkgen-eval/1` + `hand` | same |
 | Unitree G1 | Dex1 two-finger | `{preset: g1}` (robots/unitree_g1) | plain Isaac (`robots/unitree_g1/tools/g1_accept.py`) | `bmkgen-eval-g1/1` (plugin export) | `tools/bmk_package.py install`; `tools/g1/run_episode.py` / `tools/g1/a2a/devbox_batch.sh` |
-| Galaxea R1 Pro | Wuji Hand 2.2 | `{preset: r1pro}` (robots/galaxea_r1pro) | plain Isaac (`robots/galaxea_r1pro/tools/r1_accept.py`) | `bmkgen-eval-r1pro/1` (plugin export) | `tools/bmk_package.py install`; `tools/r1pro/run_episode.py` |
+| Galaxea R1 Pro | its parallel gripper (default) | `{preset: r1pro}` (robots/galaxea_r1pro) | plain Isaac (`robots/galaxea_r1pro/tools/r1_accept.py`) | `bmkgen-eval-r1pro/1` (plugin export) | `tools/bmk_package.py install`; `tools/r1pro/run_episode.py --hand-cfg configs/r1pro_gripper.json` |
+| Galaxea R1 Pro | Wuji Hand 2.2 | `{preset: r1pro, hand: wuji}` | same | same | same, `--hand-cfg configs/r1pro_hand.json` |
 
 `python3 tools/bmk_package.py check <package> [--validate]` in evaluate_sim_bmk (>= 8af29f9) checks without installing
 that a package of any of the three formats loads on that machine: checksums, manifest, cards, contract, base assets,
 genie robot cfg + robot USD (G2) or the runner files (G1 / R1 Pro), scene USDs and their dependencies.
-Not covered yet: the R1 Pro with its own parallel gripper (only Wuji), the G1 with dexterous hands (only Dex1; a
+Not covered yet: the G1 with dexterous hands (only Dex1; a
 `robot.hand` other than gripper / dex1 on the G1 is an error). Shared by the G1 and R1 Pro plugins and kept in the core:
 `bmkgen/robots/g1_layouts.py` (store samplers without an IRM, geometry per robot kind) and `tools/g1_episode_args.py`
 (manifest -> episode arguments).

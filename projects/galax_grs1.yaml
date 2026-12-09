@@ -17,7 +17,7 @@ assets:
   - {id: apple, path: "{assets_root}/objects/access_fruit/apple/apple.usd",
      provided: {annotation: {category: fruit, name_zh: 苹果, aliases: [apple]}}}
   - {id: cola, path: "{assets_root}/objects/benchmark/beverage_bottle/benchmark_beverage_bottle_001/Aligned.usda"}
-robot: {preset: r1pro}
+robot: {preset: r1pro, hand: wuji}     # Wuji Hand 2.2 (no robot.hand: the R1 Pro gripper)
 tasks:
   templates: []
   require_mobile_share: 0.0

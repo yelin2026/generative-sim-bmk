@@ -21,7 +21,7 @@ assets:
      provided: {annotation: {category: box, name_zh: 纸箱, aliases: [carton]}, physics: {params: {mass_kg: 3.0}}}}
   - {id: carton_b, path: "{assets_root}/objects/benchmark/carton/benchmark_carton_001/Aligned.usda",
      provided: {annotation: {category: box, name_zh: 纸箱, aliases: [carton]}, physics: {params: {mass_kg: 3.0}}}}
-robot: {preset: r1pro}
+robot: {preset: r1pro, hand: wuji}     # Wuji Hand 2.2 (no robot.hand: the R1 Pro gripper)
 tasks:
   templates: []
   require_mobile_share: 0.0
