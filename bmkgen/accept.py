@@ -85,8 +85,22 @@ def layout_sig(out: Path, e: dict) -> Optional[str]:
         L = json.loads(f.read_text())
     except (OSError, ValueError):
         return None
-    d = {"layout": {k: L.get(k) for k in SIG_KEYS}, "task": {k: e.get(k) for k in SIG_MAN_KEYS}}
+    d = {"layout": {k: L.get(k) for k in SIG_KEYS}, "task": {k: e.get(k) for k in SIG_MAN_KEYS},
+         # the episode's scene as s6 wrote it and the objects' start poses / assets: a scene-level change (12-09: table
+         # plates, scene.flat_supports) kept the earlier passes although every episode now ran in a different scene
+         "objects": [{k: o.get(k) for k in ("name", "asset_id", "usd", "xyz", "yaw", "roll", "physics")} for o in e.get("objects") or []],
+         "scene": _scene_sha(Path(out), e.get("scene_usd") or "")}
     return hashlib.sha256(json.dumps(d, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def _scene_sha(out: Path, rel: str) -> str:
+    """sha256 of the episode scene layer (relative to the assets root: a parent of the out dir, or absolute)"""
+    import hashlib
+    if not rel:
+        return ""
+    cands = [Path(rel)] if Path(rel).is_absolute() else [p / rel for p in Path(out).resolve().parents]
+    f = next((c for c in cands if c.is_file()), None)
+    return hashlib.sha256(f.read_bytes()).hexdigest()[:16] if f else ""
 
 
 def _manifest(out: Path) -> list:

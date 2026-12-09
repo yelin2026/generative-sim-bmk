@@ -336,3 +336,22 @@ def test_screen_cleanup():
     hidden = res["opacities"] == 0
     assert hidden[4000:4800].mean() > 0.9                   # reflection behind the TV
     assert not hidden[:4000].any() and not hidden[4800:].any()   # TV itself, room, picture untouched
+
+
+def test_keep_sig_follows_scene(tmp_path):
+    """accept keep: a layout that passed in another scene (12-09: table plates added) is not kept"""
+    from bmkgen import accept
+    root = tmp_path / "assets"
+    out = root / "bmkgen_out" / "p"
+    (out / "artifacts" / "s5_layout" / "t").mkdir(parents=True)
+    (out / "artifacts" / "s5_layout" / "t" / "L0.json").write_text(json.dumps({"task_id": "t", "robot_xy": [0, 0]}))
+    (out / "scenes").mkdir()
+    sc = out / "scenes" / "x_l0.usda"
+    sc.write_text("#usda 1.0\n")
+    e = {"task_id": "t", "layout": "L0", "template": "place_on", "scene_usd": "bmkgen_out/p/scenes/x_l0.usda",
+         "objects": [{"name": "Coke", "xyz": [0, 0, 0.75]}]}
+    s0 = accept.layout_sig(out, e)
+    sc.write_text("#usda 1.0\ndef Mesh \"Plate\" {}\n")
+    s1 = accept.layout_sig(out, e)
+    e2 = dict(e, objects=[{"name": "Coke", "xyz": [0, 0, 0.757]}])
+    assert s0 != s1 != accept.layout_sig(out, e2) and s1 == accept.layout_sig(out, dict(e))
