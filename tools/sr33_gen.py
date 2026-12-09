@@ -105,10 +105,11 @@ proj("sr33_hall_frc", "hall", [f"tissue={R}/real2sim_f3779b9f030d1d6848f69fc0d05
      [t("frc1_push_tissue", "nph_push_slide", "S03", "{obj: tissue, push_m: 0.18}", "不要拿起来，把纸巾盒推到标记的位置",
         "Without picking it up, push the tissue box to the marked spot.", "FRC-1 办公走廊：推纸巾盒到标记处")],
      host="gpu8b", port=24150, title="FRC-1 办公走廊 推纸巾盒")
-proj("sr33_lobby_hri1", "lobby", [f"water={R}/real2sim_cac08325136228959dc7cd59defc8881/asset.usda", PERSON],
-     [t("hri1_handover_water", "hri_handover", "S04", "{obj: water, person: person}", "把矿泉水递给那边站着的人",
-        "Hand the bottle of water to the person standing over there.", "HRI-1 酒店大厅：递矿泉水给人")],
-     host="gpu4", port=24170, title="HRI-1 酒店大厅 递水")
+# 12-09: lobby S04 reach 0/1500 (the person has no open floor next to the table) -> dining table S01 (open floor round it)
+proj("sr33_dining_hri1", "dining", [f"water={R}/real2sim_cac08325136228959dc7cd59defc8881/asset.usda", PERSON],
+     [t("hri1_handover_water", "hri_handover", "S01", "{obj: water, person: person}", "把矿泉水递给那边站着的人",
+        "Hand the bottle of water to the person standing over there.", "HRI-1 四人餐厅：递矿泉水给人")],
+     host="gpu4", port=24170, title="HRI-1 四人餐厅 递水")
 proj("sr33_room_cap", "room", [f'{{id: iron, path: "{R}/real2sim_385b44c65b4986b8b6240c04014e560e/asset.usda", rigid: true}}'],
      [t("grs7_iron", "pick_lift", "S06", "{obj: iron}", "把台面上的熨斗拿起来", "Pick up the iron from the counter.",
         "GRS-7 酒店客房：拿起熨斗")],
