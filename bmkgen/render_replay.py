@@ -414,10 +414,11 @@ class Encoder:
         cmd = ["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
                "-r", str(fps), "-i", "-", "-an", "-c:v", "libx264", "-preset", VIDEO_PRESET, "-crf", str(VIDEO_CRF),
                "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(self.tmp)]
-        self.cv = None
-        if os.environ.get("BMKGEN_VIDEO_ENCODER") == "cv2":   # hosts whose ffmpeg cannot load its libraries (devbox host mode)
-            import cv2
-            self.cv = cv2.VideoWriter(str(self.tmp), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+        self.frames = None
+        if os.environ.get("BMKGEN_VIDEO_ENCODER") == "frames":   # hosts without a working ffmpeg (devbox host mode):
+            self.frames = path.with_suffix(".frames")             # JPEG frames; encode elsewhere (ffmpeg -i %06d.jpg)
+            self.frames.mkdir(parents=True, exist_ok=True)
+            self.n = 0
             return
         env = dict(os.environ)
         r = env.get("GENIESIM_ROOTFS")
@@ -428,14 +429,17 @@ class Encoder:
         self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, env=env)
 
     def write(self, rgb):
-        if self.cv is not None:
-            self.cv.write(rgb[:, :, ::-1].copy())
+        if self.frames is not None:
+            from PIL import Image
+            Image.fromarray(rgb).save(self.frames / f"{self.n:06d}.jpg", quality=90)
+            self.n += 1
             return
         self.p.stdin.write(rgb.tobytes())
 
     def close(self):
-        if self.cv is not None:
-            self.cv.release()
+        if self.frames is not None:
+            (self.frames / "DONE").write_text(str(self.n))
+            return
         else:
             self.p.stdin.close()
             if self.p.wait() != 0:
