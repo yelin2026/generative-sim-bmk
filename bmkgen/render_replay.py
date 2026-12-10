@@ -93,7 +93,10 @@ FOLLOW_PLACES_ALL = FOLLOW_PLACES + _ring_places()
 FOLLOW_RESEARCH_FRAMES = 10  # no clear placement: look again for one every this many frames (the least-blocked is kept)
 OCC_PAD = 0.25               # m: clearance kept around the eye and the line of sight
 OCC_NEAR_TARGET = 0.9        # m: the last part of the line of sight (robot, its table) may be crossed
-OCC_MAX_DIM = 4.0            # m: larger boxes (floor, walls, room shell, ceiling) are not occluders
+OCC_MAX_DIM = 4.0            # m: boxes this large in both horizontal directions (floor, ceiling, room shell) are not
+                             # occluders; a wall (long but thin, 12-10 sr33 HRI-2 dining room 5.4 x 0.15 m) is
+OCC_THIN = 0.6               # m: a box at most this thick in x or y counts as a wall whatever its length
+PHYSX_SWEEP_R = 0.15         # m: sphere swept from the look-at point to the eye against the scene colliders
 SPLAT_ROI_M = 10.0           # gaussians within this distance (xy) of the robot's start count
 SPLAT_MIN_OPACITY = 0.02
 SPLAT_NEAR_M = (0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5)   # sample points along the line of sight from the eye
@@ -166,6 +169,55 @@ def episode_end(result: dict) -> Optional[float]:
     return float(es["t"]) if es.get("t") is not None else None
 
 
+BASE_SMOOTH_S = float(os.environ.get("BMKGEN_BASE_SMOOTH_S", "0.25"))   # half window of the base pose low-pass
+_BASE_RE = None
+
+
+def _base_sample(ln: str):
+    """(x, y, yaw) of the 20 Hz robot base from a states.jsonl line without parsing it, or None"""
+    global _BASE_RE
+    import re
+    if _BASE_RE is None:
+        _BASE_RE = re.compile(r'"base": \[([-0-9.eE]+), ([-0-9.eE]+), ([-0-9.eE]+)\]')
+    i = ln.find('"robot": {')
+    m = _BASE_RE.search(ln, i) if i >= 0 else None
+    return tuple(float(v) for v in m.groups()) if m else None
+
+
+def smooth_base(frames: List[dict], samples: List[tuple], half: float = BASE_SMOOTH_S) -> int:
+    """zero-phase low-pass of the base x, y, yaw over every 20 Hz state (12-10 sr33 GRS-6: the chassis rocks in place
+    while the arms move, yaw flips +-0.5 deg every 0.05 s; the head camera sits on it, so the whole head view shook).
+    Triangular window of +-half s; slow motion (driving, turning) passes unchanged, lag-free. Returns frames changed"""
+    if half <= 0 or len(samples) < 3:
+        return 0
+    ts = [a[0] for a in samples]
+    yaw, acc = [], 0.0
+    for i, a in enumerate(samples):                      # unwrapped yaw
+        if i:
+            acc += (a[3] - samples[i - 1][3] + 180.0) % 360.0 - 180.0
+        yaw.append(samples[0][3] + acc)
+    n = 0
+    for fr in frames:
+        if not fr.get("base_from_state"):
+            continue
+        t = fr["t"]
+        lo, hi = bisect_right(ts, t - half), bisect_right(ts, t + half)
+        sw = sx = sy = syaw = 0.0
+        for j in range(lo, hi):
+            w = 1.0 - abs(ts[j] - t) / half
+            if w <= 0:
+                continue
+            sw += w; sx += w * samples[j][1]; sy += w * samples[j][2]; syaw += w * yaw[j]
+        if sw <= 0:
+            continue
+        y = syaw / sw
+        y = fr["yaw"] + ((y - fr["yaw"] + 180.0) % 360.0 - 180.0)
+        fr["base_pos"] = [sx / sw, sy / sw, fr["base_pos"][2]]
+        fr["yaw"], fr["base_quat"] = y, yaw_quat(y)
+        n += 1
+    return n
+
+
 def read_frames(hook: Path, period_s: float, t_end: Optional[float] = None) -> List[dict]:
     """sampled replay frames: every period_s of sim time from states.jsonl (+ snapshots), up to t_end + HOLD_S"""
     snaps = [json.loads(ln) for ln in open(hook / "snapshots.jsonl", encoding="utf-8") if ln.strip()]
@@ -173,6 +225,7 @@ def read_frames(hook: Path, period_s: float, t_end: Optional[float] = None) -> L
         raise RuntimeError(f"{hook}: snapshots.jsonl is empty")
     track = SnapTrack(snaps)
     frames, next_t, last = [], None, None
+    base = []                                          # every 20 Hz base pose, for smooth_base
     with open(hook / "states.jsonl", encoding="utf-8") as f:
         for ln in f:
             if not ln.strip():
@@ -182,8 +235,13 @@ def read_frames(hook: Path, period_s: float, t_end: Optional[float] = None) -> L
                 t = float(ln[6:ln.index(",", 6)])
             except ValueError:
                 t = json.loads(ln)["t"]
-            if t_end is not None and t > t_end + HOLD_S:
+            if t_end is not None and t > t_end + HOLD_S + BASE_SMOOTH_S:
                 break
+            b = _base_sample(ln)
+            if b is not None:
+                base.append((t,) + b)
+            if t_end is not None and t > t_end + HOLD_S:
+                continue
             if next_t is not None and t + 1e-9 < next_t:
                 continue
             st = json.loads(ln)
@@ -192,6 +250,7 @@ def read_frames(hook: Path, period_s: float, t_end: Optional[float] = None) -> L
             last = st
     if not frames:
         raise RuntimeError(f"{hook}: no frames in states.jsonl")
+    smooth_base(frames, base)
     return frames
 
 
@@ -204,7 +263,9 @@ def frame_from_state(st: dict, track: SnapTrack) -> dict:
     rb = (st.get("robot") or {}).get("base")
     if rb:
         base_pos, base_quat, yaw = [rb[0], rb[1], track.base_z(t)], yaw_quat(rb[2]), rb[2]
+        from_state = True
     else:                                      # no 20 Hz base: the snapshot pose
+        from_state = False
         a, _, _ = track._pair(t)
         base_pos, base_quat = a["robot"]["base_pos"], a["robot"]["base_quat"]
         yaw = quat_yaw_deg(base_quat)
@@ -212,7 +273,7 @@ def frame_from_state(st: dict, track: SnapTrack) -> dict:
     grip = {h: g.get("pos") for h, g in (st.get("grippers") or {}).items() if isinstance(g, dict)}
     closed = {h: bool(g.get("closed")) for h, g in (st.get("grippers") or {}).items() if isinstance(g, dict)}
     return {"t": t, "base_pos": base_pos, "base_quat": base_quat, "yaw": yaw, "q": q, "objects": objs,
-            "arts": track.articulations(t), "grip": grip, "closed": closed}
+            "arts": track.articulations(t), "grip": grip, "closed": closed, "base_from_state": from_state}
 
 
 class Occluders:
@@ -245,7 +306,8 @@ class Occluders:
             if r.IsEmpty():
                 continue
             a, b = list(r.GetMin()), list(r.GetMax())
-            if max(b[i] - a[i] for i in range(3)) > max_dim:
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            if max(dx, dy, b[2] - a[2]) > max_dim and not (min(dx, dy) <= OCC_THIN and max(dx, dy) > max_dim):
                 continue
             lo.append(a)
             hi.append(b)
@@ -272,6 +334,49 @@ class Occluders:
         tmin = np.minimum(t1, t2).max(axis=1)
         tmax = np.maximum(t1, t2).min(axis=1)
         return bool(np.any((tmax >= np.maximum(tmin, 0.0)) & (tmin <= u_end)))
+
+
+class PhysxOccluder:
+    """scene colliders between the look-at point and the eye, by a PhysX sphere sweep (12-10 sr33: the 8th-floor
+    meeting room's walls are one room-sized collision mesh and only the inside was scanned to gaussians, so neither the
+    boxes nor the splat density saw the wall; the follow camera filmed CNT-1 through it). The robot and the task objects
+    are not occluders; hits within OCC_NEAR_TARGET of the look-at point (the robot's table) are allowed"""
+
+    def __init__(self, ignore):
+        import omni.physx
+        self.sq = omni.physx.get_physx_scene_query_interface()
+        self.ignore = tuple(x.rstrip("/") + "/" for x in ignore if x)
+        self.n = 1
+        self.errors = 0
+
+    def __len__(self):
+        return self.n
+
+    def _hit(self, eye, target) -> bool:
+        L = math.dist(eye, target)
+        if L < 1e-6:
+            return False
+        d = [(e - t) / L for e, t in zip(eye, target)]
+        hits = []
+
+        def report(h):
+            path = str(h.collision or h.rigid_body or "")
+            if not (path + "/").startswith(self.ignore) and h.distance > OCC_NEAR_TARGET:
+                hits.append(path)
+                return False                     # one is enough
+            return True
+        try:
+            self.sq.sweep_sphere_all(PHYSX_SWEEP_R, target, d, L, report)
+        except Exception:                        # noqa: BLE001 - no scene queries: the other checks decide
+            self.errors += 1
+            return False
+        return bool(hits)
+
+    def blocked(self, eye, target) -> bool:
+        return self._hit(list(map(float, eye)), list(map(float, target)))
+
+    def cost(self, eye, target) -> float:
+        return 100.0 if self.blocked(eye, target) else 0.0
 
 
 class SplatField:
@@ -601,7 +706,13 @@ class Replay:
             a = rep.AnnotatorRegistry.get_annotator("rgb")
             a.attach([prod])
             self.ann[k] = a
-        self.follow = FollowCam([self.occ, self.splats])
+        try:
+            ign = [rp] + [root for root in (meta.get("objects") or {}).values()] + list(self.arts)
+            self.physx_occ = PhysxOccluder(ign)
+        except Exception as ex:  # noqa: BLE001
+            print(f"[render_replay] physx occluder: {type(ex).__name__}: {ex}", flush=True)
+            self.physx_occ = None
+        self.follow = FollowCam([self.occ, self.splats, self.physx_occ])
         self.size = (w, h)
         self.rerenders = 0
         self.renders = 0
@@ -861,6 +972,7 @@ def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
         enc = None
         rec.update(renders_per_frame=round((rp.renders - WARMUP_RENDERS) / max(1, rp.frames_rendered - 1), 2),
                    unsettled_frames=rp.unsettled, blank_rerenders=rp.rerenders)
+        rec.update(physx_occ_errors=rp.physx_occ.errors if rp.physx_occ is not None else None)
         rec.update(cam_switches=rp.follow.switches, cam_blocked_frames=rp.follow.blocked_frames, cam_cuts=rp.follow.cuts)
         rec.update(ok=True, grip_err_max_m=round(max(errs), 4), grip_err_mean_m=round(sum(errs) / len(errs), 4),
                    wall_s=round(time.time() - t0, 1), video_s=round(len(frames) / fps, 1))
