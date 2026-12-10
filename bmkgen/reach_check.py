@@ -420,7 +420,13 @@ class HostPlanner:
             alive[idx[~self.box_clear(sd, np.repeat(qs[None], idx.size, 0), Qh[idx][:, T.arm_idx], g0, stance0)]] = False
             up = G + np.array([0.0, 0.0, lift])
             Ql, alive = self.chain_pts(Qg, alive, [G, up], R, T=T)
-            Qr, alive = self.chain_pts(Ql, alive, [up, GP + [0.0, 0.0, lift], GP, GP + [0.0, 0.0, PR.BIM_RETREAT_M]], R, T=T)
+            PREs = np.concatenate([np.repeat(np.asarray(x[2], float)[None], n, 0) for x in c])
+            Gs = np.concatenate([np.repeat(np.asarray(x[0], float)[None], n, 0) for x in c])
+            back = [GP + [0.0, 0.0, PR.BIM_RETREAT_M]] if not PR.bim_squeeze(g0) else [
+                GP + (PREs - Gs) / np.maximum(np.linalg.norm(PREs - Gs, axis=1, keepdims=True), 1e-9) * PR.BIM_SQUEEZE_BACK_M,
+                GP + (PREs - Gs) / np.maximum(np.linalg.norm(PREs - Gs, axis=1, keepdims=True), 1e-9) * PR.BIM_SQUEEZE_BACK_M
+                + [0.0, 0.0, PR.BIM_RETREAT_M]]
+            Qr, alive = self.chain_pts(Ql, alive, [up, GP + [0.0, 0.0, lift], GP] + back, R, T=T)
             idx = np.nonzero(alive)[0]
             alive[idx[~self.interp_ok(T, Qr[idx][:, T.arm_idx], np.repeat(home[None], idx.size, 0))]] = False
             idx = np.nonzero(alive)[0]

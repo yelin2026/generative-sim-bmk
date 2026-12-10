@@ -134,6 +134,16 @@ SCENE = None                  # SceneCloud of the static colliders (oracle_serve
 # bimanual box lift (BIM capability, grasp2 .. release2): each hand pinches the rim of one of two opposite walls of an
 # open box from above (like the cart rim), both lift, the base strafes, both lower and open (_plan_bimanual)
 BIM_LIFT_M = 0.10             # both hands straight up after closing
+# closed box (no container_inner, 12-10 sr33 FRC-3 tissue box 23 x 19 x 9 cm: no rim to pinch, wider than the jaw every
+# way; the wall-rim planner closed both grippers on air): squeeze mode, the closed grippers press the two end faces
+# from outside, fingers level and pointing inwards, at the box's mid height; BIM_SQUEEZE_M past the face (position
+# control: the depth is the squeeze force; repair knob bim_squeeze_m), released by backing out level, then up
+BIM_SQUEEZE_M = 0.015
+BIM_SQUEEZE_BACK_M = 0.06     # release: level back-off before going up
+BIM_SQUEEZE_Z_FRAC = (0.5, 0.65)   # contact height as a fraction of the box height above its bottom
+BIM_SQUEEZE_ALONG_M = (0.0, -0.03, 0.03)
+BIM_SQUEEZE_TILTS_DEG = (30.0, 45.0, 60.0)   # fingers turned forward from the face normal (12-10 FRC-3 offline: 0 deg
+                                             # 0/12 layouts plan (left arm IK), 30 deg 6/12, 60 deg 12/12)
 BIM_PAD_M = (0.035, 0.045)    # wall rim this far along the fingers below the gripper centre (pads span 0.6..7.5 cm)
 BIM_PRE_M = 0.10              # pre-grasp above the grasp point (open fingertips above the rim)
 BIM_RETREAT_M = 0.12          # straight up after opening: fingertips (<= 7.5 cm below the centre) clear the rim
@@ -642,6 +652,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             s = obj_step(aid, k)
             am = assets.get(aid)
             s.update(op="grasp2", inner=dict((am.container_inner if am else None) or {}))
+            if not s["inner"]:              # closed box: squeeze mode (BIM_SQUEEZE_M, repair knob bim_squeeze_m)
+                s["squeeze_m"] = float((P.get("repair") or {}).get("bim_squeeze_m") or BIM_SQUEEZE_M)
             steps.append(s)
             held[0], held[1] = (aid, k), cur_yaw[0]
         elif prim == "lift2":
@@ -2961,11 +2973,74 @@ def bim_wall_pair(step, stance):
     return walls, (along if along @ fwd >= 0 else -along)
 
 
-def bim_grip_candidates(step, stance) -> Dict[str, list]:
-    """{side: [(g, Rc, pre, g_world), ...]}: g / pre in the base frame of stance, centre-frame y (closing) across the
-    wall; finger tilts x pad depths x offsets along the wall x the two wrist flips (pre-grasp back along the fingers)"""
+def bim_squeeze(step) -> bool:
+    return step.get("squeeze_m") is not None
+
+
+def bim_retreat(step, g, pre, gp) -> list:
+    """release back-off points (base frame) from the release point gp: straight up (rim pinch), or level out along
+    the candidate's pre-grasp direction, then up (squeeze; the hand-box offset is fixed in the base frame while held)"""
+    import numpy as np
+    gp = np.asarray(gp, float)
+    if not bim_squeeze(step):
+        return [gp, gp + [0.0, 0.0, BIM_RETREAT_M]]
+    u = np.asarray(pre, float) - np.asarray(g, float)
+    u = u / max(float(np.linalg.norm(u)), 1e-9)
+    b = gp + u * BIM_SQUEEZE_BACK_M
+    return [gp, b, b + [0.0, 0.0, BIM_RETREAT_M]]
+
+
+def bim_squeeze_candidates(step, stance) -> Dict[str, list]:
+    """squeeze mode: {side: [(g, Rc, pre, g_world), ...]}: the gripper centre FINGER_TIP_M + BIM_PRE_M ... outside the
+    end face, fingertips step.squeeze_m past it; fingers level towards the box centre, closing axis vertical (both
+    wrist flips); heights BIM_SQUEEZE_Z_FRAC x offsets along the face BIM_SQUEEZE_ALONG_M"""
     import numpy as np
     from scipy.spatial.transform import Rotation as R
+    size = [float(v) for v in step["size"]]
+    yw = math.radians(float(step.get("yaw", 0.0)))
+    ex, ey = np.array([math.cos(yw), math.sin(yw), 0.0]), np.array([-math.sin(yw), math.cos(yw), 0.0])
+    sy = math.radians(float(stance[2]))
+    lat = np.array([-math.sin(sy), math.cos(sy), 0.0])
+    fwd = np.array([math.cos(sy), math.sin(sy), 0.0])
+    k = 0 if abs(ex @ lat) >= abs(ey @ lat) else 1
+    axis, along = (ex, ey) if k == 0 else (ey, ex)
+    along = along if along @ fwd >= 0 else -along
+    c = np.asarray(step["xyz"], float)
+    bottom = float(step["xyz"][2]) - float(step["bottom_offset"])
+    sq = float(step["squeeze_m"])
+    Rb = R.from_euler("z", -float(stance[2]), degrees=True)
+    faces = []
+    for sgn in (1.0, -1.0):
+        n = axis * sgn                                    # outward normal of the end face
+        faces.append((c + n * size[k] / 2.0, n))
+    faces.sort(key=lambda fv: -float((fv[0][:2] - np.asarray(stance[:2], float)) @ lat[:2]))
+    out = {}
+    for side, (f, n) in zip(("left", "right"), faces):
+        lst = []
+        for tilt in BIM_SQUEEZE_TILTS_DEG:          # fingers inwards, turned forward (the tip stays sq past the face)
+            zf = -n * math.cos(math.radians(tilt)) + fwd * math.sin(math.radians(tilt))
+            zf = zf / np.linalg.norm(zf)
+            for zfrac in BIM_SQUEEZE_Z_FRAC:
+                for a in BIM_SQUEEZE_ALONG_M:
+                    tip = f + along * a - n * sq
+                    tip[2] = bottom + zfrac * size[2]
+                    gw = tip - zf * FINGER_TIP_M
+                    prew = gw - zf * BIM_PRE_M
+                    for flip in (1.0, -1.0):
+                        Rw = frame(zf, flip * np.array([0.0, 0.0, 1.0]))
+                        lst.append((np.array(_yaw_to_base(stance, gw)), Rb * Rw, np.array(_yaw_to_base(stance, prew)), gw))
+        out[side] = lst
+    return out
+
+
+def bim_grip_candidates(step, stance) -> Dict[str, list]:
+    """{side: [(g, Rc, pre, g_world), ...]}: g / pre in the base frame of stance, centre-frame y (closing) across the
+    wall; finger tilts x pad depths x offsets along the wall x the two wrist flips (pre-grasp back along the fingers).
+    A closed box (step.squeeze_m): bim_squeeze_candidates"""
+    import numpy as np
+    from scipy.spatial.transform import Rotation as R
+    if bim_squeeze(step):
+        return bim_squeeze_candidates(step, stance)
     walls, along = bim_wall_pair(step, stance)
     Rb = R.from_euler("z", -float(stance[2]), degrees=True)
     out = {}
@@ -3069,7 +3144,7 @@ def _plan_bimanual(plan: dict, block: List[dict], stance0, q0, home, log):
                     down = hov[::-1][1:] + list(path)          # hover -> pre-grasp -> grasp, straight lines
                     lf = arm.chain(path[-1], [g, up], Rc)
                     low = arm.chain(lf[-1], [up, upp, gp], Rc)
-                    ret = arm.chain(low[-1], [gp, gp + [0, 0, BIM_RETREAT_M]], Rc)
+                    ret = arm.chain(low[-1], bim_retreat(g0, g, pre, gp), Rc)
                     hm = arm.interp(ret[-1], home)
                     sv = max(side_violation(arm, app), side_violation(arm, hm))
                     if sv > 0:
@@ -3092,7 +3167,12 @@ def _plan_bimanual(plan: dict, block: List[dict], stance0, q0, home, log):
     both = lambda g, n: {"kind": "grip", "grip": g, "n": n, "both": True}  # noqa: E731
     settle = _drive(stance0, BIM_SETTLE["tol"])
     settle.update({k: v for k, v in BIM_SETTLE.items() if k != "tol"}, name="settle")
-    out = [_jt(app, "bim_approach", slow=True), settle, _jt(desc, "bim_descend", slow=True), both("closed", 4), both("closed", 2)]
+    if bim_squeeze(g0):                 # closed grippers press the faces: closed before the approach
+        out = [both("closed", 3), _jt(app, "bim_approach", slow=True), settle, _jt(desc, "bim_squeeze", slow=True),
+               both("closed", 2)]
+    else:
+        out = [_jt(app, "bim_approach", slow=True), settle, _jt(desc, "bim_descend", slow=True), both("closed", 4),
+               both("closed", 2)]
     q, stance = desc[-1], list(stance0)
     for s in block[1:]:
         if s["op"] == "lift2":

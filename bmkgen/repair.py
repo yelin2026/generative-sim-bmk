@@ -57,6 +57,9 @@ KNOBS = {
     },
     "lift_m": {"type": "float", "lo": 0.05, "hi": 0.25, "about": "lift height after the grasp (default 0.10)"},
     "slow": {"type": "bool", "about": "every arm segment at the slow pace"},
+    "bim_squeeze_m": {"type": "float", "lo": 0.005, "hi": 0.04,
+                      "about": "bimanual squeeze of a closed box: fingertips this far past the end faces (position "
+                               "control: deeper = more squeeze force; default primitives.BIM_SQUEEZE_M 0.015)"},
     "gripper_force": {"type": "float", "lo": 4.0, "hi": 15.0, "about": "gripper drive force (default rules.GRIPPER_FORCE_DEFAULT = 4; the thermos needed 15)"},
 }
 
