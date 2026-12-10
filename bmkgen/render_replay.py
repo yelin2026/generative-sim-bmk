@@ -33,7 +33,8 @@ Views (side by side, title bar on top): "follow" = a camera behind and above the
 The follow camera keeps clear of the background scene: Occluders (world boxes of the scene's meshes: shelf, plant,
 wall ...) and SplatField (3D Gaussian splat backgrounds, ParticleField3DGaussianSplat: the opacity-weighted gaussian
 density in front of the lens). When its eye sits in / next to one or the near part of its line of sight crosses one,
-it moves to the next clear placement of FOLLOW_PLACES (12-06 fine_stack, kosmo_appliances: the default eye looked
+it moves to the next clear placement of FOLLOW_PLACES_ALL (FOLLOW_PLACES, then a ring all round the robot; none clear:
+the least blocked one; 12-06 fine_stack, kosmo_appliances: the default eye looked
 through a floater 0.6 m in front of the lens, a third of the frame was blur; the splats were captured from where a
 person stands, a camera 2 m up and behind the robot sees the reconstruction's empty-space gaussians up close).
 """
@@ -74,6 +75,22 @@ FOLLOW_AHEAD, FOLLOW_LOOK_Z = 0.7, 0.85                # look at a point this fa
 FOLLOW_SMOOTH_S = 0.8        # time constant of the follow camera (s)
 FOLLOW_PLACES = [(2.3, 0.7, 1.9), (2.3, -0.7, 1.9), (1.8, 0.35, 2.1), (1.8, -0.35, 2.1), (2.6, 0.0, 2.5),
                  (1.3, 0.0, 2.3), (1.0, 0.5, 2.0), (1.0, -0.5, 2.0)]   # (back, side, up) tried in order
+
+
+def _ring_places():
+    """more placements all round the robot (12-10 SimReady 3DGS rooms: in the small meeting room / hotel lobby every
+    FOLLOW_PLACES eye sat behind a glass wall or in the reconstruction's floaters): azimuth from behind (0) to in front
+    (180), nearer distances, two heights; tried after FOLLOW_PLACES, behind / far / high first"""
+    out = []
+    for d in (2.0, 1.5, 1.1, 0.8):
+        for az in (0, 30, -30, 60, -60, 90, -90, 120, -120, 150, -150, 180):
+            for up in (1.9, 1.5):
+                out.append((round(d * math.cos(math.radians(az)), 3), round(d * math.sin(math.radians(az)), 3), up))
+    return out
+
+
+FOLLOW_PLACES_ALL = FOLLOW_PLACES + _ring_places()
+FOLLOW_RESEARCH_FRAMES = 10  # no clear placement: look again for one every this many frames (the least-blocked is kept)
 OCC_PAD = 0.25               # m: clearance kept around the eye and the line of sight
 OCC_NEAR_TARGET = 0.9        # m: the last part of the line of sight (robot, its table) may be crossed
 OCC_MAX_DIM = 4.0            # m: larger boxes (floor, walls, room shell, ceiling) are not occluders
@@ -234,6 +251,9 @@ class Occluders:
             hi.append(b)
         return cls(lo, hi)
 
+    def cost(self, eye, target) -> float:
+        return 100.0 if self.blocked(eye, target) else 0.0
+
     def blocked(self, eye, target, pad: float = OCC_PAD, near_target: float = OCC_NEAR_TARGET) -> bool:
         """the eye is inside / within pad of a box, or the line of sight (up to near_target before the target) crosses one"""
         import numpy as np
@@ -336,10 +356,17 @@ class SplatField:
                     if i == 0 and j == 0 and k >= L - OCC_NEAR_TARGET:
                         continue
                     pts.append(a + d * k)
+        k = SPLAT_NEAR_M[-1] + 0.3                 # rest of the centre ray up to the robot: walls / glass in between
+        while k < L - OCC_NEAR_TARGET:
+            pts.append(a + f * k)
+            k += 0.3
         return float(self.density(np.array(pts)).max())
 
     def blocked(self, eye, target) -> bool:
         return self.near_density(eye, target) > SPLAT_MAX_DENSITY
+
+    def cost(self, eye, target) -> float:
+        return self.near_density(eye, target)
 
 
 class FollowCam:
@@ -359,6 +386,12 @@ class FollowCam:
         back, side, up = place
         return [px - back * c - side * s, py - back * s + side * c, up]
 
+    @staticmethod
+    def _target(px, py, c, s, place):
+        if place[0] < 0.3:      # beside / in front of the robot: look at the robot, not past it
+            return [px + 0.2 * c, py + 0.2 * s, FOLLOW_LOOK_Z]
+        return [px + FOLLOW_AHEAD * c, py + FOLLOW_AHEAD * s, FOLLOW_LOOK_Z]
+
     def update(self, x, y, yaw_deg, dt):
         if self.p is None:
             self.p = [x, y, math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))]
@@ -370,30 +403,48 @@ class FollowCam:
         px, py, c, s = self.p
         n = math.hypot(c, s) or 1.0
         c, s = c / n, s / n
-        target = [px + FOLLOW_AHEAD * c, py + FOLLOW_AHEAD * s, FOLLOW_LOOK_Z]
         if not self.occ:
-            return self._eye(px, py, c, s, (FOLLOW_BACK, FOLLOW_SIDE, FOLLOW_UP)), target
+            pl = (FOLLOW_BACK, FOLLOW_SIDE, FOLLOW_UP)
+            return self._eye(px, py, c, s, pl), self._target(px, py, c, s, pl)
 
-        def blocked(e):
-            return any(o.blocked(e, target) for o in self.occ)
-        if blocked(self._eye(px, py, c, s, FOLLOW_PLACES[self.place])):
-            for i, pl in enumerate(FOLLOW_PLACES):
-                if not blocked(self._eye(px, py, c, s, pl)):
-                    if i != self.place:
-                        self.switches += 1
-                    self.place = i
+        def blocked(e, tg):
+            return any(o.blocked(e, tg) for o in self.occ)
+
+        def cost(pl):
+            e, tg = self._eye(px, py, c, s, pl), self._target(px, py, c, s, pl)
+            return sum(o.cost(e, tg) for o in self.occ)
+        cur = FOLLOW_PLACES_ALL[self.place]
+        self.cooldown = getattr(self, "cooldown", 0) - 1
+        if self.cooldown <= 0 and blocked(self._eye(px, py, c, s, cur), self._target(px, py, c, s, cur)):
+            best, best_cost = self.place, None
+            for i, pl in enumerate(FOLLOW_PLACES_ALL):        # first clear placement in preference order
+                cst = cost(pl)                                # clear: every cost <= SPLAT_MAX_DENSITY (boxes: 0 / 100)
+                if best_cost is None or cst < best_cost - 1e-6:
+                    best, best_cost = i, cst
+                if cst <= SPLAT_MAX_DENSITY:
+                    best = i
                     break
-            else:
+            else:                                             # none clear: the least blocked, looked for again later
                 self.blocked_frames += 1
-        want = self._eye(px, py, c, s, FOLLOW_PLACES[self.place])
+                self.cooldown = FOLLOW_RESEARCH_FRAMES
+            if best != self.place:
+                self.switches += 1
+                self.place = best
+                self.jump = True
+        elif self.cooldown > 0:
+            self.blocked_frames += 1
+        pl = FOLLOW_PLACES_ALL[self.place]
+        want, target = self._eye(px, py, c, s, pl), self._target(px, py, c, s, pl)
         if self.eye is None:
-            self.eye = want
+            self.eye, self.tgt = want, target
         else:
             self.eye = [e + (w - e) * a for e, w in zip(self.eye, want)]
-            if blocked(self.eye) and not blocked(want):       # gliding over would pass a floater / shelf: cut
-                self.eye = want
+            self.tgt = [e + (w - e) * a for e, w in zip(self.tgt, target)]
+            if getattr(self, "jump", False) or (blocked(self.eye, self.tgt) and not blocked(want, target)):
+                self.eye, self.tgt = want, target             # a new placement / gliding would pass a floater: cut
                 self.cuts += 1
-        return list(self.eye), target
+        self.jump = False
+        return list(self.eye), list(self.tgt)
 
 
 def task_inputs(task: str, genie_root: str = GENIE_ROOT, assets_root: str = ASSETS_ROOT) -> dict:
