@@ -1348,6 +1348,9 @@ class Sampler:
             sup = o.get("support")
         # its own support (where the scene has it) and every table / counter at 0.6-1.0 m (hand-made L1-L4: booth tables)
         cands = [s for s in self.w.meta.surfaces if s.name == sup or (s.kind in ("counter", "table") and 0.6 <= s.top_z - self.w.meta.floor_z <= 1.0)]
+        if self.w.cfg.get("art_support") and not prims:   # layout.art_support: the support it stands on (12-10 sr33 ART-5:
+            # a 0.89 m fridge on a 0.6 m table puts its handles at 1.1-1.2 m, no bending; the 0.6-1.0 m band picks higher ones)
+            cands = [s for s in self.w.meta.surfaces if s.name == self.w.cfg["art_support"]]
         if not cands:
             raise SampleError(f"no counter for {aid}")
         f_loc = a.front

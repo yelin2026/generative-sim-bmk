@@ -105,11 +105,7 @@ proj("sr33_hall_frc", "hall", [f"tissue={R}/real2sim_f3779b9f030d1d6848f69fc0d05
      host="gpu8b", port=24150, title="FRC-1 办公走廊 推纸巾盒")
 # 12-09: lobby S04 reach 0/1500 (the person has no open floor next to the table) -> dining table S01 (open floor round it)
 # 12-09 21:00: dining S01 grasp IK 0/1353 -> hallway counter, the person in the corridor
-proj("sr33_hall_hri1", "hall", [f"water={R}/real2sim_cac08325136228959dc7cd59defc8881/asset.usda", PERSON],
-     [t("hri1_handover_water", "hri_handover", "S03", "{obj: water, person: person}", "把矿泉水递给那边站着的人",
-        "Hand the bottle of water to the person standing over there.", "HRI-1 办公走廊：递矿泉水给人")],
-     host="gpu4", port=24170, title="HRI-1 办公走廊 递水",
-     layout_extra=", irm: false")   # 12-09: IRM reach has no classes for the handover targets (kin reach ok)
+# sr33_hall_hri1: removed 12-10 (see the replacement below)
 proj("sr33_room_cap", "room", [f'{{id: iron, path: "{R}/real2sim_385b44c65b4986b8b6240c04014e560e/asset.usda", rigid: true}}'],
      [t("grs7_iron", "pick_lift", "S06", "{obj: iron}", "把台面上的熨斗拿起来", "Pick up the iron from the counter.",
         "GRS-7 酒店客房：拿起熨斗")],
@@ -213,13 +209,7 @@ proj("sr33_dining_store", "dining", [f"sprite={R}/real2sim_250924c628a04bf59e77a
         "How many cans of Sprite are here?", "CNT-2 四人餐厅：数雪碧罐")],
      host="gpu4", port=24800, title="sr33 四人餐厅 数雪碧（库房2资产）", layout_extra=", irm: false")
 # 12-09 22:00: GRS-2 on the 0.93 m dining table: IK 1499/1500 (hand into the basket at ~1.2 m) -> lobby table S05 (0.75 m, 20 stances)
-proj("sr33_lobby_grs2", "lobby", [f'{{id: basket, path: "{R}/real2sim_045067700e6af67312083e392493dec7/asset.usda", rigid: true}}',
-                                 f"shake_caramel={R}/real2sim_601ea1ec843e400aa8ec87d04e6c4656/asset.usda",
-                                 f"shake_choc={R}/real2sim_b60e52355c774b5586990d56816c5061/asset.usda",
-                                 f"shake_berry={R}/real2sim_de0d62db2b3740239ec5294bbdb70ec8/asset.usda"],
-     [t("grs2_pick_out_shake", "pick_out", "S05", "{obj: shake_caramel, container: basket, others: [shake_choc, shake_berry]}",
-        "从购物篮里拿出焦糖味的蛋白奶昔", "Take the caramel protein shake out of the shopping basket.", "GRS-2 酒店大厅：从购物篮拿出焦糖奶昔")],
-     host="gpu8b", port=24870, title="GRS-2 酒店大厅 从购物篮拿奶昔", layout_extra=", irm: false, zone_r: [0.40, 0.85]")
+# sr33_lobby_grs2: removed 12-10 (see the replacement below)
 proj("sr33_lobby_spa2", "lobby", [f"coke={R}/real2sim_52c006b9514a11782bf00c2f0bde0f68/asset.usda"],
      [t("spa2_pull_front_coke", "pull_front", "S08", "{obj: coke}", "把货架这一层里面的可乐拿到这一层的最前面",
         "Bring the Coke from the back of this shelf layer to its front edge.", "SPA-2 酒店大厅：可乐从货架深处拉到前沿", dst="S08")],
@@ -233,16 +223,8 @@ proj("sr33_hall_liq3", "hall", [f'{{id: glass_water, path: "{GL}/asset_fluid.usd
         "LIQ-3 办公走廊：端一杯水不洒", dst="S01")],
      host="gpu4", port=25900, title="LIQ-3 端水", robot_extra=LIQ_ROBOT, tag="liq", layout_extra=", irm: false")
 # 12-09 21:50: tea tables S06 / S07 had no goal spot (1214-1245 of 1500) -> dining table; PLC-6 table to table in the hallway
-proj("sr33_dining_price", "dining", [f'{{id: price_blue, path: "{K}/PriceBlue/asset.usda", provided: {{annotation: {{grasps: [{{pos: [0.0, 0.0, 0.125], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.012, kind: top, score: 0.9, source: provided}}, {{pos: [0.0, 0.05, 0.125], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.012, kind: top, score: 0.85, source: provided}}, {{pos: [0.0, -0.05, 0.125], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.012, kind: top, score: 0.85, source: provided}}]}}}}}}', f'{{id: price_white, path: "{K}/PriceWhite/asset.usda", provided: {{annotation: {{grasps: [{{pos: [0.0, 0.0, 0.125], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.012, kind: top, score: 0.9, source: provided}}, {{pos: [0.0, 0.05, 0.125], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.012, kind: top, score: 0.85, source: provided}}, {{pos: [0.0, -0.05, 0.125], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.012, kind: top, score: 0.85, source: provided}}]}}}}}}'],
-     [t("plc5_price_blue", "place_move", "S01", "{obj: price_blue}", "把蓝盒款价签挪到桌上标记的位置",
-        "Move the blue-box price tag to the marked spot on the table.", "PLC-5 四人餐厅：蓝盒价签放到标记处", dst="S01"),
-      t("plc7_price_white", "place_move", "S01", "{obj: price_white}", "把白盒款价签挪到桌上标记的位置",
-        "Move the white-box price tag to the marked spot on the table.", "PLC-7 四人餐厅：白盒价签放到标记处", dst="S01")],
-     host="gpu4", port=26100, title="sr33 四人餐厅 价签挪位", layout_extra=", irm: false")
-proj("sr33_hall_price", "hall", [f'{{id: price_kraft, path: "{K}/PriceKraft/asset.usda", provided: {{annotation: {{grasps: [{{pos: [0.0, 0.0, 0.125], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.012, kind: top, score: 0.9, source: provided}}, {{pos: [0.0, 0.05, 0.125], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.012, kind: top, score: 0.85, source: provided}}, {{pos: [0.0, -0.05, 0.125], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.012, kind: top, score: 0.85, source: provided}}]}}}}}}'],
-     [t("plc6_price_kraft", "place_on", "S01", "{obj: price_kraft}", "把牛皮纸盒款价签放到另一张桌子上",
-        "Put the kraft-box price tag on the other table.", "PLC-6 办公走廊：牛皮纸盒价签换桌", dst="S03")],
-     host="gpu8b", port=26150, title="PLC-6 办公走廊 价签换桌", layout_extra=", irm: false")
+# sr33_dining_price: removed 12-10 (see the replacement below)
+# sr33_hall_price: removed 12-10 (see the replacement below)
 # ---------------------------------------------------------------- warehouse workcell (NAV-1, FRC-2, SPA-3)
 proj("sr33_wh_cap", "wh", [f"beer={R}/real2sim_1e9c7af50f674a17b8db11151c656068/asset.usda",
                           f"stool={R}/real2sim_907a48d6594fe56185508402e6d10cb0/asset.usda",
@@ -367,13 +349,46 @@ art("sr33_laundry_washer", "laundry", "washer", f"{A}/scenes/{SC['laundry']}/obj
     "打开洗衣机的门", "Open the door of the washing machine.", "ART-7 酒店洗衣房：开洗衣机门", "gpu4", 25600)
 # 12-09: the lobby tables (<= 0.9 m2 free, stance >= 0.47 m from the edge) fit the towel or the 40 x 35 cm hamper, not
 # both -> the dining table (1.86 m2, 63 stances); layout.cloth_fwd_max 0.68 (towel centre ahead, default 0.62)
-proj("sr33_dining_dfm1", "dining", [TOWEL, f"hamper={R}/real2sim_00b1c213a52a53d4e43ce7d4fc42e7ab/asset.usda"],
-     [t("dfm1_towel_hamper", "dfm_cloth_in", "S01", "{obj: towel, container: hamper}", "把桌上的毛巾放进编织收衣篓里",
-        "Put the towel on the table into the woven laundry basket.", "DFM-1 四人餐厅：毛巾放进收衣篓")],
-     host="gpu8b", port=25700, title="DFM-1 毛巾放进收衣篓", robot_extra=CLOTH_ROBOT, layout_extra=", cloth_fwd_max: 0.68")
+# sr33_dining_dfm1: removed 12-10 (see the replacement below)
 # 12-09: storeroom 2 S05 has no stance (cramped shelves, 0-2 stances except a 1.53 m shelf) -> dining table
 proj("sr33_dining_dfm2", "dining", [TOWEL],
      [t("dfm2_fold_towel", "dfm_cloth_fold", "S01", "{obj: towel}", "把铺平的毛巾对折", "Fold the spread-out towel in half.",
         "DFM-2 四人餐厅：毛巾对折")],
      host="gpu8b", port=25800, title="DFM-2 毛巾对折", robot_extra=CLOTH_ROBOT, tag="dfm", layout_extra=", cloth_fwd_max: 0.68")
 GL = R + "/real2sim_1a695864fd71415ea469effeac11c272/generated"
+
+# ---------------------------------------------------------------- 12-10 moves (user: unreachable -> a reachable place)
+# DFM-1 hamper dropped 12-10 (user). PLC-5/6/7 price tags (30 cm boards, top grasp): dining S01 had no goal spot, the
+# hallway kraft failed s1b grasp_hold once -> the 2.8 m2 meeting table (PLC-3 passed there). PLC-6 is a marked-spot move now.
+PG = "provided: {annotation: {grasps: [{pos: [0.0, 0.0, 0.125], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.012, kind: top, score: 0.9, source: provided}, {pos: [0.0, 0.05, 0.125], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.012, kind: top, score: 0.85, source: provided}, {pos: [0.0, -0.05, 0.125], approach: [0.0, 0.0, -1.0], closing: [1.0, 0.0, 0.0], width_m: 0.012, kind: top, score: 0.85, source: provided}]}}"
+proj("sr33_meet_price", "meet", [f'{{id: price_blue, path: "{K}/PriceBlue/asset.usda", ' + PG + '}',
+                                 f'{{id: price_kraft, path: "{K}/PriceKraft/asset.usda", ' + PG + '}',
+                                 f'{{id: price_white, path: "{K}/PriceWhite/asset.usda", ' + PG + '}'],
+     [t("plc5_price_blue", "place_move", "S03", "{obj: price_blue}", "把蓝盒款价签挪到桌上标记的位置",
+        "Move the blue-box price tag to the marked spot on the table.", "PLC-5 会议室：蓝盒价签放到标记处", dst="S03"),
+      t("plc6_price_kraft", "place_move", "S03", "{obj: price_kraft}", "把牛皮纸盒款价签挪到桌上标记的位置",
+        "Move the kraft-box price tag to the marked spot on the table.", "PLC-6 会议室：牛皮纸盒价签放到标记处", dst="S03"),
+      t("plc7_price_white", "place_move", "S03", "{obj: price_white}", "把白盒款价签挪到桌上标记的位置",
+        "Move the white-box price tag to the marked spot on the table.", "PLC-7 会议室：白盒价签放到标记处", dst="S03")],
+     host="gpu8b", port=26300, title="sr33 会议室 价签放到标记处", layout_extra=", irm: false")
+# GRS-2: dining / lobby tables had no stance with room for the basket -> the empty meeting table
+proj("sr33_meet_grs2", "meet", [f'{{id: basket, path: "{R}/real2sim_045067700e6af67312083e392493dec7/asset.usda", rigid: true}}',
+                               f"shake_caramel={R}/real2sim_601ea1ec843e400aa8ec87d04e6c4656/asset.usda",
+                               f"shake_choc={R}/real2sim_b60e52355c774b5586990d56816c5061/asset.usda",
+                               f"shake_berry={R}/real2sim_de0d62db2b3740239ec5294bbdb70ec8/asset.usda"],
+     [t("grs2_pick_out_shake", "pick_out", "S03", "{obj: shake_caramel, container: basket, others: [shake_choc, shake_berry]}",
+        "从购物篮里拿出焦糖味的蛋白奶昔", "Take the caramel protein shake out of the shopping basket.", "GRS-2 会议室：从购物篮拿出焦糖奶昔")],
+     host="gpu8b", port=26350, title="GRS-2 会议室 从购物篮拿奶昔", layout_extra=", irm: false")
+# HRI-1: lobby / dining / hallway failed (reach / plan) -> tea-room table and meeting table, open floor for the person;
+# the first that passes is kept (one water BMK)
+for nm, sc, sup, port, room in (("sr33_tea_hri1", "tea", "S06", 26400, "茶水与展示区"), ("sr33_meet_hri1", "meet", "S03", 26450, "会议室")):
+    proj(nm, sc, [f"water={R}/real2sim_cac08325136228959dc7cd59defc8881/asset.usda", PERSON],
+         [t("hri1_handover_water", "hri_handover", sup, "{obj: water, person: person}", "把矿泉水递给那边站着的人",
+            "Hand the bottle of water to the person standing over there.", f"HRI-1 {room}：递矿泉水给人")],
+         host="gpu8b", port=port, title=f"HRI-1 {room} 递水", layout_extra=", irm: false", n_try=6000)
+# ART-5 storeroom fridge (0.59 x 0.59 x 0.89 m, handles 0.55 / 0.63 m above its base): on the floor the G2 bends ->
+# on a 0.6 m table (handles at 1.1-1.2 m). User 12-10: if it still needs bending, drop the asset.
+FR = f"{A}/objects/real2sim/real2sim_e8fe076d6b59424a76cd7662af213cb9/asset.usda"
+for nm, sc, sup, port, room in (("sr33_room_art5", "room", "S03", 26500, "酒店客房"), ("sr33_tea_art5", "tea", "S02", 26550, "茶水与展示区")):
+    art(nm, sc, "fridge_small", FR, "打开桌上那台米白色小冰箱的门", "Open the door of the off-white fridge on the table.",
+        f"ART-5 {room}：开桌上的米白色冰箱", "gpu8b", port, lx=f", art_on_counter: true, art_support: {sup}, robust_perturb_deg: 10")
