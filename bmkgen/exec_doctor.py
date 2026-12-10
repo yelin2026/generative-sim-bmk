@@ -332,7 +332,7 @@ def doctor_yaml(project: Path, out: Path, task_id: str, layout: str, runs: int) 
     src = AC.accept_yaml(out)
     p = yaml.safe_load(src.read_text()) if src.exists() else yaml.safe_load(Path(project).read_text())
     o = p.setdefault("oracle", {})
-    o["pick"] = {task_id: [layout]} if isinstance(o.get("pick"), dict) or o.get("pick") is None else [layout]
+    o["pick"] = [[task_id, layout]]       # accept select's format (12-10: [layout] matched no manifest entry, nothing ran)
     o["layouts"] = [layout]
     o["runs"] = int(runs)
     o.pop("enough", None)
@@ -370,11 +370,18 @@ def verify(project: Path, out: Path, task_id: str, layout: str, patch: dict, run
     plan = _jl(out / "artifacts" / "s6_build" / task_id / f"{layout}_plan.json") or {}
     if plan.get("error"):
         return {"ok": False, "error": "plan: " + str(plan["error"])[:400], "success_rate": 0.0, "new_type": "plan_error"}
+    sf = out / "artifacts" / "s8_oracle" / task_id / f"{layout}_summary.json"
+    t_start = time.time()
     r8 = subprocess.run([py, "tools/sim_batch.py", "run", str(dy), "--stages", "s8", "--tasks", task_id,
                          "--host", host, "--slots", str(slots), "--no-probe-first"],
                         cwd=str(REPO), env=env, capture_output=True, text=True, timeout=timeout_s)
     log(f"[doctor] s8 batch -> {r8.returncode}")
-    summ = _jl(out / "artifacts" / "s8_oracle" / task_id / f"{layout}_summary.json") or {}
+    if not sf.exists() or sf.stat().st_mtime < t_start:
+        txt = (r8.stdout or "") + (r8.stderr or "")
+        why = next((x for x in txt.splitlines()[::-1] if "nothing to run" in x or "rror" in x), txt[-300:])
+        return {"ok": False, "success_rate": 0.0, "new_type": "no_episode",
+                "error": f"no new s8 result for {task_id}/{layout}: {why.strip()[:300]}"}
+    summ = _jl(sf) or {}
     rs = [r for r in summ.get("runs") or [] if r.get("policy") == "oracle"]
     n_ok = sum(1 for r in rs if r.get("success"))
     return {"ok": bool(rs), "runs": len(rs), "successes": n_ok, "success_rate": (n_ok / len(rs)) if rs else 0.0,
