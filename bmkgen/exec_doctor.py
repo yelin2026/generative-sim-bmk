@@ -149,11 +149,13 @@ def evidence(out: Path, pmap: list, task_id: str, layout: str) -> dict:
     # layout poses go to that frame and the horizontal distance is compared (z: the frames' heights differ)
     L = _jl(art / "s5_layout" / task_id / f"{layout}.json") or {}
     start = {Path(p["prim"]).name: p["xyz"] for p in L.get("placements") or []}
-    stance = None
+    stance, first = None, None
     for s in plan.get("steps") or []:
         if s.get("op") == "navigate" and s.get("path"):
             stance = s["path"][-1]
+            first = first or stance
     stance = stance or plan.get("start")
+    first = first or stance
     end = {}
     if rd:
         tj = _jl(rd / "targets.json") or {}
@@ -168,7 +170,12 @@ def evidence(out: Path, pmap: list, task_id: str, layout: str) -> dict:
                 continue
             b0 = _yaw_to_base(stance, p0)
             z_of[name] = float(p1[2]) - float(b0[2])
+            # start_base / end_base: base frame at the LAST stance (where targets.json was written); start_grasp_base:
+            # the layout pose in the base frame of the FIRST stance, the frame the grasp targets are planned in (12-10
+            # FRC-3: the LLM compared the last-stance start with the grasp targets, 30 cm apart, and blamed a frame bug)
             moved[name] = {"start_base": _r(b0), "end_base": _r(p1[:3]),
+                           "start_grasp_base": _r(_yaw_to_base(first, p0)),
+                           "frames": "start_base/end_base: base at the last stance; start_grasp_base: base at the first stance (grasp)",
                            "moved_xy_m": round(math.hypot(p1[0] - b0[0], p1[1] - b0[1]), 3)}
         if z_of:                                  # frame height offset: the median z change (most objects stay)
             off = sorted(z_of.values())[len(z_of) // 2]
