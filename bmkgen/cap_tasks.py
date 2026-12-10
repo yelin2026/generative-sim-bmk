@@ -1298,6 +1298,13 @@ def _s_pick_in(S, tp):
     order = list(range(len(inside)))
     S.rng.shuffle(order)
     pts = _inside_points(S, ca, cpl, len(inside))
+    if S.oriented:                 # layout.oriented_place (12-10 sr33 GRS-2): the items in the half towards the robot -
+        # the basket centre lands ~0.70 m ahead, the end of the G2 top-down reach
+        np_ = _np()
+        toward = np_.array(st[:2], float) - np_.array(cpl.xyz[:2], float)
+        toward = toward / max(1e-9, float(np_.linalg.norm(toward)))
+        sh = 0.25 * float(min(ca.size[0], ca.size[1]))
+        pts = [np_.asarray(q, float)[:2] + toward * sh for q in pts]
     lo_box, _ = _box_of(ca)
     plc = [cpl]
     for k, idx in enumerate(order):

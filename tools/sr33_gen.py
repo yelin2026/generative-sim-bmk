@@ -360,7 +360,7 @@ proj("sr33_meet_price", "meet", [f'{{id: price_blue, path: "{K}/PriceBlue/asset.
         "Move the kraft-box price tag to the marked spot on the table.", "PLC-6 会议室：牛皮纸盒价签放到标记处", dst="S03"),
       t("plc7_price_white", "place_move", "S03", "{obj: price_white}", "把白盒款价签挪到桌上标记的位置",
         "Move the white-box price tag to the marked spot on the table.", "PLC-7 会议室：白盒价签放到标记处", dst="S03")],
-     host="gpu8b", port=26300, title="sr33 会议室 价签放到标记处", layout_extra=", irm: false, zone_r: [0.40, 0.85]")
+     host="gpu8b", port=26300, title="sr33 会议室 价签放到标记处", layout_extra=", irm: false, zone_r: [0.40, 0.85], oriented_place: true")
 # GRS-2: dining / lobby tables had no stance with room for the basket -> the empty meeting table
 proj("sr33_meet_grs2", "meet", [f'{{id: basket, path: "{R}/real2sim_045067700e6af67312083e392493dec7/asset.usda", rigid: true}}',
                                f"shake_caramel={R}/real2sim_601ea1ec843e400aa8ec87d04e6c4656/asset.usda",
@@ -368,7 +368,7 @@ proj("sr33_meet_grs2", "meet", [f'{{id: basket, path: "{R}/real2sim_045067700e6a
                                f"shake_berry={R}/real2sim_de0d62db2b3740239ec5294bbdb70ec8/asset.usda"],
      [t("grs2_pick_out_shake", "pick_out", "S03", "{obj: shake_caramel, container: basket, others: [shake_choc, shake_berry]}",
         "从购物篮里拿出焦糖味的蛋白奶昔", "Take the caramel protein shake out of the shopping basket.", "GRS-2 会议室：从购物篮拿出焦糖奶昔")],
-     host="gpu8b", port=26350, title="GRS-2 会议室 从购物篮拿奶昔", layout_extra=", irm: false, zone_r: [0.40, 0.85]")
+     host="gpu8b", port=26350, title="GRS-2 会议室 从购物篮拿奶昔", layout_extra=", irm: false, zone_r: [0.40, 0.85], oriented_place: true")
 # HRI-1: lobby / dining / hallway failed (reach / plan) -> tea-room table and meeting table, open floor for the person;
 # the first that passes is kept (one water BMK)
 for nm, sc, sup, port, room in (("sr33_tea_hri1", "tea", "S06", 26400, "茶水与展示区"), ("sr33_meet_hri1", "meet", "S03", 26450, "会议室")):
@@ -383,14 +383,4 @@ for nm, sc, sup, port, room in (("sr33_room_art5", "room", "S02", 26500, "酒店
     art(nm, sc, "fridge_small", FR, "打开桌上那台米白色小冰箱的门", "Open the door of the off-white fridge on the table.",
         f"ART-5 {room}：开桌上的米白色冰箱", "gpu8b", port, lx=f", art_on_counter: true, art_support: {sup}, robust_perturb_deg: 5")
 
-# 12-10 13:00: meeting table 0.76 m: price tags 'no goal spot' + top-grasp IK at ~1.04 m -> also the 0.57 m hotel-room table
-proj("sr33_room_price", "room", [f'{{id: price_blue, path: "{K}/PriceBlue/asset.usda", ' + PG + '}',
-                                 f'{{id: price_kraft, path: "{K}/PriceKraft/asset.usda", ' + PG + '}',
-                                 f'{{id: price_white, path: "{K}/PriceWhite/asset.usda", ' + PG + '}'],
-     [t("plc5_price_blue", "place_move", "S02", "{obj: price_blue}", "把蓝盒款价签挪到桌上标记的位置",
-        "Move the blue-box price tag to the marked spot on the table.", "PLC-5 酒店客房：蓝盒价签放到标记处", dst="S02"),
-      t("plc6_price_kraft", "place_move", "S02", "{obj: price_kraft}", "把牛皮纸盒款价签挪到桌上标记的位置",
-        "Move the kraft-box price tag to the marked spot on the table.", "PLC-6 酒店客房：牛皮纸盒价签放到标记处", dst="S02"),
-      t("plc7_price_white", "place_move", "S02", "{obj: price_white}", "把白盒款价签挪到桌上标记的位置",
-        "Move the white-box price tag to the marked spot on the table.", "PLC-7 酒店客房：白盒价签放到标记处", dst="S02")],
-     host="gpu8b", port=26600, title="sr33 酒店客房 价签放到标记处", layout_extra=", irm: false, zone_r: [0.40, 0.85]")
+# sr33_room_price removed 12-10: room S02 has no stance with a free placing sector (1500/1500)

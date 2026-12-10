@@ -30,7 +30,7 @@ tasks:
     - {id: plc5_price_blue, template: place_move, src: S03, dst: S03, bind: {obj: price_blue}, name_zh: "PLC-5 会议室：蓝盒价签放到标记处", zh: ["把蓝盒款价签挪到桌上标记的位置"], en: ["Move the blue-box price tag to the marked spot on the table."]}
     - {id: plc6_price_kraft, template: place_move, src: S03, dst: S03, bind: {obj: price_kraft}, name_zh: "PLC-6 会议室：牛皮纸盒价签放到标记处", zh: ["把牛皮纸盒款价签挪到桌上标记的位置"], en: ["Move the kraft-box price tag to the marked spot on the table."]}
     - {id: plc7_price_white, template: place_move, src: S03, dst: S03, bind: {obj: price_white}, name_zh: "PLC-7 会议室：白盒价签放到标记处", zh: ["把白盒款价签挪到桌上标记的位置"], en: ["Move the white-box price tag to the marked spot on the table."]}
-layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000, irm: false, zone_r: [0.40, 0.85]}
+layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000, irm: false, zone_r: [0.40, 0.85], oriented_place: true}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 26300}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

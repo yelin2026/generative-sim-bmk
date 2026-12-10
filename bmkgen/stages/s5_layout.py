@@ -70,6 +70,7 @@ N_TRY = 120                      # sampling attempts per task
 CHECK_ORDER = ("reach", "nav", "clearance", "judge_t0", "robust")
 ZONE_R = (0.40, 0.70)            # objects are sampled in this ring in front of the stance ...
 ZONE_ANG_DEG = 60.0              # ... within +-this of the stance heading
+ORIENT_JITTER_DEG = 10.0         # layout.oriented_place: item yaw jitter about the short-side-to-robot pose
 MW_STANCE_M = (0.75, 0.90)       # base centre to microwave centre along the door normal (G2 0.823, G1 0.87)
 MW_HANDLE_SHIFT_M = (0.0, 0.10)
 FLOOR_ART_DRAWS = 400            # floor spots tried for a fridge-like asset
@@ -950,6 +951,15 @@ class Sampler:
         for aid in aids:
             a = self.w.asset(aid)
             r = a.radius
+            if self.oriented:
+                p, yaw = self._oriented_spot(a, region, zone, stance, taken)
+                if p is None:
+                    raise SampleError(f"no free spot for {aid} on {s.name} (oriented)")
+                z = self.w.plane_z(s, p) - a.lo[2] + 0.002
+                prim = prims[len(out)] if prims else self.uprim(aid)
+                out.append(Placement(prim, aid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(yaw, 2), s.name))
+                taken.append((p, r))
+                continue
             reg = region.buffer(-(r + rules.PLACE_EDGE_MARGIN_M)).intersection(zone)
             for (q, rq) in taken:
                 reg = reg.difference(_pt(q).buffer(r + rq + rules.OBJECT_GAP_M))
@@ -962,6 +972,39 @@ class Sampler:
             out.append(Placement(prim, aid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(yaw, 2), s.name))
             taken.append((p, r))
         return out
+
+    @property
+    def oriented(self) -> bool:
+        """layout.oriented_place (12-10 sr33): items stand with their short footprint side towards the stance and are
+        kept on the table by their rectangle, not their circumscribed circle. The G2 base centre stays >= 0.49 m off
+        the edge and its top-down reach ends ~0.70 m ahead (tools/cloth_reachmap.py), so the circle buffer of a 21 x 5 cm
+        price tag (r 0.11) left a 0.06 m band and a 47 x 40 cm basket (r 0.31) none"""
+        return bool(self.w.cfg.get("oriented_place"))
+
+    def eff_radius(self, a) -> float:
+        """edge buffer of an item: half its short side when oriented, else its circumscribed radius"""
+        return 0.5 * float(min(a.size[0], a.size[1])) if self.oriented else a.radius
+
+    def oriented_yaw(self, a, stance) -> float:
+        """item yaw (deg) with its short footprint axis along the stance heading (+-ORIENT_JITTER_DEG, either way round)"""
+        base = math.degrees(stance[2]) + (0.0 if a.size[0] <= a.size[1] else 90.0)
+        return float(base + (180.0 if self.rng.random() < 0.5 else 0.0) + self.rng.uniform(-ORIENT_JITTER_DEG, ORIENT_JITTER_DEG))
+
+    def _oriented_spot(self, a, region, zone, stance, taken, tries=60):
+        """(xy, yaw) of an oriented item inside region (its rectangle) with its centre in zone, clear of taken"""
+        m = rules.PLACE_EDGE_MARGIN_M
+        reg = region.buffer(-(self.eff_radius(a) + m)).intersection(zone)
+        for (q, rq) in taken:
+            reg = reg.difference(_pt(q).buffer(a.radius + rq + rules.OBJECT_GAP_M))
+        inner = region.buffer(-m + 1e-6)
+        for _ in range(tries):
+            p = _sample_point(self.rng, reg)
+            if p is None:
+                return None, None
+            yaw = self.oriented_yaw(a, stance)
+            if inner.contains(rect_poly(p, math.radians(yaw), a.lo, a.hi)):
+                return p, yaw
+        return None, None
 
     def start_for(self, goal_xy, fp=None, grid=None, cart=None, dist=None):
         """aisle point MIN_NAV+ of geodesic path from goal (or `dist` = (lo, hi) m), facing along the path"""
@@ -1017,13 +1060,14 @@ class Sampler:
         aid = self.b["obj"]
         a = self.w.asset(aid)
         removed = self.w.scene_prims_of(aid)
-        st1 = self.stance(src, need_area=0.005, removed=removed, radius=a.radius)
+        st1 = self.stance(src, need_area=0.005, removed=removed, radius=self.eff_radius(a))
         plc = self.place_objs(src, st1, [aid], removed)
         if self.t.requires_mobile:
             st2 = self.stance(dst, need_area=0.005, removed=removed, radius=a.radius)
         else:
             st2 = st1
-        region = self.w.free_region(dst, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M)).intersection(_sector(st2[:2], st2[2], self.w.zone_r, self.w.zone_ang))
+        rg = self.eff_radius(a) if (self.oriented and st2 is st1) else a.radius
+        region = self.w.free_region(dst, removed).buffer(-(rg + rules.PLACE_EDGE_MARGIN_M)).intersection(_sector(st2[:2], st2[2], self.w.zone_r, self.w.zone_ang))
         if dst.name == src.name:
             region = region.difference(_pt(plc[0].xyz[:2]).buffer(0.30))
         g = _sample_point(self.rng, region)
