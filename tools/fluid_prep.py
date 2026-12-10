@@ -33,7 +33,7 @@ FLUID_LAYER_H = 0.012
 FLUID_SPACING_M = 0.002     # genie's fluidRestOffset 1 mm -> 2 mm rest spacing (22500 x 8e-6 kg = 0.18 kg)
 FLUID_EDGE_M = 0.0025       # particles this far inside the wall / above the floor
 PARTICLE_KG = 8e-6
-COLORS = {"water": (0.55, 0.75, 0.95), "coffee": (0.26, 0.1, 0.035)}
+COLORS = {"water": (0.55, 0.75, 0.95), "coffee": (0.26, 0.1, 0.035), "orange": (0.98, 0.55, 0.08), "tea": (0.55, 0.3, 0.08)}
 
 
 def _meshes(root, pred):

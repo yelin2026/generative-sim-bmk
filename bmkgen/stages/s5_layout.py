@@ -1281,12 +1281,18 @@ class Sampler:
         removed = self.w.scene_prims_of(jid) + self.w.scene_prims_of(cid)
         arm_sign = 1.0 if self.b.get("arm", "right") == "right" else -1.0       # left arm: mirrored (spout to the right)
         region = self.w.free_region(src, removed)
+        # round containers (cups, bowls, jugs): the footprint circle is half the larger side, not the bbox diagonal
+        # (12-10 LIQ-3: a 19 cm bowl counted 13.3 cm, jug + bowl then needed >= 0.25 m apart, beyond POUR_DIST_M: no
+        # layout in 1500 draws); the centre distance range grows with the two radii
+        rj, rc = 0.5 * float(max(ja.size[:2])), 0.5 * float(max(ca.size[:2]))
+        dmin = max(POUR_DIST_M[0], rj + rc + rules.OBJECT_GAP_M)
+        dist = (dmin, dmin + (POUR_DIST_M[1] - POUR_DIST_M[0]))
         found = None
         for _ in range(POUR_STANCE_TRIES):          # the reach sector of one stance is small (11-30: mostly 0.01-0.09 m2)
-            st = self.stance(src, need_area=POUR_MIN_AREA_M2, removed=removed, radius=min(ja.radius, ca.radius))
+            st = self.stance(src, need_area=POUR_MIN_AREA_M2, removed=removed, radius=min(rj, rc))
             zone = _sector(st[:2], st[2], self.w.zone_r, self.w.zone_ang)
-            reg_j = region.buffer(-(ja.radius + rules.PLACE_EDGE_MARGIN_M)).intersection(zone)
-            reg_c = region.buffer(-(ca.radius + rules.PLACE_EDGE_MARGIN_M)).intersection(zone)
+            reg_j = region.buffer(-(rj + rules.PLACE_EDGE_MARGIN_M)).intersection(zone)
+            reg_c = region.buffer(-(rc + rules.PLACE_EDGE_MARGIN_M)).intersection(zone)
             if reg_j.is_empty or reg_c.is_empty:
                 continue
             for _ in range(POUR_SPOT_TRIES):
@@ -1295,8 +1301,8 @@ class Sampler:
                     break
                 yaw = math.degrees(st[2]) + arm_sign * 90.0 + float(self.rng.uniform(-POUR_YAW_JITTER, POUR_YAW_JITTER))
                 d = np.array([math.cos(math.radians(yaw)), math.sin(math.radians(yaw))])
-                q = np.asarray(p) + d * float(self.rng.uniform(*POUR_DIST_M)) + np.array([-d[1], d[0]]) * float(self.rng.uniform(-0.03, 0.03))
-                if reg_c.contains(_pt(q)) and _pt(p).distance(_pt(q)) >= ja.radius + ca.radius + rules.OBJECT_GAP_M:
+                q = np.asarray(p) + d * float(self.rng.uniform(*dist)) + np.array([-d[1], d[0]]) * float(self.rng.uniform(-0.03, 0.03))
+                if reg_c.contains(_pt(q)) and _pt(p).distance(_pt(q)) >= rj + rc + rules.OBJECT_GAP_M:
                     found = (st, p, q, yaw)
                     break
             if found:
@@ -1315,6 +1321,7 @@ class Sampler:
         geo = {"src_polygon": src.polygon, "src_top_z": src.top_z, "furniture": [src.polygon]}
         L = self._layout(st, plc, [{"stance": _st(st), "targets": tg}], geo, removed=removed, primary=plc[0].xyz[:2])
         L.params["targets"] = {"src": [round(p[0], 4), round(p[1], 4), round(self.w.plane_z(src, p), 4)]}    # put the jug back here
+        L.params["round_footprint"] = [jprim, cprim]
         return L
 
     def _push_then_load(self):
@@ -1948,7 +1955,10 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
             ok = False
             continue
         region = w.free_region(s, moved)
-        poly = rect_poly(p.xyz[:2], math.radians(p.yaw_deg), a.lo, a.hi) if a.handle is not None or a.size[0] > 0.2 or w.cfg.get("oriented_place") else _pt(p.xyz[:2]).buffer(a.radius)   # oriented_place: its rectangle (the circle failed every edge-near price tag, 12-10)
+        if p.prim in (P.get("round_footprint") or ()):   # pour / nest (12-10): cups / bowls are round, the bbox diagonal
+            poly = _pt(p.xyz[:2]).buffer(0.5 * float(max(a.size[0], a.size[1])))   # circle is sqrt 2 too big
+        else:
+            poly = rect_poly(p.xyz[:2], math.radians(p.yaw_deg), a.lo, a.hi) if a.handle is not None or a.size[0] > 0.2 or w.cfg.get("oriented_place") else _pt(p.xyz[:2]).buffer(a.radius)   # oriented_place: its rectangle (the circle failed every edge-near price tag, 12-10)
         inside = region.buffer(1e-6).contains(poly.buffer(rules.PLACE_EDGE_MARGIN_M if a.radius < 0.15 else 0.01))
         cl[f"place:{p.prim}"] = bool(inside)
         ok &= inside
