@@ -776,10 +776,13 @@ def nest_chain(S, chain, plc):
         support = bottom_w + r["bottom_dz"]
         cxy = S5._rot(math.radians(pl[par].yaw_deg)) @ np.asarray(pp["c"]) + at[par]
         at[ch] = cxy - S5._rot(math.radians(pl[ch].yaw_deg)) @ np.asarray(cp["c"])    # child origin on the parent axis
-        oz = pp["z0"] + r["bottom_dz"] - cp["z0"]     # child origin in the parent frame at rest (coaxial)
+        # the judge (bmk in_local_box) tests the child's AABB centre, not its origin: a bowl with its origin at the
+        # bottom sat 2.4 cm above the origin-based box (12-10 ST-1 L0, in_2 never met while nested)
+        oz = pp["z0"] + r["bottom_dz"] + (cp["z1"] - cp["z0"]) / 2.0   # child AABB centre in the parent frame (coaxial)
         tol = r["min_gap_m"] + NEST_XY_TOL_M
         box = ([pp["c"][0] - tol, pp["c"][1] - tol, oz - NEST_Z_TOL_M[0]], [pp["c"][0] + tol, pp["c"][1] + tol, oz + NEST_Z_TOL_M[1]])
         out.append({"parent": par, "child": ch, "rest": r, "target": [round(float(cxy[0]), 4), round(float(cxy[1]), 4), round(support, 4)],
+                    "parent_xy": [round(float(at[par][0]), 4), round(float(at[par][1]), 4)],
                     "box": [[round(x, 4) for x in box[0]], [round(x, 4) for x in box[1]]]})
         bottom_w = support
     return out
@@ -828,6 +831,11 @@ def _s_nest(S, tp):
     L.params["round_footprint"] = [p.prim for p in plc]          # s5 clearance: true circles of the round items
     L.params["min_object_gap_m"] = NEST_GAP_M
     L.params["transit_obj_center"] = True
+    # oracle place fix (oracle_server place_fix): each child goes where its parent measurably is, not where the plan
+    # put it (12-10 ST-1 L0: the mid bowl settled 1.5 cm off the big bowl's axis, the small bowl landed on its wall)
+    prim_of = {p.asset_id: p.prim for p in plc}
+    L.params["nest_ref"] = {c["child"]: {"obj": prim_of[c["parent"]].rsplit("/", 1)[-1], "xy": c["parent_xy"]}
+                            for c in chain}
     # lift: the item bottom clears the highest rim it passes (the container's, or the top of the nested stack so far)
     tops = [plc[[p.prim for p in plc].index(cprim)].xyz[2] + float(ca.hi[2])]
     for c in chain:

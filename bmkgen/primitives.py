@@ -545,6 +545,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             steps.append({"op": prim, "obj": aid, "target": tgt, "bottom_offset": am.bottom_offset_m if am else 0.0,
                           "release_dz": RELEASE_DZ_M if prim == "place" else float(b.get("release_dz", 0.03)),
                           "drop": PLACE_DROP_M, "above": PLACE_ABOVE_M})
+            if prim == "place_in" and (P.get("nest_ref") or {}).get(aid):     # nest_in: oracle place fix reference
+                steps[-1]["ref"] = dict(P["nest_ref"][aid])
             if prim == "place" and P.get("place_shelf"):     # onto a shelf layer: lower in front, cross in level
                 steps[-1]["shelf"] = dict(P["place_shelf"])
             elif prim == "place" and P.get("place_front"):   # top hand onto a shelf layer: line up, then straight in
@@ -2510,6 +2512,11 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
                 seg = arm.chain(q, pts, Rc)
                 down = arm.chain(seg[-1], [above, gd], Rc)
                 out += [_jt(seg, "above", slow=True), _jt(down, "down", slow=True)]
+                if s.get("ref"):            # oracle_server place_fix: shifted by the reference object's measured offset
+                    rq = Rc.as_quat().tolist()
+                    rf = {"obj": s["ref"]["obj"], "xy": [float(v) for v in s["ref"]["xy"]], "R": rq}
+                    out[-2]["place_fix"] = dict(rf, pts=[[float(v) for v in p] for p in pts], keep_first=True)
+                    out[-1]["place_fix"] = dict(rf, pts=[[float(v) for v in above], [float(v) for v in gd]], keep_first=False)
                 from . import dexhand
                 if dexhand.ACTIVE not in (None, "gripper"):
                     # oracle_server: stop lowering when the item touches down (2-point pinch: it pivots when pressed)

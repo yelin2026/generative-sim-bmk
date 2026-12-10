@@ -332,6 +332,42 @@ def lift_start(traj, tg) -> int:
     return k
 
 
+PLACE_FIX_MAX_M = 0.04       # larger measured offsets are not a settling error: keep the plan
+
+
+def place_fix(w, tg, traj, bp, Rb, byaw):
+    """place keyframes (primitives place_in with a reference, nest_in 12-10): shift the Cartesian above / down points
+    by how far the reference object (the parent bowl) stands from where the plan put it (xy, base frame); the shift
+    of the 'above' segment is reused for 'down' so the two stay joined"""
+    pf = w["place_fix"]
+    if pf.get("keep_first") or st.get("place_d") is None:
+        o = (tg.get("objects") or {}).get(pf["obj"])
+        if o is None:
+            return traj
+        ow = bp + Rb @ np.array(o, float)
+        dw = ow[:2] - np.asarray(pf["xy"], float)
+        c, s_ = math.cos(byaw), math.sin(byaw)
+        st["place_d"] = np.array([c * dw[0] + s_ * dw[1], -s_ * dw[0] + c * dw[1], 0.0])
+    d = st["place_d"]
+    n = float(np.linalg.norm(d))
+    if n < 0.002 or n > PLACE_FIX_MAX_M:
+        log(event="place_fix_skip", d_cm=(d * 100).round(2).tolist())
+        return traj
+    from scipy.spatial.transform import Rotation as _Rot
+    pts = [np.asarray(p, float) + (0 if (i == 0 and pf.get("keep_first")) else d) for i, p in enumerate(pf["pts"])]
+    seed = st.get("place_q") if not pf.get("keep_first") and st.get("place_q") is not None else traj[0]
+    try:
+        out = ARM_IK.chain(seed, pts, _Rot.from_quat(pf["R"]))
+    except Exception as e:  # noqa: BLE001
+        log(event="place_fix_fail", error=str(e)[:160])
+        return traj
+    st["place_q"] = out[-1]
+    if not pf.get("keep_first"):
+        st["place_d"], st["place_q"] = None, None
+    log(event="place_fix", seg=w.get("name"), d_cm=(d * 100).round(2).tolist())
+    return out
+
+
 def pour_fix(w, tg, traj):
     """pour trajectories (primitives._pour, step key pour_fix): before the first one, measure how far the held jug sits
     from where the plan put it relative to the hand (hook object point - gripper centre vs plan, horizontal, gripper
@@ -498,6 +534,8 @@ def step(req):
                             log(event="fix_fail", error=str(e)[:160])
             if w.get("pour_fix") and ARM_IK is not None:
                 st["traj"] = pour_fix(w, tg, st["traj"])
+            if w.get("place_fix") and ARM_IK is not None:
+                st["traj"] = place_fix(w, tg, st["traj"], bp, Rb, byaw)
             if w.get("lift_from_here") and st.get("push_stopped") and ARM_IK is not None and len(q) == 14:
                 # the push stopped early (push_stop): the planned lift starts at the overshoot end -> lift from here
                 try:
