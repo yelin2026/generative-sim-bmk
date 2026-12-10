@@ -121,9 +121,11 @@ def load_ledger(out: Path) -> dict:
         return {}
 
 
-def keep_passed(out: Path, sim_id) -> dict:
+def keep_passed(out: Path, sim_id, reference_off: bool = False) -> dict:
     """{task: [layout, ...]} of the current manifest whose reference solution passed before with the same layout sig
-    and sim version; their s8 summary is written back (fresh mtime: this acceptance counts it)"""
+    and sim version; their s8 summary is written back (fresh mtime: this acceptance counts it). A layout that passed
+    only the cheap checks (s8 summary reference "off") is kept only by an acceptance that also runs without
+    reference solutions: one with them must solve it."""
     out = Path(out)
     led = load_ledger(out)
     res = {}
@@ -131,6 +133,8 @@ def keep_passed(out: Path, sim_id) -> dict:
         t, lay = e["task_id"], e["layout"]
         r = (led.get(t) or {}).get(lay) if t != "_s9" else None
         if not r or not r.get("ok") or r.get("sim") != sim_id or r.get("sig") != layout_sig(out, e):
+            continue
+        if (r.get("s8") or {}).get("reference") == "off" and not reference_off:
             continue
         f = out / "artifacts" / "s8_oracle" / t / f"{lay}_summary.json"
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -191,13 +195,15 @@ def _merge(a: dict, b: dict) -> dict:
     return out
 
 
-def sim_project(project: str, out: Path, local: bool = False) -> Path:
+def sim_project(project: str, out: Path, local: bool = False, reference: Optional[bool] = None) -> Path:
     """<out>/sim_accept.yaml: the project with the acceptance overrides, isaac through tools/sim_host_run.sh (local: the
     project's own isaac.cmd, default tools/run_in_isaac.sh = the local container)"""
     import yaml
     p = _load(project)
     acc = p.pop("accept", None) or {}
     p["oracle"] = _merge(_merge(p.get("oracle") or {}, ACCEPT_ORACLE), acc.get("oracle") or {})
+    if reference is not None:          # accept --reference-solution / --no-reference-solution over the project's value
+        p["oracle"]["reference_solution"] = bool(reference)
     if local:
         p.setdefault("isaac", {}).setdefault("cmd", "tools/run_in_isaac.sh")
     else:
@@ -416,7 +422,7 @@ class Accept:
             self.log("skipped: the workstation stages failed")
             return 99
         sim_id = (self.status.get("sim_version") or {}).get("id")
-        kept = keep_passed(self.out, sim_id)
+        kept = keep_passed(self.out, sim_id, reference_off=Accept._reference_off(self))
         n = self._bmk_n()
         man = _manifest(self.out)
         todo, enough = [], {}
@@ -464,10 +470,10 @@ class Accept:
             self.log(f"skipped: {self.status.get('failed')}")
             return 99
         if self.local:                    # no remote sim host: s7 / s8 / s9 through the project's isaac.cmd, every layout
-            y = sim_project(self.project, self.out, local=True)
+            y = sim_project(self.project, self.out, local=True, reference=self._ref_arg())
             self._apply_keep(y)
             return self.sh([sys.executable, "-m", "bmkgen.cli", "run", y, "--only", "s7_physics", "s8_oracle", "s9_judge", "--yes"])
-        y = sim_project(self.project, self.out)
+        y = sim_project(self.project, self.out, reference=self._ref_arg())
         self._apply_keep(y)
         cmd = [sys.executable, REPO / "tools" / "sim_batch.py", "run", y, "--stages", "s7", "s8", "s9",
                "--probe-max", self.a.probe_max, "--probe-continue", self.a.probe_continue,
@@ -647,6 +653,9 @@ class Accept:
                                 capture_output=True, text=True).stdout
         lines = [f"accept {self.dir.name}  code {code}  host {self.a.host} mode {self.a.mode}",
                  "exit codes: " + ", ".join(f"{k} {v}" for k, v in st.items()), st_txt,
+                 *(["reference solution: OFF (oracle.reference_solution false) - layouts below passed only the cheap "
+                    "checks (s5 reach + collision, s7 settle, s8 offline IK plan, offline null policies per layout)"]
+                   if Accept._reference_off(self) else []),
                  f"oracle: {s['oracle_ok']}/{s['oracle_layouts']} layouts succeeded over {s['tasks']} kept tasks "
                  f"({s['skipped_units']} batch units skipped by probe-first / s9 gating)",
                  f"tasks with >=1 success: {s['tasks_with_success']}; all run layouts ok: {s['tasks_all_ok']}; s9 ok: {s['s9_ok']}",
@@ -664,10 +673,31 @@ class Accept:
         return 0
 
     # ------------------------------------------------------------------ genie_sim version + regression probe
+    def _ref_arg(self) -> Optional[bool]:
+        return getattr(self.a, "reference_solution", None)
+
+    def _reference_off(self) -> bool:
+        """oracle.reference_solution off for this acceptance (flag, else the project / its accept section)"""
+        from . import episode_plan
+        arg = getattr(self.a, "reference_solution", None)
+        if arg is not None:
+            return not arg
+        proj = getattr(self, "project", None)
+        if not proj:
+            return False
+        try:
+            p = _load(proj)
+        except OSError:                 # no project file (tests with a bare Accept): the default, reference on
+            return False
+        o = _merge(p.get("oracle") or {}, ((p.get("accept") or {}).get("oracle")) or {})
+        return not episode_plan.reference_on(o)
+
     def _videos_cmd(self):
         """(command, None) for the videos step, or (None, why it is skipped)"""
         if getattr(self.a, "no_videos", False):
             return None, "videos: skipped (--no-videos)"
+        if Accept._reference_off(self):
+            return None, "videos: none (reference solution off: no oracle episode to replay)"
         args = []
         if not getattr(self.a, "videos_failures", False):
             picks = self.status.get("bmk_pick")
@@ -811,7 +841,7 @@ class Accept:
         n_prev = sim_regress.snapshot_prev(self.out, picks, rdir / "prev")
         self.log(f"regression probe: sim version {prev.get('id')} -> {cur}: {len(picks)} probe layouts ({n_prev} with a "
                  f"previous oracle result)")
-        y = sim_project(self.project, self.out, local=self.local)
+        y = sim_project(self.project, self.out, local=self.local, reference=self._ref_arg())
         bd = str(self.out / BATCH_DIR / (time.strftime("%Y%m%d_%H%M%S") + "_regress"))
         if self.local:                    # the probe layouts (BMKGEN_ORACLE pick) in the local container
             cmd = [sys.executable, "-m", "bmkgen.cli", "run", y, "--only", "s7_physics", "s8_oracle", "--yes"]
@@ -942,6 +972,11 @@ def add_args(ap):
     ap.add_argument("--no-replica-check", action="store_true", help="skip the host-replica vs genie expand agreement")
     ap.add_argument("--allow-dirty-genie", action="store_true",
                     help="sim_batch --allow-dirty-genie: ship uncommitted changes of the genie_sim version paths")
+    ap.add_argument("--reference-solution", action=argparse.BooleanOptionalAction, default=None,
+                    help="every layout gets a full reference-solution (oracle) run (default: the project's "
+                         "oracle.reference_solution, true when unset); --no-reference-solution: cheap checks only "
+                         "(reach + collision, settle, offline IK plan, null policies per layout), no oracle episode, "
+                         "no videos, t_max stays the card's")
     ap.add_argument("--keep-passed", action=argparse.BooleanOptionalAction, default=True,
                     help="do not run layouts again whose reference solution passed in an earlier acceptance and that are "
                     "unchanged (ledger artifacts/accept_passed.json); stop a task once it has --bmk-layouts passing ones")

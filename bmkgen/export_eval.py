@@ -83,7 +83,8 @@ def _ref_results(art: Path) -> Dict[Tuple[str, str], dict]:
         except ValueError:
             continue
         for lay, v in (d.get("oracle") or {}).items():
-            res[(f.stem, lay)] = {"ok": bool(v.get("ok")), "duration_s": v.get("duration_s"), "source": "s9"}
+            res[(f.stem, lay)] = {"ok": bool(v.get("ok")), "duration_s": v.get("duration_s"), "source": "s9",
+                                  **({"reference": v["reference"]} if v.get("reference") else {})}
     for f in sorted((art / "s8_oracle").glob("*/*_summary.json")):
         lay = f.name[:-len("_summary.json")]
         if (f.parent.name, lay) in res:
@@ -92,7 +93,8 @@ def _ref_results(art: Path) -> Dict[Tuple[str, str], dict]:
             d = json.loads(f.read_text())
         except ValueError:
             continue
-        res[(f.parent.name, lay)] = {"ok": bool(d.get("ok")), "duration_s": d.get("duration_s"), "source": "s8"}
+        res[(f.parent.name, lay)] = {"ok": bool(d.get("ok")), "duration_s": d.get("duration_s"), "source": "s8",
+                                     **({"reference": d["reference"]} if d.get("reference") else {})}
     return res
 
 
@@ -319,6 +321,11 @@ def build(project_path: str, select: str = "passed", variants: bool = False, des
         "manifest": str(rel / "manifest.json"), "select": select, "variants": variants,
         "tasks": len({x["task_id"] for x in entries}), "layouts": len(entries),
         "ref_success": f"{ok}/{len(base)}", "ref_success_all_layouts": f"{all_ok}/{len(all_base)}",
+        # "all": every packaged layout has a successful reference solution; "off": oracle.reference_solution was off,
+        # the layouts passed only the cheap checks (reach / collision, settle, offline IK plan, null policies) and
+        # ref_success counts those checks, not solved episodes
+        "reference_solution": "off" if base and all((x["ref"] or {}).get("reference") == "off" for x in base) else
+                              ("mixed" if any((x["ref"] or {}).get("reference") == "off" for x in base) else "all"),
         "platform": sorted({x["platform"] for x in entries}), "gripper_force": gf,
         "generator": {"repo": "https://github.com/yelin2026/generative-sim-bmk", "commit": _code_version(REPO)},
         "sim_version": sv.get("id") or sv, "requires": sorted(clo.outside), "ships_mdl": shipped_mdl,
