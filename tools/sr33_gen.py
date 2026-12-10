@@ -184,19 +184,9 @@ proj("sr33_tea_cap", "tea", [f"kraft_box={O}/kosmo/kosmo_5_tea_room_20261125_1/d
                             f"blue_info={K}/BlueInfo/asset.usda", f"catalogue={K}/Catalogue/asset.usda",
                             f"price_blue={K}/PriceBlue/asset.usda", f"price_kraft={K}/PriceKraft/asset.usda",
                             f"price_white={K}/PriceWhite/asset.usda"],
-     [t("grs4_blue_info", "pick_lift", "S06", "{obj: blue_info}", "把桌上那块带两个二维码的展示牌拿起来",
-        "Pick up the desk sign with two QR codes from the table.", "GRS-4 茶水与展示区：拿起双二维码展示牌"),
-      t("plc4_catalogue", "place_on", "S06", "{obj: catalogue}", "把产品目录展示牌放到另一张桌子上",
-        "Move the product catalogue sign to the other table.", "PLC-4 茶水与展示区：产品目录展示牌换桌", dst="S07"),
-      t("plc5_price_blue", "place_move", "S07", "{obj: price_blue}", "把蓝盒款价签挪到桌上标记的位置",
-        "Move the blue-box price tag to the marked spot on the table.", "PLC-5 茶水与展示区：蓝盒价签放到标记处", dst="S07"),
-      t("plc6_price_kraft", "place_on", "S07", "{obj: price_kraft}", "把牛皮纸盒款价签放到另一张桌子上",
-        "Put the kraft-box price tag on the other table.", "PLC-6 茶水与展示区：牛皮纸盒价签换桌", dst="S06"),
-      t("plc7_price_white", "place_move", "S06", "{obj: price_white}", "把白盒款价签挪到桌上标记的位置",
-        "Move the white-box price tag to the marked spot on the table.", "PLC-7 茶水与展示区：白盒价签放到标记处", dst="S06"),
-      t("plc1_kraft_box", "place_on", "S04", "{obj: kraft_box}", "把牛皮纸包装盒放到另一张桌子上",
-        "Put the kraft-paper box on the other table.", "PLC-1 茶水与展示区：牛皮纸盒换桌", dst="S05"),
-      t("spa1_cube_on_box", "phy_stack", "S03", "{objs: [aruco_cube], container: white_box}", "把小方块放到白色盒子的上面",
+     # 12-10 user: flat display items never grasped (GRS-4 QR sign, PLC-4 catalogue sign, PLC-1 kraft box) -> assets
+     # dropped, no BMK; PLC-5/6/7 price tags moved to sr33_meet_price
+     [t("spa1_cube_on_box", "phy_stack", "S03", "{objs: [aruco_cube], container: white_box}", "把小方块放到白色盒子的上面",
         "Put the small cube on top of the white box.", "SPA-1 茶水与展示区：方块放到白盒上面")],
      host="gpu8b", port=24700, title="sr33 茶水区 展示牌/价签/牛皮纸盒/方块叠放",
      hidden=["BlueInfo", "Catalogue", "PriceBlue", "PriceKraft", "PriceWhite"], tag="cap")
