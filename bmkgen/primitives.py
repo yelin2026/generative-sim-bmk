@@ -2515,6 +2515,8 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
                 if s.get("ref"):            # oracle_server place_fix: shifted by the reference object's measured offset
                     rq = Rc.as_quat().tolist()
                     rf = {"obj": s["ref"]["obj"], "xy": [float(v) for v in s["ref"]["xy"]], "R": rq}
+                    if s["ref"].get("held"):    # the held item's own in-hand shift too (12-10 ST-1 L3: 4 cm, on the rim)
+                        rf.update(held=s["ref"]["held"], held_xy=[float(v) for v in s["ref"]["held_xy"]])
                     out[-2]["place_fix"] = dict(rf, pts=[[float(v) for v in p] for p in pts], keep_first=True)
                     out[-1]["place_fix"] = dict(rf, pts=[[float(v) for v in above], [float(v) for v in gd]], keep_first=False)
                 from . import dexhand

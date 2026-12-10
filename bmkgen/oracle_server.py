@@ -332,7 +332,7 @@ def lift_start(traj, tg) -> int:
     return k
 
 
-PLACE_FIX_MAX_M = 0.04       # larger measured offsets are not a settling error: keep the plan
+PLACE_FIX_MAX_M = 0.06       # larger measured offsets are not a settling / in-hand error: keep the plan
 
 
 def place_fix(w, tg, traj, bp, Rb, byaw):
@@ -345,7 +345,11 @@ def place_fix(w, tg, traj, bp, Rb, byaw):
         if o is None:
             return traj
         ow = bp + Rb @ np.array(o, float)
-        dw = ow[:2] - np.asarray(pf["xy"], float)
+        dw = ow[:2] - np.asarray(pf["xy"], float)              # the parent's settling error
+        h = (tg.get("objects") or {}).get(pf.get("held") or "")
+        if h is not None and pf.get("held_xy") is not None:  # + the held item's in-hand shift: its origin is planned at
+            hw = bp + Rb @ np.array(h, float)                 # held_xy (over the parent) when the segment starts
+            dw = dw + (np.asarray(pf["held_xy"], float) - hw[:2])
         c, s_ = math.cos(byaw), math.sin(byaw)
         st["place_d"] = np.array([c * dw[0] + s_ * dw[1], -s_ * dw[0] + c * dw[1], 0.0])
     d = st["place_d"]

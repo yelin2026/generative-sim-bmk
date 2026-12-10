@@ -783,6 +783,7 @@ def nest_chain(S, chain, plc):
         box = ([pp["c"][0] - tol, pp["c"][1] - tol, oz - NEST_Z_TOL_M[0]], [pp["c"][0] + tol, pp["c"][1] + tol, oz + NEST_Z_TOL_M[1]])
         out.append({"parent": par, "child": ch, "rest": r, "target": [round(float(cxy[0]), 4), round(float(cxy[1]), 4), round(support, 4)],
                     "parent_xy": [round(float(at[par][0]), 4), round(float(at[par][1]), 4)],
+                    "child_xy": [round(float(at[ch][0]), 4), round(float(at[ch][1]), 4)],
                     "box": [[round(x, 4) for x in box[0]], [round(x, 4) for x in box[1]]]})
         bottom_w = support
     return out
@@ -834,7 +835,8 @@ def _s_nest(S, tp):
     # oracle place fix (oracle_server place_fix): each child goes where its parent measurably is, not where the plan
     # put it (12-10 ST-1 L0: the mid bowl settled 1.5 cm off the big bowl's axis, the small bowl landed on its wall)
     prim_of = {p.asset_id: p.prim for p in plc}
-    L.params["nest_ref"] = {c["child"]: {"obj": prim_of[c["parent"]].rsplit("/", 1)[-1], "xy": c["parent_xy"]}
+    L.params["nest_ref"] = {c["child"]: {"obj": prim_of[c["parent"]].rsplit("/", 1)[-1], "xy": c["parent_xy"],
+                                         "held": prim_of[c["child"]].rsplit("/", 1)[-1], "held_xy": c["child_xy"]}
                             for c in chain}
     # lift, per item: its bottom clears the top of the stack it goes onto (the container's rim, then the items nested
     # so far) - one height for all put the hand of the first mixing bowl 27 cm up, out of reach (12-10 ST-1 L2)
