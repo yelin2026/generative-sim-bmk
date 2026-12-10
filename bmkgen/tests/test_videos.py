@@ -41,10 +41,24 @@ def test_frames_interpolate_snapshots_and_take_20hz_values(tmp_path):
     f = fr[3]                                                     # t = 1.5
     assert math.isclose(f["q"]["a"], 1.5) and math.isclose(f["q"]["b"], 3.0)      # snapshot interpolation
     assert math.isclose(f["q"]["idx21_arm_l_joint1"], -1.5)                       # 20 Hz joint overrides it
-    assert f["base_pos"][:2] == [1.5, 0.5] and math.isclose(f["base_pos"][2], 0.065)
+    assert all(math.isclose(a, b, abs_tol=1e-9) for a, b in zip(f["base_pos"][:2], [1.5, 0.5]))   # low-pass keeps ramps
+    assert math.isclose(f["base_pos"][2], 0.065)
     assert math.isclose(R.quat_yaw_deg(f["base_quat"]), 15.0)
     assert math.isclose(f["arts"]["/W/door"][0], 0.15)
     assert f["objects"]["Cola"][0] == [1.5, 0, 1] and f["closed"] == {"left": True}
+
+
+def test_base_lowpass_removes_rocking_keeps_motion():
+    # 20 Hz chassis rocking +-0.5 deg on top of a slow turn (sr33 GRS-6 head view shake)
+    samples = [(i * 0.05, 0.01 * i, 0.0, 10.0 + 0.2 * i + (0.5 if i % 2 else -0.5)) for i in range(200)]
+    frames = [{"t": t, "base_pos": [x, y, 0.1], "yaw": yaw, "base_quat": R.yaw_quat(yaw), "base_from_state": True}
+              for t, x, y, yaw in samples]
+    assert R.smooth_base(frames, samples, half=0.25) == len(frames)
+    mid = frames[20:180]
+    steps = [b["yaw"] - a["yaw"] for a, b in zip(mid, mid[1:])]
+    assert max(abs(s - 0.2) for s in steps) < 0.05                    # rocking gone, turn rate kept
+    assert all(abs(f["yaw"] - (10.0 + 4.0 * f["t"])) < 0.05 for f in mid)   # no lag
+    assert all(abs(f["base_pos"][0] - 0.2 * f["t"]) < 1e-6 for f in mid)
 
 
 def test_frames_cut_after_early_stop(tmp_path):
