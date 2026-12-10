@@ -200,6 +200,36 @@ def evidence(out: Path, pmap: list, task_id: str, layout: str) -> dict:
 
 
 # ----------------------------------------------------------------------------------------------------- 2. classify
+def fluid_follow(run_dir: Optional[str]) -> Optional[dict]:
+    """water vs container from the judge hook's particle record (hook/*/fluid_particles.{json,bin}, 5 Hz): how far
+    the median particle moved and the share of particles that ended > 6 cm from it. None without a record."""
+    if not run_dir:
+        return None
+    js = sorted(Path(run_dir).glob("hook/*/fluid_particles.json"))
+    if not js:
+        return None
+    try:
+        import numpy as np
+        meta = json.loads(js[-1].read_text())
+        n, o = int(meta["n"]), np.asarray(meta["origin"], float)
+        raw = (js[-1].parent / "fluid_particles.bin").read_bytes()
+        rec = 4 + n * 6
+        k = len(raw) // rec
+        if k < 2:
+            return None
+
+        def frame(i):
+            b = raw[i * rec:(i + 1) * rec]
+            return np.frombuffer(b[4:], np.float16).reshape(n, 3).astype(float) + o
+        P0, P1 = frame(0), frame(k - 1)
+        m0, m1 = np.median(P0, 0), np.median(P1, 0)
+        out = float((np.linalg.norm(P1[:, :2] - m1[:2], axis=1) > 0.06).mean())
+        return {"water_moved_m": round(float(np.linalg.norm(m1 - m0)), 3), "scattered_end": round(out, 3),
+                "frames": k}
+    except Exception as e:  # noqa: BLE001 - evidence is best effort
+        return {"error": f"{type(e).__name__}: {e}"[:200]}
+
+
 def classify(ev: dict) -> dict:
     """failure type + phase from the evidence (deterministic)"""
     facts: List[str] = []
@@ -209,7 +239,32 @@ def classify(ev: dict) -> dict:
     last = ev.get("last_segment") or {}
     phase = last.get("name") or last.get("kind")
     if ev.get("plan_error"):
-        return {"type": "plan_error", "phase": "plan", "facts": [str(ev["plan_error"])[:200]]}
+        pe = str(ev["plan_error"])
+        typ = "plan_joint_limit" if "joints at limit" in pe or "joint limit" in pe else "plan_error"
+        return {"type": typ, "phase": "plan", "facts": [pe[:200]]}
+    unmet = sorted(t.split(":", 1)[1] for t in tags if t.startswith("goal_unmet:"))
+    first_fail = next((t.split(":", 1)[1] for t in tags if t.startswith("first_fail:")), None)
+    all_cps = bool(cps) and all(v is not None for v in cps.values())
+    if "spilled" in tags or any(u.startswith("fluid") for u in unmet):
+        ff = fluid_follow(ev.get("run_dir"))
+        objs = ev.get("objects") or {}
+        cmove = max((v.get("moved_m") or 0.0 for v in objs.values()), default=0.0)
+        facts.append(f"judge: water spilled (unmet {unmet}); container moved {cmove:.2f} m; particles {ff}")
+        leak = bool(ff and ff.get("water_moved_m") is not None and cmove > 0.2 and ff["water_moved_m"] < 0.05)
+        if leak:
+            facts.append("the water stayed where the container started: the container's fluid colliders do not hold "
+                         "it (asset: tools/fluid_prep.py walls / floor), not a motion problem")
+        return {"type": "fluid_container_leak" if leak else "fluid_spill", "phase": "carry" if all_cps else
+                (ev.get("last_segment") or {}).get("name"), "facts": facts, "fluid": ff, "unmet": unmet,
+                "end_reason": res.get("end_reason")}
+    if first_fail == "both_hands" or ("never_lifted" in tags and any("bim" in (s.get("name") or "")
+                                                                     for s in ev.get("segments") or [])):
+        grips = [s.get("grip") for s in ev.get("segments") or [] if s.get("kind") == "grip" and s.get("grip") is not None]
+        facts.append(f"bimanual: both-hands contact never registered (first_fail {first_fail}); grip commands {grips[:6]}"
+                     + ("; the grippers closed fully (-0.909): they closed on air, the hands are off the box faces"
+                        if grips and min(grips) <= -0.9 else ""))
+        return {"type": "bimanual_no_hold", "phase": first_fail or "bim", "facts": facts, "unmet": unmet,
+                "end_reason": res.get("end_reason")}
     grasped = any(k.startswith("grasp") and v is not None for k, v in cps.items()) and "never_grasped" not in tags
     lost = any(t.startswith("lost:") for t in tags) or "dropped" in tags
     g0 = (ev.get("grasps") or [{}])[0]
@@ -248,6 +303,9 @@ def classify(ev: dict) -> dict:
                "slip_lift" if "lift" in ph_ else
                "slip_carry" if ph_ in ("drive", "carry") or "carry" in ph_ else
                "slip_place" if ph_ in ("over_container", "down", "place") else "slip")
+    elif all_cps and unmet:
+        typ = "goal_unmet"
+        facts.append(f"every checkpoint reached, the final predicates failed: {unmet}")
     elif res.get("end_reason") == "timeout":
         typ = "stalled_" + (phase or "unknown")
     else:
@@ -257,6 +315,12 @@ def classify(ev: dict) -> dict:
 
 
 # ----------------------------------------------------------------------------------------------------- 3. rules
+# failure types the plan knobs cannot fix: the doctor reports where the fix belongs instead of trying patches
+NO_KNOB_TYPES = {
+    "fluid_container_leak": "asset: the container's fluid colliders leak (regenerate with tools/fluid_prep.py)",
+}
+
+
 def rule_patch(ev: dict, cls: dict, tried: List[dict]) -> Optional[dict]:
     """a deterministic fix for a known cause, or None"""
     g0 = (ev.get("grasps") or [{}])[0]
@@ -272,6 +336,8 @@ def rule_patch(ev: dict, cls: dict, tried: List[dict]) -> Optional[dict]:
     if cls["type"] in ("slip_reorient",) and g0.get("lie") is not None and g0.get("grip_up"):
         cands.append(({"objects": {aid: {"grip_up_m": round(float(g0["grip_up"]) * 0.5, 4)}}, "slow": True},
                       "slipped while turning upright: grasp nearer the centre (half the grip_up lever), slow pace"))
+    if cls["type"] == "fluid_spill":
+        cands.append(({"slow": True}, "water spilled while the container moved: slow pace on every arm segment"))
     if cls["type"].startswith("slip_") and not any("gripper_force" in json.dumps(t["patch"]) for t in tried):
         cands.append(({"gripper_force": 12.0}, "slipped in hand: stronger grip"))
     seen = [json.dumps(t["patch"], sort_keys=True) for t in tried]
@@ -401,6 +467,10 @@ def run_doctor(project: Path, out: Path, pmap: list, task_id: str, layout: str, 
     hist = {"task_id": task_id, "layout": layout, "classification": cls, "tried": [], "agent": [], "solved": None}
     base_ov = ev.get("overrides_now") or {}
     for rnd in range(rounds):
+        if cls["type"] in NO_KNOB_TYPES:
+            log(f"[doctor] {cls['type']}: {NO_KNOB_TYPES[cls['type']]}")
+            hist["give_up"] = NO_KNOB_TYPES[cls["type"]]
+            break
         cands = []
         rp = rule_patch(ev, cls, hist["tried"])
         if rp:
