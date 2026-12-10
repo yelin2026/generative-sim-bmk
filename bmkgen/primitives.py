@@ -112,6 +112,9 @@ HANDLE_RELEASE_RETREAT_M = 0.06   # door handle release: the arm is near its lim
                                   # on mk_a2_frg: 0.10 m 0/10 blocks, 0.05 m 4/10, 0.02 m 6/10); 6 cm clears a vertical bar
 ELBOW_ABS_Y_MIN = 0.17        # elbow (arm_*_link4) |y| in base_link: the torso is hit at 0.15
 JOINT_MARGIN = 0.05
+ELBOW_FIX_MAX_M = 0.04       # Arm.solve: an elbow up to this far inside the keep-out is pushed out (null space)
+ELBOW_FIX_TARGET_M = 0.003    # ... to this far outside
+ELBOW_FIX_JOINT_ROOM = 0.01   # ... and joints this far inside JOINT_MARGIN
 TOP_YAWS = (0.0, 90.0, 45.0, -45.0)
 DOOR_MIN_DEG = 64.0           # follow_joint may stop early once past this (cards open at 60 deg)
 BASE_Z_M = rules.BASE_LINK_Z_M            # IK frame (base_link) above the floor
@@ -990,6 +993,12 @@ class Arm:
         return self.np.r_[e[:3], R.from_quat([qq[1], qq[2], qq[3], qq[0]]).as_euler("xyz")]
 
     def solve(self, c, Rc, seed):
+        q = self._solve_raw(c, Rc, seed)
+        if not self.ok(q) and self.elbow_out(q) > -ELBOW_FIX_MAX_M:
+            q = self.elbow_fix(q, c, Rc)
+        return q
+
+    def _solve_raw(self, c, Rc, seed):
         from scipy.spatial.transform import Rotation as R
         np = self.np
         Tc = np.eye(4); Tc[:3, :3] = Rc.as_matrix(); Tc[:3, 3] = c
@@ -1000,6 +1009,68 @@ class Arm:
         row = np.r_[self._eef6(e["left"]), tgt, 0, 0] if self.side == "right" else np.r_[tgt, self._eef6(e["right"]), 0, 0]
         with self._quiet():
             return np.array(self.sv.eef_actions_to_joint([row], list(seed), [])[0][:14], float)
+
+    def _pose6(self, q):
+        p, Rr = self.fk(q)
+        return p, Rr
+
+    def _fix_pen(self, q, target):
+        """penalty >= 0 of the keep-out / joint-margin constraints (0 = ok() with `target` extra room) and its gradient
+        over the 7 arm joints (elbow by finite differences, joints analytic)"""
+        np = self.np
+        r = np.asarray(q, float)[self.sl]
+        m = JOINT_MARGIN + ELBOW_FIX_JOINT_ROOM
+        lo_v, hi_v = np.maximum(0.0, self.lo + m - r), np.maximum(0.0, r - (self.hi - m))
+        e = self.elbow_out(q)
+        ev = max(0.0, target - e)
+        pen = ev * ev + float((lo_v ** 2).sum() + (hi_v ** 2).sum())
+        g = -2.0 * lo_v + 2.0 * hi_v
+        if ev > 0:
+            h = 1e-4
+            for j in range(7):
+                qd = np.asarray(q, float).copy()
+                qd[self.sl.start + j] += h
+                g[j] += -2.0 * ev * (self.elbow_out(qd) - e) / h
+        return pen, g
+
+    def elbow_fix(self, q, c, Rc, target=None, iters=16, h=1e-4):
+        """move a solution back inside the plan's limits (elbow keep-out ELBOW_ABS_Y_MIN, JOINT_MARGIN) through the
+        arm's null space (7 joints, 6-dof pose). The genie IK leaves the redundant swivel wherever the seed drifted,
+        while s5 (reach_check, kin.PoseTracker) keeps a branch inside the limits (12-10 sr33 LIQ-1/2, FRC-2: plan_error
+        elbow_out -0.000 .. -0.014, then wrist joint 6 at its margin during the pour tilt, on layouts s5 passed). The
+        pose is held: every null-space step is followed by an exact re-solve. Returns the input q unless ok()"""
+        np = self.np
+        target = ELBOW_FIX_TARGET_M if target is None else target
+        q0 = np.asarray(q, float)
+        qb = q0.copy()
+        for _ in range(iters):
+            pen, g = self._fix_pen(qb, target)
+            if pen <= 0:
+                break
+            p0, R0 = self.fk(qb)
+            J = np.zeros((6, 7))
+            for j in range(7):
+                qd = qb.copy()
+                qd[self.sl.start + j] += h
+                p1, R1 = self.fk(qd)
+                J[:3, j] = (p1 - p0) / h
+                J[3:, j] = (R1 * R0.inv()).as_rotvec() / h
+            Nm = np.eye(7) - np.linalg.pinv(J, rcond=1e-3) @ J
+            dq = -(Nm @ g)
+            gn = float(-(g @ dq))
+            if gn < 1e-9:
+                break
+            dq = dq * min(pen / gn, 0.15 / max(1e-9, float(np.abs(dq).max())))   # Newton step on the penalty, capped
+            qn = qb.copy()
+            qn[self.sl] = qn[self.sl] + dq
+            try:
+                qn = self._solve_raw(c, Rc, qn)
+            except self.IKErr:
+                break
+            if np.abs(qn - qb).max() > 0.5 or self._fix_pen(qn, target)[0] >= pen:
+                break
+            qb = qn
+        return qb if self.ok(qb) else q0
 
     def fk(self, q):
         from scipy.spatial.transform import Rotation as R
