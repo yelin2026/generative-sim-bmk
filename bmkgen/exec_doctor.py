@@ -363,7 +363,10 @@ def verify(project: Path, out: Path, task_id: str, layout: str, patch: dict, run
                         cwd=str(REPO), env=env, capture_output=True, text=True, timeout=1800)
     log(f"[doctor] s6 -> {r6.returncode}")
     if r6.returncode != 0:
-        return {"ok": False, "error": "s6: " + (r6.stderr or r6.stdout)[-600:], "success_rate": 0.0}
+        txt = (r6.stdout or "") + (r6.stderr or "")
+        up = [l for l in txt.splitlines() if "skipped:" in l or "] failed" in l]
+        return {"ok": False, "success_rate": 0.0, "new_type": "upstream_failed",
+                "error": "pipeline before s8: " + (" | ".join(up[-3:]) if up else txt[-400:])}
     plan = _jl(out / "artifacts" / "s6_build" / task_id / f"{layout}_plan.json") or {}
     if plan.get("error"):
         return {"ok": False, "error": "plan: " + str(plan["error"])[:400], "success_rate": 0.0, "new_type": "plan_error"}

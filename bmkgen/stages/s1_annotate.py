@@ -236,6 +236,7 @@ def annotate_one(ctx, m: AssetMeta, maxw: float, wsrc: str, pool=None):
         _semantics(ctx, m, vis, renders)
     if "com" not in given:
         _com(m, vis)
+    _MAXW[m.asset_id] = maxw
     if "grasps" not in given:
         _grasps(ctx, m, st, vis, maxw, wsrc)
     if not m.articulated and "stable_poses" not in given:
@@ -259,9 +260,58 @@ def annotate_one(ctx, m: AssetMeta, maxw: float, wsrc: str, pool=None):
     return m, vis, fut
 
 
+_MAXW: dict = {}          # gripper max width per asset (annotate_one -> finish_one)
+
+
+def body_grasps(m: AssetMeta, vis, maxw) -> int:
+    """heavy tall item without a grasp near its centre of mass height: level body grasps there (rules.HEAVY_GRASP_*),
+    put first (the planner takes the first grasp; s1b tests the best side grasp). Returns how many were added."""
+    import numpy as np
+    if m.articulated or m.container_inner or not maxw or float(m.mass_kg) < rules.HEAVY_GRASP_MASS_KG:
+        return 0
+    lo, hi = geom.bbox(vis)
+    lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+    ext = hi - lo
+    h = float(ext[2])
+    lim = float(maxw) - rules.GRASP_MARGIN_M
+    if h < rules.HEAVY_GRASP_TALL_RATIO * float(min(ext[0], ext[1])):
+        return 0
+    com = np.asarray(m.com if m.com is not None else (lo + hi) / 2, float)
+    zc = float(min(max(com[2], lo[2] + rules.SIDE_GRASP_MIN_ABOVE_SUPPORT_M), hi[2] - rules.HEAVY_GRASP_TOP_CLEAR_M))
+    if any(abs(float(g.pos[2]) - zc) <= rules.HEAVY_GRASP_NEAR_COM_FRAC * h and g.kind != "handle" for g in m.grasps):
+        return 0
+    V = np.asarray(vis.vertices, float)
+    band = V[np.abs(V[:, 2] - zc) < max(0.01, 0.05 * h)]
+    if len(band) < 4:
+        band = V
+    c = (band[:, :2].min(0) + band[:, :2].max(0)) / 2
+    added = []
+    top = max([g.score for g in m.grasps], default=1.0)
+    for ax in (0, 1):                                  # closing along x or y; approach along the other axis, both sides
+        w = float(band[:, ax].max() - band[:, ax].min())
+        if w > lim:
+            continue
+        closing = [0.0, 0.0, 0.0]
+        closing[ax] = 1.0
+        for sgn in (1.0, -1.0):
+            app = [0.0, 0.0, 0.0]
+            app[1 - ax] = sgn
+            added.append(Grasp(pos=(float(c[0]), float(c[1]), zc), approach=tuple(app), closing=tuple(closing),
+                               width_m=round(w, 5), kind="pinch", score=round(top + 0.1 - 0.01 * len(added), 4),
+                               source="code:body_com"))
+    if added:
+        added.sort(key=lambda g: g.width_m)            # the narrower body width first
+        m.grasps = added + list(m.grasps)
+        m.notes.append(f"body grasps at the COM height z {zc:.3f} ({len(added)}): {m.mass_kg:.2f} kg, {h:.3f} m tall, "
+                       f"no grasp within {rules.HEAVY_GRASP_NEAR_COM_FRAC:g} x height of the COM (rules.HEAVY_GRASP_*)")
+    return len(added)
+
+
 def finish_one(ctx, m: AssetMeta, vis, votes) -> AssetMeta:
     """pass 2: material votes -> AssetMeta.phys + mass / friction where not provided, USD layer, save"""
     _physics(ctx, m, vis, votes)
+    if "grasps" not in (_provided_mod.asset_by_id(ctx, m.asset_id).get("annotation") or {}):
+        body_grasps(m, vis, _MAXW.get(m.asset_id))
     m.usd = str(_write_layer(ctx, m))
     m.save(ctx.path("s1_annotate", f"{m.asset_id}.json"))
     return m
