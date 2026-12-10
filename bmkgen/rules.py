@@ -21,6 +21,7 @@ HEAVY_GRASP_MASS_KG = 0.25           # from this mass
 HEAVY_GRASP_TALL_RATIO = 1.5         # height >= this x the narrow horizontal extent
 HEAVY_GRASP_NEAR_COM_FRAC = 0.25     # an existing grasp within this fraction of the height of the COM counts
 HEAVY_GRASP_TOP_CLEAR_M = 0.03       # body grasp at least this far below the top
+BODY_GRASP_PALM_CLEAR_M = 0.005      # body grasp: gripper centre this far outside the near face
 LIB_MASS_NOTE = "mass_kg from asset library metadata"   # provided.py library section (SimReady): checked like USD
 LIB_MASS_REPLACED_NOTE = "library mass_kg implausible: replaced by the estimate"   # s1 -> s1b: skip provided mass
 # sealed drinks named as such are filled, whatever their shape category (12-10 sr33: milk carton = "box" -> hollow

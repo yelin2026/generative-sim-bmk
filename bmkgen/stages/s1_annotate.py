@@ -293,10 +293,15 @@ def body_grasps(m: AssetMeta, vis, maxw) -> int:
             continue
         closing = [0.0, 0.0, 0.0]
         closing[ax] = 1.0
+        d = float(band[:, 1 - ax].max() - band[:, 1 - ax].min())      # depth along the approach
         for sgn in (1.0, -1.0):
             app = [0.0, 0.0, 0.0]
             app[1 - ax] = sgn
-            added.append(Grasp(pos=(float(c[0]), float(c[1]), zc), approach=tuple(app), closing=tuple(closing),
+            # Grasp.pos is the gripper centre: just outside the near face, the fingers reach in past the middle
+            # (12-10: the centre on the object axis put the palm inside the carton, every branch rejected)
+            back = d / 2 + rules.BODY_GRASP_PALM_CLEAR_M
+            pos = (float(c[0]) - app[0] * back, float(c[1]) - app[1] * back, zc)
+            added.append(Grasp(pos=pos, approach=tuple(app), closing=tuple(closing),
                                width_m=round(w, 5), kind="pinch", score=round(top + 0.1 - 0.01 * len(added), 4),
                                source="code:body_com"))
     if added:
