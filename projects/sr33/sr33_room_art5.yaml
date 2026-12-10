@@ -30,7 +30,7 @@ tasks:
   name_zh: "ART-5 酒店客房：开桌上的米白色冰箱"
   zh: ["打开桌上那台米白色小冰箱的门"]
   en: ["Open the door of the off-white fridge on the table."]
-layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000, art_in_place: true, art_on_counter: true, art_support: S03, robust_perturb_deg: 10}
+layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000, art_in_place: true, art_on_counter: true, art_support: S02, robust_perturb_deg: 5}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 26500}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

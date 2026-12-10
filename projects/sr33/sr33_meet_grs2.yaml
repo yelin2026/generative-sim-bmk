@@ -29,7 +29,7 @@ tasks:
   require_mobile_share: 0.0
   capability:
     - {id: grs2_pick_out_shake, template: pick_out, src: S03, bind: {obj: shake_caramel, container: basket, others: [shake_choc, shake_berry]}, name_zh: "GRS-2 会议室：从购物篮拿出焦糖奶昔", zh: ["从购物篮里拿出焦糖味的蛋白奶昔"], en: ["Take the caramel protein shake out of the shopping basket."]}
-layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000, irm: false}
+layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000, irm: false, zone_r: [0.40, 0.85]}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 26350}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
