@@ -1305,6 +1305,19 @@ def _s_pick_in(S, tp):
         toward = toward / max(1e-9, float(np_.linalg.norm(toward)))
         sh = 0.25 * float(min(ca.size[0], ca.size[1]))
         pts = [np_.asarray(q, float)[:2] + toward * sh for q in pts]
+        # 12-10: the shift put the last of three shakes into the basket wall (spread along the shift) -> each point is
+        # clamped to the inner box less the item's half width + 1 cm, in the container frame
+        lo_i, hi_i = _box_of(ca)
+        Rc = S5._rot(math.radians(cpl.yaw_deg))
+        c0 = np_.asarray(cpl.xyz[:2], float)
+        for k, x in enumerate([inside[i] for i in order]):
+            a = w.asset(x)
+            m = 0.5 * float(max(a.size[0], a.size[1])) + 0.01
+            loc = Rc.T @ (pts[k] - c0)
+            for j in (0, 1):
+                lo_j, hi_j = float(lo_i[j]) + m, float(hi_i[j]) - m
+                loc[j] = (lo_j + hi_j) / 2 if lo_j > hi_j else min(max(loc[j], lo_j), hi_j)
+            pts[k] = Rc @ loc + c0
     lo_box, _ = _box_of(ca)
     plc = [cpl]
     for k, idx in enumerate(order):
