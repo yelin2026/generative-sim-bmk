@@ -57,7 +57,18 @@ HEAD_CAM = "head_link3/head_front_Camera"
 GRIP_LINK = {"left": "gripper_l_center_link", "right": "gripper_r_center_link"}
 HOLD_S = 2.0                 # seconds of the final state kept after the episode's early stop
 WARMUP_RENDERS = 40          # renders before the first frame (shader compile, texture streaming)
-RENDERS_PER_FRAME = 2        # the rgb annotator lags one render behind
+# Renders per video frame. The rgb annotator returns the image of the state set ~5 renders earlier, and after a camera
+# move the RTX lighting / denoiser needs more renders to settle (12-10 NAV-1 on mm-dev8: 1, 2, 4 renders -> the previous
+# frame's image, 5 -> a half-way blend, 6 -> current but a grey veil / a bright disc on the floor while the robot drives,
+# 12 -> clean; async rendering / waitIdle / sampled lighting settings make no difference). With the old fixed 2 every
+# frame showed the state 2-3 frames back and now and then a blend or an empty buffer: judder, objects shaking while the
+# robot moves, black / half-drawn frames, brightness pumping. Now: RENDERS_PER_FRAME renders, then one more at a time
+# until two consecutive images of every view differ by less than SETTLE_TOL (mean |grey diff| on a 1/4 grid, 0..255),
+# at most SETTLE_MAX more: a still scene costs RENDERS_PER_FRAME, a moving camera renders until the image is final
+RENDERS_PER_FRAME = int(os.environ.get("BMKGEN_RENDERS_PER_FRAME", "8"))
+SETTLE_MAX = int(os.environ.get("BMKGEN_SETTLE_MAX", "16"))
+SETTLE_TOL = float(os.environ.get("BMKGEN_SETTLE_TOL", "0.35"))
+BLANK_RETRIES = 4            # extra renders when a view still comes back empty / black
 FOLLOW_BACK, FOLLOW_SIDE, FOLLOW_UP = 2.3, 0.7, 1.9   # m behind / to the side / above the base
 FOLLOW_AHEAD, FOLLOW_LOOK_Z = 0.7, 0.85                # look at a point this far in front of the base, at this height
 FOLLOW_SMOOTH_S = 0.8        # time constant of the follow camera (s)
@@ -541,6 +552,10 @@ class Replay:
             self.ann[k] = a
         self.follow = FollowCam([self.occ, self.splats])
         self.size = (w, h)
+        self.rerenders = 0
+        self.renders = 0
+        self.frames_rendered = 0
+        self.unsettled = 0
 
     def apply(self, fr: dict, dt: float) -> float:
         np = self.np
@@ -581,17 +596,54 @@ class Replay:
             err = max(err, math.dist([float(x) for x in p], pos))
         return err
 
+    def _blank(self, d) -> bool:
+        """no image yet: empty buffer, or (almost) every pixel black"""
+        if d is None or getattr(d, "size", 0) == 0:
+            return True
+        return bool((d[::8, ::8, :3].max(axis=-1) < 8).mean() > 0.95)
+
+    def _small(self):
+        np = self.np
+        out = []
+        for a in self.ann.values():
+            d = a.get_data()
+            if d is None or getattr(d, "size", 0) == 0:
+                out.append(None)
+            else:
+                out.append(d[::4, ::4, :3].astype(np.float32).mean(axis=-1))
+        return out
+
     def render(self, n=RENDERS_PER_FRAME) -> dict:
         for _ in range(n):
             self.world.render()
-        if self.world.current_time != self.t_phys:
-            raise RuntimeError("physics advanced during the state-only replay")
+        self.frames_rendered += 1
+        self.renders += n
+        if n < WARMUP_RENDERS:                   # video frame: render until the image stops changing
+            prev = self._small()
+            for _ in range(SETTLE_MAX):
+                self.world.render()
+                self.renders += 1
+                cur = self._small()
+                if all(a is not None and b is not None and float(self.np.abs(a - b).mean()) < SETTLE_TOL
+                       for a, b in zip(prev, cur)):
+                    break
+                prev = cur
+            else:
+                self.unsettled += 1
         out = {}
         for k, a in self.ann.items():
             d = a.get_data()
+            for _ in range(BLANK_RETRIES if n < WARMUP_RENDERS else 0):
+                if not self._blank(d):
+                    break
+                self.world.render()               # a view really looking at black keeps its frame after the retries
+                self.rerenders += 1
+                d = a.get_data()
             if d is None or getattr(d, "size", 0) == 0:
                 d = self.np.zeros((self.size[1], self.size[0], 4), self.np.uint8)
             out[k] = self.np.ascontiguousarray(d[..., :3])
+        if self.world.current_time != self.t_phys:
+            raise RuntimeError("physics advanced during the state-only replay")
         return out
 
 
@@ -756,6 +808,8 @@ def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
                                        vcol)]))
         enc.close()
         enc = None
+        rec.update(renders_per_frame=round((rp.renders - WARMUP_RENDERS) / max(1, rp.frames_rendered - 1), 2),
+                   unsettled_frames=rp.unsettled, blank_rerenders=rp.rerenders)
         rec.update(cam_switches=rp.follow.switches, cam_blocked_frames=rp.follow.blocked_frames, cam_cuts=rp.follow.cuts)
         rec.update(ok=True, grip_err_max_m=round(max(errs), 4), grip_err_mean_m=round(sum(errs) / len(errs), 4),
                    wall_s=round(time.time() - t0, 1), video_s=round(len(frames) / fps, 1))
