@@ -2867,6 +2867,17 @@ def _verify_rounds(ctx, w: World, states: Dict[str, dict]) -> List[dict]:
         if not refill:
             break
         _fill_all(w, states, sorted(refill), n_workers(w), ctx.log, ctx=ctx)
+    else:
+        # the last round's refills were never verified (12-10 sr33 DFM-2: two such layouts went to s8 and failed the
+        # same plan error twice): drop them, the task is short in s5 instead of failing in s8
+        for tid, st in states.items():
+            unv = [L for L in st["acc"] if "verify" not in L.checks]
+            for L in unv:
+                st["acc"].remove(L)
+            if unv:
+                st["rej"]["verify_unchecked"] = st["rej"].get("verify_unchecked", 0) + len(unv)
+                ctx.log(f"[s5] {tid}: {len(unv)} layout(s) from the last refill not verified (verify_rounds "
+                        f"{w.cfg.get('verify_rounds', 3)}): dropped")
     return log
 
 
