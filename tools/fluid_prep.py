@@ -131,7 +131,25 @@ def mesh_profile(root):
             rr = 0.8 * R
         slabs.append((float(z0), float(z1), rr))
         r_last = rr
-    return c, slabs, floor, top
+    return (c,) + lift_floor(slabs, floor) + (top,)
+
+
+NARROW_FRAC = 0.6       # a bottom slab narrower than this x the widest slab is the solid base / a dimple, not cavity
+
+
+def lift_floor(slabs, floor):
+    """a thick-base glass (12-10 sr33 LIQ-3 fluted tumbler): the near-axis floor point is a dimple, the bottom slabs
+    are 1.2 cm wide and the cavity 3.4 cm; the Bottom box (sized from slab 0) and the first wide ring left an annular
+    hole, 72 % of the water started in it and stayed on the table. The floor goes up to the top of the last narrow
+    bottom slab: the Bottom box then spans the first wide slab, the water starts above it. Returns (slabs, floor)."""
+    rmax = max(r for _, _, r in slabs)
+    k = 0
+    while k < len(slabs) - 1 and slabs[k][2] < NARROW_FRAC * rmax:
+        k += 1
+    if k:
+        print(f"lift_floor: {k} narrow bottom slab(s) (r {slabs[0][2]:.4f} < {NARROW_FRAC} x {rmax:.4f}): floor "
+              f"{floor:.4f} -> {slabs[k][0]:.4f}")
+    return slabs[k:], (slabs[k][0] if k else floor)
 
 
 def write_walls(usd: str, scale: float, bottom_t: float = 0.005, bottom_up: float = 0.0) -> Path:
