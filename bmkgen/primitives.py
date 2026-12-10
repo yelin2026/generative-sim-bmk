@@ -1930,9 +1930,13 @@ def push_points(s, stance, tool=None, hand=None):
     return a0 + [0, 0, PUSH_ABOVE_M], a0, a1, a1 + [0, 0, PUSH_ABOVE_M]
 
 
+PUSH_TWIST_DEG = (0.0, 30.0, -30.0, 60.0, -60.0)   # hand yaw change along a fingertip push line (tried in order)
+
+
 def _plan_push(arm, s, stance, q, log=print):
     """fingertip push: close the gripper, joint-space to above the contact start, down, slide, up, open"""
     import numpy as np
+    from scipy.spatial.transform import Rotation as R
     pre, a0, a1, post = push_points(s, stance)
     d = (a1 - a0)[:2] / max(1e-9, float(np.linalg.norm((a1 - a0)[:2])))
     errs = []
@@ -1941,10 +1945,22 @@ def _plan_push(arm, s, stance, q, log=print):
         for path in arm.branches(a0, Rc, [pre], q)[:24]:     # 6 left 2 of 6 s8 push plans without a branch (11-30)
             try:
                 approach = arm.interp(q, path[0])
-                mv = arm.chain(path[-1], [a0, a1], Rc)
-                up = arm.chain(mv[-1], [a1, post], Rc)
             except PlanError as e:
                 errs.append(str(e)[:80])
+                continue
+            mv = None
+            # the closed fingertips are yaw-symmetric enough: the hand may turn about the vertical along the line
+            # (12-10 sr33 FRC-2: the wrist roll j7 reached its limit on a fixed-yaw push line in every branch)
+            for tw in PUSH_TWIST_DEG:
+                R1 = R.from_euler("z", tw, degrees=True) * Rc
+                try:
+                    mv = arm.chain(path[-1], [a0, a1], R1, R0=Rc)
+                    up = arm.chain(mv[-1], [a1, post], R1)
+                    break
+                except PlanError as e:
+                    errs.append(f"twist {tw:+.0f}: {e}"[:90])
+                    mv = None
+            if mv is None:
                 continue
             log(f"[primitives] push {s.get('obj')}: {np.linalg.norm(a1 - a0):.2f} m")
             return ([_grip("closed", 4), _jt(approach, "approach"), _jt(path, "push_down", slow=True),
