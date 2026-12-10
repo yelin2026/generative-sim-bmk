@@ -262,7 +262,7 @@ class Remote:
 
     def __init__(self, code: Path, host: str, env: dict):
         self.code, self.host, self.env = code, host, env
-        r = subprocess.run([str(code / "tools" / "sim_host_run.sh"), "--info"], env=env, capture_output=True, text=True, timeout=120)
+        r = subprocess.run([str(code / "tools" / "sim_host_run.sh"), "--info"], env=env, capture_output=True, text=True, timeout=int(os.environ.get("SIM_HOST_INFO_TIMEOUT", "600")))   # 12-09: 2.5 min while an asset rsync saturates the link
         if r.returncode != 0:
             raise RuntimeError(f"sim_host_run.sh --info failed: {r.stdout}{r.stderr}")
         info = dict(ln.split("=", 1) for ln in r.stdout.splitlines() if "=" in ln)

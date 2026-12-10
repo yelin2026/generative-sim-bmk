@@ -70,6 +70,7 @@ N_TRY = 120                      # sampling attempts per task
 CHECK_ORDER = ("reach", "nav", "clearance", "judge_t0", "robust")
 ZONE_R = (0.40, 0.70)            # objects are sampled in this ring in front of the stance ...
 ZONE_ANG_DEG = 60.0              # ... within +-this of the stance heading
+ORIENT_JITTER_DEG = 10.0         # layout.oriented_place: item yaw jitter about the short-side-to-robot pose
 MW_STANCE_M = (0.75, 0.90)       # base centre to microwave centre along the door normal (G2 0.823, G1 0.87)
 MW_HANDLE_SHIFT_M = (0.0, 0.10)
 FLOOR_ART_DRAWS = 400            # floor spots tried for a fridge-like asset
@@ -331,6 +332,10 @@ class World:
             pass
         # planner model (bmkgen/primitives.py expand): one arm, waist pinned at the init body_state
         self.cfg = dict(PLAN_DEFAULTS, **((getattr(ctx.p, "raw", None) or {}).get("layout") or {}))
+        if self.cfg.get("zone_r"):                     # layout.zone_r [lo, hi] m (12-09: long items on a table the stance keeps 0.49 m off)
+            self.zone_r = tuple(float(v) for v in self.cfg["zone_r"])
+        if self.cfg.get("zone_ang"):                   # layout.zone_ang deg (same)
+            self.zone_ang = float(self.cfg["zone_ang"])
         # layouts drawn per task: project layout.per_task, default rules.LAYOUTS_SAMPLED (8): the BMK takes the first
         # accept.bmk_layouts (5) that pass s8, the rest are reserves the batch only runs when a layout fails (oracle.enough)
         rules.LAYOUTS_PER_TASK = int(self.cfg.get("per_task") or rules.LAYOUTS_SAMPLED)
@@ -454,18 +459,22 @@ class World:
         if key in self._shelf_info:
             return self._shelf_info[key]
         res = None
+        hr_max = float(self.cfg.get("shelf_headroom_m", rules.SHELF_HEADROOM_M))   # layout knob, default rules
         for s in self.meta.surfaces:
             if s.kind != "shelf" or abs(s.top_z - bottom_z) > 0.03:
                 continue
             P = Polygon(s.polygon)
             if not P.buffer(0.02).contains(Point(xy)):
                 continue
-            above = [t.top_z - s.top_z for t in self.meta.surfaces if s.top_z + 0.05 < t.top_z < s.top_z + rules.SHELF_HEADROOM_M
+            above = [t.top_z - s.top_z for t in self.meta.surfaces if s.top_z + 0.05 < t.top_z < s.top_z + hr_max
                      and Polygon(t.polygon).intersection(P).area > 0.3 * P.area]
             if not above:
                 break
             best = None
-            pts = list(s.polygon)
+            # simplified outline: scanned layers have staircase outlines (S08 lobby: 410 vertices, ~3 cm steps along a
+            # diagonal front) whose short axis-aligned steps pass right by the item (front_d ~0 for every spot)
+            Ps = P.simplify(0.04, preserve_topology=True)
+            pts = list(Ps.exterior.coords)[:-1] if Ps.geom_type == "Polygon" and len(Ps.exterior.coords) > 3 else list(s.polygon)
             for a, b in zip(pts, pts[1:] + pts[:1]):
                 dx, dy = b[0] - a[0], b[1] - a[1]
                 L = math.hypot(dx, dy)
@@ -580,6 +589,12 @@ class World:
                 lo, hi, handle, front, slide, grip_d = _usd_info(self.ctx.local(path))
             except Exception as e:  # noqa: BLE001
                 self.ctx.log(f"[s5] bbox of {aid} from {path} failed: {e}")
+        # project assets[].art_handle {handle: [x, y, z], front: [x, y]} (asset frame, m): the door to open on a run of
+        # doors (12-09 tea-room base cabinets: no pull prim, the first door at the wall end gave front -x)
+        ah = next((a.get("art_handle") for a in (self.ctx.p.assets or []) if a.get("id") == aid and a.get("art_handle")), None)
+        if ah:
+            handle = np.asarray(ah["handle"], float)
+            front = tuple(float(v) for v in ah["front"][:2])
         if meta is not None and any(meta.size_m):
             sz = np.asarray(meta.size_m, float)
             if lo is None:
@@ -596,6 +611,7 @@ class World:
                      "source": "default"}
         info = AssetInfo(aid, lo, hi, cat, inner, handle, front, slide)
         info.grip_d = float(grip_d or 0.0)
+        info.sweep = (ah or {}).get("sweep") if path else None   # art_handle.sweep {hinge: [x, y], width: m}: one door of a run
         self.assets[aid] = info
         return info
 
@@ -935,6 +951,15 @@ class Sampler:
         for aid in aids:
             a = self.w.asset(aid)
             r = a.radius
+            if self.oriented:
+                p, yaw = self._oriented_spot(a, region, zone, stance, taken)
+                if p is None:
+                    raise SampleError(f"no free spot for {aid} on {s.name} (oriented)")
+                z = self.w.plane_z(s, p) - a.lo[2] + 0.002
+                prim = prims[len(out)] if prims else self.uprim(aid)
+                out.append(Placement(prim, aid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(yaw, 2), s.name))
+                taken.append((p, r))
+                continue
             reg = region.buffer(-(r + rules.PLACE_EDGE_MARGIN_M)).intersection(zone)
             for (q, rq) in taken:
                 reg = reg.difference(_pt(q).buffer(r + rq + rules.OBJECT_GAP_M))
@@ -947,6 +972,39 @@ class Sampler:
             out.append(Placement(prim, aid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(yaw, 2), s.name))
             taken.append((p, r))
         return out
+
+    @property
+    def oriented(self) -> bool:
+        """layout.oriented_place (12-10 sr33): items stand with their short footprint side towards the stance and are
+        kept on the table by their rectangle, not their circumscribed circle. The G2 base centre stays >= 0.49 m off
+        the edge and its top-down reach ends ~0.70 m ahead (tools/cloth_reachmap.py), so the circle buffer of a 21 x 5 cm
+        price tag (r 0.11) left a 0.06 m band and a 47 x 40 cm basket (r 0.31) none"""
+        return bool(self.w.cfg.get("oriented_place"))
+
+    def eff_radius(self, a) -> float:
+        """edge buffer of an item: half its short side when oriented, else its circumscribed radius"""
+        return 0.5 * float(min(a.size[0], a.size[1])) if self.oriented else a.radius
+
+    def oriented_yaw(self, a, stance) -> float:
+        """item yaw (deg) with its short footprint axis along the stance heading (+-ORIENT_JITTER_DEG, either way round)"""
+        base = math.degrees(stance[2]) + (0.0 if a.size[0] <= a.size[1] else 90.0)
+        return float(base + (180.0 if self.rng.random() < 0.5 else 0.0) + self.rng.uniform(-ORIENT_JITTER_DEG, ORIENT_JITTER_DEG))
+
+    def _oriented_spot(self, a, region, zone, stance, taken, tries=60):
+        """(xy, yaw) of an oriented item inside region (its rectangle) with its centre in zone, clear of taken"""
+        m = rules.PLACE_EDGE_MARGIN_M
+        reg = region.buffer(-(self.eff_radius(a) + m)).intersection(zone)
+        for (q, rq) in taken:
+            reg = reg.difference(_pt(q).buffer(a.radius + rq + rules.OBJECT_GAP_M))
+        inner = region.buffer(-m + 1e-6)
+        for _ in range(tries):
+            p = _sample_point(self.rng, reg)
+            if p is None:
+                return None, None
+            yaw = self.oriented_yaw(a, stance)
+            if inner.contains(rect_poly(p, math.radians(yaw), a.lo, a.hi)):
+                return p, yaw
+        return None, None
 
     def start_for(self, goal_xy, fp=None, grid=None, cart=None, dist=None):
         """aisle point MIN_NAV+ of geodesic path from goal (or `dist` = (lo, hi) m), facing along the path"""
@@ -1002,13 +1060,14 @@ class Sampler:
         aid = self.b["obj"]
         a = self.w.asset(aid)
         removed = self.w.scene_prims_of(aid)
-        st1 = self.stance(src, need_area=0.005, removed=removed, radius=a.radius)
+        st1 = self.stance(src, need_area=0.005, removed=removed, radius=self.eff_radius(a))
         plc = self.place_objs(src, st1, [aid], removed)
         if self.t.requires_mobile:
             st2 = self.stance(dst, need_area=0.005, removed=removed, radius=a.radius)
         else:
             st2 = st1
-        region = self.w.free_region(dst, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M)).intersection(_sector(st2[:2], st2[2], self.w.zone_r, self.w.zone_ang))
+        rg = self.eff_radius(a) if (self.oriented and st2 is st1) else a.radius
+        region = self.w.free_region(dst, removed).buffer(-(rg + rules.PLACE_EDGE_MARGIN_M)).intersection(_sector(st2[:2], st2[2], self.w.zone_r, self.w.zone_ang))
         if dst.name == src.name:
             region = region.difference(_pt(plc[0].xyz[:2]).buffer(0.30))
         g = _sample_point(self.rng, region)
@@ -1325,7 +1384,7 @@ class Sampler:
         aid = self.b["art"]
         a = self.w.asset(aid)
         prims = self.w.scene_prims_of(aid)
-        if a.on_floor and not prims:
+        if a.on_floor and not prims and not self.w.cfg.get("art_on_counter"):   # layout.art_on_counter (12-09 mini fridge 0.53 m on the hotel counter)
             return self._open_floor_art(aid, a)
         sup = None
         if prims:
@@ -1333,6 +1392,9 @@ class Sampler:
             sup = o.get("support")
         # its own support (where the scene has it) and every table / counter at 0.6-1.0 m (hand-made L1-L4: booth tables)
         cands = [s for s in self.w.meta.surfaces if s.name == sup or (s.kind in ("counter", "table") and 0.6 <= s.top_z - self.w.meta.floor_z <= 1.0)]
+        if self.w.cfg.get("art_support") and not prims:   # layout.art_support: the support it stands on (12-10 sr33 ART-5:
+            # a 0.89 m fridge on a 0.6 m table puts its handles at 1.1-1.2 m, no bending; the 0.6-1.0 m band picks higher ones)
+            cands = [s for s in self.w.meta.surfaces if s.name == self.w.cfg["art_support"]]
         if not cands:
             raise SampleError(f"no counter for {aid}")
         f_loc = a.front
@@ -1876,6 +1938,8 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
     for p in L.placements:
         if not p.support or p.support.startswith("/"):
             continue
+        if w.cfg.get("art_in_place") and p.prim in w.scene_prims_of(p.asset_id):
+            continue        # the scene's own articulated object left where it stands (12-09 tea-room chiller: own footprint)
         a = w.asset(p.asset_id)
         try:
             s = w.surface(p.support, task.bindings.get("surface_hints"))
@@ -1884,7 +1948,7 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
             ok = False
             continue
         region = w.free_region(s, moved)
-        poly = rect_poly(p.xyz[:2], math.radians(p.yaw_deg), a.lo, a.hi) if a.handle is not None or a.size[0] > 0.2 else _pt(p.xyz[:2]).buffer(a.radius)
+        poly = rect_poly(p.xyz[:2], math.radians(p.yaw_deg), a.lo, a.hi) if a.handle is not None or a.size[0] > 0.2 or w.cfg.get("oriented_place") else _pt(p.xyz[:2]).buffer(a.radius)   # oriented_place: its rectangle (the circle failed every edge-near price tag, 12-10)
         inside = region.buffer(1e-6).contains(poly.buffer(rules.PLACE_EDGE_MARGIN_M if a.radius < 0.15 else 0.01))
         cl[f"place:{p.prim}"] = bool(inside)
         ok &= inside
@@ -1905,7 +1969,8 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
             if prim in moved or prim == mw.prim:
                 continue
             from shapely.geometry import box
-            if o["bbox_hi"][2] > mw.xyz[2] - 0.15 and box(o["bbox_lo"][0], o["bbox_lo"][1], o["bbox_hi"][0], o["bbox_hi"][1]).intersects(sweep):
+            if (o["bbox_hi"][2] > mw.xyz[2] - 0.15 and o["bbox_lo"][2] < mw.xyz[2] + float(a.hi[2])    # 12-09: above the door top = clear
+                    and box(o["bbox_lo"][0], o["bbox_lo"][1], o["bbox_hi"][0], o["bbox_hi"][1]).intersects(sweep)):
                 hit.append(prim)
         cl["door_sweep_blocked_by"] = hit
         ok &= not hit
@@ -1916,7 +1981,7 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
 
     # ---------------- robust
     fails, n = [], 0
-    d, dy = rules.ROBUST_PERTURB_M, rules.ROBUST_PERTURB_DEG
+    d, dy = rules.ROBUST_PERTURB_M, float(w.cfg.get("robust_perturb_deg", rules.ROBUST_PERTURB_DEG))   # layout.robust_perturb_deg (12-09: a counter appliance)
     perts = [(d, 0, 0), (-d, 0, 0), (0, d, 0), (0, -d, 0), (0, 0, dy), (0, 0, -dy)]
     for prim in list(plc) + [k for k, f in floor.items() if not f.get("held") and not f.get("fixed")]:   # fixed: never moves
         for (px, py, pyaw) in perts:
@@ -1993,6 +2058,10 @@ def _door_sweep(mw: Placement, a: AssetInfo, door: dict):
     cen = (a.hi + a.lo)[:2] / 2
     hinge = cen + f * abs(np.dot(f, half)) + lat * hs * abs(np.dot(lat, half))
     R = 2 * abs(np.dot(lat, half)) * 0.95
+    sw = getattr(a, "sweep", None)
+    if sw:            # 12-09: a run of doors (tea-room base cabinets 5.4 m): the opened door's own hinge and width
+        hinge = np.asarray(sw["hinge"][:2], float)
+        R = float(sw["width"]) * 0.95
     pts = [hinge]
     closed = -lat * hs
     for t in np.radians(np.linspace(0, 110, 12)):
@@ -2798,6 +2867,17 @@ def _verify_rounds(ctx, w: World, states: Dict[str, dict]) -> List[dict]:
         if not refill:
             break
         _fill_all(w, states, sorted(refill), n_workers(w), ctx.log, ctx=ctx)
+    else:
+        # the last round's refills were never verified (12-10 sr33 DFM-2: two such layouts went to s8 and failed the
+        # same plan error twice): drop them, the task is short in s5 instead of failing in s8
+        for tid, st in states.items():
+            unv = [L for L in st["acc"] if "verify" not in L.checks]
+            for L in unv:
+                st["acc"].remove(L)
+            if unv:
+                st["rej"]["verify_unchecked"] = st["rej"].get("verify_unchecked", 0) + len(unv)
+                ctx.log(f"[s5] {tid}: {len(unv)} layout(s) from the last refill not verified (verify_rounds "
+                        f"{w.cfg.get('verify_rounds', 3)}): dropped")
     return log
 
 

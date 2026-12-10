@@ -285,6 +285,13 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
     env.update(e.get("hook_env") or {})         # layout-level hook config (BMK_HUMAN: hand-over person)
     env.update(extra_env or {})
     gf = str(cfg.get("gripper_force", rules.GRIPPER_FORCE_DEFAULT))
+    try:                                            # repair override of this layout (bmkgen/repair.py KNOBS)
+        _ovf = ctx.art / "repair" / "oracle_overrides" / e["task_id"] / f"{e['layout']}.json"
+        _gf = (json.loads(_ovf.read_text()).get("overrides") or {}).get("gripper_force") if _ovf.exists() else None
+        if _gf is not None:
+            gf = str(float(_gf))
+    except (OSError, ValueError):
+        pass
     cmd = [str(PKG.parent / "tools" / "bmkgen_bench.sh"), e["task"], "--infer-host", f"localhost:{port}", "--",
            "--benchmark.instance_ids=0", f"--benchmark.gripper_drive_max_force={gf}", "--benchmark.record=false",
            f"--benchmark.output_dir={W / 'geniesim'}", "--benchmark.pause_physics_during_inference=true", "--app.headless=true"]

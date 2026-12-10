@@ -1,0 +1,45 @@
+# sr33 (sr33 会议室 放杯托/插笔/双手夹抬): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
+name: sr33_meet_cap
+out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_meet_cap"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/kosmo/5_meeting_room/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/kosmo/5_meeting_room/bmk/genie_g2
+  genie_scene_usd: simready/scenes/kosmo/5_meeting_room/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+assets:
+  - {id: yogurt, path: "{assets_root}/simready/objects/real2sim/real2sim_b4b8f762fbfa7734b1c485922d100f66/asset.usda"}
+  - {id: saucer, path: "{assets_root}/simready/objects/usdcraft/261125/revo_saucer/saucer.usd"}
+  - {id: pen_white, path: "{assets_root}/simready/objects/real2sim/real2sim_330a3d7a2ffb43c0a677a37199f23bce/generated/asset.usda"}
+  - {id: paper_cup, path: "{assets_root}/simready/objects/real2sim/real2sim_31d1e7d1350f4d53a5c8ca807b34ada2/asset.usda"}
+  - {id: tissue_box, path: "{assets_root}/simready/objects/real2sim/real2sim_53809b04efefff739dda7630ece61a52/asset.usda"}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: plc3_yogurt_saucer, template: place_in, src: S03, bind: {objs: [yogurt], container: saucer}, name_zh: "PLC-3 会议室：酸奶杯放到杯托上", zh: ["把酸奶杯放到白色杯托上"], en: ["Put the yogurt cup on the white saucer."]}
+    - {id: fine3_pen_cup, template: place_in_upright, src: S03, bind: {objs: [pen_white], container: paper_cup}, name_zh: "FINE-3 会议室：白色笔竖插纸杯", zh: ["把白色笔竖着插进黄色纸杯"], en: ["Put the white pen upright into the yellow paper cup."]}
+    - {id: frc3_bim_tissue, template: bim_box_lift, src: S03, bind: {obj: tissue_box}, name_zh: "FRC-3 会议室：双手夹抬纸巾盒", zh: ["用两只手夹住纸巾盒两侧，把它抬起来放到旁边"], en: ["Hold the tissue box by both sides with both hands, lift it and set it down beside."]}
+layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000}
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 25200}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "sr33 会议室 放杯托/插笔/双手夹抬"}

@@ -109,6 +109,10 @@ if a.policy == "oracle" or a.check:
             STEPS = TR.expand(PLAN, a.reuse_lib, log=lambda m: log(event="planner", msg=m), event=log)
         else:
             STEPS = PR.expand(PLAN, log=lambda m: log(event="planner", msg=m))
+        if (PLAN.get("repair") or {}).get("slow"):          # repair: every arm segment at the slow pace
+            for _s in STEPS:
+                if _s.get("kind") == "jt":
+                    _s["slow"] = True
     except PR.PlanError as e:
         log(event="plan_error", error=str(e))
         sys.exit(2)
@@ -494,6 +498,14 @@ def step(req):
                             log(event="fix_fail", error=str(e)[:160])
             if w.get("pour_fix") and ARM_IK is not None:
                 st["traj"] = pour_fix(w, tg, st["traj"])
+            if w.get("lift_from_here") and st.get("push_stopped") and ARM_IK is not None and len(q) == 14:
+                # the push stopped early (push_stop): the planned lift starts at the overshoot end -> lift from here
+                try:
+                    p_, R_ = ARM_IK.fk(np.asarray(q, float))
+                    st["traj"] = ARM_IK.chain(np.asarray(q, float), [p_, np.asarray(p_) + [0, 0, float(w["lift_from_here"])]], R_)
+                    info["lift_from_here"] = True
+                except Exception as e:  # noqa: BLE001 - keep the planned lift
+                    log(event="lift_from_here_fail", error=str(e)[:160])
             if w["name"] in LIFT_NAMES:
                 skip = lift_start(st["traj"], tg)
                 if skip:
@@ -519,6 +531,16 @@ def step(req):
             st["traj"], st["k"], st["n"], st["alt_used"] = done + w["alt"], 0, 1, True
             log(event="approach_stall", i=st["i"], jerr=jerr, back=len(done), alt=len(w["alt"]))
             adv = False
+        ps = w.get("push_stop")
+        if ps and not adv:
+            o = (tg.get("objects") or {}).get(ps.get("obj"))
+            if o is not None:
+                ow = bp + Rb @ np.array(o, float)
+                prog = float((ow[:2] - np.asarray(ps["goal"], float)) @ np.asarray(ps["dir"], float))
+                if prog >= -float(ps["tol"]):          # the object is at its goal: stop pushing
+                    st["jhold"] = np.array(q, float) if len(q) == 14 else st["jhold"]
+                    st["k"], adv, st["push_stopped"] = len(traj), True, True
+                    log(event="push_stop", i=st["i"], n=st["n"], prog_cm=round(prog * 100, 1))
         carried = st["held_obj"] or (st["grasp_obj"] if st["grip"] == a.closed else None)
         # held_obj is never set while a grasp object is armed (the grip branch above arms the miss check first), so the
         # touchdown also uses the object of the last descend with the jaw closed (12-09: no touchdown event in any

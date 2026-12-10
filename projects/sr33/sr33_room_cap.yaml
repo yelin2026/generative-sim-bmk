@@ -1,0 +1,39 @@
+# sr33 (GRS-7 酒店客房 拿熨斗): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
+name: sr33_room_cap
+out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_room_cap"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/bmk/genie_g2
+  genie_scene_usd: simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+assets:
+  - {id: iron, path: "{assets_root}/simready/objects/real2sim/real2sim_385b44c65b4986b8b6240c04014e560e/asset.usda", rigid: true}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: grs7_iron, template: pick_lift, src: S06, bind: {obj: iron}, name_zh: "GRS-7 酒店客房：拿起熨斗", zh: ["把台面上的熨斗拿起来"], en: ["Pick up the iron from the counter."]}
+layout: {host: gpu4, per_task: 1, min_layouts: 1, n_try: 3000}
+physics: {host: gpu4}
+accept: {oracle: {port_base: 24100}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "GRS-7 酒店客房 拿熨斗"}

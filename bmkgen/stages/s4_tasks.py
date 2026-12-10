@@ -90,7 +90,7 @@ def _fits(a: AssetMeta, s) -> bool:
     return _area(s.free_polygon or s.polygon) >= 4 * fx * fy
 
 
-ART_KEYS = {"microwave": ("microwave", "微波炉"), "fridge": ("fridge", "refrigerator", "冰箱", "冷柜", "freezer", "冰柜"),
+ART_KEYS = {"microwave": ("microwave", "微波炉"), "fridge": ("fridge", "refrigerator", "冰箱", "冷柜", "freezer", "冰柜", "washer", "洗衣机"),   # 12-09: front-load washer = floor vertical-hinge door
             "cabinet": ("cabinet", "cupboard", "柜", "nightstand", "dresser", "drawer", "抽屉")}
 DRAWER_OPEN_M = 0.15          # prismatic joints (drawers): judged open at this travel (cards: joint_ge with unit m)
 
@@ -216,7 +216,8 @@ def enumerate_candidates(assets, scene, card, allowed, cfg=None):
                     if _fits(a, s) and _fits(r, s):
                         add("pour", {"obj": a.asset_id, "container": r.asset_id, "src": s.name}, False)
     for a in arts:
-        j = _art_joint(a)
+        # tasks.art_joint: the joint to open by name (12-09 tea-room base cabinet run: the first door is against the wall)
+        j = next((x for x in a.joints if x.name == (cfg or {}).get("art_joint")), None) or _art_joint(a)
         if "open_articulated" in allowed:
             add("open_articulated", {"art": a.asset_id, "joint": j.name}, False)
             if j.kind == "prismatic":

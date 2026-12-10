@@ -14,6 +14,21 @@ MIN_DYNAMIC_MASS_KG = 0.010          # lighter rigid bodies jitter in PhysX at 6
 # test; the tea-room fruit / drinks / apple USD masses are all within 0.8-1.16x
 USD_MASS_IMPLAUSIBLE_FACTOR = 1.5
 USD_MASS_NOTE = "mass_kg authored in the asset USD"   # s0 -> s1 marker
+# heavy tall items are carried by the body at the centre of mass height (12-10 sr33 GRS-1: a 0.5-0.9 kg milk carton
+# had only grasps on its 2.7 cm gable fin, 21-24 cm up a 23 cm box; both slipped 11 mm at grip force 4 and dropped at
+# 15): s1 adds level body grasps at the COM height when no grasp is near it (default on)
+HEAVY_GRASP_MASS_KG = 0.25           # from this mass
+HEAVY_GRASP_TALL_RATIO = 1.5         # height >= this x the narrow horizontal extent
+HEAVY_GRASP_NEAR_COM_FRAC = 0.25     # an existing grasp within this fraction of the height of the COM counts
+HEAVY_GRASP_TOP_CLEAR_M = 0.03       # body grasp at least this far below the top
+BODY_GRASP_PALM_CLEAR_M = 0.005      # body grasp: gripper centre this far outside the near face
+LIB_MASS_NOTE = "mass_kg from asset library metadata"   # provided.py library section (SimReady): checked like USD
+LIB_MASS_REPLACED_NOTE = "library mass_kg implausible: replaced by the estimate"   # s1 -> s1b: skip provided mass
+# sealed drinks named as such are filled, whatever their shape category (12-10 sr33: milk carton = "box" -> hollow
+# empty, 32 g library mass kept; protein shake 25 g): name words -> filled_liquid in the LLM-off structure fallback
+LIQUID_NAME_WORDS = ("牛奶", "牛乳", "奶昔", "酸奶", "果汁", "饮料", "饮品", "矿泉水", "纯净水", "豆奶", "苏打水",
+                     "milk", "juice", "shake", "beverage", "drink", "soda", "mineral water")
+LIQUID_NAME_EXCLUDE = ("糖", "巧克力", "饼", "粉", "candy", "chocolate", "duds", "powder", "cookie", "biscuit", "cereal")
 USD_MU_NOTE = "friction authored in the asset USD"     # s0 -> s1 marker: outside the material's mu range -> estimate
 GRASP_FINGER_CLEAR_M = 0.015         # a jaw contact needs this much free space outside it along the closing line
 GRASP_SUPPORT_CLEAR_M = 0.003        # the lower jaw (contact - finger thickness along the closing axis) stays this far

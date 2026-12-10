@@ -1156,8 +1156,15 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
     start_z = robot_spawn_z(ctx.local(su) if su else None, start)
     files += write_task_files(gs, name, rc, start, scene_usd, scene_dir, objs, genie_acts(task, layout, scene, rc["arm"], en),
                               instr, t_max_steps, start_z=start_z, app=app)
+    from . import repair as _repair
+    ov = _repair.oracle_overrides(ctx, task.task_id, layout.name)
+    lay_p = layout
+    if ov:
+        import copy as _copy
+        lay_p = _copy.copy(layout)
+        lay_p.params = dict(layout.params, repair=ov)
     try:
-        plan = primitives.build_plan(task, layout, scene, assets, rc)
+        plan = primitives.build_plan(task, lay_p, scene, assets, rc)
     except Exception as e:             # the genie task is still valid (s7 / null policies); s8 reports the plan error
         plan = {"task_id": task.task_id, "layout": layout.name, "error": f"{type(e).__name__}: {e}", "arm": rc["arm"],
                 "ik_cfg": rc["ik_cfg"], "init_state": rc["init_state"], "start": list(start), "steps": []}

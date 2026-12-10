@@ -1,0 +1,54 @@
+# sr33 (sr33 8楼会议室 白板擦/美工刀/投屏器/插笔/数橘子/问遥控器): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
+name: sr33_m8_cap
+out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_m8_cap"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/real2sim/real2sim_7f3c995f49474c7da9655813392612e1/bmk_cap/scene.usda"
+  genie_scene_dir: simready/scenes/real2sim/real2sim_7f3c995f49474c7da9655813392612e1/bmk_cap/genie_g2
+  genie_scene_usd: simready/scenes/real2sim/real2sim_7f3c995f49474c7da9655813392612e1/bmk_cap/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+  min_walkable_m2: 0.6
+assets:
+  - {id: marker, path: "{assets_root}/simready/objects/real2sim/real2sim_34d15c7db1cbd3df7029cf084f8678b8/asset_upright.usda"}
+  - {id: organizer, path: "{assets_root}/simready/objects/real2sim/real2sim_3ba4b796f341c2db3b9e2141adfb6e95/asset.usda"}
+  - {id: tangerine, path: "{assets_root}/simready/objects/real2sim/real2sim_91d548b296976d13850d7927fd2b3d2b/asset.usda"}
+  - {id: remote_round, path: "{assets_root}/simready/objects/real2sim/real2sim_0dba4d560e849d3bd607f162bf2323a1/asset.usda"}
+  - {id: remote_black, path: "{assets_root}/simready/objects/real2sim/real2sim_e9a60cdafff44f2ba3373910e68d6c72/asset.usda"}
+  - {id: eraser_black, path: "{assets_root}/simready/objects/real2sim/real2sim_edef2561f647bd02f2752aea3a055a49/asset.usda"}
+  - {id: eraser_green, path: "{assets_root}/simready/objects/real2sim/real2sim_7b382cae1a8785d9a982f7faddbcfc19/asset.usda"}
+  - {id: cutter, path: "{assets_root}/simready/objects/real2sim/real2sim_c95b39648f14f34017053f0afc42de05/asset.usda"}
+  - {id: dongle, path: "{assets_root}/simready/objects/real2sim/real2sim_53793f190723a83c1790e904ba857ef0/asset.usda"}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: grs5_eraser, template: pick_lift, src: S03, bind: {obj: eraser_black}, name_zh: "GRS-5 8楼会议室：拿起黑色白板擦", zh: ["把桌上的黑色白板擦拿起来"], en: ["Pick up the black whiteboard eraser from the table."]}
+    - {id: grs6_cutter, template: pick_lift, src: S03, bind: {obj: cutter}, name_zh: "GRS-6 8楼会议室：拿起美工刀", zh: ["把桌上的蓝色美工刀拿起来"], en: ["Pick up the blue utility knife from the table."]}
+    - {id: plc8_eraser_green, template: place_move, src: S03, dst: S03, bind: {obj: eraser_green}, name_zh: "PLC-8 8楼会议室：绿边白板擦放到标记处", zh: ["把绿边白板擦挪到桌上标记的位置"], en: ["Move the green-edged whiteboard eraser to the marked spot on the table."]}
+    - {id: plc9_dongle, template: place_move, src: S03, dst: S03, bind: {obj: dongle}, name_zh: "PLC-9 8楼会议室：投屏器放到标记处", zh: ["把黑色投屏器挪到桌上标记的位置"], en: ["Move the black screen-casting dongle to the marked spot on the table."]}
+    - {id: fine1_marker_organizer, template: place_in_upright, src: S03, bind: {objs: [marker], container: organizer}, name_zh: "FINE-1 8楼会议室：白板笔竖插收纳盒", zh: ["把黑帽白板笔竖着插进分格收纳盒里"], en: ["Put the black-cap marker upright into the compartment organizer."]}
+    - {id: cnt1_tangerines, template: rep_count_report, src: S03, bind: {count_obj: tangerine, count: [2, 4], objs: []}, name_zh: "CNT-1 8楼会议室：数小橘子", zh: ["桌上有几个小橘子？"], en: ["How many tangerines are on the table?"]}
+    - {id: hri2_ambiguous_remote, template: lng_ambiguous, src: S03, bind: {objs: [remote_round, remote_black], clarify_text: "您要哪一个遥控器？"}, name_zh: "HRI-2 8楼会议室：两个遥控器，先问清楚", zh: ["把遥控器拿给我"], en: ["Bring me the remote control."]}
+layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000}
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 24500}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "sr33 8楼会议室 白板擦/美工刀/投屏器/插笔/数橘子/问遥控器"}

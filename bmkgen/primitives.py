@@ -38,6 +38,14 @@ from . import rules
 
 # ---------------------------------------------------------------- G2 tuned constants (8-GPU host / workstation measured)
 PRE_GRASP_M = 0.12            # pre-grasp: back along the approach direction
+# open fingers vs neighbouring objects (12-10 sr33 GRS-2: three shakes 7.5 cm apart in a basket, the open finger landed
+# on the next shake, the descend stalled and knocked the target out of the basket). Every grasp candidate's open
+# fingers are swept from the pre-grasp to the grasp against the cylinders of the other objects within this radius.
+NEIGHBOR_SCAN_M = 0.25
+FINGER_OPEN_HALF_M = 0.0448 + 0.006   # pad face at full opening + half the finger thickness (finger centre line)
+FINGER_SWEEP_R_M = 0.012              # finger cross-section as a disc (half its ~2 cm width)
+FINGER_NB_CLEAR_M = 0.005             # extra clearance to a neighbour
+FINGER_UP_M = 0.035                   # finger checked from the tip to this far back towards the palm
 TOP_GRASP_FWD_M = 0.01        # top grasp of a round object: 1 cm forward in the base frame so the pads close below the equator
 LIFT_M = rules.LIFT_M         # 0.10
 DRIVE_STALL_CALLS = 10        # oracle drive waypoint: no progress over this many inferences -> move on (as max_n would)
@@ -112,6 +120,9 @@ HANDLE_RELEASE_RETREAT_M = 0.06   # door handle release: the arm is near its lim
                                   # on mk_a2_frg: 0.10 m 0/10 blocks, 0.05 m 4/10, 0.02 m 6/10); 6 cm clears a vertical bar
 ELBOW_ABS_Y_MIN = 0.17        # elbow (arm_*_link4) |y| in base_link: the torso is hit at 0.15
 JOINT_MARGIN = 0.05
+ELBOW_FIX_MAX_M = 0.04       # Arm.solve: an elbow up to this far inside the keep-out is pushed out (null space)
+ELBOW_FIX_TARGET_M = 0.003    # ... to this far outside
+ELBOW_FIX_JOINT_ROOM = 0.01   # ... and joints this far inside JOINT_MARGIN
 TOP_YAWS = (0.0, 90.0, 45.0, -45.0)
 DOOR_MIN_DEG = 64.0           # follow_joint may stop early once past this (cards open at 60 deg)
 BASE_Z_M = rules.BASE_LINK_Z_M            # IK frame (base_link) above the floor
@@ -123,6 +134,16 @@ SCENE = None                  # SceneCloud of the static colliders (oracle_serve
 # bimanual box lift (BIM capability, grasp2 .. release2): each hand pinches the rim of one of two opposite walls of an
 # open box from above (like the cart rim), both lift, the base strafes, both lower and open (_plan_bimanual)
 BIM_LIFT_M = 0.10             # both hands straight up after closing
+# closed box (no container_inner, 12-10 sr33 FRC-3 tissue box 23 x 19 x 9 cm: no rim to pinch, wider than the jaw every
+# way; the wall-rim planner closed both grippers on air): squeeze mode, the closed grippers press the two end faces
+# from outside, fingers level and pointing inwards, at the box's mid height; BIM_SQUEEZE_M past the face (position
+# control: the depth is the squeeze force; repair knob bim_squeeze_m), released by backing out level, then up
+BIM_SQUEEZE_M = 0.015
+BIM_SQUEEZE_BACK_M = 0.06     # release: level back-off before going up
+BIM_SQUEEZE_Z_FRAC = (0.5, 0.65)   # contact height as a fraction of the box height above its bottom
+BIM_SQUEEZE_ALONG_M = (0.0, -0.03, 0.03)
+BIM_SQUEEZE_TILTS_DEG = (30.0, 45.0, 60.0)   # fingers turned forward from the face normal (12-10 FRC-3 offline: 0 deg
+                                             # 0/12 layouts plan (left arm IK), 30 deg 6/12, 60 deg 12/12)
 BIM_PAD_M = (0.035, 0.045)    # wall rim this far along the fingers below the gripper centre (pads span 0.6..7.5 cm)
 BIM_PRE_M = 0.10              # pre-grasp above the grasp point (open fingertips above the rim)
 BIM_RETREAT_M = 0.12          # straight up after opening: fingertips (<= 7.5 cm below the centre) clear the rim
@@ -337,13 +358,23 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
         xyz[2] -= float(layout.params.get("base_floor_dz") or 0.0)
         if (aid, k) in moved:                           # placed earlier in this plan: grasp it where it was put
             xyz, yaw = moved[(aid, k)]["xyz"], moved[(aid, k)]["yaw"]
+        rp = ((P.get("repair") or {}).get("objects") or {}).get(aid) or {}
+        if rp.get("grasp_kind"):            # repair: this grasp kind first (the planner takes grasps[0])
+            grasps = [g for g in grasps if g.get("kind") == rp["grasp_kind"]] + \
+                     [g for g in grasps if g.get("kind") != rp["grasp_kind"]]
+        if rp.get("grasp_offset_m") and grasps:   # repair: shift the grasp point (object frame)
+            grasps = [dict(grasps[0], pos=[float(a) + float(b) for a, b in zip(grasps[0]["pos"], rp["grasp_offset_m"])])] + grasps[1:]
         out = {"obj": obj_name(pl.prim), "asset_id": aid, "xyz": xyz, "yaw": yaw, "size": size,
                "bottom_offset": bot, "center_z": xyz[2] - bot + size[2] / 2, "grasps": grasps,
                "round": abs(size[0] - size[1]) < 0.01}
+        if rp.get("neighbor_clear_m") is not None:
+            out["neighbor_clear_m"] = float(rp["neighbor_clear_m"])
         lie = (layout.params.get("lie") or {}).get(pl.prim)
         if lie is not None and (aid, k) not in moved:   # lying on its side (upright template)
             out["lie"] = float(lie)
             gu = (layout.params.get("grip_up") or {}).get(pl.prim)
+            if rp.get("grip_up_m") is not None:          # repair: grasp position along the lying item's long axis
+                gu = float(rp["grip_up_m"])
             if gu:                                      # place_in_upright: grasp toward the item's top end
                 out["grip_up"] = float(gu)
             if b.get("grasp_dz") is not None:           # project bind: hand height offset of the lying grasp
@@ -374,6 +405,20 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                     out["container"]["inner_xy"] = [cxyz[0] + math.cos(yw) * cx - math.sin(yw) * cy,
                                                     cxyz[1] + math.sin(yw) * cx + math.cos(yw) * cy]
                     out["container"]["inner_r"] = math.hypot(hi_[0] - lo_[0], hi_[1] - lo_[1]) / 2
+        if (aid, k) not in moved:          # resting objects around the target (open-finger sweep, _plan_block)
+            fdz = float(layout.params.get("base_floor_dz") or 0.0)
+            nb = []
+            for q in layout.placements:
+                qa = assets.get(q.asset_id)
+                if q.prim in (pl.prim, pl.support) or q.support == pl.prim or qa is None or getattr(qa, "articulated", False):
+                    continue
+                if math.hypot(q.xyz[0] - xyz[0], q.xyz[1] - xyz[1]) > NEIGHBOR_SCAN_M:
+                    continue
+                zb = float(q.xyz[2]) - float(qa.bottom_offset_m) - fdz
+                nb.append({"obj": obj_name(q.prim), "xy": [float(q.xyz[0]), float(q.xyz[1])],
+                           "r": 0.5 * max(float(qa.size_m[0]), float(qa.size_m[1])), "zb": zb, "zt": zb + float(qa.size_m[2])})
+            if nb:
+                out["neighbors"] = nb
         return out
 
     for prim, args in expand_skills(task.skills, b):
@@ -440,7 +485,7 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                 steps.append(s)
                 held[0], held[1] = (aid, k), cur_yaw[0]
         elif prim == "lift":
-            dz = LIFT_M
+            dz = float((P.get("repair") or {}).get("lift_m") or LIFT_M)
             g = steps[-1] if steps and steps[-1].get("op") == "grasp" else {}
             if g.get("container"):          # out of a tote: the item bottom clears the rim (pick_out judges outside)
                 c = g["container"]
@@ -607,6 +652,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             s = obj_step(aid, k)
             am = assets.get(aid)
             s.update(op="grasp2", inner=dict((am.container_inner if am else None) or {}))
+            if not s["inner"]:              # closed box: squeeze mode (BIM_SQUEEZE_M, repair knob bim_squeeze_m)
+                s["squeeze_m"] = float((P.get("repair") or {}).get("bim_squeeze_m") or BIM_SQUEEZE_M)
             steps.append(s)
             held[0], held[1] = (aid, k), cur_yaw[0]
         elif prim == "lift2":
@@ -646,7 +693,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             "ik_cfg": rc["ik_cfg"], "init_state": rc["init_state"], "start": start, "steps": steps,
             **({"spawn_body_state": rc["spawn_body_state"]} if rc.get("spawn_body_state") else {}),
             **({"posture": rc["posture"]} if rc.get("posture") is not None else {}),
-            **({"hand": rc["hand"]} if rc.get("hand") else {})}
+            **({"hand": rc["hand"]} if rc.get("hand") else {}),
+            **({"repair": P["repair"]} if P.get("repair") else {})}
 
 
 # ---------------------------------------------------------------- FEM cloth (bmkgen/cloth.py)
@@ -663,6 +711,11 @@ CLOTH_FOLD_REL_M = 0.025      # fold: hand above the table at release
 CLOTH_FOLD_OVER_M = 0.01      # fold: carry the corner this far past the near corner (12-05 L0: released on it at 2.9 cm,
                               # the top layer then sprang back towards the fold to 6.3 cm)
 CLOTH_RETREAT_UP_M = 0.30     # fold: hands this high above the table before going home
+# ... but no higher than this (base_link frame z): a top-down hand far forward cannot reach 0.30 m over a tall table
+# (12-10 sr33 DFM-2: dining table 18 cm taller than nine_dfm2's, hover_high 1.19 m, 0 of 1500 layouts plannable;
+# the 6 accepted nine_dfm2 fold layouts used 1.012 m), and at least CLOTH_HIGH_MIN_ABOVE_M over the pinch hover
+CLOTH_HIGH_MAX_Z = 1.02
+CLOTH_HIGH_MIN_ABOVE_M = 0.05
 CLOTH_YAWS = (0.0, 90.0, 45.0, -45.0, 135.0)   # top-down hand: finger axis in the base frame
 
 
@@ -730,9 +783,11 @@ def cloth_fold_phases(s, stance) -> List[dict]:
     def at(f):
         return {sd: [round(float(v), 4) for v in f(*pts[sd])] for sd in pts}
     mid = lambda g, t: [(g[0] + t[0]) / 2, (g[1] + t[1]) / 2, top + CLOTH_FOLD_ARC_M]  # noqa: E731
+    high = max(min(top + CLOTH_RETREAT_UP_M, BASE_Z_M + CLOTH_HIGH_MAX_Z),
+               top + CLOTH_GRASP_H + CLOTH_HOVER_M + CLOTH_HIGH_MIN_ABOVE_M)
     # approach high, then straight down: the joint-space approach to a low hover brushed the towel before the pinch
     # (12-05 accept L3/L4: corner moved 4 cm and the cloth lifted 1.6 cm before the grippers closed)
-    return [{"name": "hover_high", "pts": at(lambda g, t: [g[0], g[1], top + CLOTH_RETREAT_UP_M])},
+    return [{"name": "hover_high", "pts": at(lambda g, t: [g[0], g[1], high])},
             {"name": "hover", "pts": at(lambda g, t: [g[0], g[1], g[2] + CLOTH_HOVER_M]), "slow": True},
             {"name": "descend", "pts": at(lambda g, t: g), "grip": "closed", "n": 3, "slow": True},
             {"name": "lift", "pts": at(lambda g, t: [g[0], g[1], top + CLOTH_FOLD_LIFT_M]), "slow": True},
@@ -744,7 +799,7 @@ def cloth_fold_phases(s, stance) -> List[dict]:
             {"name": "settle", "pts": at(lambda g, t: [t[0], t[1], top + CLOTH_FOLD_REL_M]), "grip": "open", "n": 4},
             # straight up well clear before the joint-space way home: the forearms swept the released towel off the table
             # (12-05 L2: the whole towel ended on the floor during cloth_home)
-            {"name": "retreat", "pts": at(lambda g, t: [t[0], t[1], top + CLOTH_RETREAT_UP_M])}]
+            {"name": "retreat", "pts": at(lambda g, t: [t[0], t[1], high])}]
 
 
 def _plan_cloth(plan: dict, s: dict, stance, q0, home, log):
@@ -990,6 +1045,12 @@ class Arm:
         return self.np.r_[e[:3], R.from_quat([qq[1], qq[2], qq[3], qq[0]]).as_euler("xyz")]
 
     def solve(self, c, Rc, seed):
+        q = self._solve_raw(c, Rc, seed)
+        if not self.ok(q) and self.elbow_out(q) > -ELBOW_FIX_MAX_M:
+            q = self.elbow_fix(q, c, Rc)
+        return q
+
+    def _solve_raw(self, c, Rc, seed):
         from scipy.spatial.transform import Rotation as R
         np = self.np
         Tc = np.eye(4); Tc[:3, :3] = Rc.as_matrix(); Tc[:3, 3] = c
@@ -1000,6 +1061,68 @@ class Arm:
         row = np.r_[self._eef6(e["left"]), tgt, 0, 0] if self.side == "right" else np.r_[tgt, self._eef6(e["right"]), 0, 0]
         with self._quiet():
             return np.array(self.sv.eef_actions_to_joint([row], list(seed), [])[0][:14], float)
+
+    def _pose6(self, q):
+        p, Rr = self.fk(q)
+        return p, Rr
+
+    def _fix_pen(self, q, target):
+        """penalty >= 0 of the keep-out / joint-margin constraints (0 = ok() with `target` extra room) and its gradient
+        over the 7 arm joints (elbow by finite differences, joints analytic)"""
+        np = self.np
+        r = np.asarray(q, float)[self.sl]
+        m = JOINT_MARGIN + ELBOW_FIX_JOINT_ROOM
+        lo_v, hi_v = np.maximum(0.0, self.lo + m - r), np.maximum(0.0, r - (self.hi - m))
+        e = self.elbow_out(q)
+        ev = max(0.0, target - e)
+        pen = ev * ev + float((lo_v ** 2).sum() + (hi_v ** 2).sum())
+        g = -2.0 * lo_v + 2.0 * hi_v
+        if ev > 0:
+            h = 1e-4
+            for j in range(7):
+                qd = np.asarray(q, float).copy()
+                qd[self.sl.start + j] += h
+                g[j] += -2.0 * ev * (self.elbow_out(qd) - e) / h
+        return pen, g
+
+    def elbow_fix(self, q, c, Rc, target=None, iters=16, h=1e-4):
+        """move a solution back inside the plan's limits (elbow keep-out ELBOW_ABS_Y_MIN, JOINT_MARGIN) through the
+        arm's null space (7 joints, 6-dof pose). The genie IK leaves the redundant swivel wherever the seed drifted,
+        while s5 (reach_check, kin.PoseTracker) keeps a branch inside the limits (12-10 sr33 LIQ-1/2, FRC-2: plan_error
+        elbow_out -0.000 .. -0.014, then wrist joint 6 at its margin during the pour tilt, on layouts s5 passed). The
+        pose is held: every null-space step is followed by an exact re-solve. Returns the input q unless ok()"""
+        np = self.np
+        target = ELBOW_FIX_TARGET_M if target is None else target
+        q0 = np.asarray(q, float)
+        qb = q0.copy()
+        for _ in range(iters):
+            pen, g = self._fix_pen(qb, target)
+            if pen <= 0:
+                break
+            p0, R0 = self.fk(qb)
+            J = np.zeros((6, 7))
+            for j in range(7):
+                qd = qb.copy()
+                qd[self.sl.start + j] += h
+                p1, R1 = self.fk(qd)
+                J[:3, j] = (p1 - p0) / h
+                J[3:, j] = (R1 * R0.inv()).as_rotvec() / h
+            Nm = np.eye(7) - np.linalg.pinv(J, rcond=1e-3) @ J
+            dq = -(Nm @ g)
+            gn = float(-(g @ dq))
+            if gn < 1e-9:
+                break
+            dq = dq * min(pen / gn, 0.15 / max(1e-9, float(np.abs(dq).max())))   # Newton step on the penalty, capped
+            qn = qb.copy()
+            qn[self.sl] = qn[self.sl] + dq
+            try:
+                qn = self._solve_raw(c, Rc, qn)
+            except self.IKErr:
+                break
+            if np.abs(qn - qb).max() > 0.5 or self._fix_pen(qn, target)[0] >= pen:
+                break
+            qb = qn
+        return qb if self.ok(qb) else q0
 
     def fk(self, q):
         from scipy.spatial.transform import Rotation as R
@@ -1600,6 +1723,13 @@ def _grasp_candidates(step, stance):
     gr = step["grasps"][0] if step.get("grasps") else {"pos": [0, 0, 0], "approach": [0, 0, -1], "closing": [0, 1, 0], "kind": "top"}
     yw = math.radians(step.get("yaw", 0.0) - stance[2])
     rot = lambda v: np.array([math.cos(yw) * v[0] - math.sin(yw) * v[1], math.sin(yw) * v[0] + math.cos(yw) * v[1], v[2]])
+    if gr.get("source") == "code:body_com" and step.get("lie") is None and len(step.get("grasps") or []) > 1:
+        # s1 body grasps at the COM height come in 4 level approaches: the one most along the base +x (the robot
+        # reaches forward; 12-10 GRS-1: the first, fixed one was sideways for most object yaws, 496 posture rejects)
+        # every body approach is a candidate (forward ones first); the block planner and the IRM try them all
+        body = sorted([x for x in step["grasps"] if x.get("source") == "code:body_com"],
+                      key=lambda x: -float(rot(x["approach"])[0]))
+        return [c for x in body for c in _grasp_candidates(dict(step, grasps=[x]), stance)]
     if step.get("grasp_pref") == "pour" and step.get("grasps"):
         # pour (G2 90d gripper: the approach is normal to the wrist roll j7, so the tilt needs a grasp whose j7 axis is
         # near the tilt axis; the block planner tries every candidate): the handle pinched from the front (horizontal
@@ -1807,25 +1937,63 @@ def push_points(s, stance, tool=None, hand=None):
     return a0 + [0, 0, PUSH_ABOVE_M], a0, a1, a1 + [0, 0, PUSH_ABOVE_M]
 
 
+PUSH_TWIST_DEG = (0.0, 30.0, -30.0, 60.0, -60.0)   # hand yaw change along a fingertip push line (tried in order)
+# closed-loop push: the line runs PUSH_OVERSHOOT_M past its planned end (tried first, then the plain line) and the
+# executor stops once the object centre is within PUSH_GOAL_TOL_M of the goal along the push (oracle_server push_stop),
+# then lifts straight up from there. 12-10 sr33 FRC-2: the fingertips slid off the box's face, it moved 0.105 of
+# 0.168 m and stopped 7 cm short of the anchor (judge: touching within 3 cm)
+PUSH_OVERSHOOT_M = (0.04, 0.0)
+PUSH_GOAL_TOL_M = 0.01
+
+
+def push_stop_spec(s, stance) -> dict:
+    """oracle_server push_stop: the object, its goal (world xy) and the push direction (world xy unit vector)"""
+    import numpy as np
+    d = np.subtract(s["goal"][:2], s["xyz"][:2])
+    d = d / max(1e-9, float(np.linalg.norm(d)))
+    return {"obj": s.get("obj"), "goal": [float(v) for v in s["goal"][:2]], "dir": [float(v) for v in d],
+            "tol": PUSH_GOAL_TOL_M}
+
+
 def _plan_push(arm, s, stance, q, log=print):
     """fingertip push: close the gripper, joint-space to above the contact start, down, slide, up, open"""
     import numpy as np
-    pre, a0, a1, post = push_points(s, stance)
-    d = (a1 - a0)[:2] / max(1e-9, float(np.linalg.norm((a1 - a0)[:2])))
+    from scipy.spatial.transform import Rotation as R
+    pre, a0, a1p, postp = push_points(s, stance)
+    d = (a1p - a0)[:2] / max(1e-9, float(np.linalg.norm((a1p - a0)[:2])))
     errs = []
-    for xdir in (d, -d, np.array([-d[1], d[0]]), np.array([d[1], -d[0]])):
-        Rc = frame([0, 0, -1.0], [float(xdir[0]), float(xdir[1]), 0.0])
-        for path in arm.branches(a0, Rc, [pre], q)[:24]:     # 6 left 2 of 6 s8 push plans without a branch (11-30)
-            try:
-                approach = arm.interp(q, path[0])
-                mv = arm.chain(path[-1], [a0, a1], Rc)
-                up = arm.chain(mv[-1], [a1, post], Rc)
-            except PlanError as e:
-                errs.append(str(e)[:80])
-                continue
-            log(f"[primitives] push {s.get('obj')}: {np.linalg.norm(a1 - a0):.2f} m")
-            return ([_grip("closed", 4), _jt(approach, "approach"), _jt(path, "push_down", slow=True),
-                     _jt(mv, "push", slow=True), _jt(up, "push_up", slow=True), _grip("open", 2)], up[-1])
+    for ov in PUSH_OVERSHOOT_M:
+      a1, post = a1p + np.r_[d * ov, 0.0], postp + np.r_[d * ov, 0.0]
+      for xdir in (d, -d, np.array([-d[1], d[0]]), np.array([d[1], -d[0]])):
+          Rc = frame([0, 0, -1.0], [float(xdir[0]), float(xdir[1]), 0.0])
+          for path in arm.branches(a0, Rc, [pre], q)[:24]:     # 6 left 2 of 6 s8 push plans without a branch (11-30)
+              try:
+                  approach = arm.interp(q, path[0])
+              except PlanError as e:
+                  errs.append(str(e)[:80])
+                  continue
+              mv = None
+              # the closed fingertips are yaw-symmetric enough: the hand may turn about the vertical along the line
+              # (12-10 sr33 FRC-2: the wrist roll j7 reached its limit on a fixed-yaw push line in every branch)
+              for tw in PUSH_TWIST_DEG:
+                  R1 = R.from_euler("z", tw, degrees=True) * Rc
+                  try:
+                      mv = arm.chain(path[-1], [a0, a1], R1, R0=Rc)
+                      up = arm.chain(mv[-1], [a1, post], R1)
+                      break
+                  except PlanError as e:
+                      errs.append(f"twist {tw:+.0f}: {e}"[:90])
+                      mv = None
+              if mv is None:
+                  continue
+              log(f"[primitives] push {s.get('obj')}: {np.linalg.norm(a1 - a0):.2f} m")
+              pj, uj = _jt(mv, "push", slow=True), _jt(up, "push_up", slow=True)
+              if ov > 0:                     # closed loop: stop at the goal, lift from where the hand stopped
+                  pj["push_stop"] = push_stop_spec(s, stance)
+                  uj["lift_from_here"] = float(post[2] - a1[2])
+              log(f"[primitives] push {s.get('obj')}: overshoot {ov:.2f} m (closed-loop stop: {ov > 0})")
+              return ([_grip("closed", 4), _jt(approach, "approach"), _jt(path, "push_down", slow=True),
+                       pj, uj, _grip("open", 2)], up[-1])
     raise PlanError(f"push {s.get('obj')}: no IK branch for the push line " + "; ".join(errs[:3]))
 
 
@@ -1949,6 +2117,36 @@ def jaw_q(width: float) -> float:
     return round(-(math.acos(max(-1.0, min(math.cos(a0), c))) - a0), 4)
 
 
+def neighbor_keepouts(gstep, stance):
+    """[(xy, r, z bottom, z top)] of the objects around a grasp target, base frame of the stance"""
+    out = []
+    for n in gstep.get("neighbors") or []:
+        o = _yaw_to_base(stance, [n["xy"][0], n["xy"][1], n["zb"]])
+        out.append(((o[0], o[1]), float(n["r"]), o[2], o[2] + (float(n["zt"]) - float(n["zb"])), n.get("obj")))
+    return out
+
+
+def finger_sweep_hit(g, Rc, pre, nbk, n=8, clear=None):
+    """name of the first neighbour the open fingers enter on the straight pre-grasp -> grasp move, else None"""
+    import numpy as np
+    if not nbk:
+        return None
+    clear = FINGER_NB_CLEAR_M if clear is None else float(clear)
+    M = Rc.as_matrix()
+    xc, za = M[:, 0], M[:, 2]                 # closing axis, approach
+    g, pre = np.asarray(g, float), np.asarray(pre, float)
+    for t in np.linspace(0.0, 1.0, n):
+        c = pre + (g - pre) * t
+        for sgn in (1.0, -1.0):
+            for up in (0.0, FINGER_UP_M / 2, FINGER_UP_M):
+                p = c + za * (FINGER_TIP_M - up) + sgn * xc * FINGER_OPEN_HALF_M
+                for (ox, oy), r, zb, zt, name in nbk:
+                    if zb - clear <= p[2] <= zt + clear and \
+                            math.hypot(p[0] - ox, p[1] - oy) < r + FINGER_SWEEP_R_M + clear:
+                        return name or "neighbour"
+    return None
+
+
 def _plan_block(arm, block, stance0, q0, home, log):
     """grasp .. release solved with one IK branch; tries grasp yaws x branches nearest to the current posture first"""
     import numpy as np
@@ -1969,6 +2167,16 @@ def _plan_block(arm, block, stance0, q0, home, log):
     cands.sort(key=lambda v: v[0])
     if not cands:
         raise PlanError(f"no IK branch reaches the grasp of {gstep.get('obj')}")
+    nbk = neighbor_keepouts(gstep, stance0) if g0["op"] == "grasp" else []
+    if nbk:
+        hits = [finger_sweep_hit(c[1], c[2], c[3], nbk, clear=gstep.get("neighbor_clear_m")) for c in cands]
+        clear = [c for c, h in zip(cands, hits) if h is None]
+        if not clear:
+            raise PlanError(f"open fingers hit a neighbour on every grasp of {gstep.get('obj')} ({sorted(set(hits))})")
+        if len(clear) < len(cands):
+            log(f"[primitives] {gstep.get('obj')}: {len(cands) - len(clear)} of {len(cands)} branches dropped, open "
+                f"fingers hit {sorted(set(h for h in hits if h))}")
+        cands = clear
     errs = []
     carrying = any(s["op"] == "navigate" for s in block) and g0["op"] == "grasp"
     for strict in ((True, False) if SCENE is not None and carrying else (False,)):
@@ -2810,11 +3018,74 @@ def bim_wall_pair(step, stance):
     return walls, (along if along @ fwd >= 0 else -along)
 
 
-def bim_grip_candidates(step, stance) -> Dict[str, list]:
-    """{side: [(g, Rc, pre, g_world), ...]}: g / pre in the base frame of stance, centre-frame y (closing) across the
-    wall; finger tilts x pad depths x offsets along the wall x the two wrist flips (pre-grasp back along the fingers)"""
+def bim_squeeze(step) -> bool:
+    return step.get("squeeze_m") is not None
+
+
+def bim_retreat(step, g, pre, gp) -> list:
+    """release back-off points (base frame) from the release point gp: straight up (rim pinch), or level out along
+    the candidate's pre-grasp direction, then up (squeeze; the hand-box offset is fixed in the base frame while held)"""
+    import numpy as np
+    gp = np.asarray(gp, float)
+    if not bim_squeeze(step):
+        return [gp, gp + [0.0, 0.0, BIM_RETREAT_M]]
+    u = np.asarray(pre, float) - np.asarray(g, float)
+    u = u / max(float(np.linalg.norm(u)), 1e-9)
+    b = gp + u * BIM_SQUEEZE_BACK_M
+    return [gp, b, b + [0.0, 0.0, BIM_RETREAT_M]]
+
+
+def bim_squeeze_candidates(step, stance) -> Dict[str, list]:
+    """squeeze mode: {side: [(g, Rc, pre, g_world), ...]}: the gripper centre FINGER_TIP_M + BIM_PRE_M ... outside the
+    end face, fingertips step.squeeze_m past it; fingers level towards the box centre, closing axis vertical (both
+    wrist flips); heights BIM_SQUEEZE_Z_FRAC x offsets along the face BIM_SQUEEZE_ALONG_M"""
     import numpy as np
     from scipy.spatial.transform import Rotation as R
+    size = [float(v) for v in step["size"]]
+    yw = math.radians(float(step.get("yaw", 0.0)))
+    ex, ey = np.array([math.cos(yw), math.sin(yw), 0.0]), np.array([-math.sin(yw), math.cos(yw), 0.0])
+    sy = math.radians(float(stance[2]))
+    lat = np.array([-math.sin(sy), math.cos(sy), 0.0])
+    fwd = np.array([math.cos(sy), math.sin(sy), 0.0])
+    k = 0 if abs(ex @ lat) >= abs(ey @ lat) else 1
+    axis, along = (ex, ey) if k == 0 else (ey, ex)
+    along = along if along @ fwd >= 0 else -along
+    c = np.asarray(step["xyz"], float)
+    bottom = float(step["xyz"][2]) - float(step["bottom_offset"])
+    sq = float(step["squeeze_m"])
+    Rb = R.from_euler("z", -float(stance[2]), degrees=True)
+    faces = []
+    for sgn in (1.0, -1.0):
+        n = axis * sgn                                    # outward normal of the end face
+        faces.append((c + n * size[k] / 2.0, n))
+    faces.sort(key=lambda fv: -float((fv[0][:2] - np.asarray(stance[:2], float)) @ lat[:2]))
+    out = {}
+    for side, (f, n) in zip(("left", "right"), faces):
+        lst = []
+        for tilt in BIM_SQUEEZE_TILTS_DEG:          # fingers inwards, turned forward (the tip stays sq past the face)
+            zf = -n * math.cos(math.radians(tilt)) + fwd * math.sin(math.radians(tilt))
+            zf = zf / np.linalg.norm(zf)
+            for zfrac in BIM_SQUEEZE_Z_FRAC:
+                for a in BIM_SQUEEZE_ALONG_M:
+                    tip = f + along * a - n * sq
+                    tip[2] = bottom + zfrac * size[2]
+                    gw = tip - zf * FINGER_TIP_M
+                    prew = gw - zf * BIM_PRE_M
+                    for flip in (1.0, -1.0):
+                        Rw = frame(zf, flip * np.array([0.0, 0.0, 1.0]))
+                        lst.append((np.array(_yaw_to_base(stance, gw)), Rb * Rw, np.array(_yaw_to_base(stance, prew)), gw))
+        out[side] = lst
+    return out
+
+
+def bim_grip_candidates(step, stance) -> Dict[str, list]:
+    """{side: [(g, Rc, pre, g_world), ...]}: g / pre in the base frame of stance, centre-frame y (closing) across the
+    wall; finger tilts x pad depths x offsets along the wall x the two wrist flips (pre-grasp back along the fingers).
+    A closed box (step.squeeze_m): bim_squeeze_candidates"""
+    import numpy as np
+    from scipy.spatial.transform import Rotation as R
+    if bim_squeeze(step):
+        return bim_squeeze_candidates(step, stance)
     walls, along = bim_wall_pair(step, stance)
     Rb = R.from_euler("z", -float(stance[2]), degrees=True)
     out = {}
@@ -2918,7 +3189,7 @@ def _plan_bimanual(plan: dict, block: List[dict], stance0, q0, home, log):
                     down = hov[::-1][1:] + list(path)          # hover -> pre-grasp -> grasp, straight lines
                     lf = arm.chain(path[-1], [g, up], Rc)
                     low = arm.chain(lf[-1], [up, upp, gp], Rc)
-                    ret = arm.chain(low[-1], [gp, gp + [0, 0, BIM_RETREAT_M]], Rc)
+                    ret = arm.chain(low[-1], bim_retreat(g0, g, pre, gp), Rc)
                     hm = arm.interp(ret[-1], home)
                     sv = max(side_violation(arm, app), side_violation(arm, hm))
                     if sv > 0:
@@ -2941,7 +3212,12 @@ def _plan_bimanual(plan: dict, block: List[dict], stance0, q0, home, log):
     both = lambda g, n: {"kind": "grip", "grip": g, "n": n, "both": True}  # noqa: E731
     settle = _drive(stance0, BIM_SETTLE["tol"])
     settle.update({k: v for k, v in BIM_SETTLE.items() if k != "tol"}, name="settle")
-    out = [_jt(app, "bim_approach", slow=True), settle, _jt(desc, "bim_descend", slow=True), both("closed", 4), both("closed", 2)]
+    if bim_squeeze(g0):                 # closed grippers press the faces: closed before the approach
+        out = [both("closed", 3), _jt(app, "bim_approach", slow=True), settle, _jt(desc, "bim_squeeze", slow=True),
+               both("closed", 2)]
+    else:
+        out = [_jt(app, "bim_approach", slow=True), settle, _jt(desc, "bim_descend", slow=True), both("closed", 4),
+               both("closed", 2)]
     q, stance = desc[-1], list(stance0)
     for s in block[1:]:
         if s["op"] == "lift2":

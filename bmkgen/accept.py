@@ -64,7 +64,7 @@ from . import sitecfg, state_tools
 REPO = Path(__file__).resolve().parents[1]
 # oracle settings of the acceptance batch (the former tools/accept_unattended.sh, 11-27), overridable by the project's accept.oracle
 ACCEPT_ORACLE = {"runs": 1, "null_policies": ["stand_still", "declare_done", "flail"], "gpu_free_mb": 9500, "port_base": 19440}
-STEPS = ["recover", "version", "workstation", "regress", "keep", "sim", "select", "freeze", "summary", "export", "videos", "report"]
+STEPS = ["recover", "version", "workstation", "regress", "keep", "sim", "doctor", "select", "freeze", "summary", "export", "videos", "report"]
 BMK_LAYOUTS = 5                      # layouts per BMK (accept --bmk-layouts / project accept.bmk_layouts)
 
 
@@ -489,6 +489,30 @@ class Accept:
         if n is None:
             n = (_load(self.project).get("accept") or {}).get("bmk_layouts", BMK_LAYOUTS)
         return int(n)
+
+    def doctor(self):
+        """exec doctor (bmkgen.exec_doctor) on the tasks whose reference solution failed every layout in this
+        acceptance: failure evidence -> rule classifier -> rule patches, then LLM patches, each verified in the
+        simulator before it is kept (artifacts/repair/oracle_overrides). A fixed task's passing s8 summary is in the
+        ledger at select. Project accept.doctor {enabled, rounds, per_round, runs, max_tasks, llm}; --no-doctor."""
+        import yaml
+        cfg = ((yaml.safe_load(Path(self.project).read_text()) or {}).get("accept") or {}).get("doctor") or {}
+        if cfg is False or (isinstance(cfg, dict) and cfg.get("enabled") is False) or not self.a.doctor:
+            self.log("skipped: doctor off")
+            return 0
+        if self.local:
+            self.log("skipped: local acceptance (the doctor verifies on a batch host)")
+            return 0
+        rc = self.status["steps"].get("sim", {}).get("rc")
+        if rc not in (0, None):
+            self.log(f"skipped: the sim step failed (exit {rc})")
+            return 0
+        from . import exec_doctor
+        res = exec_doctor.doctor_failed(Path(self.project), self.a.host.split(",")[0], min(int(self.a.slots), 2),
+                                        cfg if isinstance(cfg, dict) else {}, self._since(), log=self.log)
+        self.status["doctor"] = res
+        self.save()
+        return 0
 
     def select(self):
         n = self._bmk_n()
@@ -945,6 +969,9 @@ def add_args(ap):
     ap.add_argument("--keep-passed", action=argparse.BooleanOptionalAction, default=True,
                     help="do not run layouts again whose reference solution passed in an earlier acceptance and that are "
                     "unchanged (ledger artifacts/accept_passed.json); stop a task once it has --bmk-layouts passing ones")
+    ap.add_argument("--doctor", action=argparse.BooleanOptionalAction, default=True,
+                    help="exec doctor on tasks that failed every layout: rule + LLM repairs verified in the simulator "
+                    "(project accept.doctor; default on)")
     ap.add_argument("--resume", action="store_true", help="continue the newest acceptance of this project")
     ap.add_argument("--detach", action="store_true", help="start detached (setsid nohup) and return")
     ap.add_argument("--stop", action="store_true",
