@@ -225,8 +225,9 @@ class HostPlanner:
         return self._trackers[side]
 
     # ------------------------------------------------------------------ batched marching
-    def march(self, Q, alive, p0, p1, R, step=0.02, T=None):
-        """rows march p0 -> p1 (N,3) at fixed orientation R (N,3,3); a row dies on IK failure / limit / elbow"""
+    def march(self, Q, alive, p0, p1, R, step=0.02, T=None, slack=0.0):
+        """rows march p0 -> p1 (N,3) at fixed orientation R (N,3,3); a row dies on IK failure / limit / elbow
+        (slack: elbow keep-out slack in m, see fix_slack)"""
         np = self.np
         T = T or self.T
         d = np.linalg.norm(p1 - p0, axis=1)
@@ -240,7 +241,7 @@ class HostPlanner:
                 break
             p = p0[idx] + (p1[idx] - p0[idx]) * (k / n)
             Qn, conv = T.solve(p, R[idx], Q[idx])
-            good = conv & T.ok(Qn)
+            good = conv & T.ok(Qn, slack=slack)
             if pa is not None:
                 pg = self.posture_ok(T, Qn, up[idx], prev=Q[idx])
                 self._pk += int((good & ~pg).sum())
@@ -304,6 +305,111 @@ class HostPlanner:
         for k in range(1, n + 1):
             ok &= np.all(T.keepout_values(T.full(qa + (qb - qa) * (k / n))) >= -slack, axis=1)
         return ok
+
+    def fix_slack(self) -> float:
+        """elbow keep-out slack (m) for the host replicas of push / cloth: primitives.Arm.solve pushes an elbow up to
+        ELBOW_FIX_MAX_M inside the keep-out back out through the null space (elbow_fix), the host IK cannot (12-10
+        audit: without it 20 of 33 fold plans that ran ok in s8 failed the host check)"""
+        return float(getattr(self.PR, "ELBOW_FIX_MAX_M", 0.0))
+
+    def _slerp_march(self, T, Q, alive, p0, p1, R0, R1, step=0.02, deg=6.0, slack=0.0):
+        """rows march p0 -> p1 (N,3) while the hand turns R0 -> R1 (N,3,3), like primitives.Arm.march with R0"""
+        np = self.np
+        from scipy.spatial.transform import Rotation as Rot
+        ang = np.degrees((Rot.from_matrix(R1) * Rot.from_matrix(R0).inv()).magnitude())
+        d = np.linalg.norm(p1 - p0, axis=1)
+        n = max(1, int(np.ceil(d[alive].max() / step)) if alive.any() else 1,
+                int(np.ceil(ang[alive].max() / deg)) if alive.any() else 1)
+        rv = (Rot.from_matrix(R1) * Rot.from_matrix(R0).inv()).as_rotvec()
+        Q = Q.copy()
+        for k in range(1, n + 1):
+            idx = np.nonzero(alive)[0]
+            if idx.size == 0:
+                break
+            p = p0[idx] + (p1[idx] - p0[idx]) * (k / n)
+            Rk = (Rot.from_rotvec(rv[idx] * (k / n)) * Rot.from_matrix(R0[idx])).as_matrix()
+            Qn, conv = T.solve(p, Rk, Q[idx])
+            good = conv & T.ok(Qn, slack=slack)
+            Q[idx[good]] = Qn[good]
+            alive[idx[~good]] = False
+        return Q, alive
+
+    def push(self, s, stance, q0) -> dict:
+        """primitives._plan_push on the host: top-down closed hand, finger axis along / against / across the push,
+        branches solved at the contact start and marched up to the pre point, joint-space approach (elbow slack), the
+        push line with the hand turning about the vertical (PUSH_TWIST_DEG), up to the post point"""
+        np, PR, T = self.np, self.PR, self.T
+        from scipy.spatial.transform import Rotation as Rot
+        try:
+            pre, a0, a1, post = (np.asarray(v, float) for v in PR.push_points(s, stance))
+        except PR.PlanError as e:
+            return {"ok": False, "error": str(e)[:300], "kind": "ik"}
+        d = (a1 - a0)[:2] / max(1e-9, float(np.linalg.norm((a1 - a0)[:2])))
+        cands = [(a0, PR.frame([0, 0, -1.0], [float(x[0]), float(x[1]), 0.0]), pre)
+                 for x in (d, -d, np.array([-d[1], d[0]]), np.array([d[1], -d[0]]))]
+        Qg, Qpre, alive, cid, G, R = self.branches(T, cands, q0, self.n_seeds)
+        idx = np.nonzero(alive)[0]
+        if idx.size:
+            alive[idx] &= self.interp_ok(T, np.repeat(np.asarray(q0, float)[None], idx.size, 0), Qpre[idx][:, T.arm_idx])
+        if not alive.any():
+            return {"ok": False, "error": f"push {s.get('obj')}: no IK branch at the contact start", "kind": "ik"}
+        N = len(Qg)
+        A0, A1, PO = (np.repeat(v[None], N, 0) for v in (a0, a1, post))
+        for tw in PR.PUSH_TWIST_DEG:
+            R1 = np.einsum("ij,njk->nik", Rot.from_euler("z", tw, degrees=True).as_matrix(), R)
+            Qm, al = self._slerp_march(T, Qg, alive.copy(), A0, A1, R, R1, slack=self.fix_slack())
+            Qu, al = self.march(Qm, al, A1, PO, R1, T=T, slack=self.fix_slack())
+            if al.any():
+                r_ = int(np.nonzero(al)[0][0])
+                return {"ok": True, "q": Qu[r_, T.arm_idx]}
+        return {"ok": False, "error": f"push {s.get('obj')}: no IK branch for the push line (host, twists "
+                                      f"{list(PR.PUSH_TWIST_DEG)})", "kind": "ik"}
+
+    def cloth_fold(self, s, stance, q0) -> dict:
+        """primitives._plan_cloth (fold) on the host: per hand a top-down branch (finger yaw in CLOTH_YAWS) solved at
+        the first phase point, joint-space approach (elbow slack), straight lines through every phase point; a hand
+        that cannot keep its yaw on a segment may turn to another CLOTH_YAWS yaw (as the executor does)"""
+        np, PR = self.np, self.PR
+        try:
+            phases = PR.cloth_fold_phases(s, stance)
+        except PR.PlanError as e:
+            return {"ok": False, "error": str(e)[:300], "kind": "ik"}
+        rng = np.random.default_rng(0)
+        q_out = np.asarray(q0, float)
+        for sd in s["hands"]:
+            T, home = self.tracker(sd)
+            qa0 = np.asarray(home, float)
+            P = [np.asarray(PR._yaw_to_base(stance, ph["pts"][sd]), float) for ph in phases]
+            Rs = [PR.frame([0, 0, -1], [np.cos(np.radians(y)), np.sin(np.radians(y)), 0]).as_matrix() for y in PR.CLOTH_YAWS]
+            lo, hi = T.lo[T.arm_idx], T.hi[T.arm_idx]
+            n = max(1, self.n_seeds // 2)
+            seeds = rng.uniform(lo, hi, (n * len(Rs), len(lo)))
+            R = np.concatenate([np.repeat(Rr[None], n, 0) for Rr in Rs])
+            sk = self.fix_slack()
+            Q, conv = T.solve(np.repeat(P[0][None], len(R), 0), R, T.full(seeds))
+            alive = conv & T.ok(Q, slack=sk)
+            idx = np.nonzero(alive)[0]
+            if idx.size:
+                alive[idx] &= self.interp_ok(T, np.repeat(qa0[None], idx.size, 0), Q[idx][:, T.arm_idx])
+            if not alive.any():
+                return {"ok": False, "error": f"cloth fold: {sd} hand cannot reach {np.round(P[0], 3).tolist()} "
+                                              f"top-down (host)", "kind": "ik"}
+            for a, b in zip(P[:-1], P[1:]):
+                A, B = np.repeat(a[None], len(Q), 0), np.repeat(b[None], len(Q), 0)
+                Qn, al = self.march(Q, alive.copy(), A, B, R, T=T, slack=sk)
+                for Rr in Rs:                         # rows that lost the segment: another finger yaw
+                    left = alive & ~al
+                    if not left.any():
+                        break
+                    R2 = R.copy()
+                    R2[left] = Rr
+                    Qt, at = self._slerp_march(T, Q, left.copy(), A, B, R, R2, slack=sk)
+                    Qn[at], R[at], al = Qt[at], R2[at], al | at
+                Q, alive = Qn, al
+                if not alive.any():
+                    return {"ok": False, "error": f"cloth fold: no {sd}-hand branch through the phases (host)",
+                            "kind": "ik"}
+        return {"ok": True, "q": q_out}
 
     def side_ok(self, side, qa, qb, max_dq=0.06, stride=2):
         """rows: the joint interpolation qa -> qb (N, 7) of a two-arm plan keeps wrist / flange / gripper centre on the
@@ -475,7 +581,16 @@ class HostPlanner:
         i = 0
         while i < len(steps):
             s = steps[i]
-            if s["op"] in ("answer", "push"):     # push: planned by primitives.expand only (verify_expand checks it)
+            if s["op"] == "answer":
+                i += 1
+                continue
+            if s["op"] == "push" or (s["op"] == "cloth" and s.get("mode") == "fold" and not s.get("phases")):
+                # 12-10: these were left to the genie verify alone (2 layouts a round, 3 rounds): push / fold tasks
+                # with a low feasible share ran out of rounds and kept unverified layouts (sr33 FRC-2, DFM-2)
+                r = self.push(s, stance, q) if s["op"] == "push" else self.cloth_fold(s, stance, q)
+                if not r["ok"]:
+                    return r
+                q = r["q"]
                 i += 1
                 continue
             if s["op"] == "navigate":
