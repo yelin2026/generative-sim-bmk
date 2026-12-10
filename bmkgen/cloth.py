@@ -242,9 +242,14 @@ ASSET_VERSION = 2               # bump when the towel asset changes: ensure_asse
 ASSET_STAMP = "bmkgen_cloth_asset.json"
 
 
-def towel_texture(path: str, color, size: int = 512, seed: int = 0) -> Path:
+STRIPE_COLORS = ((0.20, 0.33, 0.45), (0.55, 0.45, 0.25), (0.30, 0.42, 0.30), (0.62, 0.30, 0.25), (0.22, 0.22, 0.25))
+
+
+def towel_texture(path: str, color, size: int = 512, seed: int = 0, pattern: str = "terry") -> Path:
     """terry-cloth look for the towel's 0..1 uv (u along x): the towel colour with fine loop noise and a weave,
-    a woven band near each short edge and a narrow hem all round"""
+    a woven band near each short edge and a narrow hem all round. pattern (spec "pattern", 12-10 dfm_table asset styles):
+    terry (default) | stripes (hand towel: a band of coloured stripes across each end, as BEHAVIOR hand_towel klevhj) |
+    plain (dinner napkin: smooth fine weave, a stitched hem, as BEHAVIOR dinner_napkin etxjzg)"""
     import numpy as np
     from PIL import Image
     rng = np.random.default_rng(seed)
@@ -265,7 +270,22 @@ def towel_texture(path: str, color, size: int = 512, seed: int = 0) -> Path:
     shade = np.where(band, 0.80 + 0.03 * loops, shade)
     shade = np.where(stripe, 0.68, shade)
     shade = np.where(hem, 0.78 + 0.02 * loops, shade)
+    if pattern == "plain":
+        fine = 0.5 + 0.5 * np.sin(2 * np.pi * u * n / 3) * np.sin(2 * np.pi * v * n / 3)
+        shade = 0.94 + 0.015 * loops + 0.03 * fine
+        hem2 = (u < 0.03) | (u > 0.97) | (v < 0.05) | (v > 0.95)
+        stitch = hem2 & ~((u < 0.022) | (u > 0.978) | (v < 0.04) | (v > 0.96)) & (np.sin(2 * np.pi * (u + v) * 90) > 0.6)
+        shade = np.where(hem2, 0.90 + 0.01 * loops, shade)
+        shade = np.where(stitch, 0.80, shade)
     rgb = np.clip(base[None, None, :] * shade[..., None], 0, 1)
+    if pattern == "stripes":
+        for lo_, hi_ in ((0.10, 0.24), (0.76, 0.90)):
+            m = (u > lo_) & (u < hi_)
+            k_ = np.clip(((u - lo_) / (hi_ - lo_) * 11).astype(int), 0, 10)
+            for j in range(11):
+                sel = m & (k_ == j)
+                if j % 2 == 0:
+                    rgb[sel] = np.asarray(STRIPE_COLORS[(j // 2) % len(STRIPE_COLORS)]) * (0.9 + 0.05 * loops[sel])[:, None]
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray((rgb[::-1] * 255).astype(np.uint8), "RGB").save(out)     # row 0 = v 1 (image top)
@@ -289,7 +309,7 @@ def ensure_asset(cloth_usd: str, proxy_usd: Optional[str] = None, d: Optional[di
     cu.parent.mkdir(parents=True, exist_ok=True)
     tex = None
     try:
-        tex = towel_texture(str(cu.parent / "towel_diffuse.png"), s["color"])
+        tex = towel_texture(str(cu.parent / "towel_diffuse.png"), s["color"], pattern=s.get("pattern", "terry"))
     except Exception as e:  # noqa: BLE001 - no PIL: the towel colour without texture
         print(f"[bmkgen] towel texture not made: {type(e).__name__}: {e}", flush=True)
     write_cloth_usd(str(cu), s, texture=str(tex) if tex else None)

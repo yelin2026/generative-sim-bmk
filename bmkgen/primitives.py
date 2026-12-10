@@ -717,6 +717,12 @@ CLOTH_RETREAT_UP_M = 0.30     # fold: hands this high above the table before goi
 CLOTH_HIGH_MAX_Z = 1.02
 CLOTH_HIGH_MIN_ABOVE_M = 0.05
 CLOTH_YAWS = (0.0, 90.0, 45.0, -45.0, 135.0)   # top-down hand: finger axis in the base frame
+# approach via a point this far ahead of the base (behind any table edge: stances are >= rules.STANCE_TO_EDGE_M[0] from
+# it) at the first phase's height, then straight forward: the joint-space path from home to a hover 0.77 m out swept the
+# gripper 2.5 cm under the top at the edge (12-10 dt_towel L0, meeting table 0.485 m from the base: arm stuck 1.3 rad
+# behind for ~60 sim s, pinch at 98 s, fold failed)
+CLOTH_VIA_X_M = (0.40, 0.35, 0.45, 0.30)
+CLOTH_VIA_DZ_M = (0.0, -0.06, -0.12)        # base-frame z below the first phase point (hover_high)
 
 
 def _cloth_world(cpl, am, lx, ly, dz=0.0):
@@ -802,6 +808,31 @@ def cloth_fold_phases(s, stance) -> List[dict]:
             {"name": "retreat", "pts": at(lambda g, t: [t[0], t[1], high])}]
 
 
+def _cloth_approach(arm, q0, q, p0, Rc):
+    """home -> the first phase point p0 (base frame): joint space to a via point CLOTH_VIA_X_M ahead (first of those
+    with a top-down IK solution, at p0's height or a little lower), then a straight line forward to p0: never under a
+    table top in front of the base. The plain joint-space path when p0 is not farther out than the via points or none
+    of them works."""
+    np = arm.np
+    errs = []
+    for x in CLOTH_VIA_X_M:
+        if float(p0[0]) <= x + 0.02:
+            continue
+        for dz in CLOTH_VIA_DZ_M:
+            v = np.array([x, float(p0[1]), float(p0[2]) + dz])
+            try:
+                qv = arm.solve(v, Rc, q)
+                if not arm.ok(qv):
+                    raise PlanError("via pose out of limits")
+                return arm.interp(q0, qv) + arm.march(v, p0, Rc, qv, step=0.01)
+            except (arm.IKErr, PlanError) as e:
+                errs.append(f"{x:.2f}/{dz:+.2f}: {type(e).__name__}"[:60])
+    if errs:
+        import sys
+        print(f"[primitives] cloth approach {arm.side}: no via route (" + "; ".join(errs[:4]) + ")", file=sys.stderr, flush=True)
+    return arm.interp(q0, q)
+
+
 def _plan_cloth(plan: dict, s: dict, stance, q0, home, log):
     """cloth phases -> executor steps: per arm one IK branch (top-down hand, finger yaw tried in CLOTH_YAWS) carries
     straight lines through all phase points; approach and return home in joint space; both arms merged per phase"""
@@ -832,8 +863,8 @@ def _plan_cloth(plan: dict, s: dict, stance, q0, home, log):
                     continue
                 seen.add(key)
                 try:
-                    app = arm.interp(q0, q)
-                    segs, qq, Rk = [], q, Rc
+                    app = _cloth_approach(arm, q0, q, P[0], Rc)
+                    segs, qq, Rk = [], app[-1], Rc     # the approach may end on another IK solution of P[0] (via march)
                     for a_, b_ in zip(P[:-1], P[1:]):
                         # the hand may turn about the vertical between phases (the cloth pin keeps world offsets, the
                         # towel does not turn with the hand): first the current finger yaw, then the others

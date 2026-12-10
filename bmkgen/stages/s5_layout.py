@@ -2264,6 +2264,43 @@ def short_hint(rej: dict, tries: int):
     return k, n, hint
 
 
+def asset_variant_layouts(ctx, w, acc: list, tdir: Path) -> list:
+    """project layout.asset_variants {asset id: [variant ids]} (12-10 dfm_table, user rule: the layouts of a BMK keep the
+    SAME start positions and differ in the asset's style): copies of the first sampled layout, one per further variant,
+    the asset swapped (same prim, pose, stance, targets). Variants must match the asset's size (s0 / s1 bbox within
+    VARIANT_SIZE_TOL_M): pose, grasp points and judge geometry are then the same. Sample with per_task 1."""
+    import copy
+    var = (((getattr(ctx.p, "raw", None) or {}).get("layout") or {}).get("asset_variants")) or {}
+    if not var or not acc:
+        return []
+    base = acc[0]
+    n = max(len(v) for v in var.values())
+    out = []
+    used = {L.name for L in acc}
+    for k in range(1, n):
+        swap = {a: vs[k] for a, vs in var.items() if k < len(vs) and vs[k] != a}
+        if not any(pl.asset_id in swap for pl in base.placements):
+            continue
+        for a, b in swap.items():
+            sa, sb = w.asset(a).size, w.asset(b).size
+            if max(abs(float(x) - float(y)) for x, y in zip(sa, sb)) > VARIANT_SIZE_TOL_M:
+                raise ValueError(f"layout.asset_variants: {b} size {list(sb)} differs from {a} {list(sa)}")
+        L = copy.deepcopy(base)
+        L.name = next(f"L{j}" for j in range(100) if f"L{j}" not in used)
+        used.add(L.name)
+        for pl in L.placements:
+            if pl.asset_id in swap:
+                pl.asset_id = swap[pl.asset_id]
+        L.params["asset_variant"] = {"of": base.name, "swap": swap}
+        L.save(tdir / f"{L.name}.json")
+        out.append(L)
+        ctx.log(f"[s5] {tdir.name}: {L.name} = {base.name} with {swap}")
+    return out
+
+
+VARIANT_SIZE_TOL_M = 0.005
+
+
 def run(ctx) -> dict:
     """s5 with the plan checks on layout.ik_backend (default cpu) unless env BMKGEN_IK is set (workers fork)"""
     from .. import kin_fast
@@ -2342,6 +2379,7 @@ def _run(ctx) -> dict:
             if not L.name:
                 L.name = next(free)
             L.save(tdir / f"{L.name}.json")
+        acc += asset_variant_layouts(ctx, w, acc, tdir)
         unsup = sorted({L.checks["plan"]["detail"]["error"][:120] for L in acc
                         if (L.checks.get("plan") or {}).get("detail", {}).get("unsupported")})
         summary["tasks"][t.task_id] = {"template": t.template, "mobile": t.requires_mobile, "accepted": len(acc),

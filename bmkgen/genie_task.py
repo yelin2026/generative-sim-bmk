@@ -110,7 +110,17 @@ def yaw_quat(deg: float) -> List[float]:
 
 # ----------------------------------------------------------------------------- geometry for bindings
 def task_bindings(task: TaskSpec, layout: Layout) -> dict:
-    return {**task.bindings, **(layout.params.get("bindings") or {})}
+    b = {**task.bindings, **(layout.params.get("bindings") or {})}
+    swap = (layout.params.get("asset_variant") or {}).get("swap") or {}
+    if swap:                            # s5 asset_variant_layouts: the bound asset ids follow the swapped placements
+        def _sw(v):
+            if isinstance(v, str):
+                return swap.get(v, v)
+            if isinstance(v, list):
+                return [_sw(x) for x in v]
+            return v
+        b = {k: _sw(v) for k, v in b.items()}
+    return b
 
 
 def surface(scene: SceneMeta, name: str):
@@ -968,6 +978,62 @@ def plate_mesh(poly, plane, offset: float, thick: float):
     return pts, cnt, idx
 
 
+def plate_boxes(poly, plane, offset: float, thick: float, strip: float = 0.02):
+    """the plate of plate_mesh as convex boxes: horizontal strips `strip` deep, each cut to the x intervals the polygon
+    covers over the whole strip, vertically equal strips merged. Returns [(center xyz, size xyz, quat wxyz)].
+    Deformables need it (12-10 dt_towel, meeting table): the triangle prism of plate_mesh (unshared vertices, sliver
+    triangles) let cloth nodes pass through: 457 of 777 towel nodes fell into a plate-only table, and with the table plane
+    below it a corner caught in the plate and started folded over (dog-ear), so the fold's corner pairs were 7 cm off.
+    The towel on one box lies flat (0.0 mm spread)."""
+    import math as _m
+    from shapely.geometry import LineString
+    a, b, c = plane
+    polys = list(poly.geoms) if poly.geom_type == "MultiPolygon" else [poly]
+    nz = 1.0 / _m.sqrt(a * a + b * b + 1.0)
+    nx, ny = -a * nz, -b * nz
+    ang = _m.acos(max(-1.0, min(1.0, nz)))           # rotation z -> plane normal about axis (-ny, nx, 0)
+    ax_l = _m.hypot(nx, ny)
+    q = (1.0, 0.0, 0.0, 0.0) if ax_l < 1e-9 else (_m.cos(ang / 2), -ny / ax_l * _m.sin(ang / 2), nx / ax_l * _m.sin(ang / 2), 0.0)
+    rows = []
+    for pg in polys:
+        if pg.geom_type != "Polygon" or pg.area < 1e-4:
+            continue
+        x0, y0, x1, y1 = pg.bounds
+        y = y0
+        while y < y1 - 1e-6:
+            ya, yb = y, min(y + strip, y1)
+            ivs = None
+            for yy in (ya + 1e-4, (ya + yb) / 2, yb - 1e-4):
+                g = pg.intersection(LineString([(x0 - 1, yy), (x1 + 1, yy)]))
+                segs = [] if g.is_empty else [list(t.coords) for t in (g.geoms if hasattr(g, "geoms") else [g])
+                                               if t.geom_type == "LineString"]
+                cur = sorted((min(s_[0][0], s_[-1][0]), max(s_[0][0], s_[-1][0])) for s_ in segs)
+                if ivs is None:
+                    ivs = cur
+                else:
+                    ivs = [(max(p0, r0), min(p1, r1)) for p0, p1 in ivs for r0, r1 in cur if min(p1, r1) - max(p0, r0) > 0.01]
+            rows.append((ya, yb, [iv for iv in (ivs or []) if iv[1] - iv[0] > 0.01]))
+            y = yb
+    out, open_ = [], {}
+    for ya, yb, ivs in rows + [(None, None, [])]:
+        keys = {(round(i0, 3), round(i1, 3)) for i0, i1 in ivs}
+        for k in list(open_):
+            if k not in keys or open_[k][1] != ya:
+                y_lo, y_hi = open_.pop(k)
+                out.append((k, y_lo, y_hi))
+        for k in keys:
+            if k in open_:
+                open_[k] = (open_[k][0], yb)
+            else:
+                open_[k] = (ya, yb)
+    boxes = []
+    for (i0, i1), y_lo, y_hi in out:
+        cx, cy = (i0 + i1) / 2, (y_lo + y_hi) / 2
+        top = a * cx + b * cy + c + offset
+        boxes.append(((cx - nx * thick / 2, cy - ny * thick / 2, top - nz * thick / 2), (i1 - i0, y_hi - y_lo, thick), q))
+    return boxes
+
+
 _OFF: Dict[str, List[str]] = {}
 
 
@@ -1051,6 +1117,26 @@ def write_wrapper(ctx, name: str, scene_usd: str, moved: List[str], freeze: Opti
             Sdf.AttributeSpec(root, "xformOpOrder", Sdf.ValueTypeNames.TokenArray, variability=Sdf.VariabilityUniform).default = \
                 Vt.TokenArray(["xformOp:transform"])
         for pt in plates:
+            if pt.get("boxes"):
+                from pxr import Gf
+                nm = re.sub(r'[^A-Za-z0-9_]', '_', pt['name'])
+                grp = Sdf.CreatePrimInLayer(layer, f"/World/BmkFlatSupports/{nm}")
+                grp.specifier = Sdf.SpecifierDef
+                grp.typeName = "Xform"
+                for j, (ctr, size, q) in enumerate(plate_boxes(pt["poly"], pt["plane"], pt["offset"], rules.FLAT_SUPPORT_THICK_M)):
+                    bs = Sdf.CreatePrimInLayer(layer, f"/World/BmkFlatSupports/{nm}/b{j:03d}")
+                    bs.specifier = Sdf.SpecifierDef
+                    bs.typeName = "Cube"
+                    bs.SetInfo("apiSchemas", Sdf.TokenListOp.Create(prependedItems=["PhysicsCollisionAPI"]))
+                    for n, tp, v in (("size", Sdf.ValueTypeNames.Double, 1.0),
+                                     ("xformOp:translate", Sdf.ValueTypeNames.Double3, Gf.Vec3d(*ctr)),
+                                     ("xformOp:orient", Sdf.ValueTypeNames.Quatd, Gf.Quatd(q[0], Gf.Vec3d(*q[1:]))),
+                                     ("xformOp:scale", Sdf.ValueTypeNames.Double3, Gf.Vec3d(*size)),
+                                     ("visibility", Sdf.ValueTypeNames.Token, "invisible")):
+                        Sdf.AttributeSpec(bs, n, tp).default = v
+                    Sdf.AttributeSpec(bs, "xformOpOrder", Sdf.ValueTypeNames.TokenArray, variability=Sdf.VariabilityUniform).default = \
+                        Vt.TokenArray(["xformOp:translate", "xformOp:orient", "xformOp:scale"])
+                continue
             P, C, I = plate_mesh(pt["poly"], pt["plane"], pt["offset"], rules.FLAT_SUPPORT_THICK_M)
             if not C:
                 continue
@@ -1130,6 +1216,10 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
     lock = scene_prop_arts(ctx, scene_usd) if p.scene.get("freeze_props") else {}
     enable = disabled_colliders(ctx, scene_usd) if p.scene.get("enable_collisions") else []
     plates = flat_plates(ctx, scene, moved) if p.scene.get("flat_supports") else []
+    # scene.flat_support_boxes (default: on when the project has a cloth asset): the plates as convex boxes (plate_boxes)
+    if p.scene.get("flat_support_boxes", any(isinstance(x, dict) and x.get("cloth") for x in p.assets)):
+        for pt in plates:
+            pt["boxes"] = True
     if plates:                         # objects on a plated surface start on the plate (s5 placed them on the plane)
         on = {pt["name"]: pt["offset"] for pt in plates}
         for o, pl in zip(objs, layout.placements):

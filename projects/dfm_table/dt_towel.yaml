@@ -1,0 +1,57 @@
+# dfm_table BMK-1 (12-10): towel fold on the SimReady meeting-room table, G2 fixed stance; baseline for the cloth speed-up work
+name: dt_towel
+out: "{assets_root}/bmkgen_out/20261210_dfm_table/dt_towel"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/kosmo/5_meeting_room/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/kosmo/5_meeting_room/bmk/genie_g2
+  genie_scene_usd: simready/scenes/kosmo/5_meeting_room/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+assets:
+  # 0.36 x 0.20 m: the meeting-room stance is >= 0.485 m from the table edge and the top-down reach ends at 0.75 m, so a
+  # towel deeper than ~0.21 m puts the far pinches out of reach (0.32 x 0.24: 0 of 1500 layouts plannable, 12-10)
+  - {id: towel, path: "{assets_root}/objects/bmkgen_cloth/dt_towel_l1/proxy.usda",
+     cloth: {usd: "{assets_root}/objects/bmkgen_cloth/dt_towel_l1/cloth.usda", spec: {size: [0.36, 0.20], color: [0.30, 0.52, 0.78]}},
+     provided: {annotation: {category: towel, name_zh: 毛巾, aliases: [towel]},
+                physics: {params: {mass_kg: 0.05, static_friction: 0.8, dynamic_friction: 0.6}}}}
+  # layouts L1 / L2 = L0 with these towels (layout.asset_variants): same size, other look and cloth
+  - {id: towel_hand, path: "{assets_root}/objects/bmkgen_cloth/dt_towel_hand/proxy.usda",
+     cloth: {usd: "{assets_root}/objects/bmkgen_cloth/dt_towel_hand/cloth.usda",
+             spec: {size: [0.36, 0.20], color: [0.95, 0.95, 0.91], pattern: stripes, density: 220.0, bend: 0.0025}},
+     provided: {annotation: {category: towel, name_zh: 擦手巾, aliases: [hand towel, towel]},
+                physics: {params: {mass_kg: 0.06, static_friction: 0.8, dynamic_friction: 0.6}}}}
+  - {id: towel_napkin, path: "{assets_root}/objects/bmkgen_cloth/dt_towel_napkin/proxy.usda",
+     cloth: {usd: "{assets_root}/objects/bmkgen_cloth/dt_towel_napkin/cloth.usda",
+             spec: {size: [0.36, 0.20], color: [0.74, 0.86, 0.88], pattern: plain, density: 150.0, bend: 0.0015}},
+     provided: {annotation: {category: towel, name_zh: 餐巾, aliases: [napkin, cloth napkin, towel]},
+                physics: {params: {mass_kg: 0.03, static_friction: 0.7, dynamic_friction: 0.5}}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+  init_state: {body_state: [-0.6981123166979405, 1.3523379066598955, -0.45, 0.0, 0.0]}   # waist leant forward (top-down towel reach)
+  posture: false
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: bmk1_fold_towel, template: dfm_cloth_fold, src: S03, bind: {obj: towel}, name_zh: "BMK-1 会议室：毛巾对折", zh: ["把铺平的毛巾对折"], en: ["Fold the spread-out towel in half."]}
+layout: {host: gpu8b, per_task: 1, min_layouts: 3, asset_variants: {towel: [towel, towel_hand, towel_napkin]}, n_try: 3000, cloth_fwd_max: 0.68}
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 26100}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "柔性桌面 BMK-1 毛巾对折"}
