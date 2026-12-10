@@ -397,7 +397,7 @@ for nm, sc, sup, port, room in (("sr33_room_art5", "room", "S02", 26500, "酒店
 # 12-10: PLC-6 kraft tag failed s1b grasp_hold twice (close push 12.1 mm > 10): the tags are 5.3 cm solid blocks, the
 # provided width 0.012 pre-opens too little -> own project with width 0.053 (blue / white keep theirs: accept running)
 PGK = PG.replace("width_m: 0.012", "width_m: 0.053")
-proj("sr33_meet_price6", "meet", [f{{id: price_kraft, path: {K}/PriceKraft/asset.usda,  + PGK + }],
+proj("sr33_meet_price6", "meet", [f'{{id: price_kraft, path: "{K}/PriceKraft/asset.usda", ' + PGK + '}'],
      [t("plc6_price_kraft", "place_move", "S03", "{obj: price_kraft}", "把牛皮纸盒款价签挪到桌上标记的位置",
         "Move the kraft-box price tag to the marked spot on the table.", "PLC-6 会议室：牛皮纸盒价签放到标记处", dst="S03")],
      host="gpu8b", port=26750, title="PLC-6 会议室 牛皮纸价签放到标记处", layout_extra=", irm: false, zone_r: [0.40, 0.66], oriented_place: true")
