@@ -360,7 +360,7 @@ proj("sr33_meet_price", "meet", [f'{{id: price_blue, path: "{K}/PriceBlue/asset.
         "Move the kraft-box price tag to the marked spot on the table.", "PLC-6 会议室：牛皮纸盒价签放到标记处", dst="S03"),
       t("plc7_price_white", "place_move", "S03", "{obj: price_white}", "把白盒款价签挪到桌上标记的位置",
         "Move the white-box price tag to the marked spot on the table.", "PLC-7 会议室：白盒价签放到标记处", dst="S03")],
-     host="gpu8b", port=26300, title="sr33 会议室 价签放到标记处", layout_extra=", irm: false, zone_r: [0.40, 0.85], oriented_place: true")
+     host="gpu8b", port=26300, title="sr33 会议室 价签放到标记处", layout_extra=", irm: false, zone_r: [0.40, 0.66], oriented_place: true")
 # GRS-2: dining / lobby tables had no stance with room for the basket -> the empty meeting table
 proj("sr33_meet_grs2", "meet", [f'{{id: basket, path: "{R}/real2sim_045067700e6af67312083e392493dec7/asset.usda", rigid: true}}',
                                f"shake_caramel={R}/real2sim_601ea1ec843e400aa8ec87d04e6c4656/asset.usda",
