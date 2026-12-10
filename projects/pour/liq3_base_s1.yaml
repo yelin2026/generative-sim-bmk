@@ -1,0 +1,54 @@
+# LIQ-3 橙汁倒进碗 — 基线（现有代码，样式 s1 单独从头求解，用来和样式迁移比速度）
+name: liq3_base_s1
+out: "{assets_root}/bmkgen_out/20261210_pour/liq3_base_s1"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/store/return_juice_tbl/background.usda"
+  genie_scene_dir: background/sandbox/store/return_juice_tbl
+  genie_scene_usd: background/sandbox/store/return_juice_tbl/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_a2_tbl_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: glass, path: "{assets_root}/objects/behavior1k_dec/water_glass/zbridw/usd/zbridw_fluid.usda", keep_colliders: true,
+     provided: {annotation: {category: cup, name_zh: 菱格刻花玻璃杯, aliases: [glass of orange juice, glass, cup]}}}
+  - {id: bowl, path: "{assets_root}/objects/behavior1k_dec/bowl/tvtive/usd/tvtive_fluid.usda", keep_colliders: true,
+     provided: {annotation: {category: bowl, name_zh: 青花瓷碗, aliases: [bowl]}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  physics_step: 120
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: [pour]
+  require_mobile_share: 0.0
+  max_tasks: 1
+  pour:
+    template: "{assets_root}/objects/behavior1k_dec/water_glass/zbridw/usd/zbridw_fluid_tpl.usda"
+    sources: [glass]
+    receivers: [bowl]
+    surfaces: [S12]
+    min_in: 0.7
+    max_spill: 0.10
+    grasp: body
+    put_back: false
+    name_zh: "LIQ-3 橙汁倒进碗"
+    zh: ["把杯子里的橙汁倒进碗里"]
+    en: ["Pour the orange juice from the glass into the bowl."]
+layout: {host: gpu8b, per_task: 3, min_layouts: 1, n_try: 3000}
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 21820}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"

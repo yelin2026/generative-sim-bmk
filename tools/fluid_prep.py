@@ -209,6 +209,25 @@ def write_walls(usd: str, scale: float, bottom_t: float = 0.005, bottom_up: floa
     cube.AddTranslateOp().Set(Gf.Vec3d(c[0], c[1], floor + bottom_up - bottom_t / 2))
     cube.AddScaleOp().Set(Gf.Vec3f(2 * rb, 2 * rb, bottom_t))
     UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
+    # the container's own colliders are off: a foot ring / thick glass base below the fillable floor had no collider,
+    # the body stood on the Bottom box sunk into the table (12-10 LIQ-3: bowl 5.3 cm, glass 1.8 cm; s7 start drop).
+    # A solid base box from the lowest visual point up to the Bottom box (square inscribed in the base outline)
+    vis = _meshes(r, lambda p: "fillable" not in p.GetName() and not p.HasAPI(UsdPhysics.CollisionAPI)
+                  and "visuals" in str(p.GetPath()) and "fluid_walls" not in str(p.GetPath()))
+    b_top = floor + bottom_up - bottom_t
+    if len(vis):
+        z_lo = float(vis[:, 2].min())
+        if b_top - z_lo > 0.002:
+            near = vis[vis[:, 2] <= z_lo + 0.005, :2] - c
+            rf = float(np.hypot(near[:, 0], near[:, 1]).max()) if len(near) >= 3 else slabs[0][2]
+            side = max(0.02, min(2 * rf, 2 * rb) / math.sqrt(2))
+            base = UsdGeom.Cube.Define(ost, g.GetPath().AppendChild("Base"))
+            base.CreateSizeAttr(1.0)
+            base.CreatePurposeAttr(UsdGeom.Tokens.guide)
+            base.AddTranslateOp().Set(Gf.Vec3d(c[0], c[1], (z_lo + b_top) / 2))
+            base.AddScaleOp().Set(Gf.Vec3f(side, side, b_top - z_lo))
+            UsdPhysics.CollisionAPI.Apply(base.GetPrim())
+            print(f"base: {b_top - z_lo:.3f} m solid base under the floor (bottom z {z_lo:.3f}, side {side:.3f})")
     r_rim = max(x[2] for x in slabs[-3:]) * scale
     r.SetCustomDataByKey("bmkgen_cavity", {"r_in": round(r_rim, 4)})
     lay.Save()
