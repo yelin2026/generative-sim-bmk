@@ -960,9 +960,12 @@ class _Gripper:
         # open position and get the same target, a coupled joint left at 0 is snapped 2 cm by the mimic -> PhysX blow-up
         self.jds = [self.robot.get_dof_index(j) for j in (rig.get("drive_joints") or [rig["drive_joint"]]) + list(rig.get("mimic_joints") or [])]
         self.jd = self.jds[0]
-        self.gb = RigidPrim(f"{R}/{rig['base_link']}")
+        # rig keep_link_xforms (Franka Panda: links nested below their parent link): Isaac's RigidPrim rewrites the
+        # link's xformOpOrder after play -> PhysX re-parses the child bodies and drops its tensor views
+        kx = {"reset_xform_properties": False} if rig.get("keep_link_xforms") else {}
+        self.gb = RigidPrim(f"{R}/{rig['base_link']}", **kx)
         self.gb.initialize()
-        self.padv = {k: RigidPrim(f"{R}/{n}") for k, n in enumerate(rig["pad_links"])}
+        self.padv = {k: RigidPrim(f"{R}/{n}", **kx) for k, n in enumerate(rig["pad_links"])}
         for v in self.padv.values():
             v.initialize()
         self.T_cen_in_gb, self.pads = T_cen_in_gb, pads

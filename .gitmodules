@@ -14,3 +14,7 @@
 	path = robots/unitree_g1
 	url = git@github.com:yelin2026/bmk-robot-unitree-g1.git
 	branch = main
+[submodule "robots/franka_panda"]
+	path = robots/franka_panda
+	url = git@github.com:yelin2026/bmk-robot-franka-panda.git
+	branch = main

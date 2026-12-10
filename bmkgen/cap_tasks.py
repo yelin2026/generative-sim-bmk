@@ -293,6 +293,16 @@ def _stance_samplers(robot) -> bool:
     return bool(p is not None and p.uses_stance_samplers(robot))
 
 
+def _plugin_sampler(robot, name):
+    """the robot plugin's own s5 sampler of a capability sampler name (RobotPlugin.s5_samplers) or None"""
+    k = (robot or {}).get("kind")
+    if k in (None, "", "g2", "generic"):
+        return None
+    from . import robot_api
+    p = robot_api.stage_plugin(robot)
+    return (getattr(p, "s5_samplers", None) or {}).get(name) if p is not None else None
+
+
 def sample(S):
     """s5_layout.Sampler -> Layout for a capability template"""
     tp = CAP_TEMPLATES[S.t.template]
@@ -300,8 +310,9 @@ def sample(S):
     if _stance_samplers(S.w.ctx.p.robot):   # G1 / plugin robots (R1 Pro): no IRM, own stance rules (robots/g1_layouts.py)
         from .robots import g1_layouts
         fn = g1_layouts.SAMPLERS.get(tp["sampler"], fn)
-    L = fn(S, tp)
-    if tp["sampler"] in IRM_RESTANCE:
+    own = _plugin_sampler(S.w.ctx.p.robot, tp["sampler"])   # RobotPlugin.s5_samplers (Franka Panda: fixed mounts)
+    L = (own or fn)(S, tp)
+    if tp["sampler"] in IRM_RESTANCE and own is None:
         L = _irm_restance(S, L)
     return L
 

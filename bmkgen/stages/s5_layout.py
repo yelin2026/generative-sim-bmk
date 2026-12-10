@@ -1853,12 +1853,16 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
     held_rect = None
     if held is not None:
         held_rect = rect_fp(held["lo"], held["hi"])[0]
-    cl["robot_start"] = round(g_obs.rect_clearance(L.robot_xy, math.radians(L.robot_yaw_deg), fp), 4)
-    ok = cl["robot_start"] >= rules.ROBOT_START_CLEARANCE_M
-    for si, (x, y, yaw) in enumerate(pts[1:]):
-        c = g_obs.rect_clearance((x, y), yaw, fp)
-        cl[f"stance_{si}"] = round(c, 4)
-        ok &= c >= rules.ROBOT_START_CLEARANCE_M
+    ok = True
+    if L.params.get("fixed_mount"):      # robot clamped on / standing at the support (Franka Panda table / pedestal):
+        cl["robot_start"], cl["fixed_mount"] = None, True   # its footprint overlaps the support by design; the plugin sampler placed it
+    else:
+        cl["robot_start"] = round(g_obs.rect_clearance(L.robot_xy, math.radians(L.robot_yaw_deg), fp), 4)
+        ok = cl["robot_start"] >= rules.ROBOT_START_CLEARANCE_M
+        for si, (x, y, yaw) in enumerate(pts[1:]):
+            c = g_obs.rect_clearance((x, y), yaw, fp)
+            cl[f"stance_{si}"] = round(c, 4)
+            ok &= c >= rules.ROBOT_START_CLEARANCE_M
     for prim, f in floor.items():
         cfp, off = rect_fp(f["lo"], f["hi"])
         yaw = math.radians(f["yaw_deg"])
