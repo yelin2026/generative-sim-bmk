@@ -811,7 +811,9 @@ def _s_cloth_flat(S, tp):
     yaw = st[2] + math.pi / 2 + math.radians(float(S.rng.uniform(-CLOTH_YAW_JITTER_DEG, CLOTH_YAW_JITTER_DEG)))
     # >= CLOTH_FOLD_EDGE_M from the table edges: the fold drags the bottom layer towards the robot (12-05 L0: the near
     # edge lay 0-3 cm from the edge, went over it and the towel slid onto the floor)
-    tpl, _ = _place_rect(S, src, st, tid, removed, S5._sector(st[:2], st[2], r=(0.58, 0.70), ang=22.0), yaw, edge=CLOTH_FOLD_EDGE_M)
+    # towel centre 0.48-0.70 m out: the far pinches of a fold on a tall table are out of top-down reach at 0.58+ (12-10 sr33
+    # DFM-2: 0 of 1500 layouts; 10 cm closer plans), the s5 host fold check (reach_check.cloth_fold) drops the far ones
+    tpl, _ = _place_rect(S, src, st, tid, removed, S5._sector(st[:2], st[2], r=(0.48, 0.70), ang=22.0), yaw, edge=CLOTH_FOLD_EDGE_M)
     top = tpl.xyz[2] + float(ta.lo[2])
     hx, hy = float(ta.size[0]) / 2, float(ta.size[1]) / 2
     c, s_ = math.cos(math.radians(tpl.yaw_deg)), math.sin(math.radians(tpl.yaw_deg))
