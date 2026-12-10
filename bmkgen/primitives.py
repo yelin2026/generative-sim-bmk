@@ -711,6 +711,11 @@ CLOTH_FOLD_REL_M = 0.025      # fold: hand above the table at release
 CLOTH_FOLD_OVER_M = 0.01      # fold: carry the corner this far past the near corner (12-05 L0: released on it at 2.9 cm,
                               # the top layer then sprang back towards the fold to 6.3 cm)
 CLOTH_RETREAT_UP_M = 0.30     # fold: hands this high above the table before going home
+# ... but no higher than this (base_link frame z): a top-down hand far forward cannot reach 0.30 m over a tall table
+# (12-10 sr33 DFM-2: dining table 18 cm taller than nine_dfm2's, hover_high 1.19 m, 0 of 1500 layouts plannable;
+# the 6 accepted nine_dfm2 fold layouts used 1.012 m), and at least CLOTH_HIGH_MIN_ABOVE_M over the pinch hover
+CLOTH_HIGH_MAX_Z = 1.02
+CLOTH_HIGH_MIN_ABOVE_M = 0.05
 CLOTH_YAWS = (0.0, 90.0, 45.0, -45.0, 135.0)   # top-down hand: finger axis in the base frame
 
 
@@ -778,9 +783,11 @@ def cloth_fold_phases(s, stance) -> List[dict]:
     def at(f):
         return {sd: [round(float(v), 4) for v in f(*pts[sd])] for sd in pts}
     mid = lambda g, t: [(g[0] + t[0]) / 2, (g[1] + t[1]) / 2, top + CLOTH_FOLD_ARC_M]  # noqa: E731
+    high = max(min(top + CLOTH_RETREAT_UP_M, BASE_Z_M + CLOTH_HIGH_MAX_Z),
+               top + CLOTH_GRASP_H + CLOTH_HOVER_M + CLOTH_HIGH_MIN_ABOVE_M)
     # approach high, then straight down: the joint-space approach to a low hover brushed the towel before the pinch
     # (12-05 accept L3/L4: corner moved 4 cm and the cloth lifted 1.6 cm before the grippers closed)
-    return [{"name": "hover_high", "pts": at(lambda g, t: [g[0], g[1], top + CLOTH_RETREAT_UP_M])},
+    return [{"name": "hover_high", "pts": at(lambda g, t: [g[0], g[1], high])},
             {"name": "hover", "pts": at(lambda g, t: [g[0], g[1], g[2] + CLOTH_HOVER_M]), "slow": True},
             {"name": "descend", "pts": at(lambda g, t: g), "grip": "closed", "n": 3, "slow": True},
             {"name": "lift", "pts": at(lambda g, t: [g[0], g[1], top + CLOTH_FOLD_LIFT_M]), "slow": True},
@@ -792,7 +799,7 @@ def cloth_fold_phases(s, stance) -> List[dict]:
             {"name": "settle", "pts": at(lambda g, t: [t[0], t[1], top + CLOTH_FOLD_REL_M]), "grip": "open", "n": 4},
             # straight up well clear before the joint-space way home: the forearms swept the released towel off the table
             # (12-05 L2: the whole towel ended on the floor during cloth_home)
-            {"name": "retreat", "pts": at(lambda g, t: [t[0], t[1], top + CLOTH_RETREAT_UP_M])}]
+            {"name": "retreat", "pts": at(lambda g, t: [t[0], t[1], high])}]
 
 
 def _plan_cloth(plan: dict, s: dict, stance, q0, home, log):
