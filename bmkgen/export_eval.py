@@ -158,6 +158,52 @@ def _code_version(repo: Path) -> str:
         return ""
 
 
+def package_t_max(art: Path, entries: list, pdir: Path, cal: dict, log=print) -> dict:
+    """t_max of each packaged task from the reference runs of the base layouts IN THE PACKAGE (s9's calibrated t_max
+    covers every accepted layout of the task, also those --pick / --max-layouts leave out: 12-10 HRI-1 L1, not
+    packaged, ran 92.6 s and lifted the delivered t_max 110 -> 190 s). Only lowers it, never below
+    s9_judge.oracle_t_max of the packaged runs (T_MAX_FACTOR x the slowest); rewrites the packaged card, problems.json
+    final StepOut and the entries' t_max_steps. Returns {task_id: (s9 t_max, packaged t_max)} for the changed tasks"""
+    from .stages import s9_judge as S9
+    done = {}
+    for tid in sorted({x["task_id"] for x in entries}):
+        es = [x for x in entries if x["task_id"] == tid]
+        base = [x for x in es if x["split"] == "base"]
+        c = cal.get(tid) or {}
+        if not base or not c.get("validated") or c.get("t_max_s") is None:
+            continue
+        hz = float(base[0].get("control_hz", 30.0))
+        sums = []
+        for x in base:
+            f = art / "s8_oracle" / tid / f"{x['layout']}_summary.json"
+            if not f.exists():
+                sums = []
+                break
+            sums.append(json.loads(f.read_text()))
+        if not sums:
+            continue
+        t, _ = S9.oracle_t_max(sums, hz)
+        if t is None or t >= float(c["t_max_s"]):
+            continue
+        card = pdir / "cards" / f"{tid}.yaml"
+        if card.exists():
+            card.write_text(S9.card_with_t_max(card.read_text(), t))
+        for x in es:
+            steps = int(round(t * float(x.get("control_hz", 30.0))))
+            x["t_max_steps"] = steps
+            for pp in x.get("_pkg_problems") or []:
+                pj = json.loads(Path(pp).read_text())
+                for prob in pj.values():
+                    for act in prob.get("Acts") or []:
+                        al = act.get("ActionList") or []
+                        if al and isinstance(al[-1], dict) and "StepOut" in al[-1]:
+                            al[-1]["StepOut"] = steps
+                Path(pp).write_text(json.dumps(pj, indent=2))
+        done[tid] = (float(c["t_max_s"]), t)
+        log(f"[export] {tid}: t_max {float(c['t_max_s']):.0f} s (all accepted layouts) -> {t:.0f} s (packaged layouts)")
+    return done
+
+
 def build_per_task(project_path: str, select: str = "passed", variants: bool = False, dest: Optional[str] = None,
                    tar: bool = True, log=print, max_layouts: Optional[int] = None, pick: Optional[dict] = None) -> List[dict]:
     """one package per task (a task = one BMK with its own manifest, card and layouts); tasks with nothing to export
@@ -239,10 +285,13 @@ def build(project_path: str, select: str = "passed", variants: bool = False, des
         c = cal.get(e["task_id"]) or {}
         if c.get("validated") and c.get("t_max_s") is not None and f"t_max: {float(c['t_max_s'])}" not in card.read_text():
             stale.append(e["task_id"])
+        pkg_problems = []
         for g in genie_files:
             d = root / "genie_sim" / g.relative_to(genie)
             d.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(g, d)
+            if g.name == "problems.json":
+                pkg_problems.append(d)
             if g.suffix in TEXT:
                 clo.scan(g)
         for o in e.get("objects") or []:
@@ -259,7 +308,7 @@ def build(project_path: str, select: str = "passed", variants: bool = False, des
             "t_max_steps": e.get("t_max_steps"), "control_hz": e.get("control_hz", 30.0),
             "gripper_force": gf, "stepout_scale": 1, "objects": e.get("objects"), "scene_usd": e.get("scene_usd"),
             "ref": r, "split": "eval_variant" if "_s" in e["layout"] else "base",
-            "source": "generative-sim-bmk", "project": name,
+            "source": "generative-sim-bmk", "project": name, "_pkg_problems": pkg_problems,
             # judge hook environment of the layout (BMK_HUMAN hand-over person, BMK_CLOTH FEM cloth signals): the runner
             # must set it for the episode, as s7-s9 did
             **({"hook_env": e["hook_env"]} if e.get("hook_env") else {})})
@@ -272,6 +321,9 @@ def build(project_path: str, select: str = "passed", variants: bool = False, des
     (root / "genie_sim_registry" / "robot_init_states.block.py").write_text(m.group(0) + "\n")
     if not entries:
         raise RuntimeError(f"nothing to export from {out} (select={select}): " + "; ".join(skipped[:5]))
+    tmax_note = package_t_max(art, entries, pdir, cal, log)
+    for x in entries:
+        x.pop("_pkg_problems", None)
     (pdir / "manifest.json").write_text(json.dumps(entries, indent=1, ensure_ascii=False))
     # bmkgen-made assets outside the out dir (objects/bmkgen_*: FEM cloth towels bmkgen/cloth.py, posed people
     # bmkgen/human_pose.py) travel with the package: the whole asset dir, not a base asset the evaluating machine has
@@ -331,7 +383,7 @@ def build(project_path: str, select: str = "passed", variants: bool = False, des
         "sim_version": sv.get("id") or sv, "requires": sorted(clo.outside), "ships_mdl": shipped_mdl,
         "genie_registry": [{"file": REGISTRY_REL, "block": "genie_sim_registry/robot_init_states.block.py",
                             "begin": begin, "end": end}],
-        "skipped": skipped, "t_max_not_applied": sorted(set(stale)), **({"runtime": runtime} if runtime else {})}
+        "skipped": skipped, "t_max_not_applied": sorted(set(stale)), "t_max_packaged": tmax_note, **({"runtime": runtime} if runtime else {})}
     hand = str((p.robot or {}).get("hand") or "gripper").lower()
     if hand != "gripper":                # G2 + dexterous hand (robots/agibot_g2): genie robot cfg + robot USD on the evaluator
         ru = str((p.robot or {}).get("usd") or "")
