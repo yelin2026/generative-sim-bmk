@@ -1492,6 +1492,25 @@ def _detour(arm, arms_all: dict, qa, qb):
     return straight
 
 
+_PAIRS: dict = {}
+
+
+def arm_pair(arm) -> dict:
+    """{"left", "right"} Arm objects for arms_gap: arm itself plus the other side (same waist / ik_cfg / hand, cached)"""
+    from . import dexhand
+    other = "left" if arm.side == "right" else "right"
+    key = (arm.ik_cfg, tuple(round(float(v), 6) for v in arm.waist), other, dexhand.ACTIVE)
+    o = _PAIRS.get(key)
+    if o is None:
+        o = _PAIRS[key] = Arm(other, arm.waist, arm.ik_cfg, None)
+    return {arm.side: arm, other: o}
+
+
+def arms_clear(arm, path) -> bool:
+    """the two arms keep rules.ARM_ARM_CLEAR_M along path (14-joint postures; the other arm as held in path)"""
+    return arms_gap(arm_pair(arm), path, stride=2)[0] >= rules.ARM_ARM_CLEAR_M
+
+
 def arms_gap(arms: dict, traj, stride: int = 1):
     """(smallest surface gap [m], its index in traj) between the left and right arm capsules (arm_capsules of
     Arm.link_points: shoulder .. gripper centre, ARM_LINK_RADIUS_M) over the 14-joint postures traj. The two arms are
@@ -1970,7 +1989,7 @@ def expand(plan: dict, log=print) -> List[dict]:
             if s["op"] == "grasp_handle" and j + 1 < len(steps):
                 # door opened and more to do: arm home first (the joint approach from the door posture swept the
                 # open gripper through the item inside the fridge, 12-04 cooler_pick); reach_check.run mirrors it
-                out.append(_jt(arm.interp(q, home), "arm_home"))
+                out.append(_jt(_detour(arm, arm_pair(arm), q, home), "arm_home"))
                 q = home.copy()
             i = j + 1
             continue
@@ -2143,26 +2162,37 @@ def _approach_route(arm, q, path, pre, Rc, keep, log=print, ckeep=None):
     """joint-space approach q -> pre-grasp (path[0]); when its open gripper sweeps through the target object, a hover
     route instead: joint-space to a point above the pre-grasp (APPROACH_HOVER_M), then straight down to the pre-grasp"""
     import numpy as np
-    approach = arm.interp(q, path[0])
+    # 12-09: the moving arm also keeps rules.ARM_ARM_CLEAR_M from the other (resting) arm; G2 has no self-collision
+    # in genie (PLC-3 L11 / FRC-2 L3 / HRI L1 / HRI-1 L3 swept through it). _detour: straight joint path first, then
+    # shoulder-first / wrist-first legs; a branch without a clear route is rejected (next grasp branch)
+    pair = arm_pair(arm)
+    approach = _detour(arm, pair, q, path[0])
     La = [arm.link_points(x) for x in approach]
     d = max(approach_object_intrusion(La, keep), approach_object_intrusion(La, ckeep))
-    if d <= 0:
+    if d <= 0 and arms_clear(arm, approach):
         return approach
-    err = f"approach: open gripper {d:.3f} m into the target object"
+    if d <= 0:
+        err = f"approach: arms {arms_gap(pair, approach, stride=2)[0]:.3f} m apart < {rules.ARM_ARM_CLEAR_M}"
+    else:
+        err = f"approach: open gripper {d:.3f} m into the target object"
     for h in rules.APPROACH_HOVER_M:
         try:
             up = arm.chain(path[0], [np.asarray(pre, float), np.asarray(pre, float) + [0, 0, h]], Rc)
-            route = arm.interp(q, up[-1])
+            route = _detour(arm, pair, q, up[-1])
         except PlanError as e:
             err = f"approach hover {h}: {e}"[:120]
             continue
         down = up[::-1][1:] + [np.asarray(path[0], float)]
         dh = max(approach_object_intrusion([arm.link_points(x) for x in route + down], keep),
                  approach_object_intrusion([arm.link_points(x) for x in route], ckeep))
-        if dh <= 0:
-            log(f"[primitives] approach: joint path {d:.3f} m into the object -> hover {h} m above the pre-grasp")
-            return route + down
-        err = f"approach hover {h}: {dh:.3f} m into the target object"
+        if dh > 0:
+            err = f"approach hover {h}: {dh:.3f} m into the target object"
+            continue
+        if not arms_clear(arm, route + down):
+            err = f"approach hover {h}: arms closer than {rules.ARM_ARM_CLEAR_M} m"
+            continue
+        log(f"[primitives] {err} -> hover {h} m above the pre-grasp")
+        return route + down
     raise PlanError(err)
 
 
@@ -2179,7 +2209,7 @@ def _hover_alt(arm, q, path, pre, Rc, keep, used, stance):
         if len(route) == len(used) and np.allclose(np.asarray(route), np.asarray(used)):
             return None
         L = [arm.link_points(x) for x in route]
-        if approach_object_intrusion(L, keep) > 0:
+        if approach_object_intrusion(L, keep) > 0 or not arms_clear(arm, route):
             continue
         if SCENE is not None and approach_clearance(L, stance, cap=rules.APPROACH_AXIS_SCENE_CLEAR_M + 0.05) < rules.APPROACH_AXIS_SCENE_CLEAR_M:
             continue
