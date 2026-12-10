@@ -1,6 +1,6 @@
 # RoboDojo 物体库（rax RoboDojo assets repo, Assets/Object/RoboDojo）试验 BMK（12-10）：Kosmo 茶室桌面
 # 物体由 bmkgen/robodojo.py 转换到 {assets_root}/objects/robodojo/（Aligned.usda + bmk_provided.json：类别、名称、质量、摩擦）
-# RD-1 把可乐放进收纳筐（同一台面）；RD-2 把果汁盒从南岛台拿到北岛台（移动底盘）
+# RD-1 把酸奶放进收纳筐（同一台面）；RD-2 把果汁盒从南岛台拿到北岛台（移动底盘）
 name: rd_tabletop_g2m
 out: "{assets_root}/bmkgen_out/20261210_robodojo/rd_tabletop_g2m"
 path_map:
@@ -12,8 +12,10 @@ scene:
   genie_scene_dir: background/kosmo_appliances/genie_g2
   provided: {scene_meta: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s2_scene/scene_meta.json"}
 assets:
-  - {id: rd_coke, path: "{assets_root}/objects/robodojo/rigid/bottle/robodojo_bottle_00000/Aligned.usda",
-     provided: {annotation: {name_zh: 可乐}}}
+  # 12-10: the 24.5 cm Coke bottle stood upright in the 7.7 cm tray with its centre above the rim -> in_1 (object
+  # centre inside the cavity box) failed 7/8; a 6.5 cm yogurt cup sits inside the tray
+  - {id: rd_yogurt, path: "{assets_root}/objects/robodojo/rigid/yogurt/robodojo_yogurt_00001/Aligned.usda",
+     provided: {annotation: {name_zh: 酸奶}}}
   - {id: rd_bin, path: "{assets_root}/objects/robodojo/geometry/basket/robodojo_basket_00002/Aligned.usda",
      provided: {annotation: {name_zh: 收纳筐}}}
   # 12-10: the 16 cm bowl got no grasp (wider than the G2 gripper) and no cavity -> juice carton
@@ -31,8 +33,8 @@ tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
-    - {id: rd_coke_in_bin, template: place_in, src: bar_inner_low_counter, bind: {objs: [rd_coke], container: rd_bin},
-       name_zh: "RD-1 把可乐放进收纳筐", zh: ["把台面上的可乐放进收纳筐里"], en: ["Put the Coca-Cola bottle into the storage bin."]}
+    - {id: rd_yogurt_in_bin, template: place_in, src: bar_inner_low_counter, bind: {objs: [rd_yogurt], container: rd_bin},
+       name_zh: "RD-1 把酸奶放进收纳筐", zh: ["把台面上的酸奶放进收纳筐里"], en: ["Put the yogurt cup into the storage bin."]}
     - {id: rd_juice_to_table, template: place_on, src: center_south_island_table, dst: center_north_island_table, bind: {obj: rd_juice},
        name_zh: "RD-2 把果汁盒拿到另一张桌子上", zh: ["把南边岛台上的果汁盒拿到北边的岛台上"], en: ["Take the juice carton from the south island table to the north island table."]}
 layout: {host: gpu8b, per_task: 8, min_layouts: 5, n_try: 6000}
