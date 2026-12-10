@@ -394,9 +394,10 @@ for nm, sc, sup, port, room in (("sr33_room_art5", "room", "S02", 26500, "酒店
 
 # sr33_room_price removed 12-10: room S02 has no stance with a free placing sector (1500/1500)
 
-# 12-10: PLC-6 kraft tag failed s1b grasp_hold twice (close push 12.1 mm > 10): the tags are 5.3 cm solid blocks, the
-# provided width 0.012 pre-opens too little -> own project with width 0.053 (blue / white keep theirs: accept running)
-PGK = PG.replace("width_m: 0.012", "width_m: 0.053")
+# 12-10: PLC-6 kraft tag failed s1b grasp_hold (close push 12.1 mm > 10) -> own project (blue / white: accept running)
+# the tags are a base block + a thin (~4 mm) leaning board whose top edge sits off x = 0 (USD points: kraft -16 mm,
+# blue / white -7 mm); the x = 0 pinch pushed the kraft tag 12 mm -> kraft grasps at x = -0.016
+PGK = PG.replace("pos: [0.0,", "pos: [-0.016,")
 proj("sr33_meet_price6", "meet", [f'{{id: price_kraft, path: "{K}/PriceKraft/asset.usda", ' + PGK + '}'],
      [t("plc6_price_kraft", "place_move", "S03", "{obj: price_kraft}", "把牛皮纸盒款价签挪到桌上标记的位置",
         "Move the kraft-box price tag to the marked spot on the table.", "PLC-6 会议室：牛皮纸盒价签放到标记处", dst="S03")],
