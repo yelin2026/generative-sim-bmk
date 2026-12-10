@@ -1704,6 +1704,11 @@ def _grasp_candidates(step, stance):
     gr = step["grasps"][0] if step.get("grasps") else {"pos": [0, 0, 0], "approach": [0, 0, -1], "closing": [0, 1, 0], "kind": "top"}
     yw = math.radians(step.get("yaw", 0.0) - stance[2])
     rot = lambda v: np.array([math.cos(yw) * v[0] - math.sin(yw) * v[1], math.sin(yw) * v[0] + math.cos(yw) * v[1], v[2]])
+    if gr.get("source") == "code:body_com" and step.get("lie") is None:
+        # s1 body grasps at the COM height come in 4 level approaches: the one most along the base +x (the robot
+        # reaches forward; 12-10 GRS-1: the first, fixed one was sideways for most object yaws, 496 posture rejects)
+        body = [x for x in step["grasps"] if x.get("source") == "code:body_com"]
+        gr = max(body, key=lambda x: float(rot(x["approach"])[0]))
     if step.get("grasp_pref") == "pour" and step.get("grasps"):
         # pour (G2 90d gripper: the approach is normal to the wrist roll j7, so the tilt needs a grasp whose j7 axis is
         # near the tilt axis; the block planner tries every candidate): the handle pinched from the front (horizontal
