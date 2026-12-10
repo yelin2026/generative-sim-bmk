@@ -498,6 +498,14 @@ def step(req):
                             log(event="fix_fail", error=str(e)[:160])
             if w.get("pour_fix") and ARM_IK is not None:
                 st["traj"] = pour_fix(w, tg, st["traj"])
+            if w.get("lift_from_here") and st.get("push_stopped") and ARM_IK is not None and len(q) == 14:
+                # the push stopped early (push_stop): the planned lift starts at the overshoot end -> lift from here
+                try:
+                    p_, R_ = ARM_IK.fk(np.asarray(q, float))
+                    st["traj"] = ARM_IK.chain(np.asarray(q, float), [p_, np.asarray(p_) + [0, 0, float(w["lift_from_here"])]], R_)
+                    info["lift_from_here"] = True
+                except Exception as e:  # noqa: BLE001 - keep the planned lift
+                    log(event="lift_from_here_fail", error=str(e)[:160])
             if w["name"] in LIFT_NAMES:
                 skip = lift_start(st["traj"], tg)
                 if skip:
@@ -523,6 +531,16 @@ def step(req):
             st["traj"], st["k"], st["n"], st["alt_used"] = done + w["alt"], 0, 1, True
             log(event="approach_stall", i=st["i"], jerr=jerr, back=len(done), alt=len(w["alt"]))
             adv = False
+        ps = w.get("push_stop")
+        if ps and not adv:
+            o = (tg.get("objects") or {}).get(ps.get("obj"))
+            if o is not None:
+                ow = bp + Rb @ np.array(o, float)
+                prog = float((ow[:2] - np.asarray(ps["goal"], float)) @ np.asarray(ps["dir"], float))
+                if prog >= -float(ps["tol"]):          # the object is at its goal: stop pushing
+                    st["jhold"] = np.array(q, float) if len(q) == 14 else st["jhold"]
+                    st["k"], adv, st["push_stopped"] = len(traj), True, True
+                    log(event="push_stop", i=st["i"], n=st["n"], prog_cm=round(prog * 100, 1))
         if w.get("touchdown") and st["held_obj"]:
             # dexterous-hand place (primitives: plan hand != gripper): the 2-point pinch lets the item pivot, so stop
             # lowering once its bottom is down - the item rises in the hand by TOUCHDOWN_DZ_M (12-08 wuji_grs1 L0/L3/L5:

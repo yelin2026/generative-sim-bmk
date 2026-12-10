@@ -341,10 +341,10 @@ class HostPlanner:
         np, PR, T = self.np, self.PR, self.T
         from scipy.spatial.transform import Rotation as Rot
         try:
-            pre, a0, a1, post = (np.asarray(v, float) for v in PR.push_points(s, stance))
+            pre, a0, a1p, postp = (np.asarray(v, float) for v in PR.push_points(s, stance))
         except PR.PlanError as e:
             return {"ok": False, "error": str(e)[:300], "kind": "ik"}
-        d = (a1 - a0)[:2] / max(1e-9, float(np.linalg.norm((a1 - a0)[:2])))
+        d = (a1p - a0)[:2] / max(1e-9, float(np.linalg.norm((a1p - a0)[:2])))
         cands = [(a0, PR.frame([0, 0, -1.0], [float(x[0]), float(x[1]), 0.0]), pre)
                  for x in (d, -d, np.array([-d[1], d[0]]), np.array([d[1], -d[0]]))]
         Qg, Qpre, alive, cid, G, R = self.branches(T, cands, q0, self.n_seeds)
@@ -354,14 +354,18 @@ class HostPlanner:
         if not alive.any():
             return {"ok": False, "error": f"push {s.get('obj')}: no IK branch at the contact start", "kind": "ik"}
         N = len(Qg)
-        A0, A1, PO = (np.repeat(v[None], N, 0) for v in (a0, a1, post))
-        for tw in PR.PUSH_TWIST_DEG:
-            R1 = np.einsum("ij,njk->nik", Rot.from_euler("z", tw, degrees=True).as_matrix(), R)
-            Qm, al = self._slerp_march(T, Qg, alive.copy(), A0, A1, R, R1, slack=self.fix_slack())
-            Qu, al = self.march(Qm, al, A1, PO, R1, T=T, slack=self.fix_slack())
-            if al.any():
-                r_ = int(np.nonzero(al)[0][0])
-                return {"ok": True, "q": Qu[r_, T.arm_idx]}
+        # s5 keeps only layouts whose overshoot line plans (room for the closed-loop stop); the executor still falls
+        # back to the plain line (primitives.PUSH_OVERSHOOT_M) for layouts accepted before
+        for ov in getattr(PR, "PUSH_OVERSHOOT_M", (0.0,))[:1]:
+            a1, post = a1p + np.r_[d * ov, 0.0], postp + np.r_[d * ov, 0.0]
+            A0, A1, PO = (np.repeat(v[None], N, 0) for v in (a0, a1, post))
+            for tw in PR.PUSH_TWIST_DEG:
+                R1 = np.einsum("ij,njk->nik", Rot.from_euler("z", tw, degrees=True).as_matrix(), R)
+                Qm, al = self._slerp_march(T, Qg, alive.copy(), A0, A1, R, R1, slack=self.fix_slack())
+                Qu, al = self.march(Qm, al, A1, PO, R1, T=T, slack=self.fix_slack())
+                if al.any():
+                    r_ = int(np.nonzero(al)[0][0])
+                    return {"ok": True, "q": Qu[r_, T.arm_idx]}
         return {"ok": False, "error": f"push {s.get('obj')}: no IK branch for the push line (host, twists "
                                       f"{list(PR.PUSH_TWIST_DEG)})", "kind": "ik"}
 

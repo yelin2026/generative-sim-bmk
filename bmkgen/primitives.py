@@ -1938,40 +1938,62 @@ def push_points(s, stance, tool=None, hand=None):
 
 
 PUSH_TWIST_DEG = (0.0, 30.0, -30.0, 60.0, -60.0)   # hand yaw change along a fingertip push line (tried in order)
+# closed-loop push: the line runs PUSH_OVERSHOOT_M past its planned end (tried first, then the plain line) and the
+# executor stops once the object centre is within PUSH_GOAL_TOL_M of the goal along the push (oracle_server push_stop),
+# then lifts straight up from there. 12-10 sr33 FRC-2: the fingertips slid off the box's face, it moved 0.105 of
+# 0.168 m and stopped 7 cm short of the anchor (judge: touching within 3 cm)
+PUSH_OVERSHOOT_M = (0.04, 0.0)
+PUSH_GOAL_TOL_M = 0.01
+
+
+def push_stop_spec(s, stance) -> dict:
+    """oracle_server push_stop: the object, its goal (world xy) and the push direction (world xy unit vector)"""
+    import numpy as np
+    d = np.subtract(s["goal"][:2], s["xyz"][:2])
+    d = d / max(1e-9, float(np.linalg.norm(d)))
+    return {"obj": s.get("obj"), "goal": [float(v) for v in s["goal"][:2]], "dir": [float(v) for v in d],
+            "tol": PUSH_GOAL_TOL_M}
 
 
 def _plan_push(arm, s, stance, q, log=print):
     """fingertip push: close the gripper, joint-space to above the contact start, down, slide, up, open"""
     import numpy as np
     from scipy.spatial.transform import Rotation as R
-    pre, a0, a1, post = push_points(s, stance)
-    d = (a1 - a0)[:2] / max(1e-9, float(np.linalg.norm((a1 - a0)[:2])))
+    pre, a0, a1p, postp = push_points(s, stance)
+    d = (a1p - a0)[:2] / max(1e-9, float(np.linalg.norm((a1p - a0)[:2])))
     errs = []
-    for xdir in (d, -d, np.array([-d[1], d[0]]), np.array([d[1], -d[0]])):
-        Rc = frame([0, 0, -1.0], [float(xdir[0]), float(xdir[1]), 0.0])
-        for path in arm.branches(a0, Rc, [pre], q)[:24]:     # 6 left 2 of 6 s8 push plans without a branch (11-30)
-            try:
-                approach = arm.interp(q, path[0])
-            except PlanError as e:
-                errs.append(str(e)[:80])
-                continue
-            mv = None
-            # the closed fingertips are yaw-symmetric enough: the hand may turn about the vertical along the line
-            # (12-10 sr33 FRC-2: the wrist roll j7 reached its limit on a fixed-yaw push line in every branch)
-            for tw in PUSH_TWIST_DEG:
-                R1 = R.from_euler("z", tw, degrees=True) * Rc
-                try:
-                    mv = arm.chain(path[-1], [a0, a1], R1, R0=Rc)
-                    up = arm.chain(mv[-1], [a1, post], R1)
-                    break
-                except PlanError as e:
-                    errs.append(f"twist {tw:+.0f}: {e}"[:90])
-                    mv = None
-            if mv is None:
-                continue
-            log(f"[primitives] push {s.get('obj')}: {np.linalg.norm(a1 - a0):.2f} m")
-            return ([_grip("closed", 4), _jt(approach, "approach"), _jt(path, "push_down", slow=True),
-                     _jt(mv, "push", slow=True), _jt(up, "push_up", slow=True), _grip("open", 2)], up[-1])
+    for ov in PUSH_OVERSHOOT_M:
+      a1, post = a1p + np.r_[d * ov, 0.0], postp + np.r_[d * ov, 0.0]
+      for xdir in (d, -d, np.array([-d[1], d[0]]), np.array([d[1], -d[0]])):
+          Rc = frame([0, 0, -1.0], [float(xdir[0]), float(xdir[1]), 0.0])
+          for path in arm.branches(a0, Rc, [pre], q)[:24]:     # 6 left 2 of 6 s8 push plans without a branch (11-30)
+              try:
+                  approach = arm.interp(q, path[0])
+              except PlanError as e:
+                  errs.append(str(e)[:80])
+                  continue
+              mv = None
+              # the closed fingertips are yaw-symmetric enough: the hand may turn about the vertical along the line
+              # (12-10 sr33 FRC-2: the wrist roll j7 reached its limit on a fixed-yaw push line in every branch)
+              for tw in PUSH_TWIST_DEG:
+                  R1 = R.from_euler("z", tw, degrees=True) * Rc
+                  try:
+                      mv = arm.chain(path[-1], [a0, a1], R1, R0=Rc)
+                      up = arm.chain(mv[-1], [a1, post], R1)
+                      break
+                  except PlanError as e:
+                      errs.append(f"twist {tw:+.0f}: {e}"[:90])
+                      mv = None
+              if mv is None:
+                  continue
+              log(f"[primitives] push {s.get('obj')}: {np.linalg.norm(a1 - a0):.2f} m")
+              pj, uj = _jt(mv, "push", slow=True), _jt(up, "push_up", slow=True)
+              if ov > 0:                     # closed loop: stop at the goal, lift from where the hand stopped
+                  pj["push_stop"] = push_stop_spec(s, stance)
+                  uj["lift_from_here"] = float(post[2] - a1[2])
+              log(f"[primitives] push {s.get('obj')}: overshoot {ov:.2f} m (closed-loop stop: {ov > 0})")
+              return ([_grip("closed", 4), _jt(approach, "approach"), _jt(path, "push_down", slow=True),
+                       pj, uj, _grip("open", 2)], up[-1])
     raise PlanError(f"push {s.get('obj')}: no IK branch for the push line " + "; ".join(errs[:3]))
 
 
