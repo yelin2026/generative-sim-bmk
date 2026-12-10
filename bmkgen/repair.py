@@ -39,6 +39,80 @@ PARAM_BOUNDS = {                     # allowed oracle overrides and their ranges
 }
 RESAMPLE_REASONS = ("not_static", "robot_contact_t0", "ik_failed", "plan_error", "no_result_physics")
 
+# 12-10: the knobs the plan builder actually reads (layout.params["repair"], primitives.build_plan / oracle_server /
+# s8). PARAM_BOUNDS above were never read by the planner (only hashed into s8's reuse key). Per object:
+# {"objects": {<asset_id>: {...}}}; the rest at the top level. exec_doctor.py proposes / validates these; nothing else
+# (task, card, judge, code) can be changed by a repair.
+KNOBS = {
+    "objects": {
+        "grasp_kind": {"type": "enum", "values": ["top", "side", "pinch", "handle"],
+                       "about": "use this grasp kind of the asset first (the planner takes the first grasp)"},
+        "grasp_offset_m": {"type": "vec3", "lo": -0.03, "hi": 0.03,
+                           "about": "shift of the grasp point in the object frame (x, y, z)"},
+        "grip_up_m": {"type": "float", "lo": -0.08, "hi": 0.08,
+                      "about": "lying item turned upright: grasp position along its long axis from the centre "
+                               "(smaller = less lever while turning, too small = the hand blocks the insertion)"},
+        "neighbor_clear_m": {"type": "float", "lo": 0.0, "hi": 0.03,
+                             "about": "extra clearance of the open fingers to neighbouring objects (default 0.005)"},
+    },
+    "lift_m": {"type": "float", "lo": 0.05, "hi": 0.25, "about": "lift height after the grasp (default 0.10)"},
+    "slow": {"type": "bool", "about": "every arm segment at the slow pace"},
+    "gripper_force": {"type": "float", "lo": 4.0, "hi": 15.0, "about": "gripper drive force (default rules.GRIPPER_FORCE_DEFAULT = 4; the thermos needed 15)"},
+}
+
+
+def merge_knobs(a: dict, b: dict) -> dict:
+    out = json.loads(json.dumps(a or {}))
+    for k, v in (b or {}).items():
+        if k == "objects" and isinstance(v, dict):
+            o = out.setdefault("objects", {})
+            for aid, kv in v.items():
+                o.setdefault(aid, {}).update(kv or {})
+        else:
+            out[k] = v
+    return out
+
+
+def validate_knobs(p: dict):
+    """(clamped patch, [dropped keys]): unknown keys dropped, numbers clamped to KNOBS"""
+    def one(spec, v):
+        t = spec["type"]
+        if t == "enum":
+            return v if v in spec["values"] else None
+        if t == "bool":
+            return bool(v)
+        if t == "vec3":
+            if not isinstance(v, (list, tuple)) or len(v) != 3:
+                return None
+            return [round(min(max(float(x), spec["lo"]), spec["hi"]), 4) for x in v]
+        return round(min(max(float(v), spec["lo"]), spec["hi"]), 4)
+    out, dropped = {}, []
+    for k, v in (p or {}).items():
+        if k == "objects" and isinstance(v, dict):
+            for aid, kv in v.items():
+                for kk, vv in (kv or {}).items():
+                    spec = KNOBS["objects"].get(kk)
+                    try:
+                        c = one(spec, vv) if spec else None
+                    except (TypeError, ValueError):
+                        c = None
+                    if c is None:
+                        dropped.append(f"objects.{aid}.{kk}")
+                    else:
+                        out.setdefault("objects", {}).setdefault(aid, {})[kk] = c
+        elif k in KNOBS and k != "objects":
+            try:
+                c = one(KNOBS[k], v)
+            except (TypeError, ValueError):
+                c = None
+            if c is None:
+                dropped.append(k)
+            else:
+                out[k] = c
+        else:
+            dropped.append(k)
+    return out, dropped
+
 
 @dc.dataclass
 class FailureRecord:

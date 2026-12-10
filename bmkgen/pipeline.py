@@ -257,6 +257,11 @@ def _hash_inputs(ctx: Ctx, mod, name: str) -> str:
     pd = _plugin_digest(ctx)                       # robot plugin code (bmkgen/robot_api.py); '' for core robots
     if pd:
         h.update(f"plugin={pd}".encode())
+    if getattr(mod, "REPAIR_INPUTS", False):       # per-layout repair overrides (bmkgen/repair.py, exec_doctor.py)
+        od = Path(getattr(ctx, "art", "") or "/nonexistent") / "repair" / "oracle_overrides"
+        for f in sorted(od.glob("*/*.json")) if od.exists() else []:
+            h.update(str(f.relative_to(od)).encode())
+            h.update(f.read_bytes())
     for up in STAGES[:STAGES.index(name)]:
         h.update(ctx.state.get(up, {}).get("out_hash", "").encode())
     return h.hexdigest()[:16]

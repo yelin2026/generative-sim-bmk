@@ -109,6 +109,10 @@ if a.policy == "oracle" or a.check:
             STEPS = TR.expand(PLAN, a.reuse_lib, log=lambda m: log(event="planner", msg=m), event=log)
         else:
             STEPS = PR.expand(PLAN, log=lambda m: log(event="planner", msg=m))
+        if (PLAN.get("repair") or {}).get("slow"):          # repair: every arm segment at the slow pace
+            for _s in STEPS:
+                if _s.get("kind") == "jt":
+                    _s["slow"] = True
     except PR.PlanError as e:
         log(event="plan_error", error=str(e))
         sys.exit(2)

@@ -81,6 +81,9 @@ def mark_hold_provided(ctx, man) -> int:
     return n
 
 
+REPAIR_INPUTS = True        # the plan reads artifacts/repair/oracle_overrides (bmkgen/repair.py KNOBS)
+
+
 def run(ctx) -> dict:
     tasks, layouts, assets, scene, card = load_inputs(ctx)
     keep = {}

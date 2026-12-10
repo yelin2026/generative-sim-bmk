@@ -38,6 +38,14 @@ from . import rules
 
 # ---------------------------------------------------------------- G2 tuned constants (8-GPU host / workstation measured)
 PRE_GRASP_M = 0.12            # pre-grasp: back along the approach direction
+# open fingers vs neighbouring objects (12-10 sr33 GRS-2: three shakes 7.5 cm apart in a basket, the open finger landed
+# on the next shake, the descend stalled and knocked the target out of the basket). Every grasp candidate's open
+# fingers are swept from the pre-grasp to the grasp against the cylinders of the other objects within this radius.
+NEIGHBOR_SCAN_M = 0.25
+FINGER_OPEN_HALF_M = 0.0448 + 0.006   # pad face at full opening + half the finger thickness (finger centre line)
+FINGER_SWEEP_R_M = 0.012              # finger cross-section as a disc (half its ~2 cm width)
+FINGER_NB_CLEAR_M = 0.005             # extra clearance to a neighbour
+FINGER_UP_M = 0.035                   # finger checked from the tip to this far back towards the palm
 TOP_GRASP_FWD_M = 0.01        # top grasp of a round object: 1 cm forward in the base frame so the pads close below the equator
 LIFT_M = rules.LIFT_M         # 0.10
 DRIVE_STALL_CALLS = 10        # oracle drive waypoint: no progress over this many inferences -> move on (as max_n would)
@@ -340,13 +348,23 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
         xyz[2] -= float(layout.params.get("base_floor_dz") or 0.0)
         if (aid, k) in moved:                           # placed earlier in this plan: grasp it where it was put
             xyz, yaw = moved[(aid, k)]["xyz"], moved[(aid, k)]["yaw"]
+        rp = ((P.get("repair") or {}).get("objects") or {}).get(aid) or {}
+        if rp.get("grasp_kind"):            # repair: this grasp kind first (the planner takes grasps[0])
+            grasps = [g for g in grasps if g.get("kind") == rp["grasp_kind"]] + \
+                     [g for g in grasps if g.get("kind") != rp["grasp_kind"]]
+        if rp.get("grasp_offset_m") and grasps:   # repair: shift the grasp point (object frame)
+            grasps = [dict(grasps[0], pos=[float(a) + float(b) for a, b in zip(grasps[0]["pos"], rp["grasp_offset_m"])])] + grasps[1:]
         out = {"obj": obj_name(pl.prim), "asset_id": aid, "xyz": xyz, "yaw": yaw, "size": size,
                "bottom_offset": bot, "center_z": xyz[2] - bot + size[2] / 2, "grasps": grasps,
                "round": abs(size[0] - size[1]) < 0.01}
+        if rp.get("neighbor_clear_m") is not None:
+            out["neighbor_clear_m"] = float(rp["neighbor_clear_m"])
         lie = (layout.params.get("lie") or {}).get(pl.prim)
         if lie is not None and (aid, k) not in moved:   # lying on its side (upright template)
             out["lie"] = float(lie)
             gu = (layout.params.get("grip_up") or {}).get(pl.prim)
+            if rp.get("grip_up_m") is not None:          # repair: grasp position along the lying item's long axis
+                gu = float(rp["grip_up_m"])
             if gu:                                      # place_in_upright: grasp toward the item's top end
                 out["grip_up"] = float(gu)
             if b.get("grasp_dz") is not None:           # project bind: hand height offset of the lying grasp
@@ -377,6 +395,20 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                     out["container"]["inner_xy"] = [cxyz[0] + math.cos(yw) * cx - math.sin(yw) * cy,
                                                     cxyz[1] + math.sin(yw) * cx + math.cos(yw) * cy]
                     out["container"]["inner_r"] = math.hypot(hi_[0] - lo_[0], hi_[1] - lo_[1]) / 2
+        if (aid, k) not in moved:          # resting objects around the target (open-finger sweep, _plan_block)
+            fdz = float(layout.params.get("base_floor_dz") or 0.0)
+            nb = []
+            for q in layout.placements:
+                qa = assets.get(q.asset_id)
+                if q.prim in (pl.prim, pl.support) or q.support == pl.prim or qa is None or getattr(qa, "articulated", False):
+                    continue
+                if math.hypot(q.xyz[0] - xyz[0], q.xyz[1] - xyz[1]) > NEIGHBOR_SCAN_M:
+                    continue
+                zb = float(q.xyz[2]) - float(qa.bottom_offset_m) - fdz
+                nb.append({"obj": obj_name(q.prim), "xy": [float(q.xyz[0]), float(q.xyz[1])],
+                           "r": 0.5 * max(float(qa.size_m[0]), float(qa.size_m[1])), "zb": zb, "zt": zb + float(qa.size_m[2])})
+            if nb:
+                out["neighbors"] = nb
         return out
 
     for prim, args in expand_skills(task.skills, b):
@@ -443,7 +475,7 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                 steps.append(s)
                 held[0], held[1] = (aid, k), cur_yaw[0]
         elif prim == "lift":
-            dz = LIFT_M
+            dz = float((P.get("repair") or {}).get("lift_m") or LIFT_M)
             g = steps[-1] if steps and steps[-1].get("op") == "grasp" else {}
             if g.get("container"):          # out of a tote: the item bottom clears the rim (pick_out judges outside)
                 c = g["container"]
@@ -649,7 +681,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             "ik_cfg": rc["ik_cfg"], "init_state": rc["init_state"], "start": start, "steps": steps,
             **({"spawn_body_state": rc["spawn_body_state"]} if rc.get("spawn_body_state") else {}),
             **({"posture": rc["posture"]} if rc.get("posture") is not None else {}),
-            **({"hand": rc["hand"]} if rc.get("hand") else {})}
+            **({"hand": rc["hand"]} if rc.get("hand") else {}),
+            **({"repair": P["repair"]} if P.get("repair") else {})}
 
 
 # ---------------------------------------------------------------- FEM cloth (bmkgen/cloth.py)
@@ -2020,6 +2053,36 @@ def jaw_q(width: float) -> float:
     return round(-(math.acos(max(-1.0, min(math.cos(a0), c))) - a0), 4)
 
 
+def neighbor_keepouts(gstep, stance):
+    """[(xy, r, z bottom, z top)] of the objects around a grasp target, base frame of the stance"""
+    out = []
+    for n in gstep.get("neighbors") or []:
+        o = _yaw_to_base(stance, [n["xy"][0], n["xy"][1], n["zb"]])
+        out.append(((o[0], o[1]), float(n["r"]), o[2], o[2] + (float(n["zt"]) - float(n["zb"])), n.get("obj")))
+    return out
+
+
+def finger_sweep_hit(g, Rc, pre, nbk, n=8, clear=None):
+    """name of the first neighbour the open fingers enter on the straight pre-grasp -> grasp move, else None"""
+    import numpy as np
+    if not nbk:
+        return None
+    clear = FINGER_NB_CLEAR_M if clear is None else float(clear)
+    M = Rc.as_matrix()
+    xc, za = M[:, 0], M[:, 2]                 # closing axis, approach
+    g, pre = np.asarray(g, float), np.asarray(pre, float)
+    for t in np.linspace(0.0, 1.0, n):
+        c = pre + (g - pre) * t
+        for sgn in (1.0, -1.0):
+            for up in (0.0, FINGER_UP_M / 2, FINGER_UP_M):
+                p = c + za * (FINGER_TIP_M - up) + sgn * xc * FINGER_OPEN_HALF_M
+                for (ox, oy), r, zb, zt, name in nbk:
+                    if zb - clear <= p[2] <= zt + clear and \
+                            math.hypot(p[0] - ox, p[1] - oy) < r + FINGER_SWEEP_R_M + clear:
+                        return name or "neighbour"
+    return None
+
+
 def _plan_block(arm, block, stance0, q0, home, log):
     """grasp .. release solved with one IK branch; tries grasp yaws x branches nearest to the current posture first"""
     import numpy as np
@@ -2040,6 +2103,16 @@ def _plan_block(arm, block, stance0, q0, home, log):
     cands.sort(key=lambda v: v[0])
     if not cands:
         raise PlanError(f"no IK branch reaches the grasp of {gstep.get('obj')}")
+    nbk = neighbor_keepouts(gstep, stance0) if g0["op"] == "grasp" else []
+    if nbk:
+        hits = [finger_sweep_hit(c[1], c[2], c[3], nbk, clear=gstep.get("neighbor_clear_m")) for c in cands]
+        clear = [c for c, h in zip(cands, hits) if h is None]
+        if not clear:
+            raise PlanError(f"open fingers hit a neighbour on every grasp of {gstep.get('obj')} ({sorted(set(hits))})")
+        if len(clear) < len(cands):
+            log(f"[primitives] {gstep.get('obj')}: {len(cands) - len(clear)} of {len(cands)} branches dropped, open "
+                f"fingers hit {sorted(set(h for h in hits if h))}")
+        cands = clear
     errs = []
     carrying = any(s["op"] == "navigate" for s in block) and g0["op"] == "grasp"
     for strict in ((True, False) if SCENE is not None and carrying else (False,)):
