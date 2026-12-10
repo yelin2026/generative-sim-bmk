@@ -623,6 +623,8 @@ def apply_provided(m: AssetMeta, e: dict, pv: dict) -> dict:
         val = v.get("value") if isinstance(v, dict) else v
         if val is None:
             continue
+        if k == "mass_kg" and rules.LIB_MASS_REPLACED_NOTE in m.notes:   # s1 found the library mass implausible
+            continue
         new = k not in e["params"]
         p = e["params"].setdefault(k, {})
         p["value"], p["source"] = float(val), "provided"

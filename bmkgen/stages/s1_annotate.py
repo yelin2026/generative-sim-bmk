@@ -221,6 +221,8 @@ def annotate_one(ctx, m: AssetMeta, maxw: float, wsrc: str, pool=None):
         m.source = {**src_map, **{k: "provided" for k in given}}
         if "mass_kg" in given:
             m.notes = [n for n in m.notes if n != rules.USD_MASS_NOTE]
+            if _provided_mod.asset_by_id(ctx, aid).get("simready"):   # library metadata, not a human value
+                m.notes.append(rules.LIB_MASS_NOTE)
         if "static_friction" in given:
             m.notes = [n for n in m.notes if n != rules.USD_MU_NOTE]
         m.notes.append(f"s1: provided {sorted(given)}")
@@ -419,7 +421,7 @@ def _physics(ctx, m: AssetMeta, vis, votes=None):
     except Exception:  # noqa: BLE001
         V, how, A = None, "none", None
     est = PR.estimate(list(votes or []), V, A, fallback_material=MATERIAL_OF.get(m.category, "plastic"),
-                      fallback_structure=STRUCTURE_OF.get(m.category, "solid"))
+                      fallback_structure=fallback_structure(m))
     est["volume_how"] = how
     m.phys = est
     m.source["phys"] = est["source"]
@@ -438,6 +440,8 @@ def _physics(ctx, m: AssetMeta, vis, votes=None):
     if not m.articulated and usd_mass_implausible(m, est):
         implaus = float(m.mass_kg)
         m.source["mass_kg"] = "provided_flagged"
+        if rules.LIB_MASS_NOTE in m.notes:
+            m.notes.append(rules.LIB_MASS_REPLACED_NOTE)
     if not m.articulated:
         flagged = m.source.get("mass_kg") == "provided_flagged"
         if (m.source.get("mass_kg") != "provided" or m.mass_kg <= 0) and est.get("mass_kg"):
@@ -506,13 +510,30 @@ def usd_mu_implausible(m: AssetMeta) -> bool:
     return not (float(e["lo"]) - 1e-6 <= float(m.static_friction) <= float(e["hi"]) + 1e-6)
 
 
+def fallback_structure(m: AssetMeta) -> str:
+    """structure without LLM votes: per category, except items named as a drink (rules.LIQUID_NAME_WORDS) are filled"""
+    st = STRUCTURE_OF.get(m.category, "solid")
+    if m.category in ("box", "bottle", "can", "other") and not m.container_inner:
+        txt = " ".join([m.name_zh or ""] + list(m.aliases or [])).lower()
+        if any(w in txt for w in rules.LIQUID_NAME_WORDS) and not any(w in txt for w in rules.LIQUID_NAME_EXCLUDE):
+            return "filled_liquid"
+    return st
+
+
 def usd_mass_implausible(m: AssetMeta, est: dict) -> bool:
-    """a mass authored in the asset USD (s0 note rules.USD_MASS_NOTE) far outside the material estimate: the asset
+    """a mass authored in the asset USD (s0 note rules.USD_MASS_NOTE) or given by an asset library's metadata
+    (rules.LIB_MASS_NOTE, SimReady) far outside the material estimate: the asset
     authors often leave 0.1 / 1 kg placeholders or scale errors, and a too heavy object slips out of the jaw"""
     e = (est or {}).get("mass_kg")
-    if m.source.get("mass_kg") != "provided" or rules.USD_MASS_NOTE not in m.notes or not e or m.mass_kg <= 0:
+    if m.source.get("mass_kg") != "provided" or not e or m.mass_kg <= 0 or \
+            not (rules.USD_MASS_NOTE in m.notes or rules.LIB_MASS_NOTE in m.notes):
         return False
     if est.get("source") != "llm_votes" and est.get("uncertain"):
+        return False
+    if rules.USD_MASS_NOTE not in m.notes and est.get("structure") != "filled_liquid" and             (est.get("source") != "llm_votes" or est.get("uncertain")):
+        # a library mass is only overruled by a trustworthy estimate: a sealed drink (water x fill is a physical
+        # floor) or agreeing LLM votes. 12-10 sr33 audit: the LLM-off category estimate would have replaced 30 of 60
+        # library masses, many wrongly (stool 5.9 -> 67 kg, paper cup 6 -> 138 g, iron 0.83 -> 2.4 kg)
         return False
     f = rules.USD_MASS_IMPLAUSIBLE_FACTOR
     return m.mass_kg > float(e["hi"]) * f or m.mass_kg < float(e["lo"]) / f
