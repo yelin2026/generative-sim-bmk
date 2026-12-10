@@ -703,7 +703,7 @@ def _s_put(S, tp):
     return L
 
 
-NEST_LIFT_CLEAR_M = 0.04    # lift: item bottom this far over the highest rim on the way
+NEST_LIFT_CLEAR_M = 0.025   # lift: item bottom this far over the top of the stack it goes onto
 NEST_GAP_M = 0.04           # gap between the round items on the desk: a rim pinch puts one finger outside the rim
 NEST_XY_TOL_M = 0.012       # nest judge: the child's axis within the rest gap + this of the parent's axis
 NEST_Z_TOL_M = (0.012, 0.015)   # ... and its bottom within [-lo, +hi] of the computed rest height (sitting on the rim
@@ -836,14 +836,16 @@ def _s_nest(S, tp):
     prim_of = {p.asset_id: p.prim for p in plc}
     L.params["nest_ref"] = {c["child"]: {"obj": prim_of[c["parent"]].rsplit("/", 1)[-1], "xy": c["parent_xy"]}
                             for c in chain}
-    # lift: the item bottom clears the highest rim it passes (the container's, or the top of the nested stack so far)
-    tops = [plc[[p.prim for p in plc].index(cprim)].xyz[2] + float(ca.hi[2])]
-    for c in chain:
-        h = float(w.asset(c["child"]).size[2])
-        tops.append(c["target"][2] + h)
+    # lift, per item: its bottom clears the top of the stack it goes onto (the container's rim, then the items nested
+    # so far) - one height for all put the hand of the first mixing bowl 27 cm up, out of reach (12-10 ST-1 L2)
+    top = plc[[p.prim for p in plc].index(cprim)].xyz[2] + float(ca.hi[2])
     table = w.plane_z(src, mv[0].xyz[:2])
-    dz = round(max(tops) - table + NEST_LIFT_CLEAR_M, 4)
-    L.params["lift_carry"] = {"dz": dz, "carry": [0.0, 0.0, dz]}
+    lc = {}
+    for c in chain:
+        dz = round(top - table + NEST_LIFT_CLEAR_M, 4)
+        lc[c["child"]] = {"dz": dz, "carry": [0.0, 0.0, dz]}
+        top = max(top, c["target"][2] + float(w.asset(c["child"]).size[2]))
+    L.params["lift_carry"] = lc
     roles = {"container": cprim}
     roles.update({f"d{i}": p.prim for i, p in enumerate(mv, 1)})
     L.params["card_objs"] = roles

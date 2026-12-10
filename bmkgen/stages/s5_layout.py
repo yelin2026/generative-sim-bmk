@@ -587,6 +587,11 @@ class World:
         if path:
             try:
                 lo, hi, handle, front, slide, grip_d = _usd_info(self.ctx.local(path))
+                sc = float(next((a.get("scale") for a in (self.ctx.p.assets or []) if a.get("id") == aid), None) or 1.0)
+                if abs(sc - 1.0) > 1e-9:      # project asset scale (s0 scales the wrapper; this reads the source)
+                    lo, hi = np.asarray(lo, float) * sc, np.asarray(hi, float) * sc
+                    handle = None if handle is None else np.asarray(handle, float) * sc
+                    grip_d = float(grip_d) * sc
             except Exception as e:  # noqa: BLE001
                 self.ctx.log(f"[s5] bbox of {aid} from {path} failed: {e}")
         # project assets[].art_handle {handle: [x, y, z], front: [x, y]} (asset frame, m): the door to open on a run of

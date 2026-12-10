@@ -153,24 +153,53 @@ def rest_offset(parent_usd: str, child_usd: str, clear: float = CLEAR_M) -> Opti
             "child_rim_r": round(ch["rim_r"], 4), "parent_rim_r": round(pa["rim_r"], 4)}
 
 
+RIM_SECTOR_DEG = 12.0       # rim_grasps: half width of the angular sector a pinch reads its wall from
+RIM_BAND_M = 0.004          # ... and the height band around the pinch height
+RIM_DEV_M = 0.008           # sectors whose outer radius differs this much from the median: handle / spout, no pinch
+RIM_MAX_W_M = 0.015         # wider than this is not a wall
+
+
 def rim_grasps(usd: str, n: int = 12, depth_m: float = 0.012, kind: str = "top") -> list:
     """top-down pinches of the rim wall (jaws straddle the wall depth_m below the rim, closing radially): s1's grasp
-    search finds none on a thin-walled bowl (its width test runs on the hull)"""
+    search finds none on a thin-walled bowl (its width test runs on the hull). The wall is read per angular sector
+    (12-10 ST-1 L2: the all-angle profile took a mixing bowl's handle as the outer radius -> a 27 mm 'wall', the pinch
+    closed beside it and the bowl swung 25 deg); sectors with a handle / spout get no pinch."""
     pr = profile(str(usd))
     z = pr["z1"] - depth_m
-    i = min(pr["n"] - 1, int((z - pr["z0"]) / BIN_M))
-    ro, ri = float(pr["outer"][i]), float(pr["bore"][i])
-    if not math.isfinite(ri) or ri >= ro or ri <= 0:
-        ri = ro - 0.004
-    rm, w = (ro + ri) / 2, max(0.004, ro - ri)
     cx, cy = pr["c"]
-    out = []
+    P = collider_points(str(usd))
+    P = P[np.abs(P[:, 2] - z) <= RIM_BAND_M]
+    d = P[:, :2] - [cx, cy]
+    r, ang = np.hypot(d[:, 0], d[:, 1]), np.arctan2(d[:, 1], d[:, 0])
+    rows = []
     for k in range(n):
         a = 2 * math.pi * k / n
+        da = np.abs((ang - a + math.pi) % (2 * math.pi) - math.pi)
+        rk = r[da <= math.radians(RIM_SECTOR_DEG)]
+        if rk.size < 2:
+            continue
+        ro, ri = float(rk.max()), float(rk.min())
+        if ri >= ro - 1e-4 or ri <= 0:      # one surface only: a 4 mm wall inside it
+            ri = ro - 0.004
+        rows.append((a, ro, ri))
+    if not rows:                            # no points at that height: the all-angle profile (old behaviour)
+        i = min(pr["n"] - 1, int((z - pr["z0"]) / BIN_M))
+        ro, ri = float(pr["outer"][i]), float(pr["bore"][i])
+        if not math.isfinite(ri) or ri >= ro or ri <= 0:
+            ri = ro - 0.004
+        rows = [(2 * math.pi * k / n, ro, ri) for k in range(n)]
+    med = float(np.median([x[1] for x in rows]))
+    out = []
+    for a, ro, ri in rows:
+        w = max(0.004, ro - ri)
+        if abs(ro - med) > RIM_DEV_M or w > RIM_MAX_W_M:
+            continue
+        rm = (ro + ri) / 2
         ca, sa = math.cos(a), math.sin(a)
         out.append({"pos": [round(cx + rm * ca, 5), round(cy + rm * sa, 5), round(z, 5)], "approach": [0.0, 0.0, -1.0],
-                    "closing": [round(ca, 6), round(sa, 6), 0.0], "width_m": round(w, 4), "kind": kind, "score": 0.8,
-                    "source": "code:nest.rim_grasps"})
+                    "closing": [round(ca, 6), round(sa, 6), 0.0], "width_m": round(w, 4), "kind": kind,
+                    "score": round(0.8 - 10.0 * abs(ro - med), 3), "source": "code:nest.rim_grasps"})
+    out.sort(key=lambda g: -g["score"])      # s1b tests the first: the most regular stretch of rim
     return out
 
 

@@ -499,9 +499,9 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             st = {"op": "lift", "dz": round(float(dz), 4), "carry": [-CARRY_BACK_M, 0.0, max(CARRY_UP_M, round(float(dz), 4))]}
             if g.get("container"):
                 st["keep_up"] = True
-            if P.get("lift_carry"):          # nest_in (12-10): tabletop, no drive - lift just over the highest rim and
-                lc = P["lift_carry"]         # carry straight there (the default pull-back + 25 cm up leaves the hand
-                st = {"op": "lift", "dz": float(lc["dz"]), "carry": [float(v) for v in lc["carry"]]}   # beyond reach)
+            lc = (P.get("lift_carry") or {}).get(g.get("asset_id"))
+            if lc:                           # nest_in (12-10): tabletop, no drive - lift just over the stack it goes onto
+                st = {"op": "lift", "dz": float(lc["dz"]), "carry": [float(v) for v in lc["carry"]]}   # and carry there
             if g.get("lie") is not None and P.get("turn_upright"):
                 # lying item to be put down upright with a level hand (cart_to_surface bind.lie): turn it about the
                 # closing axis while carrying, the hand ends level along the base +x (turn_frame)
