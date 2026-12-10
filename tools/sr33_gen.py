@@ -369,6 +369,15 @@ proj("sr33_meet_grs2", "meet", [f'{{id: basket, path: "{R}/real2sim_045067700e6a
      [t("grs2_pick_out_shake", "pick_out", "S03", "{obj: shake_caramel, container: basket, others: [shake_choc, shake_berry]}",
         "从购物篮里拿出焦糖味的蛋白奶昔", "Take the caramel protein shake out of the shopping basket.", "GRS-2 会议室：从购物篮拿出焦糖奶昔")],
      host="gpu8b", port=26350, title="GRS-2 会议室 从购物篮拿奶昔", layout_extra=", irm: false, zone_r: [0.40, 0.85], oriented_place: true")
+# 12-10: meeting table 0.76 m: lifting the shake out of the 33 cm basket needs the hand at ~1.25 m, where the G2 reaches
+# <= 0.50 m (edge at 0.49) -> the 0.60 m tea table S02 (hand ~1.1 m, reach ~0.60 m)
+proj("sr33_tea_grs2", "tea", [f'{{id: basket, path: "{R}/real2sim_045067700e6af67312083e392493dec7/asset.usda", rigid: true}}',
+                               f"shake_caramel={R}/real2sim_601ea1ec843e400aa8ec87d04e6c4656/asset.usda",
+                               f"shake_choc={R}/real2sim_b60e52355c774b5586990d56816c5061/asset.usda",
+                               f"shake_berry={R}/real2sim_de0d62db2b3740239ec5294bbdb70ec8/asset.usda"],
+     [t("grs2_pick_out_shake", "pick_out", "S02", "{obj: shake_caramel, container: basket, others: [shake_choc, shake_berry]}",
+        "从购物篮里拿出焦糖味的蛋白奶昔", "Take the caramel protein shake out of the shopping basket.", "GRS-2 茶水与展示区：从购物篮拿出焦糖奶昔")],
+     host="gpu8b", port=26700, title="GRS-2 茶水与展示区 从购物篮拿奶昔", layout_extra=", irm: false, zone_r: [0.40, 0.66], oriented_place: true")
 # HRI-1: lobby / dining / hallway failed (reach / plan) -> tea-room table and meeting table, open floor for the person;
 # the first that passes is kept (one water BMK)
 for nm, sc, sup, port, room in (("sr33_tea_hri1", "tea", "S06", 26400, "茶水与展示区"), ("sr33_meet_hri1", "meet", "S03", 26450, "会议室")):
