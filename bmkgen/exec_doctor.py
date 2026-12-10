@@ -460,6 +460,73 @@ def report_md(h: dict) -> str:
     return "\n".join(L) + "\n"
 
 
+DOCTOR_DEFAULTS = {"enabled": True, "rounds": 2, "per_round": 2, "runs": 2, "target": 1.0, "max_tasks": 6, "llm": True}
+
+
+def make_ask(proj: dict, out: Path, log=print):
+    """the project's LLM as ask(system, prompt, schema) -> dict, or None (rules only) when it cannot be set up"""
+    try:
+        from .llm import LLM, settings
+        ls = settings(proj.get("llm") or {})
+        llm = LLM(out / "artifacts" / OUT_SUB / "llm_cache", enabled=True, model=ls["model"], effort=ls.get("effort", "high"),
+                  backend=ls["backend"], oauth_token_file=ls.get("oauth_token_file", ""),
+                  fallback_models=ls["fallback_models"], gcp=(proj.get("llm") or {}).get("gcp"), openai=ls.get("openai"),
+                  **{k: ls[k] for k in ("max_concurrent", "call_timeout_s", "attempts", "hedge_s", "thinking") if k in ls})
+    except Exception as e:  # noqa: BLE001 - the rule layer still runs
+        log(f"[doctor] no LLM ({type(e).__name__}: {e}): rule repairs only")
+        return None
+    return lambda s, p, sch: llm.ask(s, p, schema=sch, tag="exec_doctor", max_tokens=16000)
+
+
+def failed_tasks(out: Path, since: Optional[float] = None) -> Dict[str, str]:
+    """{task: first failed layout} for tasks whose oracle ran (s8 summaries, written after `since`) and never passed"""
+    res = {}
+    root = out / "artifacts" / "s8_oracle"
+    for d in sorted(p for p in root.glob("*") if p.is_dir()) if root.exists() else []:
+        sums = sorted(d.glob("L*_summary.json"))
+        rows = []
+        for f in sums:
+            s = _jl(f) or {}
+            if since is not None and f.stat().st_mtime < since:
+                continue
+            rows.append((f.name.split("_summary")[0], bool(s.get("ok")), s))
+        if rows and not any(ok for _, ok, _ in rows) and any(s.get("runs") for _, _, s in rows):
+            res[d.name] = rows[0][0]
+    return res
+
+
+def doctor_failed(project: Path, host: str, slots: int, cfg: Optional[dict] = None, since: Optional[float] = None,
+                  log=print) -> dict:
+    """the accept step: the doctor on every task of this acceptance whose reference solution failed every layout
+    (rules first, then the project's LLM; a patch is kept only when the simulator verifies it)"""
+    from . import sitecfg
+    from .pipeline import to_local
+    c = dict(DOCTOR_DEFAULTS, **(cfg or {}))
+    proj = yaml.safe_load(Path(project).read_text())
+    exp = sitecfg.expand_project(copy.deepcopy(proj))
+    pmap = exp.get("path_map") or []
+    out = Path(to_local(exp["out"], pmap))
+    todo = failed_tasks(out, since)
+    if not todo:
+        log("[doctor] no task failed every layout")
+        return {}
+    if len(todo) > int(c["max_tasks"]):
+        log(f"[doctor] {len(todo)} failed tasks, doctoring the first {c['max_tasks']} (accept.doctor.max_tasks)")
+    ask = make_ask(proj, out, log) if c.get("llm") else None
+    res = {}
+    for t, lay in list(todo.items())[:int(c["max_tasks"])]:
+        try:
+            h = run_doctor(Path(project), out, pmap, t, lay, ask, int(c["rounds"]), int(c["per_round"]), int(c["runs"]),
+                           float(c["target"]), host, slots, False, log=log)
+            res[t] = {"layout": lay, "type": h["classification"]["type"], "solved": h["solved"]}
+        except Exception as e:  # noqa: BLE001 - one task's doctor must not stop the others
+            log(f"[doctor] {t}/{lay}: {type(e).__name__}: {e}")
+            res[t] = {"layout": lay, "error": f"{type(e).__name__}: {e}"[:300]}
+    log("[doctor] " + "; ".join(f"{t} {v.get('type', 'error')} -> {'fixed' if v.get('solved') else 'not fixed'}"
+                                for t, v in res.items()))
+    return res
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m bmkgen.exec_doctor", description=__doc__.split("\n")[0])
     ap.add_argument("project")
@@ -482,15 +549,7 @@ def main(argv=None):
     pmap = exp.get("path_map") or []
     out = Path(to_local(exp["out"], pmap))
     pmap_l = pmap                     # expanded path_map: [[local, container], ...]
-    ask = None
-    if not a.no_llm:
-        from .llm import LLM, settings
-        ls = settings(proj.get("llm") or {})
-        llm = LLM(out / "artifacts" / OUT_SUB / "llm_cache", enabled=True, model=ls["model"], effort=ls.get("effort", "high"),
-                  backend=ls["backend"], oauth_token_file=ls.get("oauth_token_file", ""),
-                  fallback_models=ls["fallback_models"], gcp=(proj.get("llm") or {}).get("gcp"), openai=ls.get("openai"),
-                  **{k: ls[k] for k in ("max_concurrent", "call_timeout_s", "attempts", "hedge_s", "thinking") if k in ls})
-        ask = lambda s, p, sch: llm.ask(s, p, schema=sch, tag="exec_doctor", max_tokens=16000)
+    ask = None if a.no_llm else make_ask(proj, out)
     h = run_doctor(pp, out, pmap_l, a.task, a.layout, ask, a.rounds, a.per_round, a.runs, a.target, a.host, a.slots,
                    a.dry_run)
     print(report_md(h))
