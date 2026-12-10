@@ -61,7 +61,7 @@ from . import s1b_physics
 needs_isaac = False
 SIM_VERSION = True                  # the input hash includes the genie_sim / G2 control version (bmkgen/sim_version.py)
 PROJECT_KEYS: list = ["assets", "robot", "layout"]   # layout: 12-05, its per_task / knobs changed nothing before
-CODE_DEPS: list = ["nav.py", "kin.py", "reach_check.py", "primitives.py", "genie_task.py", "irm.py", "cap_tasks.py", "posture.py", "robots/g1_layouts.py",
+CODE_DEPS: list = ["nav.py", "kin.py", "reach_check.py", "primitives.py", "genie_task.py", "irm.py", "cap_tasks.py", "nest.py", "posture.py", "robots/g1_layouts.py",
 ]          # robot plugins (robots/<repo>): their files are hashed through pipeline._plugin_digest
 
 PKG = Path(__file__).resolve().parents[1]
@@ -1948,7 +1948,10 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
             ok = False
             continue
         region = w.free_region(s, moved)
-        poly = rect_poly(p.xyz[:2], math.radians(p.yaw_deg), a.lo, a.hi) if a.handle is not None or a.size[0] > 0.2 or w.cfg.get("oriented_place") else _pt(p.xyz[:2]).buffer(a.radius)   # oriented_place: its rectangle (the circle failed every edge-near price tag, 12-10)
+        if p.prim in (P.get("round_footprint") or ()):   # nest_in (12-10): bowls / cups are round, the bbox diagonal circle
+            poly = _pt(p.xyz[:2]).buffer(0.5 * float(max(a.size[0], a.size[1])))   # is sqrt 2 too big for a 76 cm desk
+        else:
+            poly = rect_poly(p.xyz[:2], math.radians(p.yaw_deg), a.lo, a.hi) if a.handle is not None or a.size[0] > 0.2 or w.cfg.get("oriented_place") else _pt(p.xyz[:2]).buffer(a.radius)   # oriented_place: its rectangle (the circle failed every edge-near price tag, 12-10)
         inside = region.buffer(1e-6).contains(poly.buffer(rules.PLACE_EDGE_MARGIN_M if a.radius < 0.15 else 0.01))
         cl[f"place:{p.prim}"] = bool(inside)
         ok &= inside

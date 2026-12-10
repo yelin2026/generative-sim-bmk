@@ -186,6 +186,13 @@ CAP_TEMPLATES: Dict[str, dict] = {
                          "lie": True, "end_upright_deg": 30.0,
                          "desc": "the item lies on the table: pick it up, turn it upright and insert it into the container "
                                  "standing (item axis vs world up < end_upright_deg at the end)"},
+    # FINE nest (12-10, 精细操作 ST-1/ST-2): cavity items nested one into the next (objs[0] into the container, objs[1]
+    # into objs[0], ...). Poses are fixed by the project (bind.fixed, robot does not move, the 3 layouts of a BMK keep
+    # them and swap assets); release heights come from the collider profiles (bmkgen/nest.py), not from trials
+    "nest_in": {"caps": ["DEX", "SPA", "PHY"], "sampler": "nest", "card": "nest", "t_max": 300, "null": ["not_nested"],
+                "skills": ["navigate(src)", "for o in objs: grasp(o), lift(o), transit(container), place_in(o, nest), release(o)"],
+                "desc": "nest the items into the container one into the other (largest first); each must sit seated in "
+                        "the one below it (its centre within the bore, sunk to the rest height computed from the colliders)"},
     # ---- 商超 A 轨第二批（12-02，《商超具身 BMK 任务设计》逐行）
     "nav_point": {"caps": ["MOB"], "sampler": "goto", "card": "goto_point", "t_max": 120, "null": ["never_reached"],
                   "mobile": True, "skills": ["navigate(goal)"], "point": True,
@@ -693,6 +700,145 @@ def _s_put(S, tp):
     L.params["card_objs"] = roles
     L.params["answers"] = {"count": len(pre) + len(movers)}
     geo["n_inside_end"] = len(pre) + len(movers)
+    return L
+
+
+NEST_LIFT_CLEAR_M = 0.04    # lift: item bottom this far over the highest rim on the way
+NEST_GAP_M = 0.04           # gap between the round items on the desk: a rim pinch puts one finger outside the rim
+NEST_XY_TOL_M = 0.012       # nest judge: the child's axis within the rest gap + this of the parent's axis
+NEST_Z_TOL_M = (0.012, 0.015)   # ... and its bottom within [-lo, +hi] of the computed rest height (sitting on the rim
+                                # of a bowl leaves it >= 2 cm high)
+
+
+def fixed_stance(S, src, fx: dict):
+    """bind.fixed.stance: [x, y, yaw_deg] (world), or "auto": of s5's stance candidates for the surface, the one that
+    faces its centre most squarely (smallest lateral offset of the surface centroid, then the nearest)"""
+    st = fx.get("stance", "auto")
+    if isinstance(st, (list, tuple)):
+        return (float(st[0]), float(st[1]), math.radians(float(st[2])))
+    S5 = _S5()
+    c = S.w.stances(src)
+    if not c:
+        raise S5.SampleError(f"no stance at {src.name}")
+    from shapely.geometry import Polygon
+    cx, cy = Polygon(src.polygon).centroid.coords[0]
+
+    def key(q):
+        dx, dy = cx - q["xy"][0], cy - q["xy"][1]
+        fwd = math.cos(q["yaw"]) * dx + math.sin(q["yaw"]) * dy
+        lat = -math.sin(q["yaw"]) * dx + math.cos(q["yaw"]) * dy
+        return (round(abs(lat), 2), -fwd if fwd < 0 else fwd)
+    q = min(c, key=key)
+    return (q["xy"][0], q["xy"][1], q["yaw"])
+
+
+def fixed_placements(S, src, st, fx: dict, prims: dict = None):
+    """bind.fixed.at: {asset id: [fwd, lat, yaw_deg]} in the stance frame (x ahead, y to the left, yaw relative to the
+    stance heading) -> Placements on src (z from the surface plane). The same numbers in the 3 layouts of a BMK keep
+    the start poses while the assets change"""
+    S5 = _S5()
+    out = []
+    c, s_ = math.cos(st[2]), math.sin(st[2])
+    for aid, v in fx["at"].items():
+        a = S.w.asset(aid)
+        fwd, lat = float(v[0]), float(v[1])
+        yaw = math.degrees(st[2]) + (float(v[2]) if len(v) > 2 else 0.0)
+        xy = (st[0] + c * fwd - s_ * lat, st[1] + s_ * fwd + c * lat)
+        z = S.w.plane_z(src, xy) - a.lo[2] + 0.002
+        prim = (prims or {}).get(aid) or S.uprim(aid)
+        out.append(S5.Placement(prim, aid, (round(xy[0], 4), round(xy[1], 4), round(z, 4)), round(yaw, 2), src.name))
+    return out
+
+
+def _usd(S, aid) -> str:
+    """the s0-normalised asset (object frame = placement frame)"""
+    return str(S.w.ctx.art / "s0_ingest" / aid / "asset.usda")
+
+
+def nest_chain(S, chain, plc):
+    """per child of the chain [container, objs...]: the support z its bottom rests on when nested (world), the
+    judge box of its origin in the parent's frame, and nest.rest_offset (bmkgen/nest.py) of the pair"""
+    from . import nest
+    S5 = _S5()
+    pl = {p.asset_id: p for p in plc}
+    out = []
+    base = pl[chain[0]]
+    pa0 = nest.profile(_usd(S, chain[0]))
+    bottom_w = base.xyz[2] + pa0["z0"]                # world z of the container's bottom (spawned 2 mm up)
+    np = _np()
+    at = {chain[0]: np.asarray(base.xyz[:2], dtype=float)}   # where each item stands once nested (the chain moves inward)
+    for par, ch in zip(chain, chain[1:]):
+        r = nest.rest_offset(_usd(S, par), _usd(S, ch))
+        if r is None:
+            raise S5.SampleError(f"nest: {ch} does not enter {par} (nest.rest_offset)")
+        cp = nest.profile(_usd(S, ch))
+        pp = nest.profile(_usd(S, par))
+        support = bottom_w + r["bottom_dz"]
+        cxy = S5._rot(math.radians(pl[par].yaw_deg)) @ np.asarray(pp["c"]) + at[par]
+        at[ch] = cxy - S5._rot(math.radians(pl[ch].yaw_deg)) @ np.asarray(cp["c"])    # child origin on the parent axis
+        oz = pp["z0"] + r["bottom_dz"] - cp["z0"]     # child origin in the parent frame at rest (coaxial)
+        tol = r["min_gap_m"] + NEST_XY_TOL_M
+        box = ([pp["c"][0] - tol, pp["c"][1] - tol, oz - NEST_Z_TOL_M[0]], [pp["c"][0] + tol, pp["c"][1] + tol, oz + NEST_Z_TOL_M[1]])
+        out.append({"parent": par, "child": ch, "rest": r, "target": [round(float(cxy[0]), 4), round(float(cxy[1]), 4), round(support, 4)],
+                    "box": [[round(x, 4) for x in box[0]], [round(x, 4) for x in box[1]]]})
+        bottom_w = support
+    return out
+
+
+def _s_nest(S, tp):
+    """fixed poses (bind.fixed), container + movers on src; targets.nest[aid] = analytic rest support (nest_chain)"""
+    S5 = _S5()
+    w, b = S.w, S.b
+    src = S.surf("src")
+    movers = list(b.get("objs") or [])
+    cid = b["container"]
+    ca = w.asset(cid)
+    removed = sum((w.scene_prims_of(a) for a in set(movers + [cid])), [])
+    fx = b.get("fixed")
+    if not fx:
+        raise S5.SampleError("nest_in needs bind.fixed {stance, at}")
+    st = fixed_stance(S, src, fx)
+    cprim = S.uprim(cid)
+    plc = fixed_placements(S, src, st, fx, prims={cid: cprim})
+    free = w.free_region(src, removed)
+
+    def fp(p):          # nested items are round: their circle, not the circumscribed circle of the bbox (sqrt 2 larger)
+        a = w.asset(p.asset_id)
+        return S5._pt(p.xyz[:2]).buffer(0.5 * float(max(a.size[0], a.size[1])))
+    for p in plc:                                    # on the table, clear of each other (the poses are hand-made)
+        poly = fp(p)
+        if not free.buffer(1e-6).contains(poly):
+            raise S5.SampleError(f"nest: {p.asset_id} at {p.xyz[:2]} is not on {src.name} (footprint {tuple(round(v, 3) for v in poly.bounds)}, "
+                                 f"free {tuple(round(v, 3) for v in free.bounds)})")
+    for i, p in enumerate(plc):
+        for q in plc[i + 1:]:
+            if fp(p).distance(fp(q)) < NEST_GAP_M:
+                raise S5.SampleError(f"nest: {p.asset_id} and {q.asset_id} overlap")
+    chain = nest_chain(S, [cid] + movers, plc)
+    mv = [p for p in plc if p.prim != cprim]
+    mv.sort(key=lambda p: movers.index(p.asset_id))
+    tg = [_grasp_tg(S, p) for p in mv] + [_drop_tg(S, ca, cprim)]
+    geo = _common_geo(S, src, st, cprim, ca)
+    for i, c in enumerate(chain, 1):
+        geo[f"nest_lo_{i}"], geo[f"nest_hi_{i}"] = c["box"]
+    L = S._layout(st, plc, [{"stance": S5._st(st), "targets": tg}], geo, removed=removed, primary=mv[0].xyz[:2])
+    L.params["targets"] = {"container": _container_target(S, ca, plc[[p.prim for p in plc].index(cprim)]),
+                           "nest": {c["child"]: c["target"] for c in chain}}
+    L.params["nest"] = [{k: c[k] for k in ("parent", "child", "rest")} for c in chain]
+    L.params["round_footprint"] = [p.prim for p in plc]          # s5 clearance: true circles of the round items
+    L.params["min_object_gap_m"] = NEST_GAP_M
+    L.params["transit_obj_center"] = True
+    # lift: the item bottom clears the highest rim it passes (the container's, or the top of the nested stack so far)
+    tops = [plc[[p.prim for p in plc].index(cprim)].xyz[2] + float(ca.hi[2])]
+    for c in chain:
+        h = float(w.asset(c["child"]).size[2])
+        tops.append(c["target"][2] + h)
+    table = w.plane_z(src, mv[0].xyz[:2])
+    dz = round(max(tops) - table + NEST_LIFT_CLEAR_M, 4)
+    L.params["lift_carry"] = {"dz": dz, "carry": [0.0, 0.0, dz]}
+    roles = {"container": cprim}
+    roles.update({f"d{i}": p.prim for i, p in enumerate(mv, 1)})
+    L.params["card_objs"] = roles
     return L
 
 
@@ -2707,6 +2853,39 @@ def card(spec, assets, n_roles: dict) -> dict:
     b = spec.bindings
     cat = lambda aid: assets[aid].category if aid in assets else "object"  # noqa: E731
     instr = spec.instructions_zh
+    if kind == "nest":           # FINE nest (12-10): d1 seated in the container, d2 seated in d1, ...
+        nd = n_roles["d"]
+        params = {"container": _ref(cat(b["container"])), "geo": {"type": "text"}}
+        hold = float(b.get("hold_s", 2.0))
+        tilt = float(b.get("end_tilt_deg", 15.0))
+        steps, seats = [], []
+        for i in range(1, nd + 1):
+            o, par = f"$d{i}", ("$container" if i == 1 else f"$d{i - 1}")
+            params[f"d{i}"] = _ref(cat(b["objs"][i - 1]))
+            seat = _inbox(o, par, f"$geo.nest_lo_{i}", f"$geo.nest_hi_{i}")
+            seats.append(seat)
+            steps += [{"id": f"grasp_{i}", "expr": {"holding": {"obj": o}}, "keep_until": f"in_{i}", "keep": {"holding": {"obj": o}}},
+                      {"id": f"lifted_{i}", "expr": {"all": [{"holding": {"obj": o}}, {"lifted": {"obj": o, "min_cm": 3}}]}},
+                      {"id": f"in_{i}", "expr": {"all": [seat, {"released": {"obj": o}},
+                                                         {"not": {"tilted": {"obj": o, "min_deg": tilt, "absolute": True}}}]},
+                       "hold_s": hold, "keep_until": "end"}]
+        movers = [f"$d{i}" for i in range(1, nd + 1)]
+        goal = {"all": [{"step_ok": {"id": f"in_{i}"}} for i in range(1, nd + 1)]
+                + [{"not": {"tilted": {"obj": "$container", "min_deg": tilt, "absolute": True}}}]}
+        loose = [{"all": [{"step_done": {"id": f"in_{i}"}}, {"not": seats[i - 1]}]} for i in range(1, nd + 1)]
+        fails = {
+            "item_on_floor": {"desc": "有碗 / 杯掉到地上", "when": {"event": {"type": "drop_outside"}}},
+            "dropped_in_transit": {"desc": "抓起后、套进去前掉了", "when": {"any": [{"step_lost": {"id": f"grasp_{i}"}} for i in range(1, nd + 1)]}},
+            "not_nested": {"desc": f"回合结束时没有 {nd} 层都套好（没坐进下一层，或架在边沿上）",
+                           "when": {"not": {"all": seats}}},
+            "unseated": {"desc": "套进去后又被碰出来 / 翻了", "when": {"any": loose}},
+            "wrong_order": {"desc": "顺序错了：小的先放进了大的，中间那层没放进去",
+                            "when": {"all": [_inbox(movers[-1], "$container"), {"not": seats[0]}]} if nd > 1 else {"not": {"all": []}}},
+        }
+        related = ["$container"] + movers
+        c = _hdr(spec, "long_horizon" if nd > 1 else "basic", params, related, instr)
+        c.update(steps=steps, goal=goal, violations=VIOL, failure_tags={**fails, **_common_fail(related)})
+        return c
     if kind in ("put", "put_answer", "stack"):
         nd, nx, npre = n_roles["d"], n_roles["x"], n_roles["p"]
         params = {"container": _ref(cat(b["container"])), "geo": {"type": "text"}}
