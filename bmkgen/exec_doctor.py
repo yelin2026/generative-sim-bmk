@@ -409,6 +409,37 @@ def doctor_yaml(project: Path, out: Path, task_id: str, layout: str, runs: int) 
     return dst
 
 
+# failure types a knob cannot fix but another layout can (the planner cannot expand this one): rollback to the next
+# candidate (Genie Sim's pattern), i.e. reject the layout and let s5 draw a replacement, then verify it in the sim
+REDRAW_TYPES = ("plan_error", "plan_joint_limit")
+
+
+def redraw(project: Path, out: Path, task_id: str, layout: str, log) -> dict:
+    """reject task_id/layout (artifacts/repair/rejected_layouts.json), s5 draws one replacement for that task (the
+    other tasks keep theirs: incremental s5), then the entry is removed again (the replacement reuses the name)"""
+    rj = out / "artifacts" / "repair" / "rejected_layouts.json"
+    rj.parent.mkdir(parents=True, exist_ok=True)
+    prev = _jl(rj) or {}
+    cur = json.loads(json.dumps(prev))
+    cur.setdefault(task_id, {})[layout] = {"round": int(time.time()), "stage": "s8_oracle", "kind": "exec_doctor"}
+    rj.write_text(json.dumps(cur, indent=1))
+    py = str(REPO / ".venv/bin/python") if (REPO / ".venv/bin/python").exists() else sys.executable
+    try:
+        r = subprocess.run([py, "-m", "bmkgen.cli", "run", str(project), "--until", "s5_layout", "--force", "s5_layout",
+                            "--yes"], cwd=str(REPO), capture_output=True, text=True, timeout=3600)
+        rc, txt = r.returncode, (r.stdout or "") + (r.stderr or "")
+    except subprocess.TimeoutExpired:
+        rc, txt = 124, "s5 timeout"
+    finally:
+        (prev.get(task_id) or {}).pop(layout, None)
+        if task_id in prev and not prev[task_id]:
+            prev.pop(task_id)
+        rj.write_text(json.dumps(prev, indent=1))
+    line = next((x for x in txt.splitlines()[::-1] if f"[s5] {task_id}:" in x), txt[-200:])
+    log(f"[doctor] redraw {task_id}/{layout}: s5 -> {rc}; {line.strip()[:200]}")
+    return {"rc": rc, "s5": line.strip()[:300]}
+
+
 def write_override(out: Path, task_id: str, layout: str, patch: Optional[dict], meta: dict) -> None:
     f = out / "artifacts" / "repair" / "oracle_overrides" / task_id / f"{layout}.json"
     if patch is None:
@@ -467,6 +498,29 @@ def run_doctor(project: Path, out: Path, pmap: list, task_id: str, layout: str, 
     hist = {"task_id": task_id, "layout": layout, "classification": cls, "tried": [], "agent": [], "solved": None}
     base_ov = ev.get("overrides_now") or {}
     for rnd in range(rounds):
+        if cls["type"] in REDRAW_TYPES and not hist.get("redrawn") and not dry_run:
+            rd = redraw(project, out, task_id, layout, log)
+            hist["redrawn"] = rd
+            c = {"source": "rule", "why": f"{cls['type']}: the planner cannot expand this layout; s5 drew a replacement",
+                 "patch": {"_redraw": True}, "round": rnd}
+            if rd["rc"] != 0:
+                c.update(ok=False, success_rate=0.0, error="s5 redraw failed: " + rd["s5"])
+                hist["tried"].append(c)
+                break
+            vr = verify(project, out, task_id, layout, base_ov or None, runs, host, slots, log)
+            c.update(vr)
+            hist["tried"].append(c)
+            (d / "history.json").write_text(json.dumps(hist, indent=1, ensure_ascii=False))
+            log(f"[doctor] -> {vr.get('successes')}/{vr.get('runs')} ({vr.get('error') or vr.get('end_reasons')})")
+            if vr.get("success_rate", 0.0) >= target:
+                hist["solved"] = c
+                break
+            if vr.get("ok"):
+                ev = evidence(out, pmap, task_id, layout)
+                cls = classify(ev)
+                c["new_type"] = cls["type"]
+                log(f"[doctor] new layout: {cls['type']} in {cls['phase']}; " + "; ".join(cls["facts"])[:300])
+            continue
         if cls["type"] in NO_KNOB_TYPES:
             log(f"[doctor] {cls['type']}: {NO_KNOB_TYPES[cls['type']]}")
             hist["give_up"] = NO_KNOB_TYPES[cls["type"]]
