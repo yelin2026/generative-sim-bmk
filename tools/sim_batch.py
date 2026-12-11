@@ -1618,9 +1618,12 @@ def main(argv=None):
     devbox_gpus = DEFAULT_GPUS[hosts[0]] if kind[hosts[0]] == "hostenv" else DEFAULT_GPUS.get(sitecfg.devbox_host() or "", "0 1 2 3")
     a.gpus = a.gpus or ((os.environ.get("SIM_GPUS") or os.environ.get("P110_GPUS")) if kind[hosts[0]] == "ctr" else None) or \
         (devbox_gpus if on_devbox else DEFAULT_GPUS[hosts[0]])
+    a.gpus = a.gpus.replace(",", " ").replace(";", " ")   # --gpus 1,2,3 is a natural spelling; the GPU list is
+                                                         # space-separated everywhere below and on the host (12-11)
     a.host_gpus_map = {hosts[0]: a.gpus}
     for x in a.host_gpus:
         h, _, g = x.partition("=")
+        g = g.replace(",", " ").replace(";", " ")
         h = sitecfg.canon_host(h)
         if h not in hosts:
             sys.exit(f"--host-gpus {x}: {h} is not in --host {a.host}")
