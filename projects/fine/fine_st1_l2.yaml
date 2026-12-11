@@ -13,9 +13,9 @@ scene:
   flat_supports: true
   enable_collisions: true
 assets:
-  - {id: bowl_big, path: "{assets_root}/objects/behavior1k_dec/mixing_bowl/xifive/usd/xifive.usd", keep_colliders: true, scale: 0.75, provided: {annotation: {mass_kg: 0.30}}}
-  - {id: bowl_mid, path: "{assets_root}/objects/behavior1k_dec/mixing_bowl/deudkt/usd/deudkt.usd", keep_colliders: true, scale: 0.75, rim_grasps: {depth_m: 0.012}, provided: {annotation: {mass_kg: 0.16}}}
-  - {id: bowl_small, path: "{assets_root}/objects/behavior1k_dec/mixing_bowl/bsgybx/usd/bsgybx.usd", keep_colliders: true, scale: 0.75, rim_grasps: {depth_m: 0.012}, provided: {annotation: {mass_kg: 0.20}}}
+  - {id: bowl_big, path: "{assets_root}/objects/behavior1k_dec/bowl/hynhgz/usd/hynhgz.usd", keep_colliders: true, provided: {annotation: {mass_kg: 0.4}}}
+  - {id: bowl_mid, path: "{assets_root}/objects/behavior1k_dec/bowl/hynhgz/usd/hynhgz.usd", keep_colliders: true, scale: 0.66, rim_grasps: {depth_m: 0.012}, provided: {annotation: {mass_kg: 0.115}}}
+  - {id: bowl_small, path: "{assets_root}/objects/behavior1k_dec/bowl/hynhgz/usd/hynhgz.usd", keep_colliders: true, scale: 0.436, rim_grasps: {depth_m: 0.012}, provided: {annotation: {mass_kg: 0.05}}}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d

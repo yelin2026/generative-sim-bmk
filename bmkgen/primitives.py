@@ -547,6 +547,9 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                           "drop": PLACE_DROP_M, "above": PLACE_ABOVE_M})
             if prim == "place_in" and (P.get("nest_ref") or {}).get(aid):     # nest_in: oracle place fix reference
                 steps[-1]["ref"] = dict(P["nest_ref"][aid])
+                if steps[-1]["ref"].get("release_dz") is not None:   # let go over the rim: the fingers holding the
+                    steps[-1]["release_dz"] = float(steps[-1]["ref"].pop("release_dz"))   # child's rim cannot follow
+                    steps[-1]["drop"] = 0.0                          # it down into the parent (2.5 mm radial gap)
             if prim == "place" and P.get("place_shelf"):     # onto a shelf layer: lower in front, cross in level
                 steps[-1]["shelf"] = dict(P["place_shelf"])
             elif prim == "place" and P.get("place_front"):   # top hand onto a shelf layer: line up, then straight in

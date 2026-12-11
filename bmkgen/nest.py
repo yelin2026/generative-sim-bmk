@@ -18,6 +18,7 @@ from typing import Dict, Optional
 
 import numpy as np
 
+RIM_GRASP_DEPTH_M = 0.012   # rim pinch: how far below the rim the jaws straddle the wall
 AXIS_BAND_SHARE = 0.15      # profile: the bottom band (share of the height) the upright axis is read from
 BIN_M = 0.002             # height bin of the profiles
 CLEAR_M = 0.0015          # radial clearance kept between the child's outside and the parent's bore
@@ -128,11 +129,36 @@ def profile(usd: str) -> dict:
             "rim_r": rim_r, "n": n}
 
 
-def rest_offset(parent_usd: str, child_usd: str, clear: float = CLEAR_M) -> Optional[Dict]:
+def scaled(pr: Dict, s: float) -> Dict:
+    """a profile of the same shape scaled by s, resampled onto the same bins"""
+    if abs(s - 1.0) < 1e-9:
+        return pr
+    n = max(1, int(math.ceil((pr["z1"] - pr["z0"]) * s / BIN_M)) + 1)
+    idx = np.clip((np.arange(n) / s).astype(int), 0, pr["n"] - 1)
+    return {"c": [v * s for v in pr["c"]], "bb": [v * s for v in (pr.get("bb") or pr["c"])],
+            "z0": pr["z0"] * s, "z1": pr["z1"] * s, "outer": pr["outer"][idx] * s, "bore": pr["bore"][idx] * s,
+            "floor": pr["floor"] * s, "rim_r": pr["rim_r"] * s, "n": n}
+
+
+def fit_scale(parent_usd: str, child_usd: str, want_gap: float, lo: float = 0.3) -> Optional[float]:
+    """the largest scale <= 1 at which the child rests in the parent with want_gap of radial clearance"""
+    if (rest_offset(parent_usd, child_usd) or {}).get("min_gap_m", -1) >= want_gap:
+        return 1.0
+    a, b = lo, 1.0
+    if (rest_offset(parent_usd, child_usd, child_scale=a) or {}).get("min_gap_m", -1) < want_gap:
+        return None
+    for _ in range(14):
+        m = (a + b) / 2
+        r = rest_offset(parent_usd, child_usd, child_scale=m)
+        a, b = (m, b) if r and r["min_gap_m"] >= want_gap else (a, m)
+    return round(a, 3)
+
+
+def rest_offset(parent_usd: str, child_usd: str, clear: float = CLEAR_M, child_scale: float = 1.0) -> Optional[Dict]:
     """child resting nested in parent (both upright, coaxial). bottom_dz: the child's bottom above the parent's bottom;
     sink_m: how far the child's bottom is below the parent's rim; min_gap_m: smallest radial gap at rest. None: the
     child does not enter the parent's bore at all (it would sit on the rim)."""
-    pa, ch = profile(str(parent_usd)), profile(str(child_usd))
+    pa, ch = profile(str(parent_usd)), scaled(profile(str(child_usd)), float(child_scale))
     lo_dz = pa["floor"] - pa["z0"]
     hi_dz = pa["z1"] - pa["z0"]
     k = np.arange(ch["n"])
@@ -162,7 +188,7 @@ RIM_DEV_M = 0.008           # sectors whose outer radius differs this much from 
 RIM_MAX_W_M = 0.015         # wider than this is not a wall
 
 
-def rim_grasps(usd: str, n: int = 12, depth_m: float = 0.012, kind: str = "top") -> list:
+def rim_grasps(usd: str, n: int = 12, depth_m: float = RIM_GRASP_DEPTH_M, kind: str = "top") -> list:
     """top-down pinches of the rim wall (jaws straddle the wall depth_m below the rim, closing radially): s1's grasp
     search finds none on a thin-walled bowl (its width test runs on the hull). The wall is read per angular sector
     (12-10 ST-1 L2: the all-angle profile took a mixing bowl's handle as the outer radius -> a 27 mm 'wall', the pinch

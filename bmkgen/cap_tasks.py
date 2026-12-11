@@ -704,7 +704,9 @@ def _s_put(S, tp):
 
 
 NEST_LIFT_CLEAR_M = 0.025   # lift: item bottom this far over the top of the stack it goes onto ...
-NEST_SAG_MARGIN_M = 0.02    # ... on top of how far the item hangs below the plan in the pinch (s1b grasp_hold sag)
+NEST_SAG_MARGIN_M = 0.02
+NEST_MIN_GAP_M = 0.01        # least radial clearance a nested pair must have at rest
+NEST_FINGER_CLEAR_M = 0.012  # the pinched rim is released this far over the parent's rim (finger tips, not the wall)    # ... on top of how far the item hangs below the plan in the pinch (s1b grasp_hold sag)
 NEST_GAP_M = 0.04           # gap between the round items on the desk: a rim pinch puts one finger outside the rim
 NEST_XY_TOL_M = 0.012       # nest judge: the child's axis within the rest gap + this of the parent's axis
 NEST_Z_TOL_M = (0.012, 0.015)   # ... and its bottom within [-lo, +hi] of the computed rest height (sitting on the rim
@@ -768,10 +770,16 @@ def nest_chain(S, chain, plc):
     bottom_w = base.xyz[2] + pa0["z0"]                # world z of the container's bottom (spawned 2 mm up)
     np = _np()
     at = {chain[0]: np.asarray(base.xyz[:2], dtype=float)}   # where each item stands once nested (the chain moves inward)
+    prev_sup = base.xyz[2]
     for par, ch in zip(chain, chain[1:]):
         r = nest.rest_offset(_usd(S, par), _usd(S, ch))
         if r is None:
             raise S5.SampleError(f"nest: {ch} does not enter {par} (nest.rest_offset)")
+        if r["min_gap_m"] < NEST_MIN_GAP_M:
+            s = nest.fit_scale(_usd(S, par), _usd(S, ch), NEST_MIN_GAP_M)
+            raise S5.SampleError(
+                f"nest: {ch} clears {par} by only {r['min_gap_m']*100:.2f} cm, under the {NEST_MIN_GAP_M*100:.1f} cm a "
+                f"pinch-placed item needs" + (f"; scale {ch} to {s} of its size" if s else f"; {ch} is too wide for {par}"))
         cp = nest.profile(_usd(S, ch))
         pp = nest.profile(_usd(S, par))
         support = bottom_w + r["bottom_dz"]
@@ -780,6 +788,13 @@ def nest_chain(S, chain, plc):
         # the judge (bmk in_local_box) tests the child's AABB centre, not its origin: a bowl with its origin at the
         # bottom sat 2.4 cm above the origin-based box (12-10 ST-1 L0, in_2 never met while nested)
         oz = pp["z0"] + r["bottom_dz"] + (cp["z1"] - cp["z0"]) / 2.0   # child AABB centre in the parent frame (coaxial)
+        # a rim pinch cannot ride down into the parent: the fingers are as thick as the gap between the two walls.
+        # Let go once the fingers clear the parent's rim and let the child drop the last centimetres (12-11 ST-1:
+        # the carried bowl jammed on the rim, shoving the parent out or tipping out of the stack)
+        par_top = (base.xyz[2] if par == chain[0] else prev_sup - pp["z0"]) + pp["z1"]
+        gh = (cp["z1"] - nest.RIM_GRASP_DEPTH_M) - cp["z0"]           # the pinch, over the child's own bottom
+        rel = max(0.0, (par_top + NEST_FINGER_CLEAR_M) - (support + gh))
+        prev_sup = support
         tol = r["min_gap_m"] + NEST_XY_TOL_M
         # the judge reads the child's AABB centre, which sits off its bore axis by as much as the handle is wide
         dbb = S5._rot(math.radians(pl[ch].yaw_deg - pl[par].yaw_deg)) @ (np.asarray(cp.get("bb") or cp["c"]) - np.asarray(cp["c"]))
@@ -789,6 +804,7 @@ def nest_chain(S, chain, plc):
         # parent's axis (12-10 ST-1 L2/L3: a handled mixing bowl's origin is 10 cm off its bore axis, the carried bowl
         # hit the container and shoved it 15 cm)
         out.append({"parent": par, "child": ch, "rest": r, "target": [round(float(at[ch][0]), 4), round(float(at[ch][1]), 4), round(support, 4)],
+                    "release_dz": round(float(rel), 4),
                     "parent_xy": [round(float(at[par][0]), 4), round(float(at[par][1]), 4)],
                     "child_xy": [round(float(at[ch][0]), 4), round(float(at[ch][1]), 4)],
                     "box": [[round(x, 4) for x in box[0]], [round(x, 4) for x in box[1]]]})
@@ -888,6 +904,7 @@ def _s_nest(S, tp):
     # put it (12-10 ST-1 L0: the mid bowl settled 1.5 cm off the big bowl's axis, the small bowl landed on its wall)
     prim_of = {p.asset_id: p.prim for p in plc}
     L.params["nest_ref"] = {c["child"]: {"obj": prim_of[c["parent"]].rsplit("/", 1)[-1], "xy": c["parent_xy"],
+                                         "release_dz": c["release_dz"],
                                          "held": prim_of[c["child"]].rsplit("/", 1)[-1], "held_xy": c["child_xy"]}
                             for c in chain}
     # lift, per item: its bottom clears the top of the stack it goes onto (the container's rim, then the items nested
