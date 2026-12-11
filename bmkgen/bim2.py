@@ -38,9 +38,11 @@ HO_SEEDS = 240           # IK seeds per candidate (primitives.Arm.branches)
 HO_BRANCHES = 6          # branches tried per candidate and side
 
 
-# the picking hand grips the item level: reaching forward (pads on its left and right faces) first, then from the
-# robot's own side (pads fore-aft). Either way the item's top stays free for the receiving hand.
-HO_PICK_GRASPS = (([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]), ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]))
+# the picking hand grips the item level: from the robot's own side first (pads fore-aft, palm outside the item),
+# then reaching forward (pads left and right). Either way the item's top and its other side stay free for the
+# receiving hand.
+HO_PICK_GRASPS = (([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]), ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]))
+HO_TIP_CLEAR_M = 0.03    # a receiving hand from above: its fingertips stay this far over the picking pads
 
 
 def _pick_steps(g0, stance, size, frac=HO_PICK_FRAC):
@@ -55,18 +57,38 @@ def _pick_steps(g0, stance, size, frac=HO_PICK_FRAC):
     return out
 
 
-def _recv_step(g0, ho_w, stance, size, clo, frac=HO_RECV_FRAC):
-    """the item held in the air at ho_w, taken from above by the left hand. Its pads close on the same two faces as
-    the picking hand's (clo), HO_PAD_GAP_M higher up: the other gripper's palm and wrist sit on its own approach
-    side, which these fingers never enter. yaw = the base yaw, so the grasp vectors are read in the base frame;
-    bottom_offset None keeps _grasp_candidates from clamping the hand to a support that is not there"""
+def _recv_steps(g0, ho_w, stance, size, pstep, frac=HO_RECV_FRAC):
+    """the item held in the air at ho_w, as grasp steps for the receiving (left) hand, best first:
+
+    1. level from the other side, pads on the same two faces as the picking hand but HO_PAD_GAP_M higher. Both hands
+       then keep their fingers in their own horizontal band and their palms on opposite sides -- the only pose where
+       the second gripper cannot come down onto the first one's fingers.
+    2. from above. Its fingertips reach tip_depth_measured below its centre, so that centre has to clear the picking
+       pads by that much again (12-11 L0: at a 4.5 cm gap the left hand closed on the right gripper's fingers, and
+       the can fell the moment the right opened).
+
+    yaw = the base yaw, so the grasp vectors are read in the base frame; bottom_offset None keeps _grasp_candidates
+    from clamping the hand to a support that is not there"""
+    from .primitives import tip_depth_measured
+    gr = pstep["grasps"][0]
+    app, clo = gr["approach"], gr["closing"]
     bo, h = float(g0["bottom_offset"]), float(size[2])
-    up = min(max(frac * h, HO_PICK_FRAC * h + HO_PAD_GAP_M), h - 0.01)
+    pick = float(gr["pos"][2]) + bo                     # the picking pads over the item's bottom
     w = float(size[1] if abs(float(clo[1])) > 0.5 else size[0])
-    return dict(g0, xyz=[float(v) for v in ho_w], yaw=float(stance[2]), bottom_offset=None, round=False,
-                op="handover", lie=None, shelf=None, side_fwd=None, container=None, grasp_pref=None,
-                grasps=[{"pos": [0.0, 0.0, -bo + up], "approach": [0.0, 0.0, -1.0],
-                         "closing": [float(v) for v in clo], "kind": "top", "score": 1.0, "width_m": w}])
+
+    def step(a, up, kind):
+        return dict(g0, xyz=[float(v) for v in ho_w], yaw=float(stance[2]), bottom_offset=None, round=False,
+                    op="handover", lie=None, shelf=None, side_fwd=None, container=None, grasp_pref=None,
+                    grasps=[{"pos": [0.0, 0.0, -bo + up], "approach": list(a), "closing": [float(v) for v in clo],
+                             "kind": kind, "score": 1.0, "width_m": w}])
+
+    out = []
+    if abs(float(app[1])) > 0.5:          # picked from one side: take it level from the other
+        up = min(max(frac * h, pick + HO_PAD_GAP_M), h - 0.015)
+        out.append(step([0.0, -float(app[1]), 0.0], up, "side"))
+    up = min(max(frac * h, pick + tip_depth_measured(w) + HO_TIP_CLEAR_M), h - 0.01)
+    out.append(step([0.0, 0.0, -1.0], up, "top"))
+    return out
 
 
 def _both(g, n):
@@ -97,9 +119,9 @@ def plan_handover(plan: dict, block: List[dict], stance0, q0, home, log):
     if not pc:
         raise PlanError("handover: no level grasp of the item on the table")
     for (g, Rc, pre), pstep in pc:
-        lc = _grasp_candidates(_recv_step(g0, ho_w, stance0, size, pstep["grasps"][0]["closing"]), stance0)
+        lc = [c for rst in _recv_steps(g0, ho_w, stance0, size, pstep) for c in _grasp_candidates(rst, stance0)]
         if not lc:
-            raise PlanError("handover: no left-hand top grasp of the item in the air")
+            raise PlanError("handover: no grasp of the item in the air for the receiving hand")
         for rpath in AR.branches(g, Rc, [pre], q0, n=HO_SEEDS)[:HO_BRANCHES]:
             gh = g + d_ho                                                 # right hand at the handover
             try:
