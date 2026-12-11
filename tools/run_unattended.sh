@@ -31,6 +31,9 @@ fi
 log "TSW-1 layout (CPU only)"
 timeout 1800 .venv/bin/python -m bmkgen.cli run projects/push/tsw1_l1.yaml --until s5_layout 2>&1 | tail -12
 
+log "PSH-2 layout (poses moved into the arm's push band)"
+timeout 2400 .venv/bin/python -m bmkgen.cli run projects/push/psh2_l1.yaml --until s5_layout 2>&1 | tail -12
+
 log "PSH-2 contact probe + reach map (CPU)"
 PYTHONPATH=. timeout 1800 .venv/bin/python tools/probe_contact.py projects/push/psh2_l1.yaml \
   > /tmp/psh2_contact_probe.txt 2>&1
