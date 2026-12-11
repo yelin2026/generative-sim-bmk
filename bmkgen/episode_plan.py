@@ -33,7 +33,16 @@ def episode_policy(spec: str, n: int, default: str) -> str:
 
 def enabled(cfg: dict) -> bool:
     """the switch, and the s8 modes it is built on (persistent episodes in one process, no s10 variants as layouts)"""
-    return bool(cfg.get("s7_s8_one_process", True)) and bool(cfg.get("persistent", True)) and not cfg.get("variants")
+    return bool(cfg.get("s7_s8_one_process", True)) and bool(cfg.get("persistent", True)) and not cfg.get("variants") \
+        and reference_on(cfg)
+
+
+def reference_on(cfg: dict) -> bool:
+    """oracle.reference_solution (default true): every layout gets a full reference-solution run in s8. false / "off":
+    s8 runs no oracle episode, a layout passes on the cheap checks only (s5 reach + collision, s7 settle, s8 offline IK
+    plan, per-layout offline null policies), see s8_oracle.cheap_summary"""
+    v = cfg.get("reference_solution", True)
+    return not (v is False or str(v).strip().lower() in ("false", "off", "none", "no", "0"))
 
 
 def hold_episode_env(scale: float) -> dict:

@@ -32,6 +32,11 @@ Output: artifacts/s8_oracle/<task_id>/<layout>_plan.json   plan + expanded execu
             unchanged; bmkgen/sim_speed.py BMKGEN_FAST_HOOK), settle_stall_s (default SETTLE_STALL_S sim seconds, null = off:
             genie's free-base settle wait before each inference also ends once nothing has moved for that long,
             sim_speed BMKGEN_SETTLE)
+            reference_solution (default true): false / "off" = no oracle episode at all (bmkgen/episode_plan.py
+            reference_on); a layout is then accepted on the cheap checks only: s5 reach + collision, s7 settle, the
+            offline IK plan of the oracle's own planner (ik_check, forced on) and the offline null policies
+            (stand_still / declare_done from the s7 hold frames) of EVERY layout; summary {"ok", "reference": "off",
+            "checks": {"ik_plan", "nulls"}, "runs": []}; s9 keeps the card's t_max (no oracle duration to calibrate)
 run_episode() is shared with s7 (hold policy) and s9 (null policies). The sim runs through tools/bmkgen_bench.sh
 (maxinsights bmk_bench.sh with GENIESIM_PY_CMD = tools/bmkgen_python -> bmkgen/sim_launch.py).
 """
@@ -452,6 +457,33 @@ def oracle_episodes(ctx, e: dict, n_runs: int, probes: set):
     return tags, {str(n_runs + i): ext[s_] for i, s_ in enumerate(sides)}, sides, ext
 
 
+def cheap_summary(ctx, e: dict, ik: Optional[dict]) -> dict:
+    """s8 summary of layout e with oracle.reference_solution off: ok = the oracle's planner can plan it offline (ik_check)
+    and every offline null policy (stand_still / declare_done judged on the s7 hold frames, the simulator only when
+    those frames are not usable) fails as expected, i.e. the task is not already done / judged done at the start.
+    s7 (settle) ran before: the pipeline skips s8 for a layout whose s7 failed."""
+    from . import s9_judge as S9
+    cfg = ocfg(ctx)
+    pols = [p for p in cfg.get("null_policies", list(rules.NULL_POLICIES)) if p in S9.OFFLINE_NULLS]
+    nulls = {}
+    for k, pol in enumerate(pols):
+        r = None
+        try:
+            r = S9.offline_null(ctx, e, pol)
+        except Exception as ex:  # noqa: BLE001 - fall back to the simulator
+            ctx.log(f"[s8] offline {pol} on {e['task']} failed ({type(ex).__name__}: {ex}), running the episode")
+        if r is None:
+            r = {**run_episode(ctx, e, pol, tag=f"null_{pol}", offset=50 + k), "source": "sim"}
+        nulls[pol] = {"ok": S9.null_ok(e.get("template") or "", r, pol),
+                      **{x: r.get(x) for x in ("success", "end_reason", "failure_tags", "source")}}
+    ik_ok = bool(ik and ik.get("ok"))
+    why = ([] if ik_ok else [f"offline IK plan: {(ik or {}).get('msg', 'not run')}"[:200]]) + \
+        [f"null {k}: {v.get('end_reason')} {v.get('failure_tags')}" for k, v in nulls.items() if not v["ok"]]
+    return {"ok": not why, "reference": "off", "task": e["task"], "layout": e["layout"], "runs": [], "agree": None,
+            "reuse_key": e.get("_key"), "sim_version": sim_version.short(sim_version.describe(ctx.p.raw, ctx.local)),
+            "duration_s": None, "steps_used": [], "checks": {"ik_plan": ik, "nulls": nulls}, "why": why}
+
+
 def run(ctx) -> dict:
     allm = genie_task.load_manifest(ctx)
     if ocfg(ctx).get("variants"):                  # s10 eval variants as further layouts of their tasks
@@ -474,7 +506,20 @@ def run(ctx) -> dict:
     if len(todo) < len(man):
         ctx.log(f"[s8] reusing {len(man) - len(todo)}/{len(man)} unchanged layouts")
     man = todo
-    ik = ik_check(ctx, man) if ocfg(ctx).get("ik_check", True) and man else {}
+    ref_on = episode_plan.reference_on(ocfg(ctx))
+    ik = ik_check(ctx, man) if (ocfg(ctx).get("ik_check", True) or not ref_on) and man else {}
+    if not ref_on:                     # oracle.reference_solution off: cheap checks only, no oracle episode
+        for e in man:
+            summ = cheap_summary(ctx, e, ik.get(f"{e['task_id']}/{e['layout']}"))
+            _write_shared(ctx.path("s8_oracle", e["task_id"], f"{e['layout']}_summary.json"),
+                          json.dumps(summ, indent=1, ensure_ascii=False))
+            out[f"{e['task_id']}/{e['layout']}"] = summ["ok"]
+            if not summ["ok"]:
+                ctx.review.add(f"s8.{e['task']}", "s8_oracle", f"cheap checks failed on {e['task']} (reference solution "
+                               f"off): {json.dumps(summ['why'], ensure_ascii=False)[:300]}", source="code", blocking=True)
+        ctx.log(f"[s8] reference solution off: {sum(out.values())}/{len(out)} layouts pass the cheap checks")
+        return {"ok": all(out.values()), "layouts": out, "physics_extreme_episodes": 0, "reference": "off",
+                "ik_plannable": f"{sum(v['ok'] for v in ik.values())}/{len(ik)}" if ik else None}
     n_runs = int(ocfg(ctx).get("runs", rules.ORACLE_RUNS))
     probes = probe_layouts(allm) if ocfg(ctx).get("physics_extremes", True) else set()
     n_ext = 0

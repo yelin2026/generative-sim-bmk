@@ -276,7 +276,10 @@ def run(ctx) -> dict:
         missing = [e["layout"] for e in es if e in sel and e["layout"] not in orc and _s8_ran(ctx, tid, e["layout"])]
         if missing:   # a judged layout's oracle result is not on this host: the verdict would depend on which host ran it
             raise RuntimeError(f"s9 {tid}: s8 summary missing for selected layouts {missing} (results of another host not synced?)")
-        rep["oracle"] = {k: {"ok": v["ok"], "duration_s": v.get("duration_s"), "steps": v.get("steps_used")} for k, v in orc.items()}
+        rep["oracle"] = {k: {"ok": v["ok"], "duration_s": v.get("duration_s"), "steps": v.get("steps_used"),
+                             **({"reference": v["reference"]} if v.get("reference") else {})} for k, v in orc.items()}
+        if orc and all(v.get("reference") == "off" for v in orc.values()):
+            rep["reference"] = "off"       # oracle.reference_solution off: layouts accepted on the cheap checks (s8)
         oracle_ok = bool(orc) and all(v["ok"] for v in orc.values())
         nres = {}
         target = next((e for e in es if e in sel), None)
@@ -294,7 +297,8 @@ def run(ctx) -> dict:
         t_card = round(e0["t_max_steps"] / hz, 1)
         rep["t_max_s"] = t_card
         prop, omax = oracle_t_max(list(orc.values()), hz)
-        cal = {"t_max_s": None, "source": "s4_guess", "card_t_max_s": t_card, "oracle_max_s": omax}
+        cal = {"t_max_s": None, "source": "s4_guess" + (" (reference solution off)" if rep.get("reference") == "off" else ""),
+               "card_t_max_s": t_card, "oracle_max_s": omax}
         if prop is not None:
             rep["t_max_proposed_s"] = prop
             try:
