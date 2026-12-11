@@ -36,8 +36,8 @@ tasks:
               fixed: {stance: [-1.65, 1.82, 180.0], at: {bowl_big: [0.72, -0.16, 0.0], bowl_mid: [0.555, -0.385, 0.0], bowl_small: [0.535, 0.025, 0.0]}}},
        name_zh: "ST-1 三碗嵌套", zh: ["把三个碗由大到小套在一起：先把中碗放进大碗，再把小碗放进中碗"],
        en: ["Nest the three bowls: put the medium bowl into the big one, then the small bowl into the medium one."]}
-layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 30, irm: false}
-physics: {host: gpu8b}
+layout: {host: gpu4, per_task: 1, min_layouts: 1, n_try: 30, irm: false}
+physics: {host: gpu4}
 accept: {oracle: {port_base: 26700}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:
