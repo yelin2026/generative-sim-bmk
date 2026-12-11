@@ -58,6 +58,17 @@ LAYOUT_KNOBS = {
                       "about": "fridge door handle window ahead of the base (m)"},
     "door_handle_y": {"type": "range", "lo": -0.5, "hi": 0.0, "default": [-0.32, -0.24],
                       "about": "fridge door handle window to the right of the base (m)"},
+    # deformable tabletop tasks (bmkgen/cap_tasks.py _s_cloth_put / _s_cloth_flat). The cloth and its container share
+    # one shallow strip on a table the base cannot get close to, so these four trade the cloth's reach against the
+    # container's room; hand-tuning them took the afternoon of 12-11 and is exactly this doctor's loop.
+    "cloth_fwd_max": {"type": "float", "lo": 0.55, "hi": 0.75, "default": 0.62,
+                      "about": "cloth centre: furthest ahead of the base (its grasp is a top-down pinch)"},
+    "cloth_lat": {"type": "range", "lo": -0.30, "hi": 0.30, "default": [-0.06, 0.06],
+                  "about": "cloth centre: band to the left of the stance (right arm; far left stops converging)"},
+    "cont_fwd_max": {"type": "float", "lo": 0.50, "hi": 0.80, "default": 0.70,
+                     "about": "container centre: furthest ahead of the base (capped by the reach at its rim)"},
+    "cont_lat": {"type": "range", "lo": -0.70, "hi": -0.10, "default": [-0.50, -0.25],
+                 "about": "container centre: band to the right of the stance, clear of the cloth"},
     "plan_attempts_max": {"type": "int", "lo": 1, "hi": 11, "default": 8,
                           "about": "plan-check re-plan attempts per draw (yaw profiles / wider paths)"},
     "plan_carry_replans_max": {"type": "int", "lo": 0, "hi": 10, "default": 3,

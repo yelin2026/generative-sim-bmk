@@ -64,7 +64,13 @@ for seed in range(draws):
     cfwd = min(float((w.cfg or {}).get("cont_fwd_max", cap_tasks.CONT_FWD[1])),
                cap_tasks._cont_reach_fwd(cap_tasks._cont_release_z(S, src, ca)))
     cont_zone = cap_tasks._box_zone(st, (cap_tasks.CONT_FWD[0], cfwd), cap_tasks.CONT_LAT)
-    rk = usable(ca, cont_zone)
+    # the container is drawn AFTER the cloth and must clear its footprint: without that subtraction the probe
+    # reports room that the sampler never has (12-11)
+    try:
+        tpl, tpoly = cap_tasks._place_rect(S, src, st, tid, removed, cloth_zone, st[2] + math.pi / 2, edge=0.03)
+    except S5.SampleError:
+        tpoly = None
+    rk = usable(ca, cont_zone, avoid=[tpoly] if tpoly is not None else ())
     print(f"seed {seed}: stance {d_edge:.3f} m from the edge | cloth zone {cloth_zone.area * 1e4:6.0f} cm2 "
           f"-> usable {rc.area * 1e4:6.0f} | container zone {cont_zone.area * 1e4:6.0f} cm2 -> usable {rk.area * 1e4:6.0f} "
-          f"(fwd {cap_tasks.CONT_FWD[0]:.2f}-{cfwd:.2f})")
+          f"(fwd {cap_tasks.CONT_FWD[0]:.2f}-{cfwd:.2f}, cloth {'placed' if tpoly is not None else 'NO SPOT'})")

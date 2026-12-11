@@ -778,8 +778,12 @@ def _place_rect(S, src, st, aid, removed, zone, yaw, avoid=(), prim=None, tries=
     a = w.asset(aid)
     free = w.free_region(src, removed)
     reg = free.buffer(-(0.5 * min(a.size[0], a.size[1]))).intersection(zone)
+    # clearing  by the SHORT half is only enough when the short side faces it. A 0.321 x 0.194 m basket lies
+    # with its LONG side along the table edge, which is the side that faces the cloth beside it, so points that the
+    # region allowed were then thrown out by the exact gap check below: 43 of 82 draws (12-11). The long half is
+    # conservative and costs a sliver of a region this already-narrow.
     for q in avoid:
-        reg = reg.difference(q.buffer(0.5 * min(a.size[0], a.size[1]) + rules.OBJECT_GAP_M))
+        reg = reg.difference(q.buffer(0.5 * max(a.size[0], a.size[1]) + rules.OBJECT_GAP_M))
     for _ in range(tries):
         p = S5._sample_point(S.rng, reg)
         if p is None:
@@ -822,13 +826,22 @@ def _s_cloth_put(S, tp):
     yaw = st[2] + math.pi / 2 + math.radians(float(S.rng.uniform(-CLOTH_YAW_JITTER_DEG, CLOTH_YAW_JITTER_DEG)))
     # both inside the right arm's top-down reach (tools/cloth_reachmap.py, waist leant -0.45: base y -0.40 .. 0.05):
     # the towel ahead, the container on the right of it
-    tpl, tpoly = _place_rect(S, src, st, tid, removed, _box_zone(st, (CLOTH_FWD[0], float((w.ctx.p.raw.get("layout") or {}).get("cloth_fwd_max", CLOTH_FWD[1]))), CLOTH_LAT), yaw, edge=0.03)
+    # layout.cloth_lat moves the cloth off the stance centre line. Pushing it FORWARD to clear the container is what
+    # breaks first: the cloth zone and the container zone overlap laterally, and a cloth far enough forward to leave
+    # the container room is past the arm's approach via-points (cloth approach right: no via route, 12-11). Moving
+    # it sideways buys the same room at no forward cost.
+    clat = tuple(float(x) for x in ((w.ctx.p.raw.get("layout") or {}).get("cloth_lat") or CLOTH_LAT))
+    tpl, tpoly = _place_rect(S, src, st, tid, removed, _box_zone(st, (CLOTH_FWD[0], float((w.ctx.p.raw.get("layout") or {}).get("cloth_fwd_max", CLOTH_FWD[1]))), clat), yaw, edge=0.03)
     cyaw = st[2] + math.radians(float(S.rng.uniform(-10, 10))) + (math.pi / 2 if ca.size[0] > ca.size[1] else 0.0)
     # never draw a container centre the right arm cannot reach at the rim: before 12-11 the zone ran to 0.70 m while
     # the hand stops at 0.65, so most draws were spent on spots the genie IK check would reject one round later
     cfwd = min(float((w.ctx.p.raw.get("layout") or {}).get("cont_fwd_max", CONT_FWD[1])),
                _cont_reach_fwd(_cont_release_z(S, src, ca)))
-    cpl, cpoly = _place_rect(S, src, st, cid, removed, _box_zone(st, (CONT_FWD[0], cfwd), CONT_LAT), cyaw, avoid=[tpoly])
+    # layout.cont_lat: how far to the right of the stance the container may sit. On a table whose near edge the base
+    # cannot get within 0.48 m of, the cloth and the container share one 12 cm deep strip, and the only budget left is
+    # lateral -- which is also where the right arm's reach runs out, so it is worth tuning rather than fixing (12-11)
+    klat = tuple(float(x) for x in ((w.ctx.p.raw.get("layout") or {}).get("cont_lat") or CONT_LAT))
+    cpl, cpoly = _place_rect(S, src, st, cid, removed, _box_zone(st, (CONT_FWD[0], cfwd), klat), cyaw, avoid=[tpoly])
     top = tpl.xyz[2] + float(ta.lo[2])
     tgt = _container_target(S, ca, cpl)
     # reach prefilter on the pinch only: the release above the container is decided by the genie IK check (s5 verify)
