@@ -992,6 +992,8 @@ class HostPlanner:
             elif op == "transit":
                 t = np.array(PR._yaw_to_base(stance, s["target"]))
                 dst = np.column_stack([np.full(len(hand), t[0]), np.full(len(hand), t[1]), hand[:, 2]])
+                if s.get("obj_center"):         # primitives.expand: the held item, not the hand, over the site (nest_in)
+                    dst[:, :2] += off[:, :2]
                 Q, alive = self.chain_pts(Q, alive, [hand, dst], R)
                 hand = dst
                 err = "transit: IK / limits"

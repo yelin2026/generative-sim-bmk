@@ -42,7 +42,7 @@ USES_LLM = True
 PROJECT_KEYS: list = ["assets", "robot"]
 PROVIDED = (("asset", "annotation"),)   # bmkgen/provided.py
 PHYS_FIELDS = ("mass_kg", "static_friction", "dynamic_friction", "restitution")
-CODE_DEPS: list = ["geom.py", "phys_ranges.py"]
+CODE_DEPS: list = ["geom.py", "phys_ranges.py", "nest.py"]
 
 DEFAULT_GRIPPER_MAX_W = 0.10
 CATEGORIES = ["fruit", "bottle", "can", "box", "kettle", "cup", "cart", "basket", "appliance", "cabinet", "other"]
@@ -735,6 +735,15 @@ def _grasps(ctx, m: AssetMeta, st, vis, maxw, wsrc):
                 m.notes.append(f"{n1 - len(gs)} top grasps dropped: object {1000 * (top - bottom):.0f} mm tall, the pads reach "
                                f"it only {1000 * (TIP_FLOOR_CLEAR_M + pad_tip):.1f} mm above the support (need "
                                f"{1000 * MIN_PAD_CONTACT_M:.0f} mm contact)")
+    rim = next((x.get("rim_grasps") for x in (getattr(ctx.p, "assets", None) or []) if x.get("id") == aid), None)
+    if rim:     # fine nest BMKs (12-10): thin-walled bowls / cups get top pinches of the rim wall (bmkgen/nest.py)
+        from .. import nest
+        cfg = rim if isinstance(rim, dict) else {}
+        n0 = len(gs)
+        gs = [Grasp(pos=tuple(g["pos"]), approach=tuple(g["approach"]), closing=tuple(g["closing"]), width_m=g["width_m"],
+                    kind=g["kind"], score=g["score"], source=g["source"])
+              for g in nest.rim_grasps(m.usd, n=int(cfg.get("n", 12)), depth_m=float(cfg.get("depth_m", 0.012)))]
+        m.notes.append(f"rim_grasps: {len(gs)} rim pinches (nest.rim_grasps) replace {n0} searched grasps")
     m.grasps = gs
     m.source["grasps"] = "code"
     m.source["gripper_width"] = wsrc

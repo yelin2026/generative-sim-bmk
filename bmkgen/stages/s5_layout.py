@@ -61,7 +61,7 @@ from . import s1b_physics
 needs_isaac = False
 SIM_VERSION = True                  # the input hash includes the genie_sim / G2 control version (bmkgen/sim_version.py)
 PROJECT_KEYS: list = ["assets", "robot", "layout"]   # layout: 12-05, its per_task / knobs changed nothing before
-CODE_DEPS: list = ["nav.py", "kin.py", "reach_check.py", "primitives.py", "genie_task.py", "irm.py", "cap_tasks.py", "posture.py", "robots/g1_layouts.py",
+CODE_DEPS: list = ["nav.py", "kin.py", "reach_check.py", "primitives.py", "genie_task.py", "irm.py", "cap_tasks.py", "nest.py", "posture.py", "robots/g1_layouts.py",
 ]          # robot plugins (robots/<repo>): their files are hashed through pipeline._plugin_digest
 
 PKG = Path(__file__).resolve().parents[1]
@@ -587,6 +587,11 @@ class World:
         if path:
             try:
                 lo, hi, handle, front, slide, grip_d = _usd_info(self.ctx.local(path))
+                sc = float(next((a.get("scale") for a in (self.ctx.p.assets or []) if a.get("id") == aid), None) or 1.0)
+                if abs(sc - 1.0) > 1e-9:      # project asset scale (s0 scales the wrapper; this reads the source)
+                    lo, hi = np.asarray(lo, float) * sc, np.asarray(hi, float) * sc
+                    handle = None if handle is None else np.asarray(handle, float) * sc
+                    grip_d = float(grip_d) * sc
             except Exception as e:  # noqa: BLE001
                 self.ctx.log(f"[s5] bbox of {aid} from {path} failed: {e}")
         # project assets[].art_handle {handle: [x, y, z], front: [x, y]} (asset frame, m): the door to open on a run of
@@ -1948,7 +1953,10 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
             ok = False
             continue
         region = w.free_region(s, moved)
-        poly = rect_poly(p.xyz[:2], math.radians(p.yaw_deg), a.lo, a.hi) if a.handle is not None or a.size[0] > 0.2 or w.cfg.get("oriented_place") else _pt(p.xyz[:2]).buffer(a.radius)   # oriented_place: its rectangle (the circle failed every edge-near price tag, 12-10)
+        if p.prim in (P.get("round_footprint") or ()):   # nest_in (12-10): bowls / cups are round, the bbox diagonal circle
+            poly = _pt(p.xyz[:2]).buffer(0.5 * float(max(a.size[0], a.size[1])))   # is sqrt 2 too big for a 76 cm desk
+        else:
+            poly = rect_poly(p.xyz[:2], math.radians(p.yaw_deg), a.lo, a.hi) if a.handle is not None or a.size[0] > 0.2 or w.cfg.get("oriented_place") else _pt(p.xyz[:2]).buffer(a.radius)   # oriented_place: its rectangle (the circle failed every edge-near price tag, 12-10)
         inside = region.buffer(1e-6).contains(poly.buffer(rules.PLACE_EDGE_MARGIN_M if a.radius < 0.15 else 0.01))
         cl[f"place:{p.prim}"] = bool(inside)
         ok &= inside
@@ -2513,6 +2521,8 @@ def _task_limits(w: World, st: dict) -> Tuple[int, Optional[int]]:
     irm_mode = w.irm_map() is not None and t.template in IRM_TEMPLATES
     n_try = int(w.cfg.get("n_try_irm", N_TRY_IRM)) if irm_mode else int(w.cfg.get("n_try", N_TRY))
     give_up = int(w.cfg.get("give_up_after", GIVE_UP_AFTER)) if irm_mode else None
+    if (getattr(t, "bindings", None) or {}).get("fixed"):
+        n_try = 1    # bind.fixed (nest_in, 12-10): every draw is the same layout - 29 of 30 draws were duplicates (23 s)
     n_try = max(n_try, st.get("tries_cap", 0)) if st.get("tries_cap") else n_try
     return n_try, give_up
 

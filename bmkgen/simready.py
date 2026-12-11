@@ -201,8 +201,9 @@ def cube_colliders(stage, objects_scope: str = "/World/Objects") -> List[dict]:
             continue
         q, dyn = prim, False
         while q and q.GetPath().pathString != "/":
-            if q.HasAPI(UsdPhysics.RigidBodyAPI):
-                dyn = True
+            if q.HasAPI(UsdPhysics.RigidBodyAPI):     # a kinematic / disabled body is static geometry (robowild rooms:
+                rb = UsdPhysics.RigidBodyAPI(q)       # /World/background is a kinematic body holding the floor Cube)
+                dyn = rb.GetRigidBodyEnabledAttr().Get() is not False and not rb.GetKinematicEnabledAttr().Get()
                 break
             q = q.GetParent()
         if not dyn:
@@ -591,8 +592,13 @@ def _write_genie_bg(scene_wrapper: Path, out: Path, bodies: List[str]) -> None:
         a.default = 0.0
     out.write_text(lay.ExportToString())
 
-def import_scene(entry: Path, objects_scope: str = "/World/Objects", proxy: bool = True, splats: bool = True) -> dict:
-    """bmk/scene.usda (floor at 0), bmk/genie_g2/background.usda, bmk/simready_import.json, object sidecars"""
+def import_scene(entry: Path, objects_scope: str = "/World/Objects", proxy: bool = True, splats: bool = True,
+                 bodies_scope: Optional[str] = None) -> dict:
+    """bmk/scene.usda (floor at 0), bmk/genie_g2/background.usda, bmk/simready_import.json, object sidecars
+
+    bodies_scope: where the rigid bodies for the contact report live when it differs from objects_scope (robowild
+    rooms put the props straight under /World next to /World/background: objects_scope=/World/_none keeps every
+    collider as static geometry for the floor / support patches, bodies_scope=/World still lists the props)"""
     from pxr import Usd
     scene_json = json.loads((entry / "scene.json").read_text()) if (entry / "scene.json").exists() else {}
     src = entry / (scene_json.get("entrypoint") or "scene.usda")
@@ -624,7 +630,7 @@ def import_scene(entry: Path, objects_scope: str = "/World/Objects", proxy: bool
             _write_prune_layer(pl, prune, [list(Mw.GetRow(r)) for r in range(4)])
             _write_wrapper(src, wrapper, dz, children, over_layers=[pl.name])
     st2 = Usd.Stage.Open(str(wrapper))
-    bodies = _rigid_bodies(st2, objects_scope)
+    bodies = _rigid_bodies(st2, bodies_scope or objects_scope)
     _write_genie_bg(wrapper, d / "genie_g2" / "background.usda", bodies)
     objs = []
     idx = json.loads((entry / "objects.json").read_text()) if (entry / "objects.json").exists() else {"objects": []}

@@ -499,6 +499,9 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             st = {"op": "lift", "dz": round(float(dz), 4), "carry": [-CARRY_BACK_M, 0.0, max(CARRY_UP_M, round(float(dz), 4))]}
             if g.get("container"):
                 st["keep_up"] = True
+            lc = (P.get("lift_carry") or {}).get(g.get("asset_id"))
+            if lc:                           # nest_in (12-10): tabletop, no drive - lift just over the stack it goes onto
+                st = {"op": "lift", "dz": float(lc["dz"]), "carry": [float(v) for v in lc["carry"]]}   # and carry there
             if g.get("lie") is not None and P.get("turn_upright"):
                 # lying item to be put down upright with a level hand (cart_to_surface bind.lie): turn it about the
                 # closing axis while carrying, the hand ends level along the base +x (turn_frame)
@@ -515,6 +518,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             pl = placement_for(layout, hid) if isinstance(hid, str) and any(p.asset_id == hid for p in layout.placements) else None
             tgt = list(pl.xyz) if pl else site_target(layout, scene, b, site)
             steps.append({"op": "transit", "target": tgt})
+            if P.get("transit_obj_center"):    # nest_in (12-10): the held item's origin, not the hand, goes over the
+                steps[-1]["obj_center"] = True   # site (a rim pinch holds a bowl 6-14 cm off its centre)
         elif prim in ("place", "place_in"):
             aid, k = obj_ref(args[0])
             am = assets.get(aid)
@@ -524,7 +529,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                 if (P.get("targets") or {}).get(site) is None:
                     tgt[2] = surface(scene, b[site]).top_z
             elif (layout.params.get("targets") or {}).get(site) is not None:     # s5 put a target under this site key
-                tgt = list(layout.params["targets"][site])
+                tgt = layout.params["targets"][site]
+                tgt = list(tgt[aid] if isinstance(tgt, dict) else tgt)       # per item (nest_in: each its own rest height)
             elif (P.get("targets") or {}).get("container") is not None or (P.get("targets") or {}).get("load") is not None:
                 tgt = list((P["targets"].get("container") or P["targets"]["load"]))       # s5 drop point (parked cart)
             else:
@@ -539,6 +545,11 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             steps.append({"op": prim, "obj": aid, "target": tgt, "bottom_offset": am.bottom_offset_m if am else 0.0,
                           "release_dz": RELEASE_DZ_M if prim == "place" else float(b.get("release_dz", 0.03)),
                           "drop": PLACE_DROP_M, "above": PLACE_ABOVE_M})
+            if prim == "place_in" and (P.get("nest_ref") or {}).get(aid):     # nest_in: oracle place fix reference
+                steps[-1]["ref"] = dict(P["nest_ref"][aid])
+                if steps[-1]["ref"].get("release_dz") is not None:   # let go over the rim: the fingers holding the
+                    steps[-1]["release_dz"] = float(steps[-1]["ref"].pop("release_dz"))   # child's rim cannot follow
+                    steps[-1]["drop"] = 0.0                          # it down into the parent (2.5 mm radial gap)
             if prim == "place" and P.get("place_shelf"):     # onto a shelf layer: lower in front, cross in level
                 steps[-1]["shelf"] = dict(P["place_shelf"])
             elif prim == "place" and P.get("place_front"):   # top hand onto a shelf layer: line up, then straight in
@@ -1866,6 +1877,11 @@ def _grasp_candidates(step, stance):
         body = sorted([x for x in step["grasps"] if x.get("source") == "code:body_com"],
                       key=lambda x: -float(rot(x["approach"])[0]))
         return [c for x in body for c in _grasp_candidates(dict(step, grasps=[x]), stance)]
+    if gr.get("source") == "code:nest.rim_grasps" and len(step.get("grasps") or []) > 1:
+        # rim pinches around a bowl / cup (nest_in, 12-10): every one is a candidate, the rim side nearest the robot
+        # first (carried over a container further out, a far-side pinch put the hand 6 cm beyond reach)
+        rims = sorted(step["grasps"], key=lambda x: float(rot(x["pos"])[0]))
+        return [c for x in rims for c in _grasp_candidates(dict(step, grasps=[x]), stance)]
     if step.get("grasp_pref") == "pour" and step.get("grasps"):
         # pour (G2 90d gripper: the approach is normal to the wrist roll j7, so the tilt needs a grasp whose j7 axis is
         # near the tilt axis; the block planner tries every candidate): the handle pinched from the front (horizontal
@@ -2593,6 +2609,8 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
             elif op == "transit":
                 t = np.array(_yaw_to_base(stance, s["target"]))
                 dst = np.array([t[0], t[1], hand[2]])
+                if s.get("obj_center"):
+                    dst[:2] += np.asarray(off, float)[:2]
                 seg = arm.chain(q, [hand, dst], Rc)
                 out.append(_jt(seg, "transit", slow=True))
                 q, hand = seg[-1], dst
@@ -2658,6 +2676,13 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
                 seg = arm.chain(q, pts, Rc)
                 down = arm.chain(seg[-1], [above, gd], Rc)
                 out += [_jt(seg, "above", slow=True), _jt(down, "down", slow=True)]
+                if s.get("ref"):            # oracle_server place_fix: shifted by the reference object's measured offset
+                    rq = Rc.as_quat().tolist()
+                    rf = {"obj": s["ref"]["obj"], "xy": [float(v) for v in s["ref"]["xy"]], "R": rq}
+                    if s["ref"].get("held"):    # the held item's own in-hand shift too (12-10 ST-1 L3: 4 cm, on the rim)
+                        rf.update(held=s["ref"]["held"], held_xy=[float(v) for v in s["ref"]["held_xy"]])
+                    out[-2]["place_fix"] = dict(rf, pts=[[float(v) for v in p] for p in pts], keep_first=True)
+                    out[-1]["place_fix"] = dict(rf, pts=[[float(v) for v in above], [float(v) for v in gd]], keep_first=False)
                 from . import dexhand
                 if dexhand.ACTIVE not in (None, "gripper"):
                     # oracle_server: stop lowering when the item touches down (2-point pinch: it pivots when pressed)

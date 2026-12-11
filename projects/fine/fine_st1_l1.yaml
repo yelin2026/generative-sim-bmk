@@ -1,0 +1,49 @@
+# 精细操作 ST-1 三碗嵌套 L1（SimReady：宠物碗 / 白色餐碗 / 小碗），台球房西墙边橡木边桌，机器人不动（12-10）
+name: fine_st1_l1
+out: "{assets_root}/bmkgen_out/20261210_fine/fine_st1_l1"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/external/robowild/billiards_fine/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/external/robowild/billiards_fine/bmk/genie_g2
+  genie_scene_usd: simready/scenes/external/robowild/billiards_fine/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+  enable_collisions: true
+assets:
+  - {id: bowl_big, path: "{assets_root}/simready/objects/external/robowild/robowild_empty_pet_bowl/model.usda.usdc", keep_colliders: true,
+     provided: {annotation: {mass_kg: 0.45}}}
+  - {id: bowl_mid, path: "{assets_root}/simready/objects/external/robowild/robowild_white_serving_bowl/model.usdc", keep_colliders: true, rim_grasps: {depth_m: 0.012}}
+  - {id: bowl_small, path: "{assets_root}/simready/objects/external/robowild/rw_scene16_installedassets_pantry_bowl_left/model.usda", keep_colliders: true, rim_grasps: {depth_m: 0.012},
+     provided: {annotation: {mass_kg: 0.12}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    # 固定位姿（站位坐标系：前方 m、左方 m、相对朝向 deg）；同一 BMK 的 3 个 layout 共用这组数，只换资产
+    - {id: st1_nest_bowls, template: nest_in, src: S02,
+       bind: {objs: [bowl_mid, bowl_small], container: bowl_big, release_dz: 0.012, hold_s: 2.0,
+              fixed: {stance: [-1.65, 1.82, 180.0], at: {bowl_big: [0.72, -0.16, 0.0], bowl_mid: [0.555, -0.385, 0.0], bowl_small: [0.535, 0.025, 0.0]}}},
+       name_zh: "ST-1 三碗嵌套", zh: ["把三个碗由大到小套在一起：先把中碗放进大碗，再把小碗放进中碗"],
+       en: ["Nest the three bowls: put the medium bowl into the big one, then the small bowl into the medium one."]}
+layout: {host: gpu4, per_task: 1, min_layouts: 1, n_try: 30, irm: false}
+physics: {host: gpu4}
+accept: {oracle: {port_base: 26700}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "精细操作 ST-1 三碗嵌套 L1"}
