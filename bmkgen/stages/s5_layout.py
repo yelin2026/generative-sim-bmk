@@ -2513,6 +2513,8 @@ def _task_limits(w: World, st: dict) -> Tuple[int, Optional[int]]:
     irm_mode = w.irm_map() is not None and t.template in IRM_TEMPLATES
     n_try = int(w.cfg.get("n_try_irm", N_TRY_IRM)) if irm_mode else int(w.cfg.get("n_try", N_TRY))
     give_up = int(w.cfg.get("give_up_after", GIVE_UP_AFTER)) if irm_mode else None
+    if (getattr(t, "bindings", None) or {}).get("fixed"):
+        n_try = 1    # bind.fixed (push / nest, 12-10): every draw is the same layout, the rest are duplicates
     n_try = max(n_try, st.get("tries_cap", 0)) if st.get("tries_cap") else n_try
     return n_try, give_up
 

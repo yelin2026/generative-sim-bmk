@@ -449,6 +449,15 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             s.update(op="push", goal=[float(v) for v in tg], support_z=float(s["xyz"][2]) - float(s["bottom_offset"]))
             steps.append(s)
             moved[(aid, k)] = {"xyz": [tg[0], tg[1], s["xyz"][2]], "yaw": s["yaw"]}
+        elif prim == "push_pose":           # NPH push to a POSE (PSH-2 / PSH-3): goal = xy + yaw, closed loop
+            aid, k = obj_ref(args[0])
+            s = obj_step(aid, k)
+            pp = dict(((P.get("push_pose") or {}).get(args[1]) or {}))
+            if not pp:
+                raise ValueError(f"layout {layout.name}: no push_pose goal {args[1]!r} (params.push_pose)")
+            s.update(op="push_pose", support_z=float(s["xyz"][2]) - float(s["bottom_offset"]), **pp)
+            steps.append(s)
+            moved[(aid, k)] = {"xyz": [pp["goal"][0], pp["goal"][1], s["xyz"][2]], "yaw": float(pp["goal_yaw"])}
         elif prim == "grasp":
             if args[0] == "handle":
                 art = b.get("art")
@@ -2099,6 +2108,177 @@ def _plan_push(arm, s, stance, q, log=print):
     raise PlanError(f"push {s.get('obj')}: no IK branch for the push line " + "; ".join(errs[:3]))
 
 
+# ---------------------------------------------------------------------- push to a POSE (PSH-2 / PSH-3, 12-11)
+# Non-prehensile push with an orientation goal. The plan carries ONE "push_pose" work item (footprint, goal pose,
+# stroke budget); oracle_server plans one stroke from the MEASURED object pose (bmkgen/pushing.py), lets the
+# executor run it and comes back to the item - a hand-made open-loop stroke list misses by 10-20 cm, the pusher-
+# slider model is only right in the small. The strokes are also planned here (and in reach_check.push_pose, the
+# host replica) so a layout whose strokes have no IK branch is dropped at s5, not at the reference solution.
+PUSH_POSE_BUDGET = 10
+PUSH_POSE_TRIES = 14       # stroke options the model ranks per re-plan; the first with an IK branch runs
+
+
+def pose_goal_b(s, stance):
+    """goal pose (x, y, yaw rad) of a push_pose step in the stance's base frame"""
+    g = _yaw_to_base(stance, [s["goal"][0], s["goal"][1], s["xyz"][2]])
+    return [float(g[0]), float(g[1]), math.radians(float(s["goal_yaw"]) - float(stance[2]))]
+
+
+def pose_now_b(s, stance):
+    """the object's planned pose in that frame; the hull is relative to the object's AABB centre (what the judge
+    hook measures), so the centre offset of the asset frame is rotated in here"""
+    o = _yaw_to_base(stance, s["xyz"])
+    c = s.get("center_xy") or [0.0, 0.0]
+    yaw = math.radians(float(s["yaw"]) - float(stance[2]))
+    return [float(o[0] + math.cos(yaw) * c[0] - math.sin(yaw) * c[1]),
+            float(o[1] + math.sin(yaw) * c[0] + math.cos(yaw) * c[1]), yaw]
+
+
+def push_pose_spec(s, stance) -> dict:
+    """the work item the executor re-plans from (base frame of `stance`, which it carries for the base drift)"""
+    z = float(s["support_z"]) - BASE_Z_M + min(0.5 * float(s["size"][2]), 0.03) + FINGER_TIP_M
+    return {"obj": s.get("obj"), "goal": pose_goal_b(s, stance), "hull": s["hull"],
+            "centroid": s.get("centroid") or [0.0, 0.0], "c2": float(s["c2"]),
+            "sym_deg": float(s.get("sym_deg") or 360.0), "tol_m": float(s.get("tol_m") or 0.02),
+            "tol_deg": float(s.get("tol_deg") or 8.0), "z": z, "clear": PUSH_CLEAR_M, "above": PUSH_ABOVE_M,
+            "bounds": s.get("bounds"), "reach_box": s.get("reach_box"), "nominal": pose_now_b(s, stance),
+            "stance": [float(stance[0]), float(stance[1]), float(stance[2])]}
+
+
+def stroke_points(spec, stroke):
+    """hand points (pre, contact start, contact end, post) of one stroke, base frame"""
+    import numpy as np
+    c = np.asarray(stroke["contact"], float)
+    d = np.asarray(stroke["dir"], float)
+    d = d / max(1e-9, float(np.linalg.norm(d)))
+    z = float(spec["z"])
+    a0 = np.array([c[0] - d[0] * float(spec["clear"]), c[1] - d[1] * float(spec["clear"]), z])
+    a1 = np.array([c[0] + d[0] * float(stroke["len"]), c[1] + d[1] * float(stroke["len"]), z])
+    up = np.array([0.0, 0.0, float(spec["above"])])
+    return a0 + up, a0, a1, a1 + up
+
+
+def plan_strokes(spec, pose_b, n=1):
+    """the next n strokes from pose_b (base frame) with the limit-surface model (bmkgen/pushing.py)"""
+    from . import pushing
+    return pushing.plan(pose_b, spec["goal"], spec["hull"], spec["c2"], spec["centroid"], sym_deg=spec["sym_deg"],
+                        tol_m=spec["tol_m"], tol_deg=spec["tol_deg"], max_strokes=int(n), ok=_pose_ok(spec))
+
+
+def _pose_ok(spec):
+    """the model may not push the object off the table (s5 passes the surface bounds in the spec)"""
+    bb = spec.get("bounds")
+    if not bb:
+        return None
+    return lambda p: bb[0][0] <= p[0] <= bb[1][0] and bb[0][1] <= p[1] <= bb[1][1]
+
+
+def stroke_options(spec, pose_b, n=PUSH_POSE_TRIES):
+    """the n most promising strokes from pose_b, best first (the caller takes the first one its arm can run).
+
+    Strokes whose contact line leaves spec.reach_box (where s5 found the closed fingertips can be put down on this
+    surface) are dropped first: without that the model kept proposing contacts behind the object, out of reach."""
+    from . import pushing
+    opts = pushing.best_strokes(pose_b, spec["goal"], spec["hull"], spec["c2"], spec["centroid"],
+                                sym_deg=spec["sym_deg"], n=int(n) * 3, ok=_pose_ok(spec))
+    rb = spec.get("reach_box")
+    if rb:
+        def inside(xy):
+            return rb[0][0] <= xy[0] <= rb[1][0] and rb[0][1] <= xy[1] <= rb[1][1]
+        keep = []
+        for o in opts:
+            pre, a0, a1, post = stroke_points(spec, o)
+            if inside(a0[:2]) and inside(a1[:2]):
+                keep.append(o)
+        opts = keep
+    return opts[:int(n)]
+
+
+def push_pose_err(spec, pose_b):
+    from . import pushing
+    return pushing.err(pose_b, spec["goal"], spec["sym_deg"])
+
+
+def push_pose_done(spec, pose_b) -> bool:
+    dp, dth = push_pose_err(spec, pose_b)
+    return dp <= float(spec["tol_m"]) and dth <= math.radians(float(spec["tol_deg"]))
+
+
+def plan_one_stroke(arm, spec, q, pose_b, log=print, home=None):
+    """(executor items, arm joints at the end, the stroke) of the next stroke from pose_b; None at the goal.
+
+    The model ranks the strokes; this takes the best one the arm can actually run — behind the object may be out
+    of reach while beside it is not, and giving up on the first stroke would strand the push."""
+    import numpy as np
+    from scipy.spatial.transform import Rotation as R
+    if push_pose_done(spec, pose_b):
+        return None
+    dp, dth = push_pose_err(spec, pose_b)
+    opts = stroke_options(spec, pose_b)
+    if not opts:
+        raise PlanError(f"push_pose {spec.get('obj')}: no stroke gets closer "
+                        f"(off by {dp * 100:.1f} cm, {math.degrees(dth):.0f} deg)")
+    errs = []
+    starts = [(np.asarray(q, float), [])]
+    if home is not None and float(np.abs(np.asarray(home, float) - np.asarray(q, float)).max()) > 1e-6:
+        starts.append((np.asarray(home, float), ["home"]))     # the detour is planned only if a stroke needs it
+    for q0, pre_steps in starts:
+        for oi, stroke in enumerate(opts):
+            pre, a0, a1, post = stroke_points(spec, stroke)
+            d = (a1 - a0)[:2] / max(1e-9, float(np.linalg.norm((a1 - a0)[:2])))
+            for xdir in (d, -d, np.array([-d[1], d[0]]), np.array([d[1], -d[0]])):
+                Rc = frame([0, 0, -1.0], [float(xdir[0]), float(xdir[1]), 0.0])
+                for path in arm.branches(a0, Rc, [pre], q0)[:12]:
+                    try:
+                        approach = arm.interp(q0, path[0])
+                    except PlanError as e:
+                        errs.append(str(e)[:70])
+                        continue
+                    for tw in PUSH_TWIST_DEG:
+                        R1 = R.from_euler("z", tw, degrees=True) * Rc
+                        try:
+                            mv = arm.chain(path[-1], [a0, a1], R1, R0=Rc)
+                            up = arm.chain(mv[-1], [a1, post], R1)
+                        except PlanError as e:
+                            errs.append(f"twist {tw:+.0f}: {e}"[:80])
+                            continue
+                        head = []
+                        if pre_steps:          # back to the home posture first (and only then)
+                            try:
+                                head = [_jt(_detour(arm, arm_pair(arm), np.asarray(q, float), q0), "arm_home")]
+                            except PlanError as e:
+                                errs.append(f"home: {e}"[:70])
+                                continue
+                        log(f"[primitives] push_pose {spec.get('obj')}: stroke {float(stroke['len']):.3f} m "
+                            f"(option {oi + 1}/{len(opts)}{' via home' if pre_steps else ''}; off by "
+                            f"{dp * 100:.1f} cm, {math.degrees(dth):.0f} deg)")
+                        return (head + [_jt(approach, "approach"), _jt(path, "push_down", slow=True),
+                                        _jt(mv, "push", slow=True), _jt(up, "push_up", slow=True)], up[-1], stroke)
+    raise PlanError(f"push_pose {spec.get('obj')}: none of the {len(opts)} stroke options has an IK branch "
+                    + "; ".join(errs[:3]))
+
+
+def _plan_push_pose(arm, s, stance, q, log=print, home=None):
+    """op push_pose -> [grip closed, push_pose item, grip open]. The strokes planned here only prove the layout
+    is feasible (every stroke has an IK branch); the executor plans its own from the measured pose."""
+    spec = push_pose_spec(s, stance)
+    budget = int(s.get("max_strokes") or PUSH_POSE_BUDGET)
+    pose, qq, n = list(spec["nominal"]), q, 0
+    for _ in range(budget):
+        got = plan_one_stroke(arm, spec, qq, pose, log=log, home=home)
+        if got is None:
+            break
+        _, qq, stroke = got
+        pose, n = list(stroke["pose_after"]), n + 1
+    if n == 0 and not push_pose_done(spec, spec["nominal"]):
+        raise PlanError(f"push_pose {s.get('obj')}: no stroke planned")
+    dp, dth = push_pose_err(spec, pose)
+    log(f"[primitives] push_pose {s.get('obj')}: {n} strokes, model leaves {dp * 100:.1f} cm / "
+        f"{math.degrees(dth):.0f} deg (closed loop re-plans each stroke)")
+    return ([_grip("closed", 4), {"kind": "push_pose", "spec": spec, "left": budget, "planned": n},
+             _grip("open", 2)], qq)
+
+
 def expand(plan: dict, log=print) -> List[dict]:
     """plan -> executor steps (drive / jt / grip). Raises PlanError when no grasp branch carries a block through."""
     import numpy as np
@@ -2126,6 +2306,11 @@ def expand(plan: dict, log=print) -> List[dict]:
             continue
         if s["op"] == "push":                 # capability templates: closed-gripper fingertip push (no grasp)
             block, q = _plan_push(arm, s, stance, q, log)
+            out += block
+            i += 1
+            continue
+        if s["op"] == "push_pose":            # NPH push to a pose: closed loop, one stroke per re-plan (12-11)
+            block, q = _plan_push_pose(arm, s, stance, q, log, home=home)
             out += block
             i += 1
             continue

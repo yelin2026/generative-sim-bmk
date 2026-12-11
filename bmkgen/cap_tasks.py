@@ -48,6 +48,16 @@ CAP_TEMPLATES: Dict[str, dict] = {
     "nph_push_contact": {"caps": ["NPH", "PHY"], "sampler": "push_contact", "card": "push_contact", "t_max": 180,
                          "null": ["not_pushed"], "skills": ["navigate(src)", "push(obj, goal)"],
                          "desc": "push a box until it touches another one, without moving that one"},
+    # ---- NPH 非抓握推动与清扫（12-11，PSH / TSW）：手指闭合推、推转到位、工具扫。机器人不动，位姿由项目给死
+    # (bind.fixed)，所以一个 BMK 的 3 个 layout 起始位置相同、只换资产
+    "push_onto": {"caps": ["NPH", "SPA"], "sampler": "push_onto", "card": "push_onto", "t_max": 240,
+                  "null": ["not_pushed"], "skills": ["navigate(src)", "push(obj, goal)"],
+                  "desc": "slide a flat object onto a mat / pad on the same table without lifting it (its centre "
+                          "must end inside the pad, orientation free)"},
+    "push_pose": {"caps": ["NPH", "SPA", "PHY"], "sampler": "push_pose", "card": "push_pose", "t_max": 420,
+                  "null": ["not_pushed"], "skills": ["navigate(src)", "push_pose(obj, goal)"],
+                  "desc": "push an object into a target POSE (position and orientation) with the closed fingertips: "
+                          "it has to be turned as well as moved, in several strokes, never lifted"},
     # ---- TOOL 工具使用
     "tool_carry": {"caps": ["TOOL", "DEX"], "sampler": "carry", "card": "carry", "t_max": 240, "null": ["never_grasped"],
                    "skills": ["navigate(src)", "grasp(tool)", "lift(tool)", "place(tool, goal)", "release(tool)"],
@@ -2295,6 +2305,221 @@ def _s_push(S, tp):
     return L
 
 
+
+
+# ---------------------------------------------------------------- NPH 推动（12-11, PSH-1 / PSH-2 / PSH-3）
+PUSH_FIXED_GAP_M = 0.03       # fixed poses: objects must stand this far apart (the numbers are hand-made)
+PUSH_MAT_MARGIN_M = 0.02      # push_onto judge: the pad's box shrunk by this (the centre inside = mostly on it)
+
+
+def fixed_stance(S, src, fx: dict):
+    """bind.fixed.stance: [x, y, yaw_deg] (world), or "auto" = the stance candidate of the surface that faces its
+    centre most squarely. The 3 layouts of a BMK share these numbers, so their start poses are identical."""
+    st = fx.get("stance", "auto")
+    if isinstance(st, (list, tuple)):
+        return (float(st[0]), float(st[1]), math.radians(float(st[2])))
+    S5 = _S5()
+    c = S.w.stances(src)
+    if not c:
+        raise S5.SampleError(f"no stance at {src.name}")
+    from shapely.geometry import Polygon
+    cx, cy = Polygon(src.polygon).centroid.coords[0]
+
+    def key(q):
+        dx, dy = cx - q["xy"][0], cy - q["xy"][1]
+        fwd = math.cos(q["yaw"]) * dx + math.sin(q["yaw"]) * dy
+        lat = -math.sin(q["yaw"]) * dx + math.cos(q["yaw"]) * dy
+        return (round(abs(lat), 2), abs(fwd))
+    q = min(c, key=key)
+    return (q["xy"][0], q["xy"][1], q["yaw"])
+
+
+def fixed_xy(st, v):
+    """[forward m, left m] in the stance frame -> world xy"""
+    c, s_ = math.cos(st[2]), math.sin(st[2])
+    return (st[0] + c * float(v[0]) - s_ * float(v[1]), st[1] + s_ * float(v[0]) + c * float(v[1]))
+
+
+def fixed_placements(S, src, st, fx: dict, prims: dict = None):
+    """bind.fixed.at: {asset id: [forward, left, yaw_deg]} in the stance frame -> Placements on src"""
+    S5 = _S5()
+    out = []
+    sink = set(fx.get("sink") or ())        # flat markers: top flush with the table, so nothing catches on the lip
+    for aid, v in fx["at"].items():
+        a = S.w.asset(aid)
+        xy = fixed_xy(st, v)
+        yaw = math.degrees(st[2]) + (float(v[2]) if len(v) > 2 else 0.0)
+        z = S.w.plane_z(src, xy) - (a.hi[2] - 0.0005 if aid in sink else a.lo[2] - 0.002)
+        prim = (prims or {}).get(aid) or S.uprim(aid)
+        out.append(S5.Placement(prim, aid, (round(xy[0], 4), round(xy[1], 4), round(z, 4)), round(yaw, 2), src.name))
+    return out
+
+
+def _fixed_check(S, src, plc, removed, gap=PUSH_FIXED_GAP_M):
+    """hand-made poses: everything on the table and clear of each other"""
+    S5 = _S5()
+    free = S.w.free_region(src, removed)
+    polys = {}
+    for p in plc:
+        a = S.w.asset(p.asset_id)
+        polys[p.prim] = S5.rect_poly(p.xyz[:2], math.radians(p.yaw_deg), a.lo, a.hi)
+        if not free.buffer(1e-6).contains(polys[p.prim]):
+            raise S5.SampleError(f"fixed: {p.asset_id} at {tuple(round(v, 3) for v in p.xyz[:2])} is not on {src.name}")
+    for i, p in enumerate(plc):
+        for q in plc[i + 1:]:
+            if polys[p.prim].distance(polys[q.prim]) < gap:
+                raise S5.SampleError(f"fixed: {p.asset_id} and {q.asset_id} are closer than {gap * 100:.0f} cm")
+
+
+def _surface_bounds(src, st, margin=0.06):
+    """[[xlo, ylo], [xhi, yhi]] of the surface in the STANCE frame, shrunk by margin: the pushing model works in
+    that frame (as the executor does, from the hook's base-frame poses) and must not push it off the table"""
+    c, s_ = math.cos(st[2]), math.sin(st[2])
+    pts = [((p[0] - st[0]) * c + (p[1] - st[1]) * s_, -(p[0] - st[0]) * s_ + (p[1] - st[1]) * c) for p in src.polygon]
+    xs = [q[0] for q in pts]
+    ys = [q[1] for q in pts]
+    return [[min(xs) + margin, min(ys) + margin], [max(xs) - margin, max(ys) - margin]]
+
+
+def _usd_s0(S, aid) -> str:
+    """the s0-normalised asset (its frame is the placement frame)"""
+    return str(S.w.ctx.art / "s0_ingest" / aid / "asset.usda")
+
+
+def push_footprint(S, aid) -> dict:
+    """hull / centroid / c^2 of an asset's footprint, relative to its AABB centre (what the judge hook reports)"""
+    from . import pushing
+    import numpy as np
+    fp = pushing.footprint(_usd_s0(S, aid))
+    a = S.w.asset(aid)
+    c = [float(a.lo[0] + a.hi[0]) / 2, float(a.lo[1] + a.hi[1]) / 2]
+    hull = [[float(x) - c[0], float(y) - c[1]] for x, y in fp["hull"]]
+    pr = pushing.polygon_props(hull)
+    return {"hull": hull, "centroid": pr["centroid"], "c2": pr["c2"], "center_xy": c, "area": pr["area"]}
+
+
+PUSH_REACH_STEP_M = 0.04      # grid of the push reach map (stance frame)
+PUSH_REACH_SHRINK_M = 0.02    # ... its cells shrunk by this (the contact point is the gripper centre)
+
+
+def push_reach_box(S, src, st, z):
+    """where the closed fingertips can be put down on this surface, as [[fwd_lo, lat_lo], [fwd_hi, lat_hi]] in the
+    stance frame: the s5 reach model probed on a grid over the surface at push height. Strokes whose contact lies
+    outside are dropped before the IK (12-11: without it the planner kept picking contacts behind the object, 0.95 m
+    out, and the layout was rejected at stroke 6 of 10)."""
+    S5 = _S5()
+    xs = [p_[0] for p_ in src.polygon]
+    ys = [p_[1] for p_ in src.polygon]
+    c, s_ = math.cos(st[2]), math.sin(st[2])
+    good = []
+    step = PUSH_REACH_STEP_M
+    x = min(xs)
+    while x <= max(xs) + 1e-9:
+        y = min(ys)
+        while y <= max(ys) + 1e-9:
+            fwd = (x - st[0]) * c + (y - st[1]) * s_
+            lat = -(x - st[0]) * s_ + (y - st[1]) * c
+            if fwd > 0.2 and S5.reach(S.w.card, [fwd, lat, float(z)], "top").get("ok"):
+                good.append((fwd, lat))
+            y += step
+        x += step
+    if not good:
+        raise S5.SampleError("push: no reachable spot on the surface at push height")
+    f = [g[0] for g in good]
+    l = [g[1] for g in good]
+    m = PUSH_REACH_SHRINK_M
+    return [[min(f) + m, min(l) + m], [max(f) - m, max(l) - m]]
+
+
+def _s_push_onto(S, tp):
+    """PSH-1: object and pad at fixed poses; the goal is the pad's centre (the push op slides it there)"""
+    S5 = _S5()
+    w, b = S.w, S.b
+    src = S.surf("src")
+    aid, mid = b["obj"], b["mat"]
+    fx = b.get("fixed")
+    if not fx:
+        raise S5.SampleError("push_onto needs bind.fixed {stance, at}")
+    removed = sum((w.scene_prims_of(x) for x in (aid, mid)), [])
+    st = fixed_stance(S, src, fx)
+    mprim = S.uprim(mid)
+    plc = fixed_placements(S, src, st, fx, prims={mid: mprim})
+    _fixed_check(S, src, plc, removed)
+    opl = next(p for p in plc if p.asset_id == aid)
+    mpl = next(p for p in plc if p.asset_id == mid)
+    ma = w.asset(mid)
+    g = (float(mpl.xyz[0]), float(mpl.xyz[1]))
+    if b.get("goal_offset"):                       # pad centre + [forward, left] in the stance frame
+        o = b["goal_offset"]
+        c, s_ = math.cos(st[2]), math.sin(st[2])
+        g = (g[0] + c * float(o[0]) - s_ * float(o[1]), g[1] + s_ * float(o[0]) + c * float(o[1]))
+    z = float(opl.xyz[2])
+    tg = [{"kind": "touch", "obj": None, "xyz": [float(opl.xyz[0]), float(opl.xyz[1]), z], "approach": "top"},
+          {"kind": "touch", "obj": None, "xyz": [float(g[0]), float(g[1]), z], "approach": "top"}]
+    geo = _common_geo(S, src, st, mprim, ma)
+    # judge box: the pad's own box (its top face), shrunk so that a centre inside means the object is on the pad
+    m = float(b.get("mat_margin") or PUSH_MAT_MARGIN_M)
+    geo["box_lo"] = [float(ma.lo[0]) + m, float(ma.lo[1]) + m, float(ma.lo[2])]
+    geo["box_hi"] = [float(ma.hi[0]) - m, float(ma.hi[1]) - m, float(ma.hi[2]) + 0.06]
+    geo["goal_xy"] = [round(g[0], 4), round(g[1], 4)]
+    L = S._layout(st, plc, [{"stance": S5._st(st), "targets": tg}], geo, removed=removed, primary=opl.xyz[:2])
+    L.params["targets"] = {"goal": [round(g[0], 4), round(g[1], 4), round(src.top_z, 4)]}
+    L.params["card_objs"] = {"obj": opl.prim, "mat": mprim}
+    if b.get("pin_mat", True):
+        L.params["pinned"] = [mprim]        # the pad stays put (a 3 mm pad shoved along by the object is no goal)
+    L.params["oriented_place"] = True
+    return L
+
+
+def _s_push_pose(S, tp):
+    """PSH-2 / PSH-3: object (and an optional marker / frame) at fixed poses, goal = pose in the stance frame"""
+    S5 = _S5()
+    w, b = S.w, S.b
+    src = S.surf("src")
+    aid = b["obj"]
+    fx = b.get("fixed")
+    if not fx:
+        raise S5.SampleError("push_pose needs bind.fixed {stance, at}")
+    ids = [aid] + [x for x in (b.get("marker"), b.get("frame")) if x]
+    removed = sum((w.scene_prims_of(x) for x in ids), [])
+    st = fixed_stance(S, src, fx)
+    plc = fixed_placements(S, src, st, fx)
+    _fixed_check(S, src, plc, removed, gap=float(b.get("gap_m") or PUSH_FIXED_GAP_M))
+    opl = next(p for p in plc if p.asset_id == aid)
+    gv = b["goal"]                                   # [forward m, left m, yaw_deg] in the stance frame
+    gxy = fixed_xy(st, gv)
+    gyaw = math.degrees(st[2]) + float(gv[2])
+    fp = push_footprint(S, aid)
+    tol_m = float(b.get("tol_m") or 0.02)
+    tol_deg = float(b.get("tol_deg") or 8.0)
+    sym = float(b.get("sym_deg") or 360.0)
+    pp = {"goal": [round(gxy[0], 4), round(gxy[1], 4)], "goal_yaw": round(gyaw, 2), "hull": fp["hull"],
+          "centroid": fp["centroid"], "c2": fp["c2"], "center_xy": fp["center_xy"], "sym_deg": sym,
+          "tol_m": tol_m, "tol_deg": tol_deg, "max_strokes": int(b.get("max_strokes") or 10),
+          "bounds": _surface_bounds(src, st),
+          "reach_box": b.get("reach_box") or push_reach_box(S, src, st, float(opl.xyz[2]))}
+    z = float(opl.xyz[2])
+    tg = [{"kind": "touch", "obj": None, "xyz": [float(opl.xyz[0]), float(opl.xyz[1]), z], "approach": "top"},
+          {"kind": "touch", "obj": None, "xyz": [float(gxy[0]), float(gxy[1]), z], "approach": "top"}]
+    geo = _common_geo(S, src, st)
+    geo.update(goal_xy=[round(gxy[0], 4), round(gxy[1], 4)], goal_yaw=round(gyaw, 2), sym_deg=sym,
+               tol_m=tol_m, tol_deg=tol_deg)
+    if b.get("corner"):                              # PSH-3: the right-angle vertex of the object (object frame)
+        lc = [float(v) for v in b["corner"]["local"]]
+        geo["corner_local"] = [lc[0] - fp["center_xy"][0], lc[1] - fp["center_xy"][1], 0.0]
+        cxy = fixed_xy(st, b["corner"]["at"])
+        geo["corner_xy"] = [round(cxy[0], 4), round(cxy[1], 4)]
+        geo["corner_tol_m"] = float(b["corner"].get("tol_m") or 0.015)
+    L = S._layout(st, plc, [{"stance": S5._st(st), "targets": tg}], geo, removed=removed, primary=opl.xyz[:2])
+    L.params["push_pose"] = {"goal": pp}
+    L.params["pinned"] = [p.prim for p in plc if p.asset_id != aid]     # marker / frame: kinematic, they never move
+    L.params["targets"] = {"goal": [round(gxy[0], 4), round(gxy[1], 4), round(src.top_z, 4)]}
+    L.params["card_objs"] = {"obj": opl.prim}
+    for p in plc:                                    # the marker / frame keeps its own role name for the judge
+        if p.asset_id != aid:
+            L.params["card_objs"]["marker" if p.asset_id == b.get("marker") else "frame"] = p.prim
+    L.params["oriented_place"] = True
+    return L
 def _s_push_contact(S, tp):
     """box, and a second (heavier) box PUSH_DIST + gap further along the push direction"""
     L = _s_push(S, tp)
@@ -2914,6 +3139,61 @@ def card(spec, assets, n_roles: dict) -> dict:
         c.update(steps=steps, goal={"step_ok": {"id": "handed"}},
                  violations=["human_contact_force", "knock_over", "drop_outside", "fallen"],
                  failure_tags={**fails, **_common_fail(["$obj"])})
+        return c
+    if kind == "push_onto":      # PSH-1 (12-11): slid onto the pad, never lifted
+        params = {"obj": _ref(cat(b["obj"])), "mat": _ref(cat(b["mat"])), "geo": {"type": "text"}}
+        on_mat = _inbox("$obj", "$mat")
+        lifted_off = {"ever": {"lifted": {"obj": "$obj", "min_cm": 3}}}
+        steps = [{"id": "moved", "expr": {"displaced": {"obj": "$obj", "min_cm": 5}}},
+                 {"id": "on_mat", "expr": {"all": [on_mat, {"not": {"tilted": {"obj": "$obj", "min_deg": 30}}}]},
+                  "hold_s": 1.0, "keep_until": "end"}]
+        goal = {"all": [{"step_ok": {"id": "on_mat"}}, {"not": lifted_off}]}
+        fails = {"not_pushed": {"desc": "物体没被推动（< 5 cm）", "when": {"not": {"step_done": {"id": "moved"}}}},
+                 "missed_mat": {"desc": "推动了但没停在垫子上",
+                                "when": {"all": [{"step_done": {"id": "moved"}}, {"not": {"step_done": {"id": "on_mat"}}}]}},
+                 "grasped_instead": {"desc": "把物体拿起来了（要求不抓，只推）", "when": lifted_off},
+                 "mat_moved": {"desc": "垫子被推跑了 ≥ 5 cm", "when": {"ever": {"moved_from_start": {"obj": "$mat", "min_cm": 5.0}}}},
+                 "object_on_floor": {"desc": "推下桌了", "when": {"event": {"type": "drop_outside"}}}}
+        c = _hdr(spec, "basic", params, ["$obj", "$mat"], instr)
+        c.update(steps=steps, goal=goal, violations=["knock_over", "fallen"],
+                 failure_tags={**fails, **_common_fail(["$obj", "$mat"], cm=5.0)})
+        return c
+    if kind == "push_pose":      # PSH-2 / PSH-3 (12-11): pushed into a pose (position + orientation), never lifted
+        params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}
+        rel = ["$obj"]
+        for role in ("marker", "frame"):
+            if b.get(role):
+                params[role] = _ref(cat(b[role]))
+                rel.append(f"${role}")
+        # tolerances come from the task bindings (numbers in the card); the goal pose is per layout ($geo)
+        tol_m = float(b.get("tol_m") or 0.02)
+        tol_deg = float(b.get("tol_deg") or 8.0)
+        sym = float(b.get("sym_deg") or 360.0)
+        at_xy = {"near_point": {"obj": "$obj", "xy": "$geo.goal_xy", "dist_m": tol_m}}
+        at_yaw = {"yaw_near": {"obj": "$obj", "yaw_deg": "$geo.goal_yaw", "tol_deg": tol_deg, "sym_deg": sym}}
+        if b.get("corner"):      # PSH-3: the right-angle vertex in the frame's corner, both legs against the walls
+            at_xy = {"corner_fit": {"obj": "$obj", "xy": "$geo.corner_xy", "yaw_deg": "$geo.goal_yaw",
+                                    "local": "$geo.corner_local",
+                                    "dist_m": float((b["corner"].get("tol_m") or 0.015)),
+                                    "tol_deg": tol_deg, "sym_deg": sym}}
+        at_pose = {"all": [at_xy, at_yaw, {"not": {"tilted": {"obj": "$obj", "min_deg": 25}}}]}
+        lifted_off = {"ever": {"lifted": {"obj": "$obj", "min_cm": 3}}}
+        steps = [{"id": "moved", "expr": {"displaced": {"obj": "$obj", "min_cm": 3}}},
+                 {"id": "at_pose", "expr": at_pose, "hold_s": 1.0, "keep_until": "end"}]
+        goal = {"all": [{"step_ok": {"id": "at_pose"}}, {"not": lifted_off}]}
+        fails = {"not_pushed": {"desc": "物体没被推动（< 3 cm）", "when": {"not": {"step_done": {"id": "moved"}}}},
+                 "wrong_yaw": {"desc": "位置到了但朝向没对上",
+                               "when": {"all": [at_xy, {"not": at_yaw}]}},
+                 "missed_pose": {"desc": "推动了但没到目标位姿",
+                                 "when": {"all": [{"step_done": {"id": "moved"}}, {"not": {"step_done": {"id": "at_pose"}}}]}},
+                 "grasped_instead": {"desc": "把物体拿起来了（要求不抓，只推）", "when": lifted_off},
+                 "object_on_floor": {"desc": "推下桌了", "when": {"event": {"type": "drop_outside"}}}}
+        if b.get("frame"):
+            fails["frame_moved"] = {"desc": "框被推动 ≥ 3 cm", "when": {"ever": {"moved_from_start": {"obj": "$frame", "min_cm": 3.0}}}}
+            goal = {"all": [goal, {"not": {"ever": {"moved_from_start": {"obj": "$frame", "min_cm": 5.0}}}}]}
+        c = _hdr(spec, "basic", params, rel, instr)
+        c.update(steps=steps, goal=goal, violations=["knock_over", "fallen"],
+                 failure_tags={**fails, **_common_fail(rel, cm=5.0)})
         return c
     if kind in ("push", "push_contact", "tool"):
         params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}

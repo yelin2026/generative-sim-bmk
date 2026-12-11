@@ -226,6 +226,24 @@ def obj_world(tg, name, bp, Rb):
     return None
 
 
+def obj_pose_in(tg, name, stance, bp, Rb, byaw):
+    """measured pose (x, y, yaw rad) of an object in the frame of the PLANNED stance (push_pose specs are written
+    there, while the hook reports in the current base_link frame: the base drifts by a few cm / degrees)"""
+    if not name or name not in (tg.get("objects") or {}):
+        return None
+    o = np.array(tg["objects"][name], float)
+    Ro = (tg.get("objects_rot") or {}).get(name)
+    yaw_b = math.atan2(float(Ro[1][0]), float(Ro[0][0])) if Ro else 0.0
+    if not stance:
+        return [float(o[0]), float(o[1]), float(yaw_b)]
+    w = bp + Rb @ o                                            # world
+    yaw_w = byaw + yaw_b
+    sx, sy, syaw = float(stance[0]), float(stance[1]), math.radians(float(stance[2]))
+    c, s_ = math.cos(syaw), math.sin(syaw)
+    dx, dy = float(w[0]) - sx, float(w[1]) - sy
+    return [c * dx + s_ * dy, -s_ * dx + c * dy, wrap(yaw_w - syaw)]
+
+
 # ---------------------------------------------------------------- null policies
 FLAIL = [(0, 1.0, 3.0, 0.0), (1, 0.6, 4.1, 1.0), (3, 0.8, 2.3, 0.5), (7, 1.0, 3.4, 2.0), (8, 0.6, 3.7, 0.3), (10, 0.8, 2.9, 1.5)]
 
@@ -434,6 +452,40 @@ def step(req):
             info.update(touching=tg.get("gripper_contacts"), grip_q=S.get("gripper_states"))
         if adv:
             st["base_goal"] = goal
+    elif w["kind"] == "push_pose":        # NPH push to a pose (12-11): plan ONE stroke from the measured pose,
+        # splice it into the plan ahead of a copy of this item, and come back when it has run
+        sp = w["spec"]
+        n = a.hold_chunk
+        if st["jhold"] is not None:
+            arms(res, [st["jhold"]], n)
+        base_hold(res, tg, n)
+        adv = True
+        pose = obj_pose_in(tg, sp.get("obj"), sp.get("stance"), bp, Rb, byaw)
+        left = int(w.get("left") or 0)
+        if pose is None:
+            log(event="push_pose_no_object", obj=sp.get("obj"))
+        else:
+            dp, dth = PR.push_pose_err(sp, pose)
+            info.update(dp_cm=round(dp * 100, 1), dyaw_deg=round(math.degrees(dth), 1), left=left,
+                        pose=[round(v, 3) for v in pose])
+            if PR.push_pose_done(sp, pose):
+                log(event="push_pose_done", obj=sp.get("obj"), dp_cm=round(dp * 100, 1),
+                    dyaw_deg=round(math.degrees(dth), 1), strokes=int(w.get("planned") or 0) - left)
+            elif left <= 0:
+                log(event="push_pose_budget", obj=sp.get("obj"), dp_cm=round(dp * 100, 1),
+                    dyaw_deg=round(math.degrees(dth), 1))
+            else:
+                try:
+                    got = PR.plan_one_stroke(ARM_IK, sp, np.asarray(q, float), pose,
+                                             log=lambda m: log(event="planner", msg=m))
+                except PR.PlanError as e:
+                    got = None
+                    log(event="push_pose_fail", error=str(e)[:200])
+                if got is not None:
+                    subs, _, stroke = got
+                    STEPS[st["i"] + 1:st["i"] + 1] = list(subs) + [dict(w, left=left - 1)]
+                    log(event="push_pose_stroke", left=left - 1, len_m=round(float(stroke["len"]), 3),
+                        dp_cm=round(dp * 100, 1), dyaw_deg=round(math.degrees(dth), 1))
     elif w["kind"] == "answer":               # capability templates: submit the layout's expected answer, then go on
         if a.targets_file:
             with open(os.path.join(os.path.dirname(a.targets_file), "answers.jsonl"), "a") as f:
