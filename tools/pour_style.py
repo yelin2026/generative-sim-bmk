@@ -24,13 +24,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
-def _swap(w, task, A, k, sv, log=print):
+def _swap(w, task, A, k, sv, log=print, name=None):
     from bmkgen.stages import s5_layout as S5
     b = task.bindings
     old_src, old_dst = b["obj"], b["container"]
     new_src, new_dst = sv["obj"], sv["container"]
     V = copy.deepcopy(A)
-    V.name, V.checks, V.usd = f"L{k}", {}, ""
+    V.name, V.checks, V.usd = name or f"L{k}", {}, ""
     pmap = {}
     for p in V.placements:
         if p.asset_id in (old_src, old_dst):
@@ -52,6 +52,32 @@ def _swap(w, task, A, k, sv, log=print):
                 src_old = next(q for q in A.placements if q.asset_id == old_src)
                 prim, new, a, z = pmap[src_old.prim]
                 tg["xyz"] = [tg["xyz"][0], tg["xyz"][1], round(float(z) + 0.01, 6)]
+    # the round footprints are listed by prim, and the swap renames them (12-11: without this the check falls back to
+    # the bbox rectangle, which is sqrt 2 too big, and every variant failed place:)
+    rf = V.params.get("round_footprint")
+    if rf:
+        V.params["round_footprint"] = [pmap[q][0] if q in pmap else q for q in rf]
+    # object-relative re-spacing: the styles differ in width, so the pair is pushed apart along its own axis until the
+    # jug / receiver gap holds again (the source keeps the solved grasp pose; the drop target rides on the receiver prim)
+    try:
+        ps = next(q for q in V.placements if q.asset_id == new_src)
+        pc = next(q for q in V.placements if q.asset_id == new_dst)
+    except StopIteration:
+        ps = pc = None
+    if ps is not None and pc is not None:
+        import math
+        rj = 0.5 * float(max(w.asset(new_src).size[0], w.asset(new_src).size[1]))
+        rc = 0.5 * float(max(w.asset(new_dst).size[0], w.asset(new_dst).size[1]))
+        dmin = max(S5.POUR_DIST_M[0], rj + rc + S5.rules.OBJECT_GAP_M)
+        dx, dy = pc.xyz[0] - ps.xyz[0], pc.xyz[1] - ps.xyz[1]
+        d = math.hypot(dx, dy)
+        if d > 1e-6 and d < dmin:
+            ux, uy = dx / d, dy / d
+            nx, ny = ps.xyz[0] + ux * dmin, ps.xyz[1] + uy * dmin
+            sfc = w.surface(pc.support)
+            nz = w.plane_z(sfc, (nx, ny)) - w.asset(new_dst).lo[2] + 0.002
+            pc.xyz = (round(nx, 4), round(ny, 4), round(float(nz), 4))
+            log(f"[style] {V.name}: receiver pushed {dmin - d:.3f} m out to keep the gap (d {d:.3f} -> {dmin:.3f})")
     fl = dict(b.get("fluid") or {})
     if sv.get("fluid_template"):
         fl["template"] = sv["fluid_template"]
@@ -97,8 +123,7 @@ def main(argv=None):
         w.scene()
     res, made = [], []
     for k, (nm, sv) in enumerate(zip(names, styles), 1):
-        V, tv = _swap(w, task, A, k, sv)
-        V.name = nm
+        V, tv = _swap(w, task, A, k, sv, name=nm)
         V.checks = S5.check_layout(w, tv, V)
         bad = {c: (v.get("detail") or {}).get("error") or str(v.get("detail"))[:200] for c, v in V.checks.items() if not v.get("ok")}
         ctx.log(f"[style] {tid} {V.name} {sv['obj']} -> {sv['container']}: host checks {'ok' if not bad else bad}")
