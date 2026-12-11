@@ -66,7 +66,7 @@ layout: {host: gpu8b, per_task: 1, min_layouts: 3, n_try: 3000, cloth_fwd_max: 0
 physics: {host: gpu8b, local_fallback: false, allow_unverified_grasp: true}
 oracle: {abort_on_miss: false, abort_on_drop: false, physics_extremes: false, reuse_trajectories: false, port_base: 26200}
 accept: {oracle: {port_base: 26200}, bmk_layouts: 3}
-llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:
   cmd: tools/run_in_isaac.sh
 external:
