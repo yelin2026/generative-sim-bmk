@@ -703,7 +703,8 @@ def _s_put(S, tp):
     return L
 
 
-NEST_LIFT_CLEAR_M = 0.025   # lift: item bottom this far over the top of the stack it goes onto
+NEST_LIFT_CLEAR_M = 0.025   # lift: item bottom this far over the top of the stack it goes onto ...
+NEST_SAG_MARGIN_M = 0.02    # ... on top of how far the item hangs below the plan in the pinch (s1b grasp_hold sag)
 NEST_GAP_M = 0.04           # gap between the round items on the desk: a rim pinch puts one finger outside the rim
 NEST_XY_TOL_M = 0.012       # nest judge: the child's axis within the rest gap + this of the parent's axis
 NEST_Z_TOL_M = (0.012, 0.015)   # ... and its bottom within [-lo, +hi] of the computed rest height (sitting on the rim
@@ -780,13 +781,64 @@ def nest_chain(S, chain, plc):
         # bottom sat 2.4 cm above the origin-based box (12-10 ST-1 L0, in_2 never met while nested)
         oz = pp["z0"] + r["bottom_dz"] + (cp["z1"] - cp["z0"]) / 2.0   # child AABB centre in the parent frame (coaxial)
         tol = r["min_gap_m"] + NEST_XY_TOL_M
-        box = ([pp["c"][0] - tol, pp["c"][1] - tol, oz - NEST_Z_TOL_M[0]], [pp["c"][0] + tol, pp["c"][1] + tol, oz + NEST_Z_TOL_M[1]])
-        out.append({"parent": par, "child": ch, "rest": r, "target": [round(float(cxy[0]), 4), round(float(cxy[1]), 4), round(support, 4)],
+        # the judge reads the child's AABB centre, which sits off its bore axis by as much as the handle is wide
+        dbb = S5._rot(math.radians(pl[ch].yaw_deg - pl[par].yaw_deg)) @ (np.asarray(cp.get("bb") or cp["c"]) - np.asarray(cp["c"]))
+        bc = [pp["c"][0] + float(dbb[0]), pp["c"][1] + float(dbb[1])]
+        box = ([bc[0] - tol, bc[1] - tol, oz - NEST_Z_TOL_M[0]], [bc[0] + tol, bc[1] + tol, oz + NEST_Z_TOL_M[1]])
+        # target = where the child's ORIGIN goes (primitives place_in / transit move the origin), i.e. at[ch], not the
+        # parent's axis (12-10 ST-1 L2/L3: a handled mixing bowl's origin is 10 cm off its bore axis, the carried bowl
+        # hit the container and shoved it 15 cm)
+        out.append({"parent": par, "child": ch, "rest": r, "target": [round(float(at[ch][0]), 4), round(float(at[ch][1]), 4), round(support, 4)],
                     "parent_xy": [round(float(at[par][0]), 4), round(float(at[par][1]), 4)],
                     "child_xy": [round(float(at[ch][0]), 4), round(float(at[ch][1]), 4)],
                     "box": [[round(x, 4) for x in box[0]], [round(x, 4) for x in box[1]]]})
         bottom_w = support
     return out
+
+
+def _s1b_sag(S, aid: str) -> float:
+    """how far the s1b grasp_hold pinch let the item hang (m); 0 when the test did not run"""
+    import json as _json
+    f = S.w.ctx.art / "s1b_physics" / f"{aid}.json"
+    try:
+        gs = ((_json.loads(f.read_text()).get("tests") or {}).get("grasp_hold") or {}).get("grasps") or []
+    except Exception:  # noqa: BLE001 - no s1b: the default clearance
+        return 0.0
+    return max([float(g.get("sag_mm") or 0.0) for g in gs] or [0.0]) / 1000.0
+
+
+def _nest_selfcheck(S, chain, plc, geo, lc, table):
+    """the three things a nest_in layout has to get right, checked here instead of in a 30-minute sim round (12-11):
+    the child's bore axis lands on its parent's, its seated AABB centre is inside the judge box, and the lift carries
+    its bottom over the rim it passes (sag included)."""
+    from . import nest
+    S5 = _S5()
+    np = _np()
+    pl = {p.asset_id: p for p in plc}
+    for i, c in enumerate(chain, 1):
+        par, ch = c["parent"], c["child"]
+        pp, cp = nest.profile(_usd(S, par)), nest.profile(_usd(S, ch))
+        pxy = np.asarray(c["parent_xy"], float)
+        axis_p = S5._rot(math.radians(pl[par].yaw_deg)) @ np.asarray(pp["c"]) + pxy
+        axis_c = S5._rot(math.radians(pl[ch].yaw_deg)) @ np.asarray(cp["c"]) + np.asarray(c["target"][:2], float)
+        d = float(np.linalg.norm(axis_c - axis_p))
+        if d > max(0.004, float(c["rest"]["min_gap_m"])):
+            raise S5.SampleError(f"nest selfcheck: {ch} is placed {d*100:.1f} cm off {par}'s bore axis "
+                                 f"(radial gap {c['rest']['min_gap_m']*100:.1f} cm): it would hit the rim")
+        lo, hi = geo.get(f"nest_lo_{i}"), geo.get(f"nest_hi_{i}")
+        if lo and hi:
+            dbb = S5._rot(math.radians(pl[ch].yaw_deg - pl[par].yaw_deg)) @ (np.asarray(cp.get("bb") or cp["c"]) - np.asarray(cp["c"]))
+            q = S5._rot(-math.radians(pl[par].yaw_deg)) @ (axis_c + dbb - pxy)
+            qz = pp["z0"] + float(c["rest"]["bottom_dz"]) + (cp["z1"] - cp["z0"]) / 2.0
+            m = min(q[0] - lo[0], hi[0] - q[0], q[1] - lo[1], hi[1] - q[1], qz - lo[2], hi[2] - qz)
+            if m < 0.002:
+                raise S5.SampleError(f"nest selfcheck: seated {ch} sits {m*100:.1f} cm inside its judge box "
+                                     f"(centre {[round(float(q[0]), 4), round(float(q[1]), 4), round(qz, 4)]}, {lo} .. {hi})")
+        bot = table + float(lc[ch]["dz"])
+        top = pl[par].xyz[2] + pp["z1"] if i == 1 else chain[i - 2]["target"][2] + float(S.w.asset(par).size[2])
+        if bot - top < 0.01:
+            raise S5.SampleError(f"nest selfcheck: {ch} is carried {(bot-top)*100:.1f} cm over {par}'s rim "
+                                 f"(lift {float(lc[ch]['dz'])*100:.1f} cm, sag margin {float(lc[ch]['clear_m'])*100:.1f} cm)")
 
 
 def _s_nest(S, tp):
@@ -844,10 +896,14 @@ def _s_nest(S, tp):
     table = w.plane_z(src, mv[0].xyz[:2])
     lc = {}
     for c in chain:
-        dz = round(top - table + NEST_LIFT_CLEAR_M, 4)
-        lc[c["child"]] = {"dz": dz, "carry": [0.0, 0.0, dz]}
+        # a rim-pinched bowl hangs below where the plan puts it (s1b sag): without that margin the carried bowl
+        # scraped the container's rim and shoved it 15 cm (12-11 ST-1 L2 / L3)
+        clear = max(NEST_LIFT_CLEAR_M, _s1b_sag(S, c["child"]) + NEST_SAG_MARGIN_M)
+        dz = round(top - table + clear, 4)
+        lc[c["child"]] = {"dz": dz, "carry": [0.0, 0.0, dz], "clear_m": round(clear, 4)}
         top = max(top, c["target"][2] + float(w.asset(c["child"]).size[2]))
     L.params["lift_carry"] = lc
+    _nest_selfcheck(S, chain, plc, geo, lc, table)
     roles = {"container": cprim}
     roles.update({f"d{i}": p.prim for i, p in enumerate(mv, 1)})
     L.params["card_objs"] = roles

@@ -18,6 +18,7 @@ from typing import Dict, Optional
 
 import numpy as np
 
+AXIS_BAND_SHARE = 0.15      # profile: the bottom band (share of the height) the upright axis is read from
 BIN_M = 0.002             # height bin of the profiles
 CLEAR_M = 0.0015          # radial clearance kept between the child's outside and the parent's bore
 FLOOR_R_SHARE = 0.35      # parent floor = highest collider point within this share of the rim radius of the axis
@@ -99,9 +100,11 @@ def collider_points(usd: str) -> np.ndarray:
 def profile(usd: str) -> dict:
     """axis (xy centre of the bbox), bottom / rim z, outer radius and bore radius per height bin, floor z"""
     P = collider_points(usd)
-    c = (P[:, :2].min(0) + P[:, :2].max(0)) / 2
-    r = np.linalg.norm(P[:, :2] - c, axis=1)
+    bb = (P[:, :2].min(0) + P[:, :2].max(0)) / 2
     z0, z1 = float(P[:, 2].min()), float(P[:, 2].max())
+    low = P[P[:, 2] <= z0 + max(3 * BIN_M, AXIS_BAND_SHARE * (z1 - z0))]
+    c = (low[:, :2].min(0) + low[:, :2].max(0)) / 2 if len(low) >= 8 else bb
+    r = np.linalg.norm(P[:, :2] - c, axis=1)
     n = int(math.ceil((z1 - z0) / BIN_M)) + 1
     b = np.clip(((P[:, 2] - z0) / BIN_M).astype(int), 0, n - 1)
     outer = np.zeros(n)
@@ -121,7 +124,7 @@ def profile(usd: str) -> dict:
     if len(idx):
         bore = np.interp(np.arange(n), idx, bore[idx])
     bore[: max(0, int(math.ceil((floor - z0) / BIN_M)))] = 0.0      # at / below the floor: solid
-    return {"c": [float(c[0]), float(c[1])], "z0": z0, "z1": z1, "outer": outer, "bore": bore, "floor": floor,
+    return {"c": [float(c[0]), float(c[1])], "bb": [float(bb[0]), float(bb[1])], "z0": z0, "z1": z1, "outer": outer, "bore": bore, "floor": floor,
             "rim_r": rim_r, "n": n}
 
 
@@ -199,7 +202,7 @@ def rim_grasps(usd: str, n: int = 12, depth_m: float = 0.012, kind: str = "top")
         out.append({"pos": [round(cx + rm * ca, 5), round(cy + rm * sa, 5), round(z, 5)], "approach": [0.0, 0.0, -1.0],
                     "closing": [round(ca, 6), round(sa, 6), 0.0], "width_m": round(w, 4), "kind": kind,
                     "score": round(0.8 - 10.0 * abs(ro - med), 3), "source": "code:nest.rim_grasps"})
-    out.sort(key=lambda g: -g["score"])      # s1b tests the first: the most regular stretch of rim
+    out.sort(key=lambda g: (-g["score"], g["width_m"]))   # s1b tests the first: regular rim, narrowest wall
     return out
 
 

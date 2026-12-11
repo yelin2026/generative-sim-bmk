@@ -120,9 +120,19 @@ def run(ctx) -> dict:
         env = dict(os.environ, MSS_MIRROR=mirror, MSS_CTR=ctx.ctr(mirror)) if mirror else None
         r = subprocess.run(["bash", "-c", f". {repo}/tools/_env.sh && mss_sync"], capture_output=True, text=True, env=env)
         ctx.log(f"[s6] mss_sync -> {r.returncode}")
+    # geometry gate (bmkgen/stages/nest_gate.py, 12-11): the built reference solution against the judge, here and
+    # not in a 30-minute sim round. Nothing ships while a plan and its judge disagree.
+    from . import nest_gate
+    bad = nest_gate.check(ctx, man)
+    for j, msg in enumerate(bad):
+        ctx.review.add(f"s6.nest_gate.{j}", "s6_build", msg, source="code", blocking=True)
+    if bad:
+        ctx.log(f"[s6] nest gate: {len(bad)} problem(s); nothing shipped")
+        for msg in bad:
+            ctx.log(f"[s6]   {msg}")
     for k, v in errors.items():
         ctx.review.add(f"s6.{k}", "s6_build", f"layout not built: {v}", source="code")
     ctx.log(f"[s6] {len(man)} genie tasks for {sum(1 for t in tasks if keep[t.task_id])} specs; {len(errors)} layouts failed")
-    return {"ok": bool(man), "genie_tasks": len(man), "failed": errors,
+    return {"ok": bool(man) and not bad, "nest_gate": bad, "genie_tasks": len(man), "failed": errors,
             "tasks": [m["task"] for m in man], "sim_version": sv}
 
