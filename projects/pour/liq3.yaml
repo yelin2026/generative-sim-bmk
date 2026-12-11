@@ -21,8 +21,10 @@ assets:
      provided: {annotation: {category: cup, name_zh: 喇叭口高玻璃杯, aliases: [glass of orange juice, glass, cup]}}}
   - {id: bowl_s2, path: "{assets_root}/objects/behavior1k_dec/bowl/hynhgz/usd/hynhgz_fluid.usda", keep_colliders: true,
      provided: {annotation: {category: bowl, name_zh: 印花纸碗, aliases: [bowl]}}}
-  - {id: glass_s3, path: "{assets_root}/objects/behavior1k_dec/water_glass/nfoydb/usd/nfoydb_fluid.usda", keep_colliders: true,
-     provided: {annotation: {category: cup, name_zh: 直筒玻璃杯, aliases: [glass of orange juice, glass, cup]}}}
+  # nfoydb (12-11) is 9.0 cm wide: at the G2 gripper limit (0.10 m minus GRASP_MARGIN), the grip closed empty
+  # (abort_on_miss) on every attempt. lvqgvn is a slim 6.2 cm tall glass, a third style and well inside the limit.
+  - {id: glass_s3, path: "{assets_root}/objects/behavior1k_dec/water_glass/lvqgvn/usd/lvqgvn_fluid.usda", keep_colliders: true,
+     provided: {annotation: {category: cup, name_zh: 细长玻璃杯, aliases: [glass of orange juice, glass, cup]}}}
   - {id: bowl_s3, path: "{assets_root}/objects/behavior1k_dec/mixing_bowl/bsgybx/usd/bsgybx_fluid.usda", keep_colliders: true,
      provided: {annotation: {category: bowl, name_zh: 红色搅拌碗, aliases: [mixing bowl, bowl]}}}
 robot:
@@ -52,7 +54,7 @@ tasks:
     en: ["Pour the orange juice from the glass into the bowl."]
 style_variants:              # tools/pour_style.py: L1 / L2 = the solved L0 positions with these containers
   - {obj: glass_s2, container: bowl_s2, fluid_template: "{assets_root}/objects/behavior1k_dec/water_glass/evaida/usd/evaida_fluid_tpl.usda"}
-  - {obj: glass_s3, container: bowl_s3, fluid_template: "{assets_root}/objects/behavior1k_dec/water_glass/nfoydb/usd/nfoydb_fluid_tpl.usda"}
+  - {obj: glass_s3, container: bowl_s3, fluid_template: "{assets_root}/objects/behavior1k_dec/water_glass/lvqgvn/usd/lvqgvn_fluid_tpl.usda"}
 layout: {host: gpu4, per_task: 3, min_layouts: 1, n_try: 3000}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 21900}}
