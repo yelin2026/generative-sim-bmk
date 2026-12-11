@@ -1,0 +1,76 @@
+# dfm_table BMK-3 (12-10): small cloth into a basket on the SimReady meeting-room table, G2 fixed stance.
+# Layouts keep the same positions and change the assets (user rule): L0 bow-print basket + blue dishtowel (the longest
+# footprint: s5 draws with it so the other two fit its spot), L1 brown woven laundry basket + yellow microfiber cloth,
+# L2 shallow woven storage basket + red dishtowel.
+#
+# All three baskets are wrapped with a child-prim scale so their short side is 0.25 m (objects/bmkgen_dfm/*). Measured
+# on S03 on 12-11: the stance search never gets nearer than 0.48 m to the table edge (G2 base 0.75 x 0.64 m), the right
+# hand reaches 0.65 m ahead of the base at every rim height from 0.82 to 1.15 m, and a container centre must stay half
+# its short side inside the table edge -- so a short side over ~0.26 m leaves no band at all for the centre, which is
+# what made s5 reject 1500/1500 draws with the 0.35 m laundry basket.
+name: dt_cloth_in
+out: "{assets_root}/bmkgen_out/20261210_dfm_table/dt_cloth_in"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/kosmo/5_meeting_room/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/kosmo/5_meeting_room/bmk/genie_g2
+  genie_scene_usd: simready/scenes/kosmo/5_meeting_room/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+assets:
+  - {id: cloth_blue, path: "{assets_root}/objects/bmkgen_cloth/dt_cloth_blue/proxy.usda",
+     cloth: {usd: "{assets_root}/objects/bmkgen_cloth/dt_cloth_blue/cloth.usda",
+             spec: {size: [0.22, 0.16], color: [0.95, 0.96, 0.97], pattern: dishtowel, stripe_rgb: [0.15, 0.30, 0.62]}},
+     provided: {annotation: {category: towel, name_zh: 蓝色条纹擦碗巾, aliases: [dish towel, cloth, towel]},
+                physics: {params: {mass_kg: 0.02, static_friction: 0.8, dynamic_friction: 0.6}}}}
+  - {id: cloth_yellow, path: "{assets_root}/objects/bmkgen_cloth/dt_cloth_yellow/proxy.usda",
+     cloth: {usd: "{assets_root}/objects/bmkgen_cloth/dt_cloth_yellow/cloth.usda",
+             spec: {size: [0.16, 0.16], color: [0.95, 0.80, 0.20], pattern: plain, density: 150.0}},
+     provided: {annotation: {category: towel, name_zh: 黄色超细纤维布, aliases: [microfiber cloth, cloth, towel]},
+                physics: {params: {mass_kg: 0.01, static_friction: 0.8, dynamic_friction: 0.6}}}}
+  - {id: cloth_red, path: "{assets_root}/objects/bmkgen_cloth/dt_cloth_red/proxy.usda",
+     cloth: {usd: "{assets_root}/objects/bmkgen_cloth/dt_cloth_red/cloth.usda",
+             spec: {size: [0.21, 0.15], color: [0.96, 0.95, 0.92], pattern: dishtowel, stripe_rgb: [0.78, 0.12, 0.12]}},
+     provided: {annotation: {category: towel, name_zh: 红白条纹擦碗巾, aliases: [dish towel, cloth, towel]},
+                physics: {params: {mass_kg: 0.02, static_friction: 0.8, dynamic_friction: 0.6}}}}
+  - {id: basket_bow, path: "{assets_root}/objects/bmkgen_dfm/bow_basket_static/bow_basket_static.usda",
+     provided: {annotation: {category: laundry_basket, name_zh: 蝴蝶结图案收纳篮, aliases: [storage basket, basket]},
+                physics: {params: {mass_kg: 0.9, static_friction: 0.6, dynamic_friction: 0.5}}}}
+  - {id: basket_laundry, path: "{assets_root}/objects/bmkgen_dfm/laundry_basket_small/laundry_basket_small.usda",
+     provided: {annotation: {category: laundry_basket, name_zh: 棕色编织收衣篓, aliases: [laundry basket, basket]},
+                physics: {params: {mass_kg: 0.8, static_friction: 0.6, dynamic_friction: 0.5}}}}
+  - {id: basket_woven, path: "{assets_root}/objects/bmkgen_dfm/woven_basket_small/woven_basket_small.usda",
+     provided: {annotation: {category: laundry_basket, name_zh: 编织收纳篮, aliases: [storage basket, basket]},
+                physics: {params: {mass_kg: 0.5, static_friction: 0.6, dynamic_friction: 0.5}}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+  init_state: {body_state: [-0.6981123166979405, 1.3523379066598955, -0.45, 0.0, 0.0]}   # waist leant forward (top-down cloth reach)
+  posture: false
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: bmk3_cloth_in, template: dfm_cloth_in, src: S03, bind: {obj: cloth_blue, container: basket_bow}, name_zh: "BMK-3 会议室：布放进篮子",
+       zh: ["把桌上的布放进篮子里"], en: ["Put the cloth on the table into the basket."]}
+layout: {host: gpu8b, per_task: 1, min_layouts: 3, n_try: 3000,
+         asset_variants: {cloth_blue: [cloth_blue, cloth_yellow, cloth_red], basket_bow: [basket_bow, basket_laundry, basket_woven]}}
+physics: {host: gpu8b, allow_unverified_grasp: true}
+oracle: {abort_on_miss: false, abort_on_drop: false, physics_extremes: false, reuse_trajectories: false, port_base: 26200}
+accept: {oracle: {port_base: 26200}, bmk_layouts: 3}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "柔性桌面 BMK-3 布料入篮"}

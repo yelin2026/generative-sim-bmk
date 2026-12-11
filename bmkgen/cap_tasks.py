@@ -720,16 +720,55 @@ CLOTH_EDGE_MAX_M = 0.50       # stance at most this far from the table edge: the
                               # ~0.65 m ahead of the base (tools/cloth_reachmap.py, 12-05), the towel lies >= its half size in
 
 
-def _cloth_stance(S, src, removed):
+# How far ahead of the base the right hand still reaches, by the height it has to reach it at: (z, max fwd), measured
+# with tools/cloth_reachmap.py over the 0.766 m meeting table on 12-11 (G2, the cloth tasks' leant body, y -0.40..-0.10,
+# the lateral band a container sits in). The hand keeps 0.70 m up to ~1.03 m and then loses 5 cm per 4 cm of height, so
+# a deep basket costs forward reach twice over: its rim is higher AND its centre must sit further from the table edge.
+CONT_REACH_BY_Z = ((1.03, 0.70), (1.07, 0.65), (1.15, 0.60))
+CONT_RELEASE_CLEAR_M = 0.04   # the hand clears the rim by this much when it lets the cloth go
+CONT_REACH_MARGIN_M = 0.03
+
+
+def _cont_reach_fwd(z):
+    for zt, fwd in CONT_REACH_BY_Z:
+        if z <= zt:
+            return fwd
+    return CONT_REACH_BY_Z[-1][1]
+
+
+def _cont_release_z(S, src, ca):
+    """the height the hand releases the cloth at: the container's rim on the surface, plus clearance"""
+    poly = src.polygon
+    c = [sum(x[0] for x in poly) / len(poly), sum(x[1] for x in poly) / len(poly)]
+    return float(S.w.plane_z(src, c)) + float(ca.size[2]) + CONT_RELEASE_CLEAR_M
+
+
+def _cont_edge_max(S, src, ca):
+    """how far from the table edge the stance may be so that a container of asset `ca` fits between the edge and the
+    right arm's reach at the release height: its centre must clear the edge by half its short side (_place_rect buffers
+    the free region by that much) and still sit within the reach. Without this a 0.40 x 0.35 m basket needs its centre
+    0.67 m ahead while the arm stops at 0.65, and s5 draws 1500 times for nothing ('sample: no spot', 12-11)."""
+    half = 0.5 * float(min(ca.size[0], ca.size[1]))
+    return min(CLOTH_EDGE_MAX_M, _cont_reach_fwd(_cont_release_z(S, src, ca)) - half - CONT_REACH_MARGIN_M)
+
+
+def _cloth_stance(S, src, removed, max_edge=None):
     """a stance close to the table edge (rules.STANCE_TO_EDGE_M offers 0.35-0.60 m)"""
     S5 = _S5()
     from shapely.geometry import Point, Polygon
+    lim = CLOTH_EDGE_MAX_M if max_edge is None else float(max_edge)
     edge = Polygon(src.polygon).exterior
+    best = None
     for _ in range(40):
         st = S.stance(src, need_area=CLOTH_NEED_AREA, removed=removed, radius=0.06)
-        if edge.distance(Point(st[0], st[1])) <= CLOTH_EDGE_MAX_M:
+        d = edge.distance(Point(st[0], st[1]))
+        best = d if best is None else min(best, d)
+        if d <= lim:
             return st
-    raise S5.SampleError(f"no stance within {CLOTH_EDGE_MAX_M} m of the edge of {src.name}")
+    # the closest the stance search got is what says whether the limit is reachable at all (the G2 base is 0.75 m deep,
+    # so a stance nearer than ~0.4 m would clip the table): without it the count alone cannot tell "too strict" from
+    # "this table has no near stance" (12-11)
+    raise S5.SampleError(f"no stance within {lim:.2f} m of the edge of {src.name} (closest {best:.2f} m)")
 
 
 def _place_rect(S, src, st, aid, removed, zone, yaw, avoid=(), prim=None, tries=120, edge=0.01):
@@ -779,13 +818,17 @@ def _s_cloth_put(S, tp):
     tid, cid = b["obj"], b["container"]
     ta, ca = w.asset(tid), w.asset(cid)
     removed = sum((w.scene_prims_of(x) for x in (tid, cid)), [])
-    st = _cloth_stance(S, src, removed)
+    st = _cloth_stance(S, src, removed, max_edge=_cont_edge_max(S, src, ca))
     yaw = st[2] + math.pi / 2 + math.radians(float(S.rng.uniform(-CLOTH_YAW_JITTER_DEG, CLOTH_YAW_JITTER_DEG)))
     # both inside the right arm's top-down reach (tools/cloth_reachmap.py, waist leant -0.45: base y -0.40 .. 0.05):
     # the towel ahead, the container on the right of it
     tpl, tpoly = _place_rect(S, src, st, tid, removed, _box_zone(st, (CLOTH_FWD[0], float((w.ctx.p.raw.get("layout") or {}).get("cloth_fwd_max", CLOTH_FWD[1]))), CLOTH_LAT), yaw, edge=0.03)
     cyaw = st[2] + math.radians(float(S.rng.uniform(-10, 10))) + (math.pi / 2 if ca.size[0] > ca.size[1] else 0.0)
-    cpl, cpoly = _place_rect(S, src, st, cid, removed, _box_zone(st, (CONT_FWD[0], float((w.ctx.p.raw.get("layout") or {}).get("cont_fwd_max", CONT_FWD[1]))), CONT_LAT), cyaw, avoid=[tpoly])
+    # never draw a container centre the right arm cannot reach at the rim: before 12-11 the zone ran to 0.70 m while
+    # the hand stops at 0.65, so most draws were spent on spots the genie IK check would reject one round later
+    cfwd = min(float((w.ctx.p.raw.get("layout") or {}).get("cont_fwd_max", CONT_FWD[1])),
+               _cont_reach_fwd(_cont_release_z(S, src, ca)))
+    cpl, cpoly = _place_rect(S, src, st, cid, removed, _box_zone(st, (CONT_FWD[0], cfwd), CONT_LAT), cyaw, avoid=[tpoly])
     top = tpl.xyz[2] + float(ta.lo[2])
     tgt = _container_target(S, ca, cpl)
     # reach prefilter on the pinch only: the release above the container is decided by the genie IK check (s5 verify)

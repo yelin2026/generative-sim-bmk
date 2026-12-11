@@ -2264,11 +2264,15 @@ def short_hint(rej: dict, tries: int):
     return k, n, hint
 
 
-def asset_variant_layouts(ctx, w, acc: list, tdir: Path) -> list:
+def asset_variant_layouts(ctx, w, acc: list, tdir: Path, task=None) -> list:
     """project layout.asset_variants {asset id: [variant ids]} (12-10 dfm_table, user rule: the layouts of a BMK keep the
     SAME start positions and differ in the asset's style): copies of the first sampled layout, one per further variant,
     the asset swapped (same prim, pose, stance, targets). Variants must match the asset's size (s0 / s1 bbox within
-    VARIANT_SIZE_TOL_M): pose, grasp points and judge geometry are then the same. Sample with per_task 1."""
+    VARIANT_SIZE_TOL_M): pose, grasp points and judge geometry are then the same. Sample with per_task 1.
+    Cloth templates (cloth_put: cloth into a container, 12-10 BMK-3) also take variants of another size: each asset keeps
+    its xy / yaw, sits on the support by its own bottom, and params.cloth / targets.container / the grasp height are
+    derived again from the new assets (cap_tasks._cloth_cfg, _container_target); footprints must not overlap. Draw L0
+    with the largest container so the smaller ones fit its spot."""
     import copy
     var = (((getattr(ctx.p, "raw", None) or {}).get("layout") or {}).get("asset_variants")) or {}
     if not var or not acc:
@@ -2281,16 +2285,27 @@ def asset_variant_layouts(ctx, w, acc: list, tdir: Path) -> list:
         swap = {a: vs[k] for a, vs in var.items() if k < len(vs) and vs[k] != a}
         if not any(pl.asset_id in swap for pl in base.placements):
             continue
-        for a, b in swap.items():
-            sa, sb = w.asset(a).size, w.asset(b).size
-            if max(abs(float(x) - float(y)) for x, y in zip(sa, sb)) > VARIANT_SIZE_TOL_M:
-                raise ValueError(f"layout.asset_variants: {b} size {list(sb)} differs from {a} {list(sa)}")
+        same = all(max(abs(float(x) - float(y)) for x, y in zip(w.asset(a).size, w.asset(b).size)) <= VARIANT_SIZE_TOL_M
+                   for a, b in swap.items())
+        tp = None
+        if task is not None:
+            from ..cap_tasks import CAP_TEMPLATES
+            tp = CAP_TEMPLATES.get(task.template)
+        if not same and not (tp and tp.get("sampler") == "cloth_put"):
+            raise ValueError(f"layout.asset_variants {swap}: sizes differ and template "
+                             f"{getattr(task, 'template', None)} has no variant re-derivation")
         L = copy.deepcopy(base)
         L.name = next(f"L{j}" for j in range(100) if f"L{j}" not in used)
         used.add(L.name)
         for pl in L.placements:
             if pl.asset_id in swap:
+                old = w.asset(pl.asset_id)
                 pl.asset_id = swap[pl.asset_id]
+                if not same:            # same bottom height: the origin moves with the asset's own bottom offset
+                    z = float(pl.xyz[2]) + float(old.lo[2]) - float(w.asset(pl.asset_id).lo[2])
+                    pl.xyz = (pl.xyz[0], pl.xyz[1], round(z, 4))
+        if not same:
+            _variant_rederive(w, tp, base, L)
         L.params["asset_variant"] = {"of": base.name, "swap": swap}
         L.save(tdir / f"{L.name}.json")
         out.append(L)
@@ -2299,6 +2314,35 @@ def asset_variant_layouts(ctx, w, acc: list, tdir: Path) -> list:
 
 
 VARIANT_SIZE_TOL_M = 0.005
+
+
+def _variant_rederive(w, tp, base, L) -> None:
+    """cloth_put variant of another size: judge params, container target and grasp height from the swapped assets"""
+    from .. import cap_tasks as CT
+    from shapely.geometry import Polygon  # noqa: F401
+    bind = L.params.get("card_objs") or {}
+    by_prim = {pl.prim: pl for pl in L.placements}
+    tpl, cpl = by_prim.get(bind.get("obj")), by_prim.get(bind.get("container"))
+    if tpl is None or cpl is None:
+        raise ValueError(f"{L.name}: variant re-derivation needs card_objs obj + container")
+    ta, ca = w.asset(tpl.asset_id), w.asset(cpl.asset_id)
+    pt = rect_poly(tpl.xyz[:2], math.radians(tpl.yaw_deg), ta.lo, ta.hi)
+    pc = rect_poly(cpl.xyz[:2], math.radians(cpl.yaw_deg), ca.lo, ca.hi)
+    if pt.distance(pc) < rules.OBJECT_GAP_M:
+        raise ValueError(f"{L.name}: {tpl.asset_id} and {cpl.asset_id} footprints overlap at the L0 spots "
+                         f"(gap {pt.distance(pc):.3f} m): draw L0 with the largest variants")
+
+    class _S:
+        pass
+    S = _S()
+    S.w = w
+    L.params["cloth"] = CT._cloth_cfg(S, tp, tpl, ca, cpl)
+    L.params.setdefault("targets", {})["container"] = CT._container_target(S, ca, cpl)
+    top = float(tpl.xyz[2]) + float(ta.lo[2])
+    for site in L.params.get("sites") or []:
+        for tg in site.get("targets") or []:
+            if tg.get("kind") == "cloth_grasp":
+                tg["xyz"] = [round(float(tpl.xyz[0]), 4), round(float(tpl.xyz[1]), 4), round(top + 0.03, 4)]
 
 
 def run(ctx) -> dict:
@@ -2379,7 +2423,7 @@ def _run(ctx) -> dict:
             if not L.name:
                 L.name = next(free)
             L.save(tdir / f"{L.name}.json")
-        acc += asset_variant_layouts(ctx, w, acc, tdir)
+        acc += asset_variant_layouts(ctx, w, acc, tdir, task=t)
         unsup = sorted({L.checks["plan"]["detail"]["error"][:120] for L in acc
                         if (L.checks.get("plan") or {}).get("detail", {}).get("unsupported")})
         summary["tasks"][t.task_id] = {"template": t.template, "mobile": t.requires_mobile, "accepted": len(acc),
