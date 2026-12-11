@@ -95,10 +95,17 @@ def main(argv=None):
     ap.add_argument("--task")
     ap.add_argument("--no-verify", action="store_true")
     a = ap.parse_args(argv)
-    from bmkgen.pipeline import Ctx, Project, _hash_outputs
+    from bmkgen.pipeline import Ctx, Project, _hash_inputs, _hash_outputs
     from bmkgen.schema import Layout
     from bmkgen.stages import s5_layout as S5
     t0 = time.time()
+    # settle the upstream stages first: s5 is cached on the out_hash of every stage before it, and one of those
+    # re-running later changes s5's input hash, so the next `run --until s6_build` redraws the layouts and wipes the
+    # variants (12-11). With the upstream hashes final, the stamp below keeps s5 cached.
+    import subprocess
+    subprocess.run([sys.executable, "-m", "bmkgen.cli", "run", a.project, "--until", "s4_tasks", "--yes"],
+                   cwd=str(Path(__file__).resolve().parents[1]), check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
     ctx = Ctx(Project.load(a.project), llm_enabled=False)
     styles = (ctx.p.raw or {}).get("style_variants") or []
     if not styles:
@@ -159,7 +166,14 @@ def main(argv=None):
     summ["tasks"][tid]["accepted"] = 1 + len(made)
     summ["style_variants"] = {"task": tid, "anchor": A.name, "layouts": res, "sec": round(time.time() - t0, 1)}
     (out / "summary.json").write_text(json.dumps(summ, indent=1, ensure_ascii=False))
+    # s5 is cached on its INPUT hash, so refreshing out_hash alone let the next `run --until s6_build` redraw the
+    # layouts and wipe the variants (12-11: the accept of the variants ran the original glass/bowl layouts instead).
+    # Mark s5 as done on its current inputs; the new out_hash still makes s6 rebuild the genie tasks.
+    import importlib
+    s5mod = importlib.import_module("bmkgen.stages.s5_layout")
     st = ctx.state.get("s5_layout") or {}
+    st["in_hash"] = _hash_inputs(ctx, s5mod, "s5_layout")
+    st["status"] = "ok"
     st["out_hash"] = _hash_outputs(ctx, "s5_layout")       # s6 rebuilds the genie tasks of the new layouts
     ctx.state["s5_layout"] = st
     ctx.save_state()
