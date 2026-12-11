@@ -693,8 +693,10 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             tg = (P.get("targets") or {}).get(site)
             if tg is None:
                 raise ValueError(f"layout {layout.name}: no place_in2 target {site!r} (params.targets)")
+            rim = (P.get("targets") or {}).get(site + "_rim")
             steps.append({"op": "place_in2", "obj": aid, "target": [float(v) for v in tg],
-                          "release_dz": float(b.get("release_dz", RELEASE_DZ_M))})
+                          "release_dz": float(b.get("release_dz", RELEASE_DZ_M)),
+                          **({"rim": float(rim[2])} if rim else {})})
         elif prim == "release_hand":
             steps.append({"op": "release_hand"})
         elif prim == "hold_steady":         # BIM-1 / BIM-3: the left hand holds the receiver (bim2.plan_assist)

@@ -2820,7 +2820,9 @@ def _s_bim_handover(S, tp):
         sites = [{"stance": S5._st(st), "targets": []}]
         geo = _common_geo(S, src, st, plc[1].prim, ca)
         L = S._layout(st, plc, sites, geo, removed=removed, primary=plc[0].xyz[:2])
-        L.params["targets"] = {"container": _container_target(S, ca, plc[1])}
+        L.params["targets"] = {"container": _container_target(S, ca, plc[1]),
+                               "container_rim": [round(float(plc[1].xyz[0]), 4), round(float(plc[1].xyz[1]), 4),
+                                                 round(float(plc[1].xyz[2]) + float(ca.hi[2]), 4)]}
         L.params["card_objs"] = {"obj": plc[0].prim, "container": plc[1].prim}
         return L
     for _ in range(200):
@@ -2851,7 +2853,9 @@ def _s_bim_handover(S, tp):
     sites = [{"stance": S5._st(st), "targets": []}]
     geo = _common_geo(S, src, st, plc[1].prim, ca)
     L = S._layout(st, plc, sites, geo, removed=removed, primary=po)
-    L.params["targets"] = {"container": _container_target(S, ca, plc[1])}
+    L.params["targets"] = {"container": _container_target(S, ca, plc[1]),
+                           "container_rim": [round(float(plc[1].xyz[0]), 4), round(float(plc[1].xyz[1]), 4),
+                                             round(float(plc[1].xyz[2]) + float(ca.hi[2]), 4)]}
     L.params["card_objs"] = {"obj": plc[0].prim, "container": plc[1].prim}
     return L
 

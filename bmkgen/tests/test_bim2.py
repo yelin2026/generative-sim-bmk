@@ -32,28 +32,30 @@ def test_pick_grasps_are_level_and_leave_the_top_free():
 
 def test_receiving_grasps_clear_the_picking_hand():
     from bmkgen.primitives import tip_depth_measured
-    pstep = bim2._pick_steps(_step(), [0.0, 0.0, 0.0], SIZE)[0]
-    clo = pstep["grasps"][0]["closing"]
-    steps = bim2._recv_steps(_step(), [0.42, 0.0, 1.05], [0.0, 0.0, 0.0], SIZE, pstep)
-    kinds = [st["grasps"][0]["kind"] for st in steps]
-    assert kinds == ["side", "top"]                       # level from the other side first, then from above
-    pick = bim2.HO_PICK_FRAC * SIZE[2]
+    # picked from above (the item's own grasp): the receiving hand takes it level, under the picking fingertips
+    top = bim2._pick_steps(_step(), [0.0, 0.0, 0.0], SIZE)
+    assert top[0]["grasps"][0]["approach"] == [0.0, 0.0, -1.0] or not _step()["grasps"]
+    pick_h = 0.09
+    steps = bim2._recv_steps(_step(), [0.42, 0.0, 1.05], [0.0, 0.0, 0.0], SIZE,
+                             {"grasps": [{"approach": [0.0, 0.0, -1.0], "closing": [1.0, 0.0, 0.0]}]}, pick_h)
+    assert [st["grasps"][0]["kind"] for st in steps] == ["side", "side"]
     for st in steps:
         gr = st["grasps"][0]
-        assert gr["closing"] == clo                        # the same two faces as the picking pads
         assert st["bottom_offset"] is None and st["round"] is False   # held in the air: no support clamps
         up = gr["pos"][2] + SIZE[2] / 2
-        assert up <= SIZE[2] - 0.01 + 1e-9
-        if gr["kind"] == "side":
-            assert gr["approach"] == [0.0, -pstep["grasps"][0]["approach"][1], 0.0]   # from the opposite side
-            assert up - pick >= bim2.HO_PAD_GAP_M - 1e-9
-        else:
-            w = gr["width_m"]
-            assert up - pick >= tip_depth_measured(w) + bim2.HO_TIP_CLEAR_M - 1e-9    # fingertips over those pads
-    # picked reaching forward: only the grasp from above is left (its own side is the palm's)
-    fwd = [st for st in bim2._pick_steps(_step(), [0.0, 0.0, 0.0], SIZE) if st["grasps"][0]["approach"][0] == 1.0][0]
-    assert [st["grasps"][0]["kind"] for st in
-            bim2._recv_steps(_step(), [0.42, 0.0, 1.05], [0.0, 0.0, 0.0], SIZE, fwd)] == ["top"]
+        assert up <= pick_h - tip_depth_measured(gr["width_m"]) - 0.02 + 1e-9
+        assert up >= 0.015
+    # picked level from the robot's right: level from the other side first, then from above
+    lev = [st for st in bim2._pick_steps(_step(), [0.0, 0.0, 0.0], SIZE)
+           if st["grasps"][0].get("kind") == "side" and st["grasps"][0]["approach"][1] == 1.0][0]
+    pick_h = bim2.HO_PICK_FRAC * SIZE[2]
+    steps = bim2._recv_steps(_step(), [0.42, 0.0, 1.05], [0.0, 0.0, 0.0], SIZE, lev, pick_h)
+    assert [st["grasps"][0]["kind"] for st in steps] == ["side", "top"]
+    assert steps[0]["grasps"][0]["approach"] == [0.0, -1.0, 0.0]
+    # as high as the item allows: the gap to the picking pads, capped just under its top
+    assert steps[0]["grasps"][0]["pos"][2] + SIZE[2] / 2 == min(pick_h + bim2.HO_PAD_GAP_M, SIZE[2] - 0.015)
+    assert steps[1]["grasps"][0]["pos"][2] + SIZE[2] / 2 == min(pick_h + tip_depth_measured(SIZE[0])
+                                                                + bim2.HO_TIP_CLEAR_M, SIZE[2] - 0.01)
 
 
 def test_template_skills_expand_to_one_block():

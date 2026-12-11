@@ -31,9 +31,11 @@ HO_UP_M = 0.22           # ... this high above the table top (the card wants >= 
 HO_LIFT_M = 0.10         # straight up after a grip closes, and before carrying across
 HO_HOVER_M = 0.06        # extra height of the joint-space approach above the pre-grasp
 HO_RETREAT_M = 0.10      # how far a hand backs off sideways after letting go
-HO_PICK_FRAC = 0.30      # the picking (right) hand grips this far up the item's height
-HO_RECV_FRAC = 0.78      # ... the receiving (left) hand that far up, well clear of the other gripper
-HO_PAD_GAP_M = 0.045     # ... and never closer than this to the picking hand's pads
+HO_PICK_FRAC = 0.55      # a level picking grasp: this far up the item's height (at or above its centre of mass,
+                         # so a tall item does not pivot in the jaws)
+HO_RECV_FRAC = 0.25      # the receiving hand under a top-down pick: this far up the item
+HO_PAD_GAP_M = 0.045     # two level grasps: how far apart their pads stay
+HO_RIM_CLEAR_M = 0.02    # the receiving hand's fingers clear the container rim by this much at the release
 HO_SEEDS = 240           # IK seeds per candidate (primitives.Arm.branches)
 HO_BRANCHES = 6          # branches tried per candidate and side
 
@@ -46,9 +48,11 @@ HO_TIP_CLEAR_M = 0.03    # a receiving hand from above: its fingertips stay this
 
 
 def _pick_steps(g0, stance, size, frac=HO_PICK_FRAC):
-    """the item on the table as grasp steps, one per HO_PICK_GRASPS approach (base frame: yaw = the base yaw)"""
+    """the item on the table as grasp steps: its own (top-down) grasp first -- a tall item hangs stably under a
+    top-down grip, while a level grip below its centre of mass lets it pivot in the jaws (12-11 L0: the can tilted
+    away and the receiving gripper closed on air) -- then one per HO_PICK_GRASPS level approach (base frame)"""
     bo = float(g0["bottom_offset"])
-    out = []
+    out = [dict(g0, op="grasp")] if g0.get("grasps") else []
     for app, clo in HO_PICK_GRASPS:
         w = float(size[1] if abs(clo[1]) > 0.5 else size[0])
         out.append(dict(g0, yaw=float(stance[2]), round=False, lie=None, shelf=None, side_fwd=None, grasp_pref=None,
@@ -57,23 +61,22 @@ def _pick_steps(g0, stance, size, frac=HO_PICK_FRAC):
     return out
 
 
-def _recv_steps(g0, ho_w, stance, size, pstep, frac=HO_RECV_FRAC):
-    """the item held in the air at ho_w, as grasp steps for the receiving (left) hand, best first:
+def _recv_steps(g0, ho_w, stance, size, pstep, pick_h, frac=HO_RECV_FRAC):
+    """the item held in the air at ho_w, as grasp steps for the receiving (left) hand, best first. pick_h = how far
+    the picking pads are above the item's bottom (from the chosen candidate, after the grasp clamps).
 
-    1. level from the other side, pads on the same two faces as the picking hand but HO_PAD_GAP_M higher. Both hands
-       then keep their fingers in their own horizontal band and their palms on opposite sides -- the only pose where
-       the second gripper cannot come down onto the first one's fingers.
-    2. from above. Its fingertips reach tip_depth_measured below its centre, so that centre has to clear the picking
-       pads by that much again (12-11 L0: at a 4.5 cm gap the left hand closed on the right gripper's fingers, and
-       the can fell the moment the right opened).
+    Under a top-down pick the receiving hand takes the item level, below the picking fingertips: its own fingers
+    stay horizontal, so they never come down onto the other gripper. Under a level pick it takes it level from the
+    opposite side, HO_PAD_GAP_M higher, or else from above -- and a hand from above has to clear the picking pads by
+    tip_depth_measured as well, since its fingertips reach that far below its own centre (12-11 L0: at a 4.5 cm gap
+    the left gripper closed around the right one's fingers and the can fell as soon as the right opened).
 
     yaw = the base yaw, so the grasp vectors are read in the base frame; bottom_offset None keeps _grasp_candidates
     from clamping the hand to a support that is not there"""
     from .primitives import tip_depth_measured
-    gr = pstep["grasps"][0]
-    app, clo = gr["approach"], gr["closing"]
+    gr = pstep["grasps"][0] if pstep.get("grasps") else {"approach": [0.0, 0.0, -1.0], "closing": [1.0, 0.0, 0.0]}
+    app, clo = list(gr["approach"]), list(gr["closing"])
     bo, h = float(g0["bottom_offset"]), float(size[2])
-    pick = float(gr["pos"][2]) + bo                     # the picking pads over the item's bottom
     w = float(size[1] if abs(float(clo[1])) > 0.5 else size[0])
 
     def step(a, up, kind):
@@ -83,10 +86,15 @@ def _recv_steps(g0, ho_w, stance, size, pstep, frac=HO_RECV_FRAC):
                              "kind": kind, "score": 1.0, "width_m": w}])
 
     out = []
+    if float(app[2]) < -0.9:              # picked from above: take it level, under the picking fingertips
+        up = min(frac * h, pick_h - tip_depth_measured(w) - 0.02)
+        if up >= 0.015:
+            out += [step([0.0, -1.0, 0.0], up, "side"), step([0.0, 1.0, 0.0], up, "side")]
+        return out
     if abs(float(app[1])) > 0.5:          # picked from one side: take it level from the other
-        up = min(max(frac * h, pick + HO_PAD_GAP_M), h - 0.015)
+        up = min(max(0.78 * h, pick_h + HO_PAD_GAP_M), h - 0.015)
         out.append(step([0.0, -float(app[1]), 0.0], up, "side"))
-    up = min(max(frac * h, pick + tip_depth_measured(w) + HO_TIP_CLEAR_M), h - 0.01)
+    up = min(max(0.78 * h, pick_h + tip_depth_measured(w) + HO_TIP_CLEAR_M), h - 0.01)
     out.append(step([0.0, 0.0, -1.0], up, "top"))
     return out
 
@@ -113,13 +121,15 @@ def plan_handover(plan: dict, block: List[dict], stance0, q0, home, log):
     d_ho = ho_b - o_b                                     # item origin: table -> handover
     ho_w = _base_to_world(stance0, ho_b[None])[0]
     tgt = np.array(_yaw_to_base(stance0, place["target"]), float)
-    to_b = np.array([tgt[0], tgt[1], tgt[2] + bo + float(place.get("release_dz", RELEASE_DZ_M))])
+    rdz = float(place.get("release_dz", RELEASE_DZ_M))
+    rim_b = None if place.get("rim") is None else float(place["rim"]) - (float(place["target"][2]) - tgt[2])
     errs: List[str] = []
     pc = [(c, st) for st in _pick_steps(g0, stance0, size) for c in _grasp_candidates(st, stance0)]
     if not pc:
         raise PlanError("handover: no level grasp of the item on the table")
     for (g, Rc, pre), pstep in pc:
-        lc = [c for rst in _recv_steps(g0, ho_w, stance0, size, pstep) for c in _grasp_candidates(rst, stance0)]
+        pick_h = float(g[2]) - (o_b[2] - bo)                   # picking pads over the item's bottom
+        lc = [c for rst in _recv_steps(g0, ho_w, stance0, size, pstep, pick_h) for c in _grasp_candidates(rst, stance0)]
         if not lc:
             raise PlanError("handover: no grasp of the item in the air for the receiving hand")
         for rpath in AR.branches(g, Rc, [pre], q0, n=HO_SEEDS)[:HO_BRANCHES]:
@@ -150,6 +160,13 @@ def plan_handover(plan: dict, block: List[dict], stance0, q0, home, log):
                 errs.append(f"right {rwhat}: {e}"[:110])
                 continue
             for gl, Rl, prel in lc:
+                # the item's bottom at the release: on the support, and high enough that the receiving hand's
+                # fingers stay over the container's rim (a hand holding it low cannot reach into a deep container)
+                grip_h = float(gl[2]) - (ho_b[2] - bo)
+                rest = float(tgt[2]) + rdz
+                if rim_b is not None:
+                    rest = max(rest, rim_b + HO_RIM_CLEAR_M - grip_h)
+                to_b = np.array([tgt[0], tgt[1], rest + bo])
                 for lpath in AL.branches(gl, Rl, [prel], q0, n=HO_SEEDS)[:HO_BRANCHES]:
                     gt = gl + (to_b - ho_b)                               # left hand at the release
                     try:
