@@ -360,6 +360,40 @@ class WorkerPool:
             raise RuntimeError(f"sync failed (rc {r.returncode}), see {self.b.dir / 'sync.log'}")
         self.p_out = m.group(1).strip()
         self.b.log(f"synced code + out dir to {self.r.target}:{self.p_out} ({time.time() - t0:.0f} s, {len(picks)} layouts, host {self.host})")
+        self.slot_preflight()
+
+    def slot_preflight(self):
+        """Before the workers start: how many slots of this host are free. 0 free means the batch would queue
+        silently (12-11: 13 h, 0 units, GPUs empty), so the workers of drivers that are gone are ended first
+        (sim_host_run.sh --reap kill, a running unit of another window is never touched) and the batch says so."""
+        def probe():
+            r = subprocess.run([str(self.b.code / "tools" / "sim_host_run.sh"), "--probe"], cwd=self.b.code,
+                               env=self.b.base_env(self.host), capture_output=True, text=True, timeout=300)
+            m = re.search(r"^total (\d+)$", r.stdout, re.M)
+            return int(m.group(1)) if m else None
+        try:
+            n = probe()
+        except Exception as e:
+            self.b.log(f"slot preflight on {self.host} skipped: {e}")
+            return
+        if n is None or n > 0:
+            self.b.log(f"slots free on {self.host}: {n if n is not None else '?'}")
+            return
+        self.b.log(f"NO FREE SLOT on {self.host}: ending workers whose driver is gone (--reap kill)")
+        try:
+            r = subprocess.run([str(self.b.code / "tools" / "sim_host_run.sh"), "--reap", "kill"], cwd=self.b.code,
+                               env=self.b.base_env(self.host), capture_output=True, text=True, timeout=600)
+            for ln in r.stdout.splitlines():
+                if ln.startswith(("orphan", "  ended")):
+                    self.b.log(f"reap {self.host}: {ln.strip()}")
+            n = probe()
+        except Exception as e:
+            self.b.log(f"reap on {self.host} failed: {e}")
+        if not n:
+            self.b.log(f"WARNING: {self.host} still has 0 free slots and no worker to reap - this batch will "
+                       f"queue until another window frees a slot. Add a second host (--host gpu8b,{self.host}).")
+        else:
+            self.b.log(f"slots free on {self.host} after the reap: {n}")
 
     def start(self, k: int, wid: str = None):
         n = self.restarts.get(k, 0)
