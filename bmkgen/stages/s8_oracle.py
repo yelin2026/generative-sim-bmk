@@ -307,7 +307,9 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
     plan_fail = None
     stopped = None
     groot = os.environ.get("BMKGEN_GENIE_ROOT") or "/workspace"
-    sim = subprocess.Popen(["bash", "-lc", "cd %s && exec timeout %d %s" % (shlex.quote(groot), int(tmo), " ".join(shlex.quote(c) for c in cmd))],
+    # timeout -k: Isaac installs its own SIGTERM handler and can hang inside it, and plain `timeout` then waits for
+    # ever (12-11: a stand_still episode held a mm-dev4 slot for 35 h, every other batch queued behind it)
+    sim = subprocess.Popen(["bash", "-lc", "cd %s && exec timeout -k 60 %d %s" % (shlex.quote(groot), int(tmo), " ".join(shlex.quote(c) for c in cmd))],
                            env=env, cwd=groot, stdout=open(W / "sim.log", "w"), stderr=subprocess.STDOUT,
                            start_new_session=True)
     try:
@@ -321,6 +323,11 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
             if why:                                 # the caller has what it needs (e.g. s7 failed): stop the sim
                 stopped = why
                 ctx.log(f"[run] {e['task']}: stopping the sim ({why})")
+                _kill_group(sim)
+                break
+            if time.time() - t1 > tmo + 300:        # belt and braces: the timeout process can hang with the sim
+                stopped = "timeout"
+                ctx.log(f"[run] {e['task']}: over its {int(tmo)} s budget, killing the sim")
                 _kill_group(sim)
                 break
             time.sleep(2)

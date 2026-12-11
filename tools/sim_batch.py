@@ -94,6 +94,8 @@ PER_LAYOUT = ("s7_physics", "s8_oracle")
 TEMPLATE_S = {"pick_place": 330, "fetch_from_shelf": 330, "open_articulated": 250, "put_in_container": 420,
               "open_then_pick": 480, "push_then_load": 520}
 UNIT_OVERHEAD_S = 150          # sync + container start + planning (container mode)
+STUCK_FACTOR = 6.0             # a running unit past this many times its expected wall clock is wedged (see poll)
+STUCK_MIN_S = 3600.0
 WORKER_OVERHEAD_S = 45         # Isaac starts (s7, s8) + offline IK (worker mode)
 S7_S = 120
 S9_S = 400
@@ -1043,6 +1045,17 @@ class Batch:
             except Exception as ex:  # noqa: BLE001 - the unit is retried below when its results are missing
                 self.log(f"sync back of {n} failed: {type(ex).__name__}: {ex}")
             self.finalize(u, u.get("job_rc", 2))
+        # a unit far past its budget: its sim is wedged (12-11: a stand_still episode held a mm-dev4 slot for 35 h and
+        # every other batch queued behind it). Stop the worker; the loop below retries the unit and restarts it
+        for u in list(self.units.values()):
+            if u["state"] != "running" or not u.get("started") or not u.get("worker"):
+                continue
+            budget = max(float(u.get("expected_s") or 0) * STUCK_FACTOR, STUCK_MIN_S)
+            if time.time() - u["started"] > budget and not self.stopping:
+                wid = u["worker"]
+                self.log(f"{u['name']} stuck on {wid}: {(time.time() - u['started']) / 60:.0f} min "
+                         f"(budget {budget / 60:.0f} min); stopping the worker")
+                self.pool_of(wid).stop([wid])
         # workers that died: their unit is retried, the worker restarted (a few times)
         for wid, w in list(self.all_workers().items()):
             if w["alive"] and not w["rc"]:
