@@ -381,6 +381,7 @@ class WorkerPool:
         ids = " ".join(self.workers)
         rc, out = self.r.ssh(f"""cd {self.r.sim}/bmkgen/runs || exit 0
 for w in {ids}; do d=$w; [ -d $d ] || {{ echo "W $w gone"; continue; }}
+  touch $d/driver_hb
   jp=$(cat $d/job.pid 2>/dev/null); a=0; [ -n "$jp" ] && [ -d /proc/$jp ] && a=1
   echo "W $w alive=$a rc=$(cat $d/rc 2>/dev/null) slot=$(tr ' ' , < $d/slot 2>/dev/null) ready=$(cat $d/ready 2>/dev/null) launch=$(cat $d/t_launch 2>/dev/null)"
   for f in $d/done/*.rc; do [ -e "$f" ] && echo "D $w $(basename $f .rc) $(cat $f)"; done
