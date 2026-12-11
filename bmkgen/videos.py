@@ -208,7 +208,7 @@ def render(ctx, rows: List[dict], project_json: Path, speed: float, fps: int, si
             continue
         for k, chunk in enumerate(_chunks(rs, parallel if where == "remote" else 1)):
             job = {"episodes": [{"hook": ctx.ctr(r["hook"]), "out": ctx.ctr(r["video"]), "title": title(r),
-                                 "task": r["genie_task"]} for r in chunk],
+                                 "task": r["genie_task"], "out_root": ctx.ctr(str(ctx.out))} for r in chunk],
                    "speed": speed, "fps": fps, "size": list(size), "force": force}
             jf = jobs_dir / f"{stamp}_{where}_{k}.json"
             jf.write_text(json.dumps(job, indent=1))

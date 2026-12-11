@@ -717,6 +717,7 @@ CLOTH_RETREAT_UP_M = 0.30     # fold: hands this high above the table before goi
 CLOTH_HIGH_MAX_Z = 1.02
 CLOTH_HIGH_MIN_ABOVE_M = 0.05
 CLOTH_YAWS = (0.0, 90.0, 45.0, -45.0, 135.0)   # top-down hand: finger axis in the base frame
+CLOTH_ARM_CANDS = 6     # two-arm cloth fold: branches kept per arm, paired cheapest first under rules.ARM_ARM_CLEAR_M
 
 
 def _cloth_world(cpl, am, lx, ly, dz=0.0):
@@ -810,19 +811,25 @@ def _plan_cloth(plan: dict, s: dict, stance, q0, home, log):
     waist = plan["init_state"]["body_state"]
     sides = list(s["hands"])
     rng = np.random.default_rng(0)
-    sel, errs = {}, []
+    cands, errs, arms = {}, [], {}
+    arms_all = {sd: Arm(sd, waist, plan["ik_cfg"], plan.get("posture")) for sd in ("left", "right")}
+    two = len(sides) > 1
     for sd in sides:
         arm = Arm(sd, waist, plan["ik_cfg"], plan.get("posture"))     # project robot.posture (false: filter off) like every other planner
+        arms[sd] = arm
         P = [np.array(_yaw_to_base(stance, ph["pts"][sd])) for ph in phases]
-        done = False
+        found = []
         for yd in CLOTH_YAWS:
-            if done:
+            if len(found) >= CLOTH_ARM_CANDS:
                 break
             Rc = frame([0, 0, -1], [math.cos(math.radians(yd)), math.sin(math.radians(yd)), 0])
             seen = set()
-            for _ in range(160):
+            for it in range(160):
+                if len(found) >= CLOTH_ARM_CANDS:
+                    break
                 seed = np.array(q0, float)
-                seed[arm.sl] = rng.uniform(arm.lo, arm.hi)
+                if it:                       # the start posture first: the branch nearest home moves least on the way
+                    seed[arm.sl] = rng.uniform(arm.lo, arm.hi)
                 try:
                     q = arm.solve(P[0], Rc, seed)
                 except arm.IKErr:
@@ -832,7 +839,7 @@ def _plan_cloth(plan: dict, s: dict, stance, q0, home, log):
                     continue
                 seen.add(key)
                 try:
-                    app = arm.interp(q0, q)
+                    app = _detour(arm, arms_all, q0, q)
                     segs, qq, Rk = [], q, Rc
                     for a_, b_ in zip(P[:-1], P[1:]):
                         # the hand may turn about the vertical between phases (the cloth pin keeps world offsets, the
@@ -850,16 +857,44 @@ def _plan_cloth(plan: dict, s: dict, stance, q0, home, log):
                             raise last
                         segs.append(seg)
                         qq = seg[-1]
-                    hm = arm.interp(qq, home)
+                    hm = _detour(arm, arms_all, qq, home)
                 except PlanError as e:
                     errs.append(f"{sd} yaw {yd:g}: {e}"[:100])
                     continue
-                sel[sd] = (arm, app, segs, hm)
-                log(f"[primitives] cloth {s.get('mode')} {sd}: finger yaw {yd:g}, start {np.round(P[0], 3).tolist()}")
-                done = True
-                break
-        if sd not in sel:
+                cost = float(np.abs(np.asarray(q)[arm.sl] - np.asarray(q0, float)[arm.sl]).max()) + arm.posture_cost([q, qq])
+                found.append((cost, yd, (arm, app, segs, hm)))
+        if not found:
             raise PlanError(f"cloth {s.get('mode')}: no {sd}-arm branch through the phases: " + "; ".join(errs[-3:]))
+        cands[sd] = sorted(found, key=lambda v: v[0])
+
+    def merged(pick):
+        """the executed trajectory of this choice of branches (approach, phases, home), as the steps below build it"""
+        tr = _merge_arms(q0, [(v[0], v[1]) for v in pick.values()])
+        q = tr[-1]
+        for i in range(len(phases) - 1):
+            t = _merge_arms(q, [(v[0], v[2][i]) for v in pick.values()])
+            tr += t
+            q = t[-1]
+        return tr + _merge_arms(q, [(v[0], v[3]) for v in pick.values()])
+
+    # the arms are solved one at a time (a lone arm may sweep through the resting one too): keep the cheapest choice
+    # whose capsules stay rules.ARM_ARM_CLEAR_M apart along the whole executed motion
+    import itertools
+    combos = sorted((sum(cands[sd][k][0] for sd, k in zip(sides, ks)), ks)
+                    for ks in itertools.product(*[range(len(cands[sd])) for sd in sides]))
+    sel, worst = None, None
+    for _, ks in combos:
+        pick = {sd: cands[sd][k][2] for sd, k in zip(sides, ks)}
+        gap, at = arms_gap(arms_all, merged(pick), stride=2)
+        if gap >= rules.ARM_ARM_CLEAR_M:
+            sel = pick
+            log(f"[primitives] cloth {s.get('mode')} {'+'.join(sides)}: branch {ks} of {[len(cands[sd]) for sd in sides]}, "
+                f"finger yaw {[cands[sd][k][1] for sd, k in zip(sides, ks)]}, arms {gap:.3f} m apart")
+            break
+        worst = gap if worst is None else max(worst, gap)
+    if sel is None:
+        raise PlanError(f"cloth {s.get('mode')}: the two arms come within {worst:.3f} m of each other "
+                        f"(< {rules.ARM_ARM_CLEAR_M} m) on every branch choice ({len(combos)})")
     both = len(sides) > 1
     grip = lambda g, n: ({"kind": "grip", "grip": g, "n": n, "both": True} if both else _grip(g, n))  # noqa: E731
     out = [_jt(_merge_arms(q0, [(v[0], v[1]) for v in sel.values()]), "cloth_approach")]
@@ -1549,6 +1584,73 @@ def arm_capsules(L):
     return np.array(pts), np.full(len(pts), ARM_LINK_RADIUS_M)
 
 
+def _detour(arm, arms_all: dict, qa, qb):
+    """joint path qa -> qb of one arm that keeps rules.ARM_ARM_CLEAR_M from the other arm (held as in qa): the straight
+    joint interpolation first, then two-leg detours that move the shoulder (first 2 / 3 / 4 joints) or the wrist first.
+    12-09 DFM-1 / DFM-3: the right hand crossed to y +0.22 halfway through home -> pre-grasp, through the resting left
+    arm, although both end postures were clear. Returns the straight path when none clears (the caller's check rejects)"""
+    import numpy as np
+    qa, qb = np.asarray(qa, float), np.asarray(qb, float)
+    idx = list(range(arm.sl.start, arm.sl.stop))
+    tries, first_err = [None], None
+    for k in (2, 3, 4):
+        tries += [idx[:k], idx[k:]]
+    straight = None
+    for sub in tries:
+        try:
+            if sub is None:
+                path = arm.interp(qa, qb)
+                straight = path
+            else:
+                qm = qa.copy()
+                qm[sub] = qb[sub]
+                path = arm.interp(qa, qm) + arm.interp(qm, qb)
+        except PlanError as e:
+            first_err = first_err or e
+            continue
+        if arms_gap(arms_all, path, stride=2)[0] >= rules.ARM_ARM_CLEAR_M:
+            return path
+    if straight is None:
+        raise first_err
+    return straight
+
+
+_PAIRS: dict = {}
+
+
+def arm_pair(arm) -> dict:
+    """{"left", "right"} Arm objects for arms_gap: arm itself plus the other side (same waist / ik_cfg / hand, cached)"""
+    from . import dexhand
+    other = "left" if arm.side == "right" else "right"
+    key = (arm.ik_cfg, tuple(round(float(v), 6) for v in arm.waist), other, dexhand.ACTIVE)
+    o = _PAIRS.get(key)
+    if o is None:
+        o = _PAIRS[key] = Arm(other, arm.waist, arm.ik_cfg, None)
+    return {arm.side: arm, other: o}
+
+
+def arms_clear(arm, path) -> bool:
+    """the two arms keep rules.ARM_ARM_CLEAR_M along path (14-joint postures; the other arm as held in path)"""
+    return arms_gap(arm_pair(arm), path, stride=2)[0] >= rules.ARM_ARM_CLEAR_M
+
+
+def arms_gap(arms: dict, traj, stride: int = 1):
+    """(smallest surface gap [m], its index in traj) between the left and right arm capsules (arm_capsules of
+    Arm.link_points: shoulder .. gripper centre, ARM_LINK_RADIUS_M) over the 14-joint postures traj. The two arms are
+    planned one at a time and genie's G2 has no self-collision, so arms that cross in joint space are not stopped in
+    the sim (rules.ARM_ARM_CLEAR_M)"""
+    import numpy as np
+    best, at = float("inf"), -1
+    for k in range(0, len(traj), max(1, int(stride))):
+        a, ra = arm_capsules(arms["left"].link_points(traj[k]))
+        b, rb = arm_capsules(arms["right"].link_points(traj[k]))
+        d = np.linalg.norm(a[:, None, :] - b[None, :, :], axis=2) - ra[:, None] - rb[None, :]
+        g = float(d.min())
+        if g < best:
+            best, at = g, k
+    return best, at
+
+
 def object_points(hand, obj):
     """surface samples (base_link) of the held object: obj = {"off": grasp point - object origin, "size",
     "bottom_offset", "round"}"""
@@ -2055,7 +2157,7 @@ def expand(plan: dict, log=print) -> List[dict]:
             if s["op"] == "grasp_handle" and j + 1 < len(steps):
                 # door opened and more to do: arm home first (the joint approach from the door posture swept the
                 # open gripper through the item inside the fridge, 12-04 cooler_pick); reach_check.run mirrors it
-                out.append(_jt(arm.interp(q, home), "arm_home"))
+                out.append(_jt(_detour(arm, arm_pair(arm), q, home), "arm_home"))
                 q = home.copy()
             i = j + 1
             continue
@@ -2268,26 +2370,37 @@ def _approach_route(arm, q, path, pre, Rc, keep, log=print, ckeep=None):
     """joint-space approach q -> pre-grasp (path[0]); when its open gripper sweeps through the target object, a hover
     route instead: joint-space to a point above the pre-grasp (APPROACH_HOVER_M), then straight down to the pre-grasp"""
     import numpy as np
-    approach = arm.interp(q, path[0])
+    # 12-09: the moving arm also keeps rules.ARM_ARM_CLEAR_M from the other (resting) arm; G2 has no self-collision
+    # in genie (PLC-3 L11 / FRC-2 L3 / HRI L1 / HRI-1 L3 swept through it). _detour: straight joint path first, then
+    # shoulder-first / wrist-first legs; a branch without a clear route is rejected (next grasp branch)
+    pair = arm_pair(arm)
+    approach = _detour(arm, pair, q, path[0])
     La = [arm.link_points(x) for x in approach]
     d = max(approach_object_intrusion(La, keep), approach_object_intrusion(La, ckeep))
-    if d <= 0:
+    if d <= 0 and arms_clear(arm, approach):
         return approach
-    err = f"approach: open gripper {d:.3f} m into the target object"
+    if d <= 0:
+        err = f"approach: arms {arms_gap(pair, approach, stride=2)[0]:.3f} m apart < {rules.ARM_ARM_CLEAR_M}"
+    else:
+        err = f"approach: open gripper {d:.3f} m into the target object"
     for h in rules.APPROACH_HOVER_M:
         try:
             up = arm.chain(path[0], [np.asarray(pre, float), np.asarray(pre, float) + [0, 0, h]], Rc)
-            route = arm.interp(q, up[-1])
+            route = _detour(arm, pair, q, up[-1])
         except PlanError as e:
             err = f"approach hover {h}: {e}"[:120]
             continue
         down = up[::-1][1:] + [np.asarray(path[0], float)]
         dh = max(approach_object_intrusion([arm.link_points(x) for x in route + down], keep),
                  approach_object_intrusion([arm.link_points(x) for x in route], ckeep))
-        if dh <= 0:
-            log(f"[primitives] approach: joint path {d:.3f} m into the object -> hover {h} m above the pre-grasp")
-            return route + down
-        err = f"approach hover {h}: {dh:.3f} m into the target object"
+        if dh > 0:
+            err = f"approach hover {h}: {dh:.3f} m into the target object"
+            continue
+        if not arms_clear(arm, route + down):
+            err = f"approach hover {h}: arms closer than {rules.ARM_ARM_CLEAR_M} m"
+            continue
+        log(f"[primitives] {err} -> hover {h} m above the pre-grasp")
+        return route + down
     raise PlanError(err)
 
 
@@ -2304,7 +2417,7 @@ def _hover_alt(arm, q, path, pre, Rc, keep, used, stance):
         if len(route) == len(used) and np.allclose(np.asarray(route), np.asarray(used)):
             return None
         L = [arm.link_points(x) for x in route]
-        if approach_object_intrusion(L, keep) > 0:
+        if approach_object_intrusion(L, keep) > 0 or not arms_clear(arm, route):
             continue
         if SCENE is not None and approach_clearance(L, stance, cap=rules.APPROACH_AXIS_SCENE_CLEAR_M + 0.05) < rules.APPROACH_AXIS_SCENE_CLEAR_M:
             continue
