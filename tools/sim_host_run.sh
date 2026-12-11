@@ -144,6 +144,9 @@ take_slot() { local g s
         G=$g; S=$s; return 0
       done
     done
+    if [ -e "$1/driver_hb" ] && [ $(( $(date +%s) - $(stat -c %Y "$1/driver_hb") )) -ge "${WORKER_IDLE_MAX:-3600}" ]; then
+      echo "[simhost] still no slot and no driver for >= ${WORKER_IDLE_MAX:-3600} s: giving up"; return 1
+    fi
     echo "[simhost] no free slot ([$SLOT_IDS] per GPU in [$GPUS], >= $MIN_FREE MB free), waiting"
     sleep 30
   done; }
@@ -275,6 +278,27 @@ XEOF
     rm -f "/tmp/bmkgen_worker_$ID.sh"
     "${SSH[@]}" "$P" "cd $RUN && { [ -e job.log ] || { setsid nohup bash job.sh > job.log 2>&1 < /dev/null & }; }; echo started $ID"
     exit $? ;;
+  --reap)    # orphaned workers: no job running, no driver heartbeat (or none at all) for >= REAP_AGE s (default 7200).
+             # They keep their (GPU, slot) lock, so later batches wait for a slot while the GPUs sit empty.
+             # --reap lists them, --reap kill ends them (SIGTERM, then SIGKILL) and frees the slots.
+    DO=${2:-list}
+    remote_mode "
+RA=${REAP_AGE:-7200}; now=\$(date +%s)
+cd \$SIM/bmkgen/runs 2>/dev/null || exit 0
+for d in w_*; do
+  [ -d \$d ] || continue
+  jp=\$(cat \$d/job.pid 2>/dev/null); [ -n \"\$jp\" ] && [ -d /proc/\$jp ] || continue
+  ls \$d/cur/*.job >/dev/null 2>&1 && continue
+  if [ -e \$d/driver_hb ]; then q=\$(stat -c %Y \$d/driver_hb); else q=\$(stat -c %Y \$d/job.pid); fi
+  age=\$(( now - q )); [ \$age -ge \$RA ] || continue
+  echo \"orphan \$d pid \$jp slot \$(tr ' ' , < \$d/slot 2>/dev/null || echo waiting) no-driver \${age}s\"
+  if [ '$DO' = kill ]; then
+    pkill -TERM -P \$jp 2>/dev/null; kill -TERM \$jp 2>/dev/null; sleep 2
+    [ -d /proc/\$jp ] && { pkill -KILL -P \$jp 2>/dev/null; kill -KILL \$jp 2>/dev/null; }
+    echo \"  ended \$d\"
+  fi
+done"
+    exit 0;;
   --list)    # our live runs: id gpu slot age_s
     remote_mode '
 for d in $SIM/bmkgen/runs/*/; do id=$(basename $d); [ -e $d/job.pid ] && [ ! -e $d/rc ] || continue
