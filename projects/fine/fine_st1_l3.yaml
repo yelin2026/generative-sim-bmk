@@ -13,9 +13,9 @@ scene:
   flat_supports: true
   enable_collisions: true
 assets:
-  - {id: bowl_big, path: "{assets_root}/objects/behavior1k_dec/bowl/tvtive/usd/tvtive.usd", keep_colliders: true, provided: {annotation: {mass_kg: 0.42}}}
-  - {id: bowl_mid, path: "{assets_root}/objects/behavior1k_dec/bowl/tvtive/usd/tvtive.usd", keep_colliders: true, scale: 0.66, rim_grasps: {depth_m: 0.012}, provided: {annotation: {mass_kg: 0.121}}}
-  - {id: bowl_small, path: "{assets_root}/objects/behavior1k_dec/bowl/tvtive/usd/tvtive.usd", keep_colliders: true, scale: 0.436, rim_grasps: {depth_m: 0.012}, provided: {annotation: {mass_kg: 0.05}}}
+  - {id: bowl_big, path: "{assets_root}/objects/behavior1k_dec/bowl/kasebx/usd/kasebx.usd", keep_colliders: true, provided: {annotation: {mass_kg: 0.3}}}
+  - {id: bowl_mid, path: "{assets_root}/objects/behavior1k_dec/bowl/kasebx/usd/kasebx.usd", keep_colliders: true, scale: 0.62, rim_grasps: {depth_m: 0.012}, provided: {annotation: {mass_kg: 0.071}}}
+  - {id: bowl_small, path: "{assets_root}/objects/behavior1k_dec/bowl/kasebx/usd/kasebx.usd", keep_colliders: true, scale: 0.384, rim_grasps: {depth_m: 0.012}, provided: {annotation: {mass_kg: 0.05}}}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
