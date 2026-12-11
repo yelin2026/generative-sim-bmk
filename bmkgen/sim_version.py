@@ -307,12 +307,44 @@ def export(raw: dict, allow_dirty: bool = False, base: Optional[Path] = None, lo
 
 
 # ----------------------------------------------------------------------------- verify (sim host)
-def verify(vdir: str, expect: Optional[str] = None, live_assets: Optional[str] = None) -> dict:
+VERIFIED = ".bmkgen_verified.json"
+
+
+def _ok_stamp(vdir: str):
+    """(mtime, size) of the marker a finished sync leaves, which dates the version dir's contents"""
+    st = os.stat(os.path.join(vdir, ".bmkgen_ok"))
+    return [int(st.st_mtime), st.st_size]
+
+
+def verify(vdir: str, expect: Optional[str] = None, live_assets: Optional[str] = None, cache: bool = False) -> dict:
     """digest of a version dir (genie trees + its robot copy) against its META / expect; live_assets: also the robot
-    dir under this assets root (4-GPU devbox: the shared copy the sims really load, no bind mount there)"""
+    dir under this assets root (4-GPU devbox: the shared copy the sims really load, no bind mount there)
+
+    cache: trust a recorded digest of this dir when .bmkgen_ok has not moved since. A version dir is named after its
+    own content digest, staged elsewhere and moved into place only once verified, so re-reading its 308 files on CPFS
+    costs 548 s per batch (12-11 dt_towel: 14.1 min of the 27.5 went on startup, 548 s of it on this one check) and
+    can only ever confirm what the path already says. live_assets is a different matter -- the shared robot dir can
+    change under the version -- so it is re-read every time."""
     m = json.loads((Path(vdir) / META).read_text())
     sp = m["spec"]
-    c = compute(vdir, os.path.join(vdir, ASSETS_SUB), sp)
+    c = None
+    cf = Path(vdir) / VERIFIED
+    if cache and cf.is_file():
+        try:
+            q = json.loads(cf.read_text())
+            if q.get("stamp") == _ok_stamp(vdir):
+                c = q["compute"]
+        except Exception:
+            c = None
+    if c is None:
+        c = compute(vdir, os.path.join(vdir, ASSETS_SUB), sp)
+        if cache:
+            try:
+                tmp = cf.with_suffix(".tmp")
+                tmp.write_text(json.dumps({"stamp": _ok_stamp(vdir), "compute": c}))
+                tmp.replace(cf)
+            except OSError:
+                pass
     r = {"dir": vdir, "id": c["id"], "expect": expect or m["id"], "genie_digest": c["genie"]["digest"][:16],
          "assets_digest": c["assets"]["digest"][:16], "genie_files": c["genie"]["files"], "assets_files": c["assets"]["files"]}
     r["ok"] = c["id"] == r["expect"] == m["id"]
@@ -330,6 +362,7 @@ def main(argv=None) -> int:
     v.add_argument("vdir")
     v.add_argument("--expect")
     v.add_argument("--live-assets")
+    v.add_argument("--cache", action="store_true", help="reuse a recorded digest while .bmkgen_ok has not moved")
     v.add_argument("--require-live", action="store_true", help="exit 4 when --live-assets differs from the version")
     d = sub.add_parser("describe")
     d.add_argument("project")
@@ -339,7 +372,7 @@ def main(argv=None) -> int:
     g.add_argument("--assets", default="")
     a = ap.parse_args(argv)
     if a.cmd == "verify":
-        r = verify(a.vdir, a.expect, a.live_assets)
+        r = verify(a.vdir, a.expect, a.live_assets, cache=a.cache)
         print(json.dumps(r))
         if not r["ok"]:
             return 3

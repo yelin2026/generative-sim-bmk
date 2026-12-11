@@ -61,7 +61,7 @@ tasks:
   capability:
     - {id: bmk3_cloth_in, template: dfm_cloth_in, src: S03, bind: {obj: cloth_blue, container: basket_bow}, name_zh: "BMK-3 会议室：布放进篮子",
        zh: ["把桌上的布放进篮子里"], en: ["Put the cloth on the table into the basket."]}
-layout: {host: gpu8b, per_task: 1, min_layouts: 3, n_try: 3000,
+layout: {host: gpu8b, per_task: 1, min_layouts: 3, n_try: 3000, cloth_fwd_max: 0.70, verify_rounds: 8,
          asset_variants: {cloth_blue: [cloth_blue, cloth_yellow, cloth_red], basket_bow: [basket_bow, basket_laundry, basket_woven]}}
 physics: {host: gpu8b, local_fallback: false, allow_unverified_grasp: true}
 oracle: {abort_on_miss: false, abort_on_drop: false, physics_extremes: false, reuse_trajectories: false, port_base: 26200}

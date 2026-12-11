@@ -168,9 +168,10 @@ case "${1:-}" in
 m = json.load(open(sys.argv[1]))
 print(f\"GVX={shlex.quote(m['id'])}; ROBOT={shlex.quote(m['assets'].get('robot') or '')}; TREES={shlex.quote(' '.join(m['trees']))}\")" "$EXP/BMKGEN_SIM_VERSION.json")"
     V=$GENIE_VERSIONS/$GVX
-    VFY="$RPY $V/.bmkgen_tools/sim_version.py verify $V --expect $GVX $GV_LIVE"
+    VFY="$RPY $V/.bmkgen_tools/sim_version.py verify $V --expect $GVX --cache $GV_LIVE"
     # no retry wrapper: "not there yet" is an answer, not a transfer failure
-    if out=$("${SSH[@]:1}" "$P" "test -e $V/.bmkgen_ok && $VFY"); then
+    VFY0="$RPY $V/.bmkgen_tools/sim_version.py verify $V --expect $GVX $GV_LIVE"
+    if out=$("${SSH[@]:1}" "$P" "test -e $V/.bmkgen_ok && { $VFY 2>/dev/null || $VFY0; }"); then
       echo "GENIE_VERIFY=$out"; log "genie version $GVX on $SIMHOST: $V exists, digest verified"; exit 0
     fi
     STG=$GENIE_VERSIONS/.staging_${GVX}_$ID
