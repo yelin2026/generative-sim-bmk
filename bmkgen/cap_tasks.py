@@ -490,7 +490,7 @@ def _place_container(S, src, st, cid, removed, prim=None, avoid=(), zone_r=CONT_
             z = w.plane_z(src, p) - a.lo[2] + 0.002
             pl = S5.Placement(prim or S.uprim(cid), cid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(math.degrees(yaw), 2), src.name)
             return pl, poly
-    raise S5.SampleError(f"no spot for container {cid} on {src.name}")
+    raise S5.SampleError(f"no spot: container {cid} on {src.name}")
 
 
 def _place_items(S, src, st, aids, removed, polys=(), taken=()):
@@ -789,7 +789,7 @@ def _place_rect(S, src, st, aid, removed, zone, yaw, avoid=(), prim=None, tries=
             z = w.plane_z(src, p) - a.lo[2] + 0.002
             return S5.Placement(prim or S.uprim(aid), aid, (round(p[0], 4), round(p[1], 4), round(z, 4)),
                                 round(math.degrees(yaw), 2), src.name), poly
-    raise S5.SampleError(f"no spot for {aid} on {src.name}")
+    raise S5.SampleError(f"no spot: {aid} on {src.name}")
 
 
 def _cloth_cfg(S, tp, cpl, ca=None, kpl=None):
