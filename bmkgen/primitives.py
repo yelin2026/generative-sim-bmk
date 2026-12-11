@@ -670,6 +670,40 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                                    "yaw": g0["yaw"] + (cur_yaw[0] - held[1])}
         elif prim == "release2":
             steps.append({"op": "release2", "retreat": BIM_RETREAT_M})
+        elif prim == "handover":            # BIM-4: the right hand picks it up, the left takes it in the air (bim2)
+            aid, k = obj_ref(args[0])
+            s = obj_step(aid, k)
+            s.update(op="handover")
+            steps.append(s)
+            held[0], held[1] = (aid, k), cur_yaw[0]
+        elif prim == "place_in2":           # ... and sets it into a container on its own side
+            aid, k = obj_ref(args[0])
+            site = args[1] if len(args) > 1 else "container"
+            tg = (P.get("targets") or {}).get(site)
+            if tg is None:
+                raise ValueError(f"layout {layout.name}: no place_in2 target {site!r} (params.targets)")
+            steps.append({"op": "place_in2", "obj": aid, "target": [float(v) for v in tg],
+                          "release_dz": float(b.get("release_dz", RELEASE_DZ_M))})
+        elif prim == "release_hand":
+            steps.append({"op": "release_hand"})
+        elif prim == "hold_steady":         # BIM-1 / BIM-3: the left hand holds the receiver (bim2.plan_assist)
+            aid, k = obj_ref(args[0])
+            s = obj_step(aid, k)
+            am = assets.get(aid)
+            s.update(op="hold_steady", inner=dict((am.container_inner if am else None) or {}),
+                     mode=str(b.get("assist_mode") or "insert"))
+            if b.get("hold_lift_m") is not None:
+                s["lift"] = float(b["hold_lift_m"])
+            steps.append(s)
+        elif prim == "put_on":              # ... while the right hand lowers this item into / onto it
+            aid, k = obj_ref(args[0])
+            s = obj_step(aid, k)
+            s.update(op="put_on")
+            if b.get("release_dz") is not None:
+                s["release_dz"] = float(b["release_dz"])
+            steps.append(s)
+        elif prim == "release_assist":
+            steps.append({"op": "release_assist"})
         elif prim in ("cloth_carry", "cloth_fold"):   # FEM towel (bmkgen/cloth.py): pinned by the closed gripper
             aid, k = obj_ref(args[0])
             cpl = placement_for(layout, aid, k)
@@ -2137,6 +2171,20 @@ def expand(plan: dict, log=print) -> List[dict]:
             block, stance, q = _plan_cloth(plan, s, stance, q, home, log)
             out += block
             i += 1
+            continue
+        if s["op"] == "hold_steady":          # BIM-1 / BIM-3: one hand holds, the other inserts / caps (bim2)
+            j = next((k for k in range(i + 1, len(steps)) if steps[k]["op"] == "release_assist"), len(steps) - 1)
+            from .bim2 import plan_assist
+            block, stance, q = plan_assist(plan, steps[i:j + 1], stance, q, home, log)
+            out += block
+            i = j + 1
+            continue
+        if s["op"] == "handover":             # BIM-4: right hand -> left hand -> container (bim2.plan_handover)
+            j = next((k for k in range(i + 1, len(steps)) if steps[k]["op"] == "release_hand"), len(steps) - 1)
+            from .bim2 import plan_handover
+            block, stance, q = plan_handover(plan, steps[i:j + 1], stance, q, home, log)
+            out += block
+            i = j + 1
             continue
         if s["op"] == "grasp2":               # BIM box: both hands pinch, lift, strafe, lower, release (_plan_bimanual)
             j = next((k for k in range(i + 1, len(steps)) if steps[k]["op"] == "release2"), len(steps) - 1)

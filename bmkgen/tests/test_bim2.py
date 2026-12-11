@@ -1,0 +1,125 @@
+"""BIM 双臂分工协作: the handover block (bmkgen/bim2.py, primitives op handover / place_in2 / release_hand)"""
+import numpy as np
+import pytest
+
+from bmkgen import bim2
+from bmkgen import cap_tasks as C
+from bmkgen import primitives as PR
+
+TOP = 0.762
+SIZE = [0.07, 0.07, 0.12]
+
+
+def _step(x=0.60, y=-0.22):
+    return {"op": "handover", "obj": "Can", "asset_id": "can", "xyz": [x, y, TOP + SIZE[2] / 2], "yaw": 0.0,
+            "size": SIZE, "bottom_offset": SIZE[2] / 2, "center_z": TOP + SIZE[2] / 2, "grasps": [], "round": True}
+
+
+def _block():
+    return [_step(), {"op": "place_in2", "obj": "cup", "target": [0.60, 0.22, TOP + 0.02], "release_dz": 0.01},
+            {"op": "release_hand"}]
+
+
+def test_pick_grasps_are_level_and_leave_the_top_free():
+    steps = bim2._pick_steps(_step(), [0.0, 0.0, 0.0], SIZE)
+    assert len(steps) == len(bim2.HO_PICK_GRASPS)
+    for st in steps:
+        gr = st["grasps"][0]
+        assert gr["approach"][2] == 0.0 and gr["kind"] == "side"          # level: nothing above the item
+        assert abs(gr["pos"][2] - (-SIZE[2] / 2 + bim2.HO_PICK_FRAC * SIZE[2])) < 1e-9
+        assert abs(np.dot(gr["approach"], gr["closing"])) < 1e-9          # pads across the approach
+
+
+def test_receiving_grasp_is_above_the_picking_pads_on_the_same_faces():
+    clo = [0.0, 1.0, 0.0]
+    st = bim2._recv_step(_step(), [0.42, 0.0, 1.05], [0.0, 0.0, 0.0], SIZE, clo)
+    gr = st["grasps"][0]
+    assert gr["approach"] == [0.0, 0.0, -1.0] and gr["closing"] == clo    # same two faces, from above
+    assert st["bottom_offset"] is None and st["round"] is False          # held in the air: no support clamps
+    up = gr["pos"][2] + SIZE[2] / 2                                      # height above the item's bottom
+    assert up - bim2.HO_PICK_FRAC * SIZE[2] >= bim2.HO_PAD_GAP_M - 1e-9
+    assert up <= SIZE[2] - 0.01 + 1e-9
+    # a short item: the gap to the other pads still holds, the grip stays on the item
+    short = [0.07, 0.07, 0.07]
+    gr2 = bim2._recv_step(dict(_step(), size=short, bottom_offset=0.035), [0.42, 0.0, 1.0], [0.0, 0.0, 0.0],
+                          short, clo)["grasps"][0]
+    assert gr2["pos"][2] + 0.035 <= short[2] - 0.01 + 1e-9
+
+
+def test_template_skills_expand_to_one_block():
+    sk = C.CAP_TEMPLATES["bim_handover"]["skills"]
+    ops = [p for p, _ in PR.expand_skills(sk, {"obj": "can", "container": "cup"})]
+    assert ops == ["navigate", "handover", "place_in2", "release_hand"]
+
+
+def test_expand_dispatches_the_handover_block(monkeypatch):
+    seen = {}
+
+    def fake(plan, block, stance, q, home, log):
+        seen["ops"] = [s["op"] for s in block]
+        return [{"kind": "grip", "grip": "open", "n": 1, "both": True}], stance, q
+
+    class _Arm:
+        def __init__(self, *a, **k):
+            pass
+    monkeypatch.setattr(PR, "Arm", _Arm)
+    monkeypatch.setattr("bmkgen.bim2.plan_handover", fake)
+    plan = {"arm": "right", "ik_cfg": "x", "start": [0.0, 0.0, 0.0],
+            "init_state": {"init_arm": [0.0] * 14, "body_state": [0] * 5},
+            "steps": [{"op": "navigate", "site": "src", "path": [[0.0, 0.0, 0.0]]}] + _block()}
+    out = PR.expand(plan, log=lambda m: None)
+    assert seen["ops"] == ["handover", "place_in2", "release_hand"]
+    assert out[0]["kind"] == "drive" and out[-1]["kind"] == "grip"
+
+
+def test_card_wants_both_hands_in_the_air_then_the_container():
+    from bmkgen.schema import TaskSpec
+
+    class _A:
+        category = "can"
+    b = {"obj": "can", "container": "cup", "card_id": "K80"}
+    spec = TaskSpec(task_id="t", template="bim_handover", name_zh="t", instructions_zh=["x"], instructions_en=["x"],
+                    bindings=b, skills=[], capabilities=["BIM"], t_max_s=60.0)
+    c = C.card(spec, {"can": _A(), "cup": _A()}, C.roles_count("bim_handover", b))
+    ids = [s["id"] for s in c["steps"]]
+    assert ids == ["right_holds", "both_hands", "passed", "placed"] and c["order"] == "sequential"
+    both = next(s for s in c["steps"] if s["id"] == "both_hands")["expr"]["all"]
+    assert {h["holding"]["hand"] for h in both if "holding" in h} == {"left", "right"}
+    assert both[-1]["lifted"]["min_cm"] >= 10
+    passed = next(s for s in c["steps"] if s["id"] == "passed")["expr"]["all"]
+    assert {"not": {"holding": {"obj": "$obj", "hand": "right"}}} in passed
+    assert "no_handover" in c["failure_tags"]
+
+
+def test_grip_order_matches_the_oracle(monkeypatch):
+    # oracle_server: a plain grip drives the plan's own arm (right), {"both": True} drives both. So: right closes,
+    # both close (the left takes it), right opens (the left keeps holding), both open at the release.
+    names = []
+
+    class _A:
+        def __init__(self, side, *a, **k):
+            self.side, self.sl = side, slice(0, 7) if side == "left" else slice(7, 14)
+
+        def branches(self, g, Rc, back, q, n=0):
+            return [[np.zeros(14), np.zeros(14)]]
+
+        def chain(self, seed, pts, Rc, R0=None):
+            return [np.zeros(14) for _ in pts]
+
+        def interp(self, q0, q1, max_dq=0.06):
+            return [np.zeros(14)]
+
+    monkeypatch.setattr(bim2, "Arm", _A)
+    monkeypatch.setattr(bim2, "_grasp_candidates",
+                        lambda st, stance: [(np.zeros(3), _R(), np.zeros(3))])
+    plan = {"arm": "right", "ik_cfg": "x", "init_state": {"init_arm": [0.0] * 14, "body_state": [0] * 5}}
+    out, stance, q = bim2.plan_handover(plan, _block(), [0.0, 0.0, 0.0], np.zeros(14), np.zeros(14), lambda m: None)
+    grips = [(s["grip"], bool(s.get("both"))) for s in out if s["kind"] == "grip"]
+    assert grips == [("closed", False), ("closed", False), ("closed", True), ("closed", True),
+                     ("open", False), ("open", True)]
+    assert stance == [0.0, 0.0, 0.0]
+
+
+class _R:
+    def as_matrix(self):
+        return np.eye(3)

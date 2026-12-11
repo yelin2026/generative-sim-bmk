@@ -62,6 +62,11 @@ CAP_TEMPLATES: Dict[str, dict] = {
     "bim_box_lift": {"caps": ["BIM", "DEX"], "sampler": "bimanual", "card": "bimanual", "t_max": 240, "null": ["never_lifted"],
                      "skills": ["navigate(src)", "grasp2(obj)", "lift2(obj)", "navigate(dst)", "place2(obj, goal)", "release2(obj)"],
                      "desc": "open box wider than one gripper: both hands pinch opposite walls, lift, carry it sideways"},
+    "bim_handover": {"caps": ["BIM", "DEX"], "sampler": "bim_handover", "card": "bim_handover", "t_max": 300,
+                     "null": ["no_handover"],
+                     "skills": ["navigate(src)", "handover(obj)", "place_in2(obj, container)", "release_hand(obj)"],
+                     "desc": "BIM.HANDOVER: the right hand picks the item off the table and holds it in the air, the "
+                             "left hand takes it there and puts it into the container on the left side"},
     "bim_carry": {"caps": ["BIM", "MOB"], "sampler": "bim_carry", "card": "bimanual", "t_max": 300, "null": ["never_lifted"],
                   "skills": ["navigate(src)", "grasp2(obj)", "lift2(obj)", "navigate(via)", "navigate(dst)", "place2(obj, goal)",
                              "release2(obj)"],
@@ -2553,6 +2558,62 @@ def _s_bimanual(S, tp):
     return L
 
 
+BIM_HO_MIN_CM = 10.0           # bim_handover card: the item is this high above the table while both hands hold it
+BIM_HO_FWD_M = (0.50, 0.70)    # bim_handover: item / container centre ahead of the fixed stance
+BIM_HO_LAT_M = 0.22            # ... and this far to the right (item) / left (container) of the midline
+BIM_HO_JITTER_M = 0.02
+
+
+def _s_bim_handover(S, tp):
+    """bim_handover: the item on the right half of the table in front of a stance, the container the same distance
+    ahead on the left half. One stance, no driving: the right hand picks the item up, passes it to the left hand in
+    the air and the left hand drops it into the container. Reach is decided by the planner itself
+    (reach_check.HostPlanner.exact -> primitives.expand -> bim2.plan_handover)."""
+    np = _np()
+    S5 = _S5()
+    w, b = S.w, S.b
+    src = S.surf("src")
+    aid, cid = b["obj"], b["container"]
+    a, ca = w.asset(aid), w.asset(cid)
+    removed = w.scene_prims_of(aid) + w.scene_prims_of(cid)
+    cands = w.stances(src)
+    if not cands:
+        raise S5.SampleError(f"no stance at {src.name}")
+    inner = w.free_region(src, removed).buffer(-rules.PLACE_EDGE_MARGIN_M)
+    lat_m = float(b.get("lat_m", BIM_HO_LAT_M))
+    for _ in range(200):
+        q = cands[int(S.rng.integers(len(cands)))]
+        st = (float(q["xy"][0]), float(q["xy"][1]), float(q["yaw"]))
+        fwd = np.array([math.cos(st[2]), math.sin(st[2])])
+        lat = np.array([-fwd[1], fwd[0]])
+        j = float(S.rng.uniform(-BIM_HO_JITTER_M, BIM_HO_JITTER_M))
+        for fd in np.arange(BIM_HO_FWD_M[0], BIM_HO_FWD_M[1], 0.02):
+            po = np.asarray(st[:2]) + fwd * (fd + j) - lat * lat_m        # item: the robot's right
+            pc = np.asarray(st[:2]) + fwd * (fd + j) + lat * lat_m        # container: its left
+            if not (inner.contains(S5.rect_poly(po, st[2], a.lo, a.hi))
+                    and inner.contains(S5.rect_poly(pc, st[2], ca.lo, ca.hi))):
+                continue
+            break
+        else:
+            continue
+        break
+    else:
+        raise S5.SampleError(f"no handover spot on {src.name} ({lat_m:.2f} m each side of the stance)")
+    zo = w.plane_z(src, po) - a.lo[2] + 0.002
+    zc = w.plane_z(src, pc) - ca.lo[2] + 0.002
+    yaw = math.degrees(st[2])
+    plc = [S5.Placement(S.uprim(aid), aid, (round(float(po[0]), 4), round(float(po[1]), 4), round(float(zo), 4)),
+                        round(yaw, 2), src.name),
+           S5.Placement(S.uprim(cid), cid, (round(float(pc[0]), 4), round(float(pc[1]), 4), round(float(zc), 4)),
+                        round(yaw, 2), src.name)]
+    sites = [{"stance": S5._st(st), "targets": []}]
+    geo = _common_geo(S, src, st, plc[1].prim, ca)
+    L = S._layout(st, plc, sites, geo, removed=removed, primary=po)
+    L.params["targets"] = {"container": _container_target(S, ca, plc[1])}
+    L.params["card_objs"] = {"obj": plc[0].prim, "container": plc[1].prim}
+    return L
+
+
 BIM_CARRY_REACH_M = 0.15     # bim_carry: carton centre to the goal spot on surface B
 BIM_CARRY_FD_TOL_M = 0.06    # bim_carry: box ahead of the base at the release within this of the grasp
 BIM_CARRY_VIA_STEPS_M = (0.45, 0.55, 0.65, 0.75, 0.85, 0.95, 1.05)  # bim_carry: straight final approach from a via pose at the
@@ -3322,6 +3383,28 @@ def card(spec, assets, n_roles: dict) -> dict:
         fails = {"never_lifted": {"desc": "没用双手抬起来", "when": {"not": {"step_done": {"id": "lifted"}}}}}
         c = _hdr(spec, "basic", params, ["$obj"], instr)
         c.update(steps=steps, goal={"step_ok": {"id": "placed"}}, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj"])})
+        return c
+    if kind == "bim_handover":                 # BIM-4: right hand -> left hand -> container (bmkgen/bim2.py)
+        params = {"obj": _ref(cat(b["obj"])), "container": _ref(cat(b["container"])), "geo": {"type": "text"}}
+        up = float(b.get("handover_cm", BIM_HO_MIN_CM))
+        rh = {"holding": {"obj": "$obj", "hand": "right"}}
+        lh = {"holding": {"obj": "$obj", "hand": "left"}}
+        air = {"lifted": {"obj": "$obj", "min_cm": up}}
+        steps = [{"id": "right_holds", "expr": {"all": [rh, air]}},
+                 {"id": "both_hands", "expr": {"all": [rh, lh, air]}},
+                 {"id": "passed", "expr": {"all": [lh, {"not": rh}, air]}},
+                 {"id": "placed", "hold_s": 1.0, "keep_until": "end",
+                  "expr": {"all": [_inbox("$obj", "$container"), {"released": {"obj": "$obj"}}]}}]
+        fails = {"no_handover": {"desc": "没有在空中左右手交接（左手始终没接到）",
+                                 "when": {"not": {"step_done": {"id": "passed"}}}},
+                 "not_in_air": {"desc": f"交接时物体离桌面不到 {up:.0f} cm",
+                                "when": {"not": {"step_done": {"id": "both_hands"}}}},
+                 "not_in_container": {"desc": "回合结束时物体不在容器里",
+                                      "when": {"not": _inbox("$obj", "$container")}}}
+        c = _hdr(spec, "basic", params, ["$obj", "$container"], instr)
+        c["order"] = "sequential"
+        c.update(steps=steps, goal={"step_ok": {"id": "placed"}}, violations=VIOL,
+                 failure_tags={**fails, **_common_fail(["$obj", "$container"])})
         return c
     if kind in ("cloth_in", "cloth_fold", "cloth_cover"):
         return _cloth_card(spec, assets, kind, instr)
