@@ -651,7 +651,11 @@ open(f, \"w\").write(txt)
       S=\$(ls -td $SIM/runs/*/code 2>/dev/null | while read -r d; do [ -e \$d/tools/bmk_bench.sh ] && [ -d \$d/bmk ] && { echo \$d; break; }; done)
       [ -n \"\$S\" ] && rsync -a --exclude=/out --exclude=/.git \$S/ \$M/ && echo seeded mirror from \$S >&2; true"
     # --force: as the export sync above (a mirror directory that is a symlink on the workstation now)
-    "${RSYNC[@]}" -a $SHARED_DEL --force -e "$RSH" --exclude=/out --exclude=/.git --exclude=__pycache__ --exclude='._*' "$WS_MIRROR/" "$P:$P_MIRROR/"
+    # -i + a count in the log: an eval-code change that silently fails to reach the sim host (the hook the
+    # episodes load lives in this mirror, inside the genie version dir) used to be invisible (12-11:
+    # a judge fix stayed on the workstation and the batch ran the old hook)
+    MSENT=$("${RSYNC[@]}" -a $SHARED_DEL --force -i -e "$RSH" --exclude=/out --exclude=/.git --exclude=__pycache__ --exclude='._*' "$WS_MIRROR/" "$P:$P_MIRROR/" | grep -c '^[<>ch]' || true)
+    log "bmk mirror -> $P_MIRROR ($MSENT file(s) sent)"
   fi
   # rsync --chown above already writes the out dir as uid 1234: concurrent slots re-syncing the same task dir used to
   # reset it to the workstation uid (1002, mode 755) while another slot's container wrote into it (PermissionError, 11-27)

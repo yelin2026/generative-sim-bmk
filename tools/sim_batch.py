@@ -262,9 +262,23 @@ class Remote:
 
     def __init__(self, code: Path, host: str, env: dict):
         self.code, self.host, self.env = code, host, env
-        r = subprocess.run([str(code / "tools" / "sim_host_run.sh"), "--info"], env=env, capture_output=True, text=True, timeout=120)
-        if r.returncode != 0:
-            raise RuntimeError(f"sim_host_run.sh --info failed: {r.stdout}{r.stderr}")
+        # the link to the sim host can stall for a minute or two (12-11: --info took 79 s on a healthy
+        # link, and a 120 s timeout killed a whole accept run), so give it room and retry
+        r, err = None, ""
+        for attempt in range(3):
+            try:
+                r = subprocess.run([str(code / "tools" / "sim_host_run.sh"), "--info"], env=env,
+                                   capture_output=True, text=True, timeout=300)
+            except subprocess.TimeoutExpired:
+                r, err = None, "timed out after 300 s"
+            else:
+                if r.returncode == 0:
+                    break
+                err = f"{r.stdout}{r.stderr}"
+            if attempt < 2:
+                time.sleep(10)
+        if r is None or r.returncode != 0:
+            raise RuntimeError(f"sim_host_run.sh --info failed: {err}")
         info = dict(ln.split("=", 1) for ln in r.stdout.splitlines() if "=" in ln)
         self.target, self.sim, self.kind = info["P"], info["SIM"], info["KIND"]
         self.chown = info.get("CHOWN", "")
