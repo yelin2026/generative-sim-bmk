@@ -139,6 +139,18 @@ CAP_TEMPLATES: Dict[str, dict] = {
                                 "navigate(src)", "grasp(obj)", "lift(obj)", "navigate(dst)", "place(obj, dst)", "release(obj)"],
                      "desc": "PLACE.INTO_COOLER: open the fridge, take the item from the source surface and put it on the "
                              "fridge's inner shelf (inside the fridge, released, upright)"},
+    "art_put_close": {"caps": ["DEX", "PLN", "SPA"], "sampler": "art_put_close", "card": "art_put_close", "t_max": 420,
+                      "null": ["never_opened"],
+                      # pull the door part-way on the handle, push it open / shut with the closed fingertips: a rigid
+                      # 70-80 deg handle arc needs the stance ~0.70 m behind the handle, where the cavity is out of
+                      # reach (12-10 S12 microwaves); a 35 deg pull plans from 0.50-0.65 m
+                      # two stances: the door is swung from further back than the cavity can be reached from
+                      "skills": ["navigate(door)", "grasp(handle)", "follow_joint(joint, open)", "release(handle)",
+                                 "push_joint(joint, open)", "navigate(load)", "grasp(obj)", "lift(obj)",
+                                 "place(obj, dst)", "release(obj)", "navigate(shut)", "push_joint(joint, close)"],
+                      "desc": "HINGE.OPEN_PUT_CLOSE: tabletop, robot static: open the hinged door, put the item inside "
+                              "(level side grasp, straight in), close the door again (re-grasp the handle where the "
+                              "opening arc left it, arc back)"},
     "pull_front": {"caps": ["DEX", "SPA"], "sampler": "pull_front", "card": "pull_front", "t_max": 240,
                    "null": ["never_moved", "not_at_front"],
                    "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "place(obj, dst)", "release(obj)"],
@@ -1975,6 +1987,240 @@ def _s_cooler_place(S, tp):
     raise S5.SampleError(f"no reachable spot on the inner shelf of {b['art']} for {b['obj']} from {src.name}")
 
 
+ART_PUT_OPEN_DEG = 85.0   # art_put_close: door pushed open this far (bind.open_deg)
+DOOR_STANCES = 5          # art_put_close: door stances from the card that the pair search tries
+LOAD_STANCES = 16         # ... and load stances (nearest the item first) tried against each
+CHAIN_STANCES = 4         # art_put_close: card stances kept per BMK, drawn from by the sampler (see _art_chain_stance)
+ART_PUT_PULL_DEG = 35.0   # art_put_close: handle pull before the push (bind.pull_deg; full arc, no early stop)
+
+
+def _s_art_put_close(S, tp):
+    """art_put_close: fixed poses (bind.pose, world frame, the same for every asset variant of the BMK): the hinged
+    asset on the table with its door to the robot, the item beside it, one robot stance (bind.pose.stance, or "card":
+    the hinge card cell nearest the centre of the cells feasible for every asset in bind.card_variants). Goal = a spot
+    on the cavity floor (bind.inner, asset frame: x / y ranges, floor z, front = door-plane coordinate along the front
+    axis, headroom); the item is grasped level (side_fwd) and pushed straight in (place_shelf)."""
+    np = _np()
+    S5 = _S5()
+    w, b = S.w, S.b
+    a, oa = w.asset(b["art"]), w.asset(b["obj"])
+    src = S.surf("src")
+    pose = b["pose"]
+    ax_, ay_, ayaw = (float(v) for v in pose["art"])
+    yaw = math.radians(ayaw)
+    R = np.array([[math.cos(yaw), -math.sin(yaw)], [math.sin(yaw), math.cos(yaw)]])
+    center = np.array([ax_, ay_])
+    f_loc = np.asarray(a.front[:2], float)
+    f_loc = f_loc / max(1e-9, float(np.linalg.norm(f_loc)))
+    n = R @ f_loc                                                   # outward normal of the door face (world)
+    h = np.asarray(a.handle if a.handle is not None else [0.4 * a.hi[0], a.lo[1], 0.0], float)
+    hw = R @ h[:2]
+    lat_dir = np.array([-n[1], n[0]])
+    hs = 1.0 if float(np.dot(hw, lat_dir)) > 0 else -1.0
+    z = w.plane_z(src, center) - a.lo[2] + 0.002
+    prim_a = S.uprim(b["art"])
+    pl_a = S5.Placement(prim_a, b["art"], (round(ax_, 4), round(ay_, 4), round(z, 4)), round(ayaw, 2), src.name)
+    tg_h = {"kind": "handle", "obj": prim_a, "local": [float(v) for v in h], "approach": [float(-f_loc[0]), float(-f_loc[1]), 0.0],
+            **({"grip_d": round(a.grip_d, 4)} if a.grip_d else {})}
+    yaw_r = math.atan2(-n[1], -n[0])
+    st_cfg = pose.get("stance", "card")
+    if st_cfg == "card":
+        cands = _art_card_stance(S, b, pl_a, tg_h, center, hw, n, hs, z, src)
+        st = None
+    else:
+        st = (float(st_cfg[0]), float(st_cfg[1]), math.radians(float(st_cfg[2])) if len(st_cfg) > 2 else yaw_r)
+    ox, oy, oyaw = (float(v) for v in pose["obj"])
+    oz = w.plane_z(src, (ox, oy)) - oa.lo[2] + 0.002
+    prim_o = S.uprim(b["obj"])
+    pl_o = S5.Placement(prim_o, b["obj"], (round(ox, 4), round(oy, 4), round(oz, 4)), round(oyaw, 2), src.name)
+    inner = b["inner"]
+    gl = np.array([float(np.mean(inner["x"])), float(np.mean(inner["y"]))]) if "goal" not in inner else np.asarray(inner["goal"][:2], float)
+    g = center + R @ gl
+    zs = z + float(inner["z"])                                      # cavity floor (world)
+    d_front = float(inner["front"]) - float(np.dot(gl, f_loc))     # door plane (coordinate along the outward front axis) to the goal
+    geo = {"front": [round(float(n[0]), 4), round(float(n[1]), 4)], "furniture": [src.polygon],
+           "goal_xy": [round(float(g[0]), 4), round(float(g[1]), 4)], "goal_top_z": round(zs, 4)}
+
+    ap = "side" if b.get("side_grasp", True) else "top"
+    tg_g = {"kind": "grasp", "obj": prim_o, "local": [0, 0, 0], "approach": ap}
+    tg_p = {"kind": "place", "obj": None, "xyz": [float(g[0]), float(g[1]), zs - oa.lo[2] + 0.01], "approach": ap}
+
+    def make(st_, st_load=None):
+        st_load = st_ if st_load is None else st_load
+        sites = [{"stance": S5._st(st_), "targets": [tg_h]},                 # door: open it
+                 {"stance": S5._st(st_load), "targets": [tg_g, tg_p]},       # load: pick the item, set it inside
+                 {"stance": S5._st(st_), "targets": [tg_h]}]                 # shut: back out and close it
+        L = S._layout(st_, [pl_a, pl_o], sites, dict(geo), primary=center)
+        L.params["door"] = {"joint": b.get("joint"), "hinge_side": -hs, "front_local": [float(v) for v in f_loc], "full": True}
+        no_push = not b.get("push_open", True)
+        L.params["door"]["no_push"] = no_push
+        # no_push: one handle arc straight to open_deg; otherwise a short pull and then a fingertip push
+        L.params["open_deg"] = float(b.get("open_deg", ART_PUT_OPEN_DEG)) if no_push else float(b.get("pull_deg", ART_PUT_PULL_DEG))
+        L.params["push_deg"] = float(b.get("open_deg", ART_PUT_OPEN_DEG))
+        if b.get("side_grasp", True):   # bind.side_grasp false: a short item is grasped from above (top grasp).
+            # A level side grasp of a slim upright bottle is fragile: the open palm drove into it and shoved it
+            # 0.26 m before the fingers closed (12-11 BMK-1 sim). Only items short enough for the wrist to clear
+            # the cavity roof can use a top grasp.
+            L.params["side_fwd"] = [prim_o]
+        if b.get("side_grasp", True):
+            # straight-in shelf place, and a release that backs out along the hand axis by the insertion depth.
+            # With a top grasp the item is lowered in from above instead: that retreat became a 0.21 m pull along
+            # the vertical hand axis and ran joint 6 into its limit (12-11 mini fridge verify)
+            L.params["place_shelf"] = {"in": [round(float(-n[0]), 4), round(float(-n[1]), 4)], "front_d": round(d_front, 4),
+                                       "headroom": float(inner.get("headroom", 0.18))}
+        L.params["targets"] = {"dst": [round(float(g[0]), 4), round(float(g[1]), 4), round(zs, 4)]}
+        L.params["card_objs"] = {"obj": prim_o, "art": prim_a}
+        if b.get("fix_art", True):            # the appliance is pinned where it stands (bind.fix_art: false to free it)
+            L.params["fixed_prims"] = [prim_a]
+        L.params["reach_by_plan"] = True      # reach / robust: the plan check (s5 plan_check) decides, not the IRM
+        return L
+    if st is None:
+        st, st_load = _art_chain_stance(S, b, cands, make, (center, n, yaw_r, np.asarray(pose["obj"][:2], float), g))
+        return make(st, st_load)
+    return make(st)
+
+
+def _art_load_cands(S, n, yaw_r, item_xy, goal_xy):
+    """stances for the load half: in front of the midpoint of item and goal, facing the asset, near enough that the
+    card model reaches both. Cheap prefilter; the pair search below runs the real plan check."""
+    np = _np()
+    S5 = _S5()
+    w = S.w
+    fwd, left = -n, np.array([-math.sin(yaw_r), math.cos(yaw_r)])
+    mid = 0.5 * (np.asarray(item_xy, float) + np.asarray(goal_xy, float))
+    out = []
+    for d in (0.56, 0.62, 0.68, 0.74, 0.80):   # the robot body must clear the table: closer stances are all rejected
+        for lat in (-0.28, -0.20, -0.12, -0.04, 0.04, 0.12, 0.20, 0.28):
+            xy = mid - fwd * d - left * lat
+            out.append((d, abs(lat), (float(xy[0]), float(xy[1]), yaw_r)))
+    out.sort(key=lambda t: (t[0], t[1]))
+    return [t[2] for t in out]
+
+
+def _art_chain_stance(S, b, cands, make, load_geo=None):
+    """first card stance (nearest the asset first) whose whole open -> put -> close plan passes the scene-free host
+    check; cached with the cards (every sampler draw of the BMK gets the same stance)"""
+    import hashlib
+    import json as _json
+    from . import reach_check
+    w = S.w
+    key = "chain2_" + hashlib.sha1(_json.dumps([3, cands, b.get("pose"), b.get("inner"), b.get("obj"), b.get("art"),
+                                               b.get("pull_deg"), b.get("open_deg"), w.rc.get("arm")],
+                                              sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+    def search():
+        kinds, pl, found = {}, w.hinge_cards().planner(), []
+        S5 = _S5()
+        loads = _art_load_cands(S, load_geo[1], load_geo[2], load_geo[3], load_geo[4]) if load_geo else [None]
+        pairs = [(d_, l_) for d_ in cands[:DOOR_STANCES] for l_ in loads[:LOAD_STANCES]]
+        for i, (st_, stl_) in enumerate(pairs):
+            L = make(tuple(st_), None if stl_ is None else tuple(stl_))
+            grid = S5._obstacle_grid(w, L)
+            c = min(grid.rect_clearance((st_[0], st_[1]), st_[2], w.fp),
+                    grid.rect_clearance(((stl_ or st_)[0], (stl_ or st_)[1]), (stl_ or st_)[2], w.fp))
+            if c < S5.rules.ROBOT_START_CLEARANCE_M:      # robot body against the table / scene: never a stance
+                kinds["clearance"] = kinds.get("clearance", 0) + 1
+                continue
+            try:
+                # s5 plan check (scene-aware planner, precheck on), not the scene-free one of the card: the
+                # scene-free check accepts stances closer to the asset than s5 then allows, so every sample was
+                # rejected with plan:ik (12-11 BMK-1 top grasp)
+                L.checks = {"nav": {"ok": True, "detail": {"legs": []}}}
+                r = S5.plan_check(w, S.t, L)
+            except Exception as e:  # noqa: BLE001
+                r = {"ok": False, "kind": f"build:{type(e).__name__}", "error": str(e)[:200]}
+            if not r.get("ok"):
+                d_ = r.get("detail") or {}
+                r = {"ok": False, "kind": d_.get("kind") or "plan", "error": str(d_.get("error") or "")[:200]}
+            if r.get("ok"):
+                # keep several: only the genie verify (s5 verify_expand) sees arm crossing and posture limits, so
+                # the sampler must be able to offer s5 another stance instead of the same one every round
+                found.append([[float(v) for v in st_], None if stl_ is None else [float(v) for v in stl_]])
+                if len(found) >= CHAIN_STANCES:
+                    break
+                continue
+            k = f"{r.get('kind')}: {str(r.get('error'))[:200]}"
+            kinds[k] = kinds.get(k, 0) + 1
+        return {"stance": (found[0][0] if found else None), "stances": found, "tried": i + 1, "kinds": kinds}
+    res = w.hinge_cards().get(key, search)
+    sts = res.get("stances") or []
+    if not sts:
+        top = sorted(res["kinds"].items(), key=lambda kv: -kv[1])[:3]
+        raise _S5().SampleError(f"hinge card: no stance pair plans the whole chain ({res['tried']} tried; {top})")
+    d_, l_ = sts[int(S.rng.integers(len(sts)))]
+    return tuple(d_), (None if l_ is None else tuple(l_))
+
+
+def _art_card_stance(S, b, pl_a, tg_h, center, hw, n, hs, z, src):
+    """robot stance candidates from the hinge card(s): the cells feasible for every asset of bind.card_variants (default:
+    the bound one) at this pose, nearest the asset first (deterministic: same stance for all variants)"""
+    np = _np()
+    S5 = _S5()
+    from . import hinge_card as HC
+    w = S.w
+    yaw_r = math.atan2(-n[1], -n[0])
+    fwd, left = -n, np.array([-math.sin(yaw_r), math.cos(yaw_r)])
+    cards = []
+    for vid in b.get("card_variants") or [b["art"]]:
+        va = w.asset(vid)
+        f_loc = np.asarray(va.front[:2], float)
+        f_loc = f_loc / max(1e-9, float(np.linalg.norm(f_loc)))
+        h = np.asarray(va.handle if va.handle is not None else [0.4 * va.hi[0], va.lo[1], 0.0], float)
+        yaw = math.radians(pl_a.yaw_deg)
+        Rv = np.array([[math.cos(yaw), -math.sin(yaw)], [math.sin(yaw), math.cos(yaw)]])
+        vz = w.plane_z(src, center) - va.lo[2] + 0.002
+        h_w = center + Rv @ h[:2]
+        lat_dir = np.array([-n[1], n[0]])
+        vhs = 1.0 if float(np.dot(Rv @ h[:2], lat_dir)) > 0 else -1.0
+        vpl = S5.Placement(pl_a.prim, vid, (pl_a.xyz[0], pl_a.xyz[1], round(vz, 4)), pl_a.yaw_deg, pl_a.support)
+        vtg = dict(tg_h, local=[float(v) for v in h], approach=[float(-f_loc[0]), float(-f_loc[1]), 0.0])
+        if va.grip_d:
+            vtg["grip_d"] = round(va.grip_d, 4)
+        else:
+            vtg.pop("grip_d", None)
+
+        def make(st_, vpl=vpl, vtg=vtg, vhs=vhs, f_loc=f_loc, vid=vid):
+            L_ = S._layout(st_, [vpl], [{"stance": S5._st(st_), "targets": [vtg]}], {"front": [float(n[0]), float(n[1])]}, primary=center)
+            L_.params["door"] = {"joint": b.get("joint") if vid == b["art"] else (b.get("variant_joints") or {}).get(vid, b.get("joint")),
+                                 "hinge_side": -vhs, "front_local": [float(v) for v in f_loc], "full": True}
+            L_.params["open_deg"] = (float(b.get("open_deg", ART_PUT_OPEN_DEG)) if not b.get("push_open", True)
+                                     else float(b.get("pull_deg", ART_PUT_PULL_DEG)))
+            return L_
+        # door-only task on that asset (the card layout holds the door asset only: the full task would not build)
+        task = _door_task(S.t, vid, b.get("joint") if vid == b["art"] else (b.get("variant_joints") or {}).get(vid, b.get("joint")))
+        z_rel = float(vz + h[2] - w.meta.floor_z)
+        key = HC.card_key(w, vid, str(task.bindings.get("joint")), z_rel,
+                          float(b.get("open_deg", ART_PUT_OPEN_DEG)) if not b.get("push_open", True)
+                          else float(b.get("pull_deg", ART_PUT_PULL_DEG)))
+        c = w.hinge_cards().get(key, lambda: HC.build_card(w, task, make, h_w, fwd, left, yaw_r))
+        cards.append((c, h_w))
+    # the cards are in handle offsets of each variant; one stance -> convert each card's cells to stance positions
+    sets = []
+    for c, h_w in cards:
+        sets.append({(round(float(h_w[0] - fwd[0] * x - left[0] * y), 2), round(float(h_w[1] - fwd[1] * x - left[1] * y), 2))
+                     for x, y in c["ok"]})
+    common = set.intersection(*sets) if sets else set()
+    if not common:       # stance grids of variants with different handle positions are offset: match within 3 cm
+        base = sets[0]
+        common = {p for p in base if all(any(abs(p[0] - q[0]) <= 0.03 and abs(p[1] - q[1]) <= 0.03 for q in s2) for s2 in sets[1:])}
+    if not common:
+        raise S5.SampleError(f"hinge card: no common stance for {b.get('card_variants') or [b['art']]} "
+                             f"({[len(c['ok']) for c, _ in cards]} cells each)")
+    # nearest the asset first (the cavity is the far target), then the most central across: the chain check picks
+    pts = sorted(common, key=lambda p: (round(float(np.dot(np.subtract(center, p), -n)), 3),
+                                        round(abs(float(np.dot(np.subtract(p, center), [-n[1], n[0]]))), 3)))
+    return [[float(p[0]), float(p[1]), yaw_r] for p in pts]
+
+
+def _door_task(t, aid, joint):
+    """a door-only (open_articulated-like) copy of task t bound to asset aid: hinge cards of the BMK's asset variants"""
+    import copy as _copy
+    t2 = _copy.deepcopy(t)
+    t2.bindings = dict(t2.bindings, art=aid, joint=joint)
+    t2.skills = ["grasp(handle)", "follow_joint(joint, open)", "release(handle)"]
+    return t2
+
+
 PULL_DEEP_M = 0.15        # pull_front: item centre at least this far behind the aisle-side edge at the start
 PULL_FRONT_M = 0.07       # pull_front: reference puts the item centre this far behind the edge
 PULL_FRONT_ZONE_M = 0.10  # pull_front: judge's front strip (from the edge into the layer)
@@ -3076,6 +3322,32 @@ def card(spec, assets, n_roles: dict) -> dict:
         c = _hdr(spec, "basic", params, ["$obj", "$art"], instr)
         c["order"] = "sequential"
         c.update(steps=steps, goal={"step_ok": {"id": "placed"}}, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj", "$art"])})
+        return c
+    if kind == "art_put_close":
+        params = {"obj": _ref(cat(b["obj"])), "art": _ref(cat(b["art"])), "geo": {"type": "text"}}
+        od = float(b.get("judge_open_deg", 60))
+        cd = float(b.get("judge_closed_deg", 5))
+        inside = {"all": [{"inside": {"a": "$obj", "b": "$art", "ratio": 0.9}}, {"released": {"obj": "$obj"}},
+                          {"not": {"tilted": {"obj": "$obj", "min_deg": 30}}}]}
+        closed = {"joint_le": {"joint": "$art.door", "deg": cd}}
+        steps = [{"id": "opened", "expr": {"joint_ge": {"joint": "$art.door", "deg": od}}},
+                 {"id": "grasp", "expr": {"all": [{"holding": {"obj": "$obj"}}, {"lifted": {"obj": "$obj", "min_cm": 1}}]}},
+                 {"id": "placed", "expr": inside, "hold_s": 1.0},
+                 {"id": "closed", "expr": {"all": [inside, closed]}, "hold_s": 1.0, "keep_until": "end"}]
+        fails = {"never_opened": {"desc": f"门从没开到 {od:g}°", "when": {"not": {"ever": {"joint_ge": {"joint": "$art.door", "deg": od}}}}},
+                 "never_grasped": {"desc": "门开了，但没拿起物品",
+                                   "when": {"all": [{"step_done": {"id": "opened"}}, {"not": {"step_done": {"id": "grasp"}}}]}},
+                 "not_placed": {"desc": "拿起了，但没放进去",
+                                "when": {"all": [{"step_done": {"id": "grasp"}}, {"not": {"step_done": {"id": "placed"}}}]}},
+                 "not_closed": {"desc": f"放进去了，但回合结束时门没关上（> {cd:g}°）",
+                                "when": {"all": [{"step_done": {"id": "placed"}}, {"not": closed}]}},
+                 "item_out_again": {"desc": "放进去的物品后来又不在里面了",
+                                    "when": {"all": [{"step_done": {"id": "placed"}}, {"not": {"inside": {"a": "$obj", "b": "$art", "ratio": 0.9}}}]}},
+                 "body_moved": {"desc": "被开关的物体被拖动 ≥ 5 cm", "when": {"ever": {"moved_from_start": {"obj": "$art", "min_cm": 5.0}}}},
+                 "object_on_floor": {"desc": "物品掉到地上", "when": {"event": {"type": "drop_outside"}}}}
+        c = _hdr(spec, "basic", params, ["$obj", "$art"], instr)
+        c["order"] = "sequential"
+        c.update(steps=steps, goal={"step_ok": {"id": "closed"}}, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj", "$art"])})
         return c
     if kind == "pull_front":
         params = {"obj": _ref(cat(b["obj"])), "geo": {"type": "text"}}

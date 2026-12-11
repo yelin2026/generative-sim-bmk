@@ -112,6 +112,12 @@ def main(argv=None):
     x.add_argument("--max-layouts", type=int, help="at most N base layouts per task (the first passing ones)")
     x.add_argument("--pick", help="json file {task: [layout, ...]}: only these base layouts (written by accept)")
     x.add_argument("--install", action="store_true", help="install into this machine's evaluate_sim_bmk / genie_sim / assets")
+    d = sub.add_parser("door-check", help="openable container: handle / cavity / grasp admissibility (bmkgen/door_card.py)")
+    d.add_argument("usd", nargs="+")
+    d.add_argument("--joint")
+    d.add_argument("--item-h", type=float, help="item height (m)")
+    d.add_argument("--item-w", type=float, help="item width (m)")
+    d.add_argument("--json", action="store_true")
     c = sub.add_parser("phys-compare")
     c.add_argument("project")
     c.add_argument("--ref", help="another output dir whose s1b values are added as a column")
@@ -145,6 +151,12 @@ def main(argv=None):
         info = export_eval.build(a.project, select=a.select, variants=a.variants, dest=a.dest, tar=not a.no_tar, max_layouts=a.max_layouts,
                                  pick=pick)
         sys.exit(export_eval.install_local(a.project, info) if a.install else 0)
+    if a.cmd == "door-check":
+        from . import door_card
+        argv2 = list(a.usd) + (["--joint", a.joint] if a.joint else []) + \
+                (["--item-h", str(a.item_h)] if a.item_h is not None else []) + \
+                (["--item-w", str(a.item_w)] if a.item_w is not None else []) + (["--json"] if a.json else [])
+        sys.exit(door_card.main(argv2))
     if a.cmd == "phys-compare":
         from .phys_compare import compare
         from .pipeline import Ctx

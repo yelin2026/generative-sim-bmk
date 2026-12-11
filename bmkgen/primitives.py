@@ -28,6 +28,7 @@ segments that move and turn at once (wheels_to does both concurrently at unplann
 """
 from __future__ import annotations
 
+import copy
 import math
 import os
 import re
@@ -472,11 +473,40 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                         h["hinge_xy"] = [s["xyz"][0] + lp[0], s["xyz"][1] + lp[1]]
                 if "sign" not in h:
                     h["sign"] = float((P.get("door") or {}).get("hinge_side", 1.0))
+                fl_ = (P.get("door") or {}).get("front_local")
+                if fl_ is not None and h.get("hinge_xy") is not None and h.get("pos") is not None:
+                    # opening turns the handle outwards: take the direction from the hinge itself, not from which
+                    # side of the asset centre the handle sits on. A handle in the middle of the door (recessed
+                    # grip: 12-11 mini fridge, handle x = -0.008 of a 0.43 m door) made that test pick the wrong way
+                    nw = rot([float(fl_[0]), float(fl_[1]), 0.0])
+                    vx, vy = h["pos"][0] - h["hinge_xy"][0], h["pos"][1] - h["hinge_xy"][1]
+                    h["sign"] = 1.0 if (-vy * nw[0] + vx * nw[1]) > 0 else -1.0
                 if jt is not None and jt.kind == "prismatic" and "slide_dir" not in h:   # drawer: pull along the joint axis
                     d = rot([float(jt.axis[0]), float(jt.axis[1]), 0.0])
                     n_ = math.hypot(d[0], d[1]) or 1.0
                     h["slide_dir"] = [d[0] / n_, d[1] / n_, 0.0]
                 s.update(op="grasp_handle", handle=h, joint=(jt.to_dict() if jt else None))
+                steps.append(s)
+            elif args[0] == "handle_open":
+                # art_put_close: re-grasp the handle where the opening arc left it (the door rotated by sign x open_deg
+                # about the hinge); the closing arc then turns it back (handle sign flipped)
+                g0 = next((x for x in steps if x["op"] == "grasp_handle"), None)
+                if g0 is None:
+                    raise ValueError("grasp(handle_open) before grasp(handle)")
+                s = copy.deepcopy(g0)
+                h = s["handle"]
+                fj = next((x for x in steps if x["op"] == "follow_joint"), {})
+                a = math.radians(float(h.get("sign", 1.0)) * float(fj.get("open_deg", P.get("open_deg", 70.0))))
+                c_, s_ = math.cos(a), math.sin(a)
+                hx, hy = h["hinge_xy"]
+                rz = lambda v: [c_ * v[0] - s_ * v[1], s_ * v[0] + c_ * v[1], v[2]]
+                p = h["pos"]
+                h["pos"] = [hx + c_ * (p[0] - hx) - s_ * (p[1] - hy), hy + s_ * (p[0] - hx) + c_ * (p[1] - hy), p[2]]
+                h["approach"] = rz(h["approach"])
+                h["closing"] = rz(h["closing"])
+                h["sign"] = -float(h.get("sign", 1.0))
+                h["reopen"] = True
+                s["yaw"] = float(s.get("yaw", 0.0)) + math.degrees(a)
                 steps.append(s)
             else:
                 aid, k = obj_ref(args[0])
@@ -637,6 +667,48 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             steps.append({"op": "follow_joint", "joint": b.get("joint"), "to": args[1] if len(args) > 1 else "open",
                           "open_deg": float(P.get("open_deg", 70.0)),
                           **({"open_m": float(P["open_m"])} if P.get("open_m") is not None else {})})
+            if (P.get("door") or {}).get("full"):   # art_put_close: the whole arc (the close re-grasp is planned there)
+                steps[-1]["min_deg"] = float(P.get("open_deg", 70.0))
+        elif prim == "push_joint" and (P.get("door") or {}).get("no_push"):
+            # bind.push_open false: the door has a real handle and enough room for the hand, so it is swung by the
+            # handle (as the open-door BMKs always did) instead of swept with the fingertips. Opening is then one
+            # arc in the follow_joint above and this step only closes it: re-grasp the handle where the arc left it.
+            to = args[1] if len(args) > 1 else "open"
+            if to != "open":
+                g0 = next((x for x in steps if x["op"] == "grasp_handle"), None)
+                if g0 is None:
+                    raise ValueError("push_joint(close) before grasp(handle)")
+                s_ = copy.deepcopy(g0)
+                h = s_["handle"]
+                fj = next((x for x in steps if x["op"] == "follow_joint"), {})
+                ang = math.radians(float(h.get("sign", 1.0)) * float(fj.get("open_deg", P.get("open_deg", 70.0))))
+                c_, sn_ = math.cos(ang), math.sin(ang)
+                hx, hy = h["hinge_xy"]
+                rz = lambda v: [c_ * v[0] - sn_ * v[1], sn_ * v[0] + c_ * v[1], v[2]]   # noqa: E731
+                px, py = h["pos"][0], h["pos"][1]
+                h["pos"] = [hx + c_ * (px - hx) - sn_ * (py - hy), hy + sn_ * (px - hx) + c_ * (py - hy), h["pos"][2]]
+                h["approach"] = rz(h["approach"])
+                h["closing"] = rz(h["closing"])
+                h["sign"] = -float(h.get("sign", 1.0))
+                h["reopen"] = True
+                steps.append(s_)
+                steps.append({"op": "follow_joint", "joint": b.get("joint"), "to": "close",
+                              "open_deg": float(P.get("open_deg", 70.0)), "min_deg": float(P.get("open_deg", 70.0))})
+                steps.append({"op": "release", "retreat": HANDLE_RELEASE_RETREAT_M})
+        elif prim == "push_joint":
+            # art_put_close: swing a hinged door with the closed fingertips (no grasp): open = from the pulled angle
+            # (follow_joint open_deg) on to push_deg against the inner face; close = from push_deg back past 0 against
+            # the outer face. The handle step of the plan gives hinge / handle / sign.
+            g0 = next((x for x in steps if x["op"] == "grasp_handle"), None)
+            if g0 is None:
+                raise ValueError("push_joint before grasp(handle)")
+            to = args[1] if len(args) > 1 else "open"
+            pull = float(P.get("open_deg", 35.0))
+            push = float(P.get("push_deg", 85.0))
+            top = float(g0["xyz"][2]) - float(g0["bottom_offset"]) + float(g0["size"][2])
+            steps.append({"op": "door_push", "to": to, "obj": g0.get("obj"), "handle": copy.deepcopy(g0["handle"]),
+                          "top_z": top, "from_deg": pull if to == "open" else push,
+                          "to_deg": push if to == "open" else 0.0})
         elif prim == "hold":
             aid = b.get(args[0], args[0])
             s = obj_step(aid, 0)
@@ -1997,6 +2069,113 @@ def _plan_push(arm, s, stance, q, log=print):
     raise PlanError(f"push {s.get('obj')}: no IK branch for the push line " + "; ".join(errs[:3]))
 
 
+DOOR_PUSH_GAP_DEG = 8.0       # the fingertips start this far (about the hinge) off the door face
+DOOR_PUSH_R = (0.85, 0.65)    # contact radius along the leaf, fraction of hinge->handle: start -> end of the sweep
+DOOR_PUSH_TOP_M = 0.05        # fingertips this far below the door top (the hand stays above the door / cabinet)
+DOOR_PUSH_FACE_M = 0.012      # fingertip half thickness: contact line this far off the face
+DOOR_PUSH_OVER_DEG = 3.0      # close: sweep this far past closed (the door seats against its stop)
+DOOR_PUSH_STEP_DEG = 5.0
+DOOR_PUSH_UP_M = 0.12
+DOOR_PUSH_BACK_M = 0.03
+
+
+DOOR_PUSH_DZ = (0.0, -0.10, -0.20)    # push heights tried below the handle: a tall door (fridge handle 1.25 m) is
+                                      # easier to sweep lower down, and the arm may not reach the handle height at all
+
+
+def door_push_points(s, stance, dz: float = 0.0):
+    """base-frame hand points of a door push: (pre, start, [arc...], post). The door leaf is modelled as the plane
+    through the hinge axis along hinge->handle; the inner face lies on the axis line, the outer face (handle
+    protrusion - 2 cm) in front of it. open: the fingertips sweep the inner side from from_deg - gap to to_deg; close:
+    the outer side from from_deg + gap to -over."""
+    import numpy as np
+    h = s["handle"]
+    hinge = np.asarray(h["hinge_xy"][:2], float)
+    p = np.asarray(h["pos"][:2], float)
+    sign = float(h.get("sign", 1.0))
+    n = -np.asarray(h["approach"][:2], float)
+    n = n / max(1e-9, float(np.linalg.norm(n)))                    # outward normal of the closed door (world)
+    v = p - hinge
+    bn = float(v @ n)
+    u = v - bn * n
+    W = float(np.linalg.norm(u))
+    if W < 0.1:
+        raise PlanError(f"door push: hinge->handle {W:.2f} m")
+    u = u / W
+    # sign convention of _arc: the hand turns by sign x deg about +z; opening must move the leaf along +n
+    t = np.array([-u[1], u[0]]) * sign
+    if float(t @ n) < 0:
+        raise PlanError("door push: hinge sign does not open the door outwards")
+    t_out = max(0.015, bn - 0.02)
+    if s["to"] == "open":
+        off = -DOOR_PUSH_FACE_M
+        a0, a1 = float(s["from_deg"]) - DOOR_PUSH_GAP_DEG, float(s["to_deg"])
+    else:
+        off = t_out + DOOR_PUSH_FACE_M
+        a0, a1 = float(s["from_deg"]) + DOOR_PUSH_GAP_DEG, float(s["to_deg"]) - DOOR_PUSH_OVER_DEG
+    # push at the handle height (where a person pushes), never nearer the top of the door than DOOR_PUSH_TOP_M:
+    # a fixed offset below the top is fine on a 0.24 m microwave door but out of reach on a 0.5 m fridge door
+    zc = min(float(h["pos"][2]) + dz, float(s["top_z"]) - DOOR_PUSH_TOP_M) + FINGER_TIP_M
+    if zc < float(s.get("bottom_z", -1e9)) + DOOR_PUSH_TOP_M:
+        raise PlanError(f"door push: {dz:+.2f} m is below the door")
+    k = max(2, int(math.ceil(abs(a1 - a0) / DOOR_PUSH_STEP_DEG)))
+    pts = []
+    for i in range(k + 1):
+        f = i / k
+        ang = math.radians(sign * (a0 + (a1 - a0) * f))
+        c_, s_ = math.cos(ang), math.sin(ang)
+        r = W * (DOOR_PUSH_R[0] + (DOOR_PUSH_R[1] - DOOR_PUSH_R[0]) * f)
+        q = r * u + off * n
+        w = hinge + np.array([c_ * q[0] - s_ * q[1], s_ * q[0] + c_ * q[1]])
+        pts.append(np.array(_yaw_to_base(stance, [float(w[0]), float(w[1]), zc])))
+    d = pts[-1][:2] - pts[-2][:2]
+    d = d / max(1e-9, float(np.linalg.norm(d)))
+    back = pts[-1] - np.r_[d * DOOR_PUSH_BACK_M, 0.0]
+    post = back + [0, 0, DOOR_PUSH_UP_M]
+    pre = pts[0] + [0, 0, DOOR_PUSH_UP_M]
+    return pre, pts, back, post
+
+
+def door_push_dirs(pts):
+    """finger-axis candidates of a door push: along the first sweep segment, against it, across it"""
+    import numpy as np
+    d = pts[1][:2] - pts[0][:2]
+    d = d / max(1e-9, float(np.linalg.norm(d)))
+    return [d, -d, np.array([-d[1], d[0]]), np.array([d[1], -d[0]])]
+
+
+def _plan_door_push(arm, s, stance, q, log=print):
+    """closed fingertips down beside the door, swept along the door arc, backed off and lifted"""
+    from scipy.spatial.transform import Rotation as R
+    errs = []
+    for dz in DOOR_PUSH_DZ:
+      try:
+        pre, pts, back, post = door_push_points(s, stance, dz)
+      except PlanError as e:
+        errs.append(str(e)[:80])
+        continue
+      for xdir in door_push_dirs(pts):
+        Rc = frame([0, 0, -1.0], [float(xdir[0]), float(xdir[1]), 0.0])
+        for path in arm.branches(pts[0], Rc, [pre], q)[:24]:
+                  try:
+                      approach = arm.interp(q, path[0])
+                  except PlanError as e:
+                      errs.append(str(e)[:80])
+                      continue
+                  for tw in PUSH_TWIST_DEG:
+                      R1 = R.from_euler("z", tw, degrees=True) * Rc
+                      try:
+                          mv = arm.chain(path[-1], pts, R1, R0=Rc)
+                          up = arm.chain(mv[-1], [pts[-1], back, post], R1)
+                      except PlanError as e:
+                          errs.append(f"twist {tw:+.0f}: {e}"[:90])
+                          continue
+                      log(f"[primitives] door push {s['to']} {dz:+.2f} m: {s['from_deg']:.0f} -> {s['to_deg']:.0f} deg, twist {tw:+.0f}")
+                      return ([_grip("closed", 4), _jt(approach, "approach"), _jt(path, "push_down", slow=True),
+                               _jt(mv, "door_push", slow=True), _jt(up, "push_up", slow=True), _grip("open", 2)], up[-1])
+    raise PlanError(f"door push {s['to']}: no IK branch for the door sweep: " + "; ".join(errs[:3]))
+
+
 def expand(plan: dict, log=print) -> List[dict]:
     """plan -> executor steps (drive / jt / grip). Raises PlanError when no grasp branch carries a block through."""
     import numpy as np
@@ -2020,6 +2199,18 @@ def expand(plan: dict, log=print) -> List[dict]:
             out += [_drive(w, 0.03) for w in s["path"]]
             out[-1]["tol"] = 0.015
             stance = list(s["path"][-1])
+            i += 1
+            continue
+        if s["op"] == "door_push":            # art_put_close: fingertip door swing (no grasp)
+            # arm home before and after: the joint move from the door / cavity posture straight to the next target
+            # swept the arm through the open door and knocked the microwave off (12-10 BMK-1 L2 sim, L1 stalled)
+            if np.abs(q - home).max() > 1e-3:
+                out.append(_jt(arm.interp(q, home), "arm_home"))
+                q = home.copy()
+            block, q = _plan_door_push(arm, s, stance, q, log)
+            out += block
+            out.append(_jt(arm.interp(q, home), "arm_home"))
+            q = home.copy()
             i += 1
             continue
         if s["op"] == "push":                 # capability templates: closed-gripper fingertip push (no grasp)

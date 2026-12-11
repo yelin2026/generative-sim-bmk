@@ -1,0 +1,68 @@
+# 铰链桌面 BMK-1 侧开门微波炉 · L3（12-10）：打开微波炉门 -> 把深色无把杯放进去 -> 关上门。机器人不动，超市工作台 S12。
+# 三种 layout 位置相同，只换资产（L1 黑色微波炉 + 浅粉色酸奶杯 / L2 走廊灰白微波炉 + 酸奶瓶 / L3 kosmo 微波炉 + 深色无把杯）。
+# 站位固定为 L2 求出的站位（三台微波炉铰链资产卡公共格 + 整链规划，12-10）：三种 layout 站位一致。
+name: hinge_mw_l3
+out: "{assets_root}/bmkgen_out/20261210_hinge/hinge_mw_l3"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/store/return_juice_tbl/background.usda"
+  genie_scene_dir: background/sandbox/store/return_juice_tbl
+  genie_scene_usd: background/sandbox/store/return_juice_tbl/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_a2_tbl_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: mw_hall, path: "{assets_root}/simready/scenes/qiyu/8_office_hallway/objects/8_office_hallway_microwave/asset.usda",
+     provided: {annotation: {category: microwave, name_zh: 微波炉, aliases: [microwave, microwave oven]}}}
+  - {id: mw_black, path: "{assets_root}/simready/objects/internal/real2sim/microwave/asset.usda",
+     provided: {annotation: {category: microwave, name_zh: 微波炉, aliases: [microwave, microwave oven]}}}
+  # L3: kosmo microwave (ART-2 nine_art_mw, door opened in 8/8 sim episodes); the white retro real2sim microwave
+  # (real2sim_048610...) is out: its door collider is modelled ~45 deg open into the cabinet and jams (s1b door_force)
+  - {id: mw_kosmo, path: "{assets_root}/background/kosmo_appliances/assets/microwave/asset.usda",
+     provided: {annotation: {category: microwave, name_zh: 微波炉, aliases: [microwave, microwave oven]}}}
+  - {id: dark_cup, path: "{assets_root}/simready/objects/external/robowild/robowild_dark_handleless_cup/asset.usdz",
+     provided: {annotation: {category: cup, name_zh: 深色无把杯, aliases: [dark cup]}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+  arm: left        # hinge left of the handle: the door swings to the robot's left (as ART-2 nine_art_mw)
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - id: mw_put_close
+      template: art_put_close
+      src: S12
+      bind:
+        art: mw_kosmo
+        joint: door_hinge
+        obj: dark_cup
+        pull_deg: 35        # handle pull, then fingertip push to open_deg (rigid 70 deg arc: stance too far for the cavity)
+        open_deg: 85
+        # world frame, the same for all three layouts: microwave front to the robot (+y), item right of it
+        pose: {art: [-0.70, -2.97, 180.0], obj: [-1.04, -2.82, 0.0], stance: [-1.02, -2.22, -90.0]}   # = L2 card + chain stance
+        # cavity, asset frame (front = -y): x / y range, floor z (glass turntable top), front = door inner face
+        # coordinate along the outward front axis, headroom = cavity height
+        inner: {x: [-0.17, 0.08], y: [-0.13, 0.12], goal: [0.04, -0.10], z: -0.083, front: 0.161, headroom: 0.18}
+      name_zh: "HINGE-1 打开微波炉，放进深色无把杯，再关上"
+      zh: ["打开微波炉门，把深色无把杯放进微波炉里，再把门关上"]
+      en: ["Open the microwave, put the dark cup inside, then close the door."]
+layout: {per_task: 1, min_layouts: 1, n_try: 60, hinge_card: true, robust_perturb_deg: 5}   # 12 kg appliance on a fixed spot: +-30 deg yaw jitter is not a layout risk
+physics: {host: gpu4}   # 12-10 22:30: WS -> mm-dev8 ssh hangs
+accept: {oracle: {port_base: 23920}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "HINGE-1 微波炉 开-放-关（L3 kosmo 微波炉）"}

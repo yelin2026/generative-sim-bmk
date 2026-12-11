@@ -150,7 +150,7 @@ PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported"
                  "plan_prior_min_acc": 3, "plan_prior_share": 0.75,
                  "feas_prior": True, "feas_warm": False, "feas_q": 0.5, "feas_eps": 0.15, "feas_min_pos": 3,
                  "feas_min_n": 100, "feas_refit": 25, "feas_l2": 1.0, "feas_loo": 0.8,
-                 "plan_precheck": True,
+                 "plan_precheck": True, "hinge_card": False,
                  "constraint_gen": True, "constraint_raw_share": 0.15, "ik_backend": "cpu"}
 IRM_TEMPLATES = ("pick_place", "fetch_from_shelf")
 IRM_TOP = 3                      # the sampler picks one of the best IRM_TOP stances at random (layout diversity)
@@ -346,6 +346,7 @@ class World:
         self._planner = None
         self._scene = None
         self._irm = None
+        self._hinge_cards = None
         self.plan_model = "g2"
         if self.card is not None and self._plugin() is not None:
             # robot plugin (robots/<repo>: Unitree G1, Galaxea R1 Pro + Wuji ...): its plan model (reference-solution IK), stance ring and
@@ -411,6 +412,13 @@ class World:
                 self.ctx.log(f"[s5] scene cloud of {usd} unavailable ({type(e).__name__}: {e}); drive clearance off")
                 self.cfg["drive_clearance"] = False
         return self._scene
+
+    def hinge_cards(self):
+        """bmkgen.hinge_card.HingeCards of this world (layout.hinge_card)"""
+        if self._hinge_cards is None:
+            from .. import hinge_card
+            self._hinge_cards = hinge_card.HingeCards(self)
+        return self._hinge_cards
 
     def irm_map(self):
         """bmkgen.irm.IRM of the planner's arm (built once per robot card, ~12 min CPU) or None (off / no planner)"""
@@ -1430,7 +1438,44 @@ class Sampler:
         yaw_r = math.atan2(-n[1], -n[0])
         fwd, left = -n, np.array([-math.sin(yaw_r), math.cos(yaw_r)])
         h_w = center + hw
-        if self.w.cfg.get("door_handle_window", True) and hs > 0:
+        z = float(P[2, 3]) if in_place else self.w.plane_z(s, center) - a.lo[2] + 0.002
+        prim = prims[0] if prims else f"/World/Objects/{_name(aid)}"
+        plc = [Placement(prim, aid, (round(center[0], 4), round(center[1], 4), round(z, 4)), round(math.degrees(yaw), 2), s.name)]
+        tg = [{"kind": "handle", "obj": prim, "local": [float(v) for v in h], "approach": [float(-f_loc[0]), float(-f_loc[1]), 0.0],
+               **({"grip_d": round(a.grip_d, 4)} if a.grip_d else {})}]
+        geo = {"front": [round(n[0], 4), round(n[1], 4)], "furniture": [s.polygon]}
+
+        def make(st_):
+            start_ = self.start_for(st_[:2]) if self.t.requires_mobile else st_     # mobile: drive to the stance first
+            L_ = self._layout(start_, plc, [{"stance": _st(st_), "targets": tg}], geo, removed=prims, primary=center)
+            L_.params["door"] = {"joint": self.b.get("joint"), "hinge_side": -hs, "front_local": list(map(float, f_loc))}
+            return L_
+
+        card = None
+        if self.w.cfg.get("hinge_card") and self.w.cfg.get("plan_check") and self.w.rc is not None:
+            # layout.hinge_card: the handle offset in the base frame comes from the asset's hinge card
+            # (bmkgen/hinge_card.py, scene-free door block feasibility on a grid, built once per asset / height)
+            from .. import hinge_card as HC
+
+            def make_card_layout(st_):
+                L_ = self._layout(st_, plc, [{"stance": _st(st_), "targets": tg}], geo, removed=prims, primary=center)
+                L_.params["door"] = {"joint": self.b.get("joint"), "hinge_side": -hs, "front_local": list(map(float, f_loc))}
+                return L_
+            z_rel = float(z + (h[2] if len(h) > 2 else 0.0) - self.w.meta.floor_z)
+            key = HC.card_key(self.w, aid, str(self.b.get("joint")), z_rel, float(self.w.cfg.get("open_deg") or 70.0))
+            card = self.w.hinge_cards().get(key, lambda: HC.build_card(self.w, self.t, make_card_layout, h_w, fwd, left, yaw_r))
+            if not card.get("ok"):
+                self.w.hinge_cards().stats["empty"] += 1
+                raise SampleError(f"hinge card: no feasible handle cell for {aid} {card.get('kinds')}")
+        if card is not None:
+            self.w.hinge_cards().stats["draws"] += 1
+            for _ in range(12):
+                xb, yb = HC.draw(card, self.rng)
+                sxy = h_w - fwd * xb - left * yb
+                if self.w.grid.rect_clearance(sxy, yaw_r, self.w.fp) >= rules.ROBOT_START_CLEARANCE_M:
+                    st = (float(sxy[0]), float(sxy[1]), yaw_r)
+                    break
+        elif self.w.cfg.get("door_handle_window", True) and hs > 0:
             # handle right of the hinge (as seen by the robot): the right arm's door window of the floor fridges (sub-test
             # T1b 12-01). The centre-distance rule put the handle at base y -0.11: the 70 deg arc then crossed the body
             # (hand at base x 0.38, y +0.11), the arm lagged 0.56 rad, slid up the bar and dragged the microwave (12-04 L0/L2)
@@ -1451,21 +1496,12 @@ class Sampler:
                     break
         if st is None:
             raise SampleError(f"no stance in front of {aid}")
-        z = float(P[2, 3]) if in_place else self.w.plane_z(s, center) - a.lo[2] + 0.002
         region = self.w.free_region(s, prims)
         # tolerance: the free polygon is a union of ray cells, an edge not along x / y is a staircase up to one cell inside
         # the real edge (SimReady office counter at 13.5 deg 12-08: 9 of 77 placements fitted with 1e-6)
         if not in_place and not region.buffer(0.75 * rules.SURFACE_RAY_GRID_M).contains(rect_poly(center, yaw, a.lo, a.hi).buffer(0.01)):
             raise SampleError(f"{aid} does not fit on {s.name}")
-        prim = prims[0] if prims else f"/World/Objects/{_name(aid)}"
-        plc = [Placement(prim, aid, (round(center[0], 4), round(center[1], 4), round(z, 4)), round(math.degrees(yaw), 2), s.name)]
-        tg = [{"kind": "handle", "obj": prim, "local": [float(v) for v in h], "approach": [float(-f_loc[0]), float(-f_loc[1]), 0.0],
-               **({"grip_d": round(a.grip_d, 4)} if a.grip_d else {})}]
-        geo = {"front": [round(n[0], 4), round(n[1], 4)], "furniture": [s.polygon]}
-        start = self.start_for(st[:2]) if self.t.requires_mobile else st      # mobile: drive to the stance first
-        L = self._layout(start, plc, [{"stance": _st(st), "targets": tg}], geo, removed=prims, primary=center)
-        L.params["door"] = {"joint": self.b.get("joint"), "hinge_side": -hs, "front_local": list(map(float, f_loc))}
-        return L
+        return make(st)
 
     def _open_floor_art(self, aid, a):
         """a floor-standing articulated object (fridge, display fridge): on free floor with its back near a wall, the
@@ -1865,9 +1901,12 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
         st = (s["stance"][0], s["stance"][1], math.radians(s["stance"][2]))
         for tg in s["targets"]:
             p = _target_xyz(tg, plc, floor, stance=st)
-            if getattr(w, "plan_model", "g2") != "g2":     # G1 / plugin robots: their plan check (oracle IK) decides reach
+            if getattr(w, "plan_model", "g2") != "g2" or L.params.get("reach_by_plan"):
+                # G1 / plugin robots: their plan check (oracle IK) decides reach; reach_by_plan: the template already
+                # host-planned the whole chain from this stance (art_put_close), the IRM prefilter has no side-grasp
+                # classes for a level grasp into a cavity
                 det.append({"site": si, "kind": tg["kind"], "obj": tg.get("obj"), "xyz": [round(v, 3) for v in p],
-                            "ok": True, "model": f"{w.plan_model}: plan check"})
+                            "ok": True, "model": "template chain: plan check" if L.params.get("reach_by_plan") else f"{w.plan_model}: plan check"})
                 continue
             r = _reach_tg(w, tg, plc, floor, st, p, None, rules.REACH_MARGIN_M, gcls)
             det.append({"site": si, "kind": tg["kind"], "obj": tg.get("obj"), "xyz": [round(v, 3) for v in p], **r})
@@ -1988,7 +2027,7 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
             for si, s in enumerate(sites):
                 st = (s["stance"][0], s["stance"][1], math.radians(s["stance"][2]))
                 for tg in s["targets"]:
-                    if tg.get("obj") != prim or getattr(w, "plan_model", "g2") != "g2":   # plan check jitter
+                    if tg.get("obj") != prim or getattr(w, "plan_model", "g2") != "g2" or L.params.get("reach_by_plan"):   # plan check jitter
                         continue
                     n += 1
                     p = _target_xyz(tg, plc, floor, (prim, np.array([px, py]), pyaw), stance=st)

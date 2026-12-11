@@ -334,6 +334,57 @@ class HostPlanner:
             alive[idx[~good]] = False
         return Q, alive
 
+    def door_push(self, s, stance, q0) -> dict:
+        """primitives._plan_door_push on the host: top-down closed hand at the sweep start, joint-space approach, the
+        door arc (hand turning about the vertical, PUSH_TWIST_DEG), back-off and lift"""
+        np, PR, T = self.np, self.PR, self.T
+        from scipy.spatial.transform import Rotation as Rot
+        last = {"ok": False, "error": f"door push {s['to']}: no height works", "kind": "ik"}
+        for dz in getattr(PR, "DOOR_PUSH_DZ", (0.0,)):
+            r = self._door_push_at(s, stance, q0, dz)
+            if r["ok"]:
+                return r
+            last = r
+        return last
+
+    def _door_push_at(self, s, stance, q0, dz) -> dict:
+        np, PR, T = self.np, self.PR, self.T
+        from scipy.spatial.transform import Rotation as Rot
+        try:
+            pre, pts, back, post = PR.door_push_points(s, stance, dz)
+        except PR.PlanError as e:
+            return {"ok": False, "error": str(e)[:300], "kind": "ik"}
+        pts = [np.asarray(v, float) for v in pts]
+        cands = [(pts[0], PR.frame([0, 0, -1.0], [float(x[0]), float(x[1]), 0.0]), np.asarray(pre, float))
+                 for x in PR.door_push_dirs(pts)]
+        Qg, Qpre, alive, cid, G, R = self.branches(T, cands, q0, self.n_seeds)
+        idx = np.nonzero(alive)[0]
+        if idx.size:
+            alive[idx] &= self.interp_ok(T, np.repeat(np.asarray(q0, float)[None], idx.size, 0), Qpre[idx][:, T.arm_idx])
+        if not alive.any():
+            return {"ok": False, "error": f"door push {s['to']}: no IK branch at the sweep start", "kind": "ik"}
+        N = len(Qg)
+        for tw in PR.PUSH_TWIST_DEG:
+            R1 = np.einsum("ij,njk->nik", Rot.from_euler("z", tw, degrees=True).as_matrix(), R)
+            Qm, al = Qg, alive.copy()
+            for k in range(1, len(pts)):
+                A, B = np.repeat(pts[k - 1][None], N, 0), np.repeat(pts[k][None], N, 0)
+                if k == 1:
+                    Qm, al = self._slerp_march(T, Qm, al, A, B, R, R1, slack=self.fix_slack())
+                else:
+                    Qm, al = self.march(Qm, al, A, B, R1, T=T, slack=self.fix_slack())
+                if not al.any():
+                    break
+            if not al.any():
+                continue
+            for A_, B_ in ((pts[-1], np.asarray(back, float)), (np.asarray(back, float), np.asarray(post, float))):
+                Qm, al = self.march(Qm, al, np.repeat(A_[None], N, 0), np.repeat(B_[None], N, 0), R1, T=T,
+                                    slack=self.fix_slack())
+            if al.any():
+                r_ = int(np.nonzero(al)[0][0])
+                return {"ok": True, "q": Qm[r_, T.arm_idx]}
+        return {"ok": False, "error": f"door push {s['to']}: no IK branch for the door sweep (host)", "kind": "ik"}
+
     def push(self, s, stance, q0) -> dict:
         """primitives._plan_push on the host: top-down closed hand, finger axis along / against / across the push,
         branches solved at the contact start and marched up to the pre point, joint-space approach (elbow slack), the
@@ -586,6 +637,15 @@ class HostPlanner:
         while i < len(steps):
             s = steps[i]
             if s["op"] == "answer":
+                i += 1
+                continue
+            if s["op"] == "door_push":
+                # arm home before and after (primitives.expand): a joint move from the door / cavity posture swept
+                # the arm through the open door (12-10 BMK-1 sim)
+                r = self.door_push(s, stance, self.home.copy())
+                if not r["ok"]:
+                    return r
+                q = self.home.copy()
                 i += 1
                 continue
             if s["op"] == "push" or (s["op"] == "cloth" and s.get("mode") == "fold" and not s.get("phases")):
