@@ -24,6 +24,53 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
+def _widen_t_max(project: str, log=print):
+    """Give the variants the budget the anchor ran with.
+
+    s9 tightens the task card's t_max to the first passing layout's duration (12-11: 480 s -> 40 s after the LIQ-3
+    anchor passed). Layouts built afterwards inherit that budget, and a style that pours a little slower times out
+    (L2 reached `pouring` with progress 0.75 at the cap). Put the anchor's own run budget back before the variants are
+    built; s9 re-derives t_max over the maximum of every passing layout once they are accepted.
+    """
+    import json
+    from bmkgen.pipeline import Ctx, Project
+    from bmkgen.stages import s9_judge as S9
+    from bmkgen import genie_task
+    ctx = Ctx(Project.load(project), llm_enabled=False)
+    led = ctx.art / "accept_passed.json"
+    if not led.exists():
+        return
+    ledger = json.loads(led.read_text())
+    man = genie_task.load_manifest(ctx)
+    for tid, lays in ledger.items():
+        if tid.startswith("_") or not isinstance(lays, dict):
+            continue
+        want = 0.0
+        for nm in lays:
+            f = ctx.art / "s8_oracle" / tid / f"{nm}_summary.json"
+            if not f.exists():
+                continue
+            for r in json.loads(f.read_text()).get("runs") or []:
+                if r.get("t_max_steps"):
+                    want = max(want, float(r["t_max_steps"]) / float(r.get("control_hz") or 30.0))
+        es = [e for e in man if e["task_id"] == tid]
+        if not want or not es:
+            continue
+        card = Path(S9._host_path(ctx, es[0]["spec"]))
+        if not card.exists():
+            continue
+        cur = S9.card_t_max(card.read_text())
+        if cur is not None and cur < want - 1e-6:
+            card.write_text(S9.card_with_t_max(card.read_text(), want))
+            log(f"[style] {tid}: t_max {cur} s -> {want:g} s (the anchor's own budget; s9 re-tightens after accept)")
+    tm = ctx.art / "s9_judge" / "t_max.json"
+    if tm.exists():
+        cal = json.loads(tm.read_text())
+        for c in cal.values():
+            c["validated"] = None
+        tm.write_text(json.dumps(cal, indent=1, ensure_ascii=False))
+
+
 def _swap(w, task, A, k, sv, log=print, name=None):
     from bmkgen.stages import s5_layout as S5
     b = task.bindings
@@ -103,6 +150,7 @@ def main(argv=None):
     # re-running later changes s5's input hash, so the next `run --until s6_build` redraws the layouts and wipes the
     # variants (12-11). With the upstream hashes final, the stamp below keeps s5 cached.
     import subprocess
+    _widen_t_max(a.project)                     # before the settle run: it edits the s4 card
     subprocess.run([sys.executable, "-m", "bmkgen.cli", "run", a.project, "--until", "s4_tasks", "--yes"],
                    cwd=str(Path(__file__).resolve().parents[1]), check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
