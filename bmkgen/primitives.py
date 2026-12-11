@@ -716,7 +716,11 @@ CLOTH_RETREAT_UP_M = 0.30     # fold: hands this high above the table before goi
 # the 6 accepted nine_dfm2 fold layouts used 1.012 m), and at least CLOTH_HIGH_MIN_ABOVE_M over the pinch hover
 CLOTH_HIGH_MAX_Z = 1.02
 CLOTH_HIGH_MIN_ABOVE_M = 0.05
-CLOTH_YAWS = (0.0, 90.0, 45.0, -45.0, 135.0)   # top-down hand: finger axis in the base frame
+# top-down hand: finger axis in the base frame. -135 / 180 are appended, not reordered, so every task that already
+# plans keeps the branch it found: they are there for the carry that ends over a container to the right, where 135 is
+# the last candidate and runs the wrist to its limit in the final steps of the transfer (12-11 dt_cloth_in, joint 7
+# at limit at step 35-37 of 42 in every failing draw)
+CLOTH_YAWS = (0.0, 90.0, 45.0, -45.0, 135.0, -135.0, 180.0)
 # approach via a point this far ahead of the base (behind any table edge: stances are >= rules.STANCE_TO_EDGE_M[0] from
 # it) at the first phase's height, then straight forward: the joint-space path from home to a hover 0.77 m out swept the
 # gripper 2.5 cm under the top at the edge (12-10 dt_towel L0, meeting table 0.485 m from the base: arm stuck 1.3 rad

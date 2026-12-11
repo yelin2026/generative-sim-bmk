@@ -277,8 +277,14 @@ def patch_key(patch: dict) -> str:
 
 # ------------------------------------------------------------------ probe
 def probe(proj: dict, proj_path: Path, src_out: Path, task: str, patch: dict, run_dir: Path, probe_n: int,
-          target: int, timeout_s: int = 2400, python: str = sys.executable, workers: int = 0) -> dict:
-    """s5 only, this task only, on a copy of src_out's s0-s4 artifacts with the patch applied"""
+          target: int, timeout_s: int = 2400, python: str = sys.executable, workers: int = 0,
+          verify: bool = False) -> dict:
+    """s5 only, this task only, on a copy of src_out's s0-s4 artifacts with the patch applied
+
+    verify: keep the genie plan check on, and with it the project's hosts. A probe without it only measures whether
+    the SAMPLER can place the objects, which is the wrong question for a task whose draws all place fine and then
+    fail the arm (12-11 dt_cloth_in: the probes' baseline took 4 layouts from 3 draws while the real s5 run, verify
+    on, took 0 from 25). Slower -- every draw costs a genie plan -- so probe_n belongs in the tens, not hundreds."""
     if run_dir.exists():
         shutil.rmtree(run_dir)
     run_dir.mkdir(parents=True)
@@ -287,8 +293,9 @@ def probe(proj: dict, proj_path: Path, src_out: Path, task: str, patch: dict, ru
     p = apply_patch(proj, task, patch)
     p["out"] = str(run_dir)
     lay = dict(p.get("layout") or {})
-    lay.update(host="local", verify_host="local", verify_expand=False, n_try=probe_n, n_try_irm=probe_n,
-               give_up_any=0, per_task=target, min_layouts=1)
+    lay.update(n_try=probe_n, n_try_irm=probe_n, give_up_any=0, per_task=target, min_layouts=1)
+    if not verify:
+        lay.update(host="local", verify_host="local", verify_expand=False)
     if workers:                              # probes run side by side: share the CPUs
         lay["workers"] = workers
     p["layout"] = lay
@@ -457,6 +464,8 @@ def main(argv=None):
     ap.add_argument("--keep-task", action="store_true", help="no task patches (src / dst / bind): the BMK stays the same")
     ap.add_argument("--timeout", type=int, default=2400, help="per probe (s)")
     ap.add_argument("--workers", type=int, default=0, help="s5 sampling processes per probe (0 = s5 default)")
+    ap.add_argument("--verify", action="store_true", help="probe with the genie plan check on (use a small --probe-n): "
+                                                        "for a task whose draws place fine and fail the arm")
     a = ap.parse_args(argv)
     from .llm import LLM, settings
     from .pipeline import to_local
@@ -473,7 +482,7 @@ def main(argv=None):
               **{k: ls[k] for k in ("max_concurrent", "call_timeout_s", "attempts", "hedge_s", "thinking") if k in ls})
     ask = lambda s, p, sch: llm.ask(s, p, schema=sch, tag="s5_doctor", max_tokens=16000)
     probe_fn = lambda patch, d: probe(proj, pp, src, a.task, patch, d, a.probe_n, a.target, a.timeout,
-                                       workers=a.workers)
+                                       workers=a.workers, verify=a.verify)
     res = run_doctor(proj, pp, src, a.task, ask, probe_fn, out_dir, a.rounds, a.per_round, a.target,
                      a.allow_quality, keep_task=a.keep_task)
     print(report_md(res))
