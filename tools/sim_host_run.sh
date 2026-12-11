@@ -84,7 +84,9 @@ fi
 # shared robot dir the sims load there (no bind mounts)
 GV_LIVE=""
 if [ "$KIND" = hostenv ]; then GV_LIVE="--live-assets $ASSETS_SHARED"; [ "${BMKGEN_GENIE_ALLOW_ASSET_DRIFT:-0}" = 1 ] || GV_LIVE="$GV_LIVE --require-live"; fi
-GPUS=${SIM_GPUS:-$DEF_GPUS}
+GPUS=$(echo "${SIM_GPUS:-$DEF_GPUS}" | tr ",;" "  ")   # a comma list (--gpus 1,2,3) would otherwise reach
+                                                    # nvidia-smi -i as one word: multi-line output, no slot ever taken,
+                                                    # and the forbidden-GPU check below would never match (12-11)
 SLOTS=${SIM_SLOTS_PER_GPU:-1}
 SLOT_IDS=${SIM_SLOT_IDS:-$(seq -s ' ' 0 $(( SLOTS - 1 )))}
 WS_GENIE=$(echo "$CTR_TO_HOST" | tr ' ' '\n' | sed -n 's#^/workspace=##p')
