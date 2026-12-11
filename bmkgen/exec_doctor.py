@@ -237,6 +237,25 @@ def fluid_follow(run_dir: Optional[str]) -> Optional[dict]:
         return {"error": f"{type(e).__name__}: {e}"[:200]}
 
 
+def geometry_facts(out: Path, task_id: str, layout: str) -> List[str]:
+    """what the built plan and the assets already say about why this cannot work (bmkgen/stages/nest_gate.py)"""
+    try:
+        import json as _json
+
+        from .pipeline import Ctx, Project
+        from .stages import nest_gate
+        p = next(iter(sorted((out / "..").glob("*"))), None) and None     # the project is reloaded by the caller
+        del p
+        man = _json.loads((out / "manifest_g2m.json").read_text())
+        man = [e for e in man if e.get("task_id") == task_id and e.get("layout") == layout] or man
+        ctx = Ctx.__new__(Ctx)                     # the gate only reads ctx.art / ctx.local
+        ctx.art = out / "artifacts"
+        ctx.local = lambda s: s
+        return nest_gate.check(ctx, man)
+    except Exception as e:  # noqa: BLE001 - facts are best effort; the doctor still runs without them
+        return [f"(geometry check unavailable: {type(e).__name__}: {e})"]
+
+
 def classify(ev: dict) -> dict:
     """failure type + phase from the evidence (deterministic)"""
     facts: List[str] = []
@@ -306,6 +325,10 @@ def classify(ev: dict) -> dict:
             typ = "grasp_missed"
     elif lost:
         ph_ = (phase or "").lower()
+        geo = ev.get("geometry_facts") or []
+        if geo:          # the plan and the judge already disagree: say so instead of tuning force and height
+            return {"type": "geometry", "phase": (last or {}).get("name"), "facts": geo, "unmet": None,
+                    "no_llm": True, "fix": "the layout or the assets have to change; parameters cannot fix this"}
         typ = ("slip_reorient" if "upright" in ph_ or "turn" in ph_ else
                "slip_lift" if "lift" in ph_ else
                "slip_carry" if ph_ in ("drive", "carry") or "carry" in ph_ else

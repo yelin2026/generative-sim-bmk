@@ -188,6 +188,37 @@ RIM_DEV_M = 0.008           # sectors whose outer radius differs this much from 
 RIM_MAX_W_M = 0.015         # wider than this is not a wall
 
 
+MIN_PINCH_W_M = 0.005       # a wall thinner than this slips out of the jaws (12-11 ST-1 L3: a 4 mm rim sagged 23 mm)
+
+
+def body_grasps(usd: str, n: int = 8, depth_m: float = RIM_GRASP_DEPTH_M, max_w: float = 0.07,
+                kind: str = "top") -> list:
+    """top-down grasps that take the whole item between the jaws, which is how a hand picks up a small bowl - and the
+    answer when scaling an item down leaves a rim too thin to pinch (12-11: 2.8 cm radius, 4 mm wall, sag 23 mm as a
+    rim pinch, 1 mm as a body grasp). Same approach as rim_grasps, so the arm posture carries over."""
+    pr = profile(str(usd))
+    z = pr["z1"] - depth_m
+    cx, cy = pr["c"]
+    P = collider_points(str(usd))
+    P = P[P[:, 2] >= z - 1e-9]                     # the band the jaws close over: rim down to the grasp height
+    if not len(P):
+        return []
+    d = P[:, :2] - [cx, cy]
+    r, ang = np.hypot(d[:, 0], d[:, 1]), np.arctan2(d[:, 1], d[:, 0])
+    out = []
+    for k in range(n):
+        a = math.pi * k / n                        # one jaw pair per axis: a and a+pi are the same grasp
+        da = np.abs((ang - a + math.pi / 2) % math.pi - math.pi / 2)
+        w = 2.0 * float(r[da <= math.radians(30)].max()) if (da <= math.radians(30)).any() else 2.0 * float(r.max())
+        if w > max_w:
+            continue
+        out.append({"pos": [round(cx, 5), round(cy, 5), round(z, 5)], "approach": [0.0, 0.0, -1.0],
+                    "closing": [round(math.cos(a), 6), round(math.sin(a), 6), 0.0], "width_m": round(w, 4),
+                    "kind": kind, "score": round(0.8 - w, 3), "source": "code:nest.body_grasps"})
+    out.sort(key=lambda g: g["width_m"])           # the narrowest span first: the deepest, steadiest hold
+    return out
+
+
 def rim_grasps(usd: str, n: int = 12, depth_m: float = RIM_GRASP_DEPTH_M, kind: str = "top") -> list:
     """top-down pinches of the rim wall (jaws straddle the wall depth_m below the rim, closing radially): s1's grasp
     search finds none on a thin-walled bowl (its width test runs on the hull). The wall is read per angular sector

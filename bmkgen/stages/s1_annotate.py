@@ -740,10 +740,16 @@ def _grasps(ctx, m: AssetMeta, st, vis, maxw, wsrc):
         from .. import nest
         cfg = rim if isinstance(rim, dict) else {}
         n0 = len(gs)
+        raw = nest.rim_grasps(m.usd, n=int(cfg.get("n", 12)), depth_m=float(cfg.get("depth_m", 0.012)))
+        how = "rim pinches"
+        thin = [g for g in raw if g["width_m"] >= nest.MIN_PINCH_W_M]
+        if cfg.get("body") or not thin:
+            body = nest.body_grasps(m.usd, depth_m=float(cfg.get("depth_m", 0.012)), max_w=lim)
+            if body:
+                raw, how = body, f"body grasps (rim wall {1000 * max([g['width_m'] for g in raw] or [0]):.1f} mm)"
         gs = [Grasp(pos=tuple(g["pos"]), approach=tuple(g["approach"]), closing=tuple(g["closing"]), width_m=g["width_m"],
-                    kind=g["kind"], score=g["score"], source=g["source"])
-              for g in nest.rim_grasps(m.usd, n=int(cfg.get("n", 12)), depth_m=float(cfg.get("depth_m", 0.012)))]
-        m.notes.append(f"rim_grasps: {len(gs)} rim pinches (nest.rim_grasps) replace {n0} searched grasps")
+                    kind=g["kind"], score=g["score"], source=g["source"]) for g in raw]
+        m.notes.append(f"rim_grasps: {len(gs)} {how} (bmkgen/nest.py) replace {n0} searched grasps")
     m.grasps = gs
     m.source["grasps"] = "code"
     m.source["gripper_width"] = wsrc
