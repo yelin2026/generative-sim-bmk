@@ -1983,6 +1983,9 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
         cl["door_sweep_blocked_by"] = hit
         ok &= not hit
     out["clearance"] = {"ok": bool(ok), "detail": cl}
+    if not ok and os.environ.get("BMKGEN_S5_CLEAR_DIAG"):   # which clearance item rejects a fixed layout
+        with open(os.environ["BMKGEN_S5_CLEAR_DIAG"], "a") as fh:
+            fh.write(json.dumps({"task": task.task_id, **{k: v for k, v in cl.items() if v is not True}}, default=str) + "\n")
 
     # ---------------- judge at t=0
     out["judge_t0"] = judge_t0(w, task, L)

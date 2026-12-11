@@ -2812,6 +2812,17 @@ def _s_bim_handover(S, tp):
         raise S5.SampleError(f"no stance at {src.name}")
     inner = w.free_region(src, removed).buffer(-rules.PLACE_EDGE_MARGIN_M)
     lat_m = float(b.get("lat_m", BIM_HO_LAT_M))
+    fx = b.get("fixed")
+    if fx:                       # bind.fixed {stance, at}: the 3 layouts of a BMK keep the poses and change the assets
+        st = fixed_stance(S, src, fx)
+        plc = fixed_placements(S, src, st, fx, {aid: S.uprim(aid), cid: S.uprim(cid)})
+        plc = sorted(plc, key=lambda p: 0 if p.asset_id == aid else 1)
+        sites = [{"stance": S5._st(st), "targets": []}]
+        geo = _common_geo(S, src, st, plc[1].prim, ca)
+        L = S._layout(st, plc, sites, geo, removed=removed, primary=plc[0].xyz[:2])
+        L.params["targets"] = {"container": _container_target(S, ca, plc[1])}
+        L.params["card_objs"] = {"obj": plc[0].prim, "container": plc[1].prim}
+        return L
     for _ in range(200):
         q = cands[int(S.rng.integers(len(cands)))]
         st = (float(q["xy"][0]), float(q["xy"][1]), float(q["yaw"]))
