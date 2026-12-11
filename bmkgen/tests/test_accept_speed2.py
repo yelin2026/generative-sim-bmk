@@ -68,3 +68,28 @@ def test_videos_skip_message_kept(tmp_path):
     A._videos_start()
     assert A._vproc is None
     assert A.videos() == 0 and any("skipped" in m for m in A.logs)
+
+
+# ---------------------------------------------------------------- final sync covers this batch only (12-11)
+def test_final_sync_run_dirs_are_this_batch():
+    """The final sync is the safety net for a unit whose own sync_back failed, so it needs this batch's run dirs,
+    not the whole runs/ tree (LIQ-3: probes 12 min, blanket final sync 21 min over 613 MB)."""
+    import importlib.util
+    import sys
+    root = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location("sb_rels", root / "tools" / "sim_batch.py")
+    sb = importlib.util.module_from_spec(spec)
+    argv = sys.argv
+    sys.argv = ["sim_batch.py"]
+    try:
+        spec.loader.exec_module(sb)
+    except SystemExit:
+        pass
+    finally:
+        sys.argv = argv
+    b = sb.Batch.__new__(sb.Batch)
+    b.units = {"a": {"kind": "L", "gtask": "g_l1"}, "b": {"kind": "L", "gtask": "g_l2"},
+               "t": {"kind": "T", "gtasks": ["g_l1", "g_t"]}, "n": {"kind": "N", "gtasks": [None]}}
+    assert sb.Batch.batch_run_dirs(b) == ["runs/g_l1", "runs/g_l2", "runs/g_t"]
+    b.units = {"c": {"kind": "C"}}
+    assert sb.Batch.batch_run_dirs(b) == ["runs"]        # nothing to narrow by: the old blanket sync

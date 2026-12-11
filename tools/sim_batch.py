@@ -1312,6 +1312,24 @@ class Batch:
         self.finish()
         return 0
 
+    def batch_run_dirs(self) -> list:
+        """runs/ paths the final sync has to cover: this batch's own genie task dirs, not the whole runs/ tree.
+
+        The per-unit sync_back already fetched each unit's results in a thread while the batch ran; the final sync is
+        only the safety net for a unit whose own sync failed. Walking all of runs/ made that net cost more than the
+        probes it protected (12-11 LIQ-3: probes 12 min, final sync 21 min over a 613 MB runs/ tree).
+        """
+        gs = set()
+        for u in self.units.values():
+            if u.get("gtask"):
+                gs.add(u["gtask"])
+            for g in u.get("gtasks") or []:
+                if g:
+                    gs.add(g)
+        if not gs:
+            return ["runs"]            # nothing to narrow by: keep the old blanket sync
+        return [f"runs/{g}" for g in sorted(gs)]
+
     def final_sync(self, pool=None):
         """end of a worker batch: state.json / review.json (replaced only by a copy that parses), and every result once
         more (a unit whose own sync back failed); per host, the first host last (its state.json wins)"""
@@ -1334,7 +1352,7 @@ class Batch:
             shutil.copy(src, d / f"{tag}.{f}")
             shutil.copy(src, self.out / f".{f}.tmp_{tag}")
             os.replace(self.out / f".{f}.tmp_{tag}", self.out / f)
-        rels = [f"artifacts/{s}" for s in self.stages] + ["runs"]
+        rels = [f"artifacts/{s}" for s in self.stages] + self.batch_run_dirs()
         # -u: another host's copy of a layout it did not run is the stale one synced up at batch start; without -u it
         # replaced the newer result of the host that ran the layout (two-host batch, 11-28)
         rc = r.rsync_back(pool.p_out, rels, self.out, HEAVY + ["-u"])
