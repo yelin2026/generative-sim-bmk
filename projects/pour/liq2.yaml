@@ -1,0 +1,67 @@
+# LIQ-2 马克杯里的饮料倒进咖啡杯 — 样式 1 从头求解，样式 2、3 按物体参照迁移到同一位置（tools/pour_style.py）
+# Sources picked under the G2 gripper limit (0.10 m minus GRASP_MARGIN 0.01): mug/ppdqbj 0.088,
+# mug/dhnxww 0.093, teacup/cpozxi 0.087. Receivers are never grasped, so their width is free.
+name: liq2
+out: "{assets_root}/bmkgen_out/20261210_pour/liq2"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/store/return_juice_tbl/background.usda"
+  genie_scene_dir: background/sandbox/store/return_juice_tbl
+  genie_scene_usd: background/sandbox/store/return_juice_tbl/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_a2_tbl_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: cup, path: "{assets_root}/objects/behavior1k_dec/mug/ppdqbj/usd/ppdqbj_fluid.usda", keep_colliders: true,
+     provided: {annotation: {category: mug, name_zh: 白色马克杯, aliases: [mug, cup]}}}
+  - {id: target, path: "{assets_root}/objects/behavior1k_dec/coffee_cup/ckkwmj/usd/ckkwmj_fluid.usda", keep_colliders: true,
+     provided: {annotation: {category: cup, name_zh: 条纹咖啡杯, aliases: [coffee cup, cup]}}}
+  - {id: cup_s2, path: "{assets_root}/objects/behavior1k_dec/mug/dhnxww/usd/dhnxww_fluid.usda", keep_colliders: true,
+     provided: {annotation: {category: mug, name_zh: 矮胖马克杯, aliases: [mug, cup]}}}
+  - {id: target_s2, path: "{assets_root}/objects/behavior1k_dec/coffee_cup/nhzrei/usd/nhzrei_fluid.usda", keep_colliders: true,
+     provided: {annotation: {category: cup, name_zh: 素色咖啡杯, aliases: [coffee cup, cup]}}}
+  - {id: cup_s3, path: "{assets_root}/objects/behavior1k_dec/teacup/cpozxi/usd/cpozxi_fluid.usda", keep_colliders: true,
+     provided: {annotation: {category: cup, name_zh: 青瓷茶杯, aliases: [teacup, cup]}}}
+  - {id: target_s3, path: "{assets_root}/objects/behavior1k_dec/coffee_cup/rypdvd/usd/rypdvd_fluid.usda", keep_colliders: true,
+     provided: {annotation: {category: cup, name_zh: 窄口咖啡杯, aliases: [coffee cup, cup]}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  physics_step: 120
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: [pour]
+  require_mobile_share: 0.0
+  max_tasks: 1
+  pour:
+    template: "{assets_root}/objects/behavior1k_dec/mug/ppdqbj/usd/ppdqbj_fluid_tpl.usda"
+    sources: [cup]
+    receivers: [target]
+    surfaces: [S12]
+    min_in: 0.7
+    max_spill: 0.10
+    grasp: body
+    put_back: false
+    name_zh: "LIQ-2 马克杯里的饮料倒进咖啡杯"
+    zh: ["把马克杯里的饮料倒进咖啡杯"]
+    en: ["Pour the drink from the mug into the coffee cup."]
+style_variants:              # tools/pour_style.py: L2 / L3 = the solved anchor positions with these containers
+  - {obj: cup_s2, container: target_s2, fluid_template: "{assets_root}/objects/behavior1k_dec/mug/dhnxww/usd/dhnxww_fluid_tpl.usda"}
+  - {obj: cup_s3, container: target_s3, fluid_template: "{assets_root}/objects/behavior1k_dec/teacup/cpozxi/usd/cpozxi_fluid_tpl.usda"}
+layout: {host: gpu4, per_task: 3, min_layouts: 1, n_try: 3000}
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 22000}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
