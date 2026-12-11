@@ -17,3 +17,8 @@ print("stance:", L.stance_xy, L.stance_yaw_deg)
 ch = S5.check_layout(w, t, L)
 for k, v in ch.items():
     print(k, v.get("ok"), json.dumps(v.get("detail"), default=str)[:400])
+
+from bmkgen.stages.s5_layout import plan_check
+L.checks = ch
+r = plan_check(w, t, L)
+print("PLAN", r.get("ok"), json.dumps(r.get("detail"), default=str)[:500])

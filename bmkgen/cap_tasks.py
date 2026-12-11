@@ -2400,6 +2400,7 @@ def push_footprint(S, aid) -> dict:
 
 PUSH_REACH_STEP_M = 0.04      # grid of the push reach map (stance frame)
 PUSH_REACH_SHRINK_M = 0.02    # ... its cells shrunk by this (the contact point is the gripper centre)
+PUSH_REACH_NEAR_M = 0.22      # ... probed this far in front of the surface's near edge too
 
 
 def push_reach_box(S, src, st, z):
@@ -2408,21 +2409,23 @@ def push_reach_box(S, src, st, z):
     outside are dropped before the IK (12-11: without it the planner kept picking contacts behind the object, 0.95 m
     out, and the layout was rejected at stroke 6 of 10)."""
     S5 = _S5()
-    xs = [p_[0] for p_ in src.polygon]
-    ys = [p_[1] for p_ in src.polygon]
     c, s_ = math.cos(st[2]), math.sin(st[2])
+    pts = [((p_[0] - st[0]) * c + (p_[1] - st[1]) * s_, -(p_[0] - st[0]) * s_ + (p_[1] - st[1]) * c)
+           for p_ in src.polygon]
+    # probed over the surface in the stance frame, reaching PUSH_REACH_NEAR_M in front of its near edge: to push an
+    # object away from the robot the fingertips go between it and the robot, which may be over the table edge
+    f_lo = max(0.25, min(q[0] for q in pts) - PUSH_REACH_NEAR_M)
+    f_hi, l_lo, l_hi = max(q[0] for q in pts), min(q[1] for q in pts), max(q[1] for q in pts)
     good = []
     step = PUSH_REACH_STEP_M
-    x = min(xs)
-    while x <= max(xs) + 1e-9:
-        y = min(ys)
-        while y <= max(ys) + 1e-9:
-            fwd = (x - st[0]) * c + (y - st[1]) * s_
-            lat = -(x - st[0]) * s_ + (y - st[1]) * c
-            if fwd > 0.2 and S5.reach(S.w.card, [fwd, lat, float(z)], "top").get("ok"):
-                good.append((fwd, lat))
-            y += step
-        x += step
+    f = f_lo
+    while f <= f_hi + 1e-9:
+        lat = l_lo
+        while lat <= l_hi + 1e-9:
+            if S5.reach(S.w.card, [f, lat, float(z)], "top").get("ok"):
+                good.append((f, lat))
+            lat += step
+        f += step
     if not good:
         raise S5.SampleError("push: no reachable spot on the surface at push height")
     f = [g[0] for g in good]
