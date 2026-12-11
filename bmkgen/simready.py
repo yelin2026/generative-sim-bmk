@@ -130,6 +130,8 @@ def write_object_sidecar(entry_dir: Path, overwrite: bool = True) -> Optional[Pa
     edited (no "simready" section) is kept."""
     aj = entry_dir / "asset.json"
     if not aj.is_file():
+        aj = entry_dir / "metadata.json"       # library format since 12-11: metadata.json + asset.usdz
+    if not aj.is_file():
         return None
     out = entry_dir / SIDECAR
     if out.exists():
@@ -656,7 +658,8 @@ def import_entry(entry: Path) -> dict:
     side = write_object_sidecar(entry)
     if side is None:
         raise FileNotFoundError(f"{entry}: neither scene.json nor asset.json")
-    return {"kind": "object", "entry": str(entry / "asset.usda"), "sidecar": str(side), **json.loads(side.read_text())}
+    usd = next((entry / n for n in ("asset.usda", "asset.usd", "asset.usdz") if (entry / n).is_file()), entry / "asset.usda")
+    return {"kind": "object", "entry": str(usd), "sidecar": str(side), **json.loads(side.read_text())}
 
 
 # ----------------------------------------------------------------------------- download
