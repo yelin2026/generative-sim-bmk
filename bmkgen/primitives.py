@@ -2241,6 +2241,25 @@ def stroke_options(spec, pose_b, n=PUSH_POSE_TRIES):
     return opts[:int(n)]
 
 
+def turn_gain(pred, pose, gain: float = 1.0, lo: float = 0.3, hi: float = 4.0):
+    """update the planner's turn gain from one stroke: how many times the model's predicted turn the object
+    actually made. Only a stroke that was meant to turn it says anything, so small predictions are skipped."""
+    try:
+        pb = [float(v) for v in (pred[0] or [])]          # pose before the stroke
+        pa = [float(v) for v in (pred[1] or [])]          # pose the model predicted after it
+    except (TypeError, IndexError, ValueError):
+        return None
+    if len(pb) < 3 or len(pa) < 3 or len(pose) < 3:
+        return None
+    w = lambda d: (d + math.pi) % (2 * math.pi) - math.pi
+    want, got = w(pa[2] - pb[2]), w(float(pose[2]) - pb[2])
+    if abs(want) < math.radians(2.0):
+        return None
+    k = max(lo, min(hi, abs(got) / abs(want)))
+    k = max(lo, min(hi, 0.5 * float(gain) + 0.5 * k))      # half a step at a time: the measurement is noisy
+    return k if abs(k - float(gain)) > 0.02 else None
+
+
 def push_pose_err(spec, pose_b):
     from . import pushing
     return pushing.err(pose_b, spec["goal"], spec["sym_deg"])

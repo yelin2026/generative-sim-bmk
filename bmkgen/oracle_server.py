@@ -228,6 +228,12 @@ def obj_world(tg, name, bp, Rb):
     return None
 
 
+def _pred(stroke, pose):
+    """(pose the stroke started from, pose the model expects it to leave) — the turn gain is read from the pair"""
+    after = stroke.get("pose_after")
+    return [list(stroke.get("pose_before") or pose), list(after)] if after else None
+
+
 def obj_pose_in(tg, name, stance, bp, Rb, byaw):
     """measured pose (x, y, yaw rad) of an object in the frame of the PLANNED stance (push_pose specs are written
     there, while the hook reports in the current base_link frame: the base drifts by a few cm / degrees)"""
@@ -467,6 +473,13 @@ def step(req):
         if pose is None:
             log(event="push_pose_no_object", obj=sp.get("obj"))
         else:
+            pred = w.get("pred")        # what the last stroke was predicted to leave behind
+            if pred is not None:
+                k = PR.turn_gain(pred, pose, float(w.get("gain") or 1.0))
+                if k is not None:
+                    w = dict(w, gain=k)
+                    sp = dict(sp, c2=float(sp["c2"]) / k)   # reality turns k times as much: a tighter friction radius
+                    log(event="push_pose_gain", gain=round(k, 2))
             dp, dth = PR.push_pose_err(sp, pose)
             info.update(dp_cm=round(dp * 100, 1), dyaw_deg=round(math.degrees(dth), 1), left=left,
                         pose=[round(v, 3) for v in pose])
@@ -481,7 +494,8 @@ def step(req):
                         log(event="push_pose_seat_fail", error=str(e)[:200])
                 if got is not None:
                     subs, _, stroke = got
-                    STEPS[st["i"] + 1:st["i"] + 1] = list(subs) + [dict(w, left=left, seats=int(w.get("seats") or 0) + 1)]
+                    STEPS[st["i"] + 1:st["i"] + 1] = list(subs) + [dict(w, left=left, seats=int(w.get("seats") or 0) + 1,
+                                                                        pred=_pred(stroke, pose))]
                     log(event="push_pose_seat", len_m=round(float(stroke["len"]), 3), dp_cm=round(dp * 100, 1))
                 else:
                     log(event="push_pose_done", obj=sp.get("obj"), dp_cm=round(dp * 100, 1),
@@ -498,7 +512,8 @@ def step(req):
                     log(event="push_pose_fail", error=str(e)[:200])
                 if got is not None:
                     subs, _, stroke = got
-                    STEPS[st["i"] + 1:st["i"] + 1] = list(subs) + [dict(w, left=left - 1)]
+                    STEPS[st["i"] + 1:st["i"] + 1] = list(subs) + [dict(w, left=left - 1,
+                                                                        pred=_pred(stroke, pose))]
                     log(event="push_pose_stroke", left=left - 1, len_m=round(float(stroke["len"]), 3),
                         dp_cm=round(dp * 100, 1), dyaw_deg=round(math.degrees(dth), 1))
     elif w["kind"] == "answer":               # capability templates: submit the layout's expected answer, then go on
