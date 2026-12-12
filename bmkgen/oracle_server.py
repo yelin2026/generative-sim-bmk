@@ -501,7 +501,11 @@ def step(req):
         base_hold(res, tg, n)
         adv = st["n"] >= w["n"]
         info.update(grip=st["grip"], grip_q=S.get("gripper_states"),
-                    touching=(tg.get("gripper_contacts") or {}).get(ARM))
+                    touching=(tg.get("gripper_contacts") or {}).get(ARM),
+                    contacts={k: v for k, v in (tg.get("gripper_contacts") or {}).items()},
+                    # where the objects are (base frame) when a gripper closes: a two-arm handover lives or dies on
+                    # the item being where the plan put it (12-12 BIM-4: the receiving gripper kept closing on air)
+                    objs={k: [round(float(x), 3) for x in v] for k, v in (tg.get("objects") or {}).items()})
         if w["grip"] != "closed":
             st["held_obj"], st["away"] = None, 0            # releasing on purpose
             st["miss"].disarm()
