@@ -289,6 +289,12 @@ AS_LIFT_B_M = 0.10       # ... and lifts the item this far off the table before 
 AS_RETREAT_M = 0.10
 AS_DROP_M = 0.004        # item released this far above where it would rest (bind.release_dz)
 AS_HOLD_FRAC = 0.45      # the holding hand grips this far up the receiver's height
+# A receiver that is lifted is also brought in front of the body: the working hand cannot reach across the midline
+# to where the receiver stood (12-12 BIM-1: every branch of the carry hit a joint limit), and a hand that holds
+# something in the air can just as well hold it where both arms are comfortable.
+AS_HOLD_FWD_M = 0.50     # receiver centre ahead of the base while it is held
+AS_HOLD_LAT_M = 0.06     # ... just left of the midline (the holding hand is the left one)
+AS_HOLD_UP_M = 0.14      # ... this high above the table
 # the holding hand grips the receiver level: from the robot's own left first (pads fore-aft), then reaching forward
 AS_HOLD_GRASPS = (([0.0, -1.0, 0.0], [1.0, 0.0, 0.0]), ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]))
 
@@ -341,7 +347,15 @@ def plan_assist(plan: dict, block: List[dict], stance0, q0, home, log):
     waist = plan["init_state"]["body_state"]
     AL = Arm("left", waist, plan["ik_cfg"], plan.get("posture"))
     AR = Arm("right", waist, plan["ik_cfg"], plan.get("posture"))
-    tw = assist_target(h0, lift, mode, put)                  # world origin of the item at the end
+    c_b = np.array(_yaw_to_base(stance0, h0["xyz"]), float)   # receiver origin now
+    sup = c_b[2] - float(h0["bottom_offset"])                 # the table under it, base frame
+    if lift > 1e-6:          # held in the air: in front of the body, where the working hand can reach it too
+        hold_b = np.array([AS_HOLD_FWD_M, AS_HOLD_LAT_M, sup + AS_HOLD_UP_M + float(h0["bottom_offset"])])
+    else:
+        hold_b = c_b.copy()
+    d_hold = hold_b - c_b
+    hw = _base_to_world(stance0, hold_b[None])[0]
+    tw = assist_target(dict(h0, xyz=[float(v) for v in hw]), 0.0, mode, put)   # item target, receiver where it is held
     o_b = np.array(_yaw_to_base(stance0, put["xyz"]), float)
     t_b = np.array(_yaw_to_base(stance0, tw), float)
     d_put = t_b - o_b                                        # item origin: its start -> the target
@@ -358,10 +372,10 @@ def plan_assist(plan: dict, block: List[dict], stance0, q0, home, log):
                 hwhat = "approach"
                 h_app = AL.interp(q0, hpath[0])
                 hwhat = "lift"
-                up = gh + [0.0, 0.0, lift]
-                h_up = AL.chain(hpath[-1], [gh, up], Rh) if lift > 1e-6 else [hpath[-1]]
+                up = gh + d_hold                              # the hand keeps its grip, the receiver travels
+                h_up = AL.chain(hpath[-1], [gh, gh + [0.0, 0.0, AS_LIFT_M], up], Rh) if lift > 1e-6 else [hpath[-1]]
                 hwhat = "lower"
-                h_dn = AL.chain(h_up[-1], [up, gh], Rh) if lift > 1e-6 else [h_up[-1]]
+                h_dn = AL.chain(h_up[-1], [up, gh + [0.0, 0.0, AS_LIFT_M], gh], Rh) if lift > 1e-6 else [h_up[-1]]
                 hwhat = "retreat"
                 zh = np.asarray(Rh.as_matrix()[:, 2], float)
                 h_back = AL.chain(h_dn[-1], [gh, gh - zh * AS_RETREAT_M], Rh)

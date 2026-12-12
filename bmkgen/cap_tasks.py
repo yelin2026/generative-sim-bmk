@@ -62,6 +62,18 @@ CAP_TEMPLATES: Dict[str, dict] = {
     "bim_box_lift": {"caps": ["BIM", "DEX"], "sampler": "bimanual", "card": "bimanual", "t_max": 240, "null": ["never_lifted"],
                      "skills": ["navigate(src)", "grasp2(obj)", "lift2(obj)", "navigate(dst)", "place2(obj, goal)", "release2(obj)"],
                      "desc": "open box wider than one gripper: both hands pinch opposite walls, lift, carry it sideways"},
+    "bim_hold_insert": {"caps": ["BIM", "DEX"], "sampler": "bim_hold", "card": "bim_hold_insert", "t_max": 300,
+                        "null": ["no_hold"],
+                        "skills": ["navigate(src)", "hold_steady(container)", "put_on(obj, container)",
+                                   "release_assist(obj)"],
+                        "desc": "BIM.HOLD_INSERT: the left hand lifts the receiver off the table and holds it there "
+                                "while the right hand drops the item into its bore"},
+    "bim_hold_cap": {"caps": ["BIM", "DEX"], "sampler": "bim_hold", "card": "bim_hold_cap", "t_max": 300,
+                     "null": ["no_hold"],
+                     "skills": ["navigate(src)", "hold_steady(container)", "put_on(obj, container)",
+                                "release_assist(obj)"],
+                     "desc": "BIM.HOLD_CAP: the left hand holds the cup steady on the table while the right hand "
+                             "sets its lid on the rim"},
     "bim_handover": {"caps": ["BIM", "DEX"], "sampler": "bim_handover", "card": "bim_handover", "t_max": 300,
                      "null": ["no_handover"],
                      "skills": ["navigate(src)", "handover(obj)", "place_in2(obj, container)", "release_hand(obj)"],
@@ -2789,6 +2801,62 @@ def _s_bimanual(S, tp):
     return L
 
 
+def _s_bim_hold(S, tp):
+    """bim_hold_insert / bim_hold_cap: the receiver on the left half of the table in front of a stance, the item on
+    the right half. One stance, no driving: the left hand holds the receiver (lifted for an insertion, on the table
+    for a lid) while the right hand brings the item to it. Reach is decided by the planner itself
+    (reach_check.HostPlanner.exact -> primitives.expand -> bim2.plan_assist)."""
+    np = _np()
+    S5 = _S5()
+    w, b = S.w, S.b
+    src = S.surf("src")
+    aid, cid = b["obj"], b["container"]
+    a, ca = w.asset(aid), w.asset(cid)
+    removed = w.scene_prims_of(aid) + w.scene_prims_of(cid)
+    inner = w.free_region(src, removed).buffer(-rules.PLACE_EDGE_MARGIN_M)
+    lat_m = float(b.get("lat_m", BIM_HO_LAT_M))
+    fx = b.get("fixed")
+    if fx:                       # bind.fixed {stance, at}: the layouts of a BMK keep the poses and change the assets
+        st = fixed_stance(S, src, fx)
+        plc = fixed_placements(S, src, st, fx, {aid: S.uprim(aid), cid: S.uprim(cid)})
+        plc = sorted(plc, key=lambda p: 0 if p.asset_id == aid else 1)
+    else:
+        cands = w.stances(src)
+        if not cands:
+            raise S5.SampleError(f"no stance at {src.name}")
+        for _ in range(200):
+            q = cands[int(S.rng.integers(len(cands)))]
+            st = (float(q["xy"][0]), float(q["xy"][1]), float(q["yaw"]))
+            fwd = np.array([math.cos(st[2]), math.sin(st[2])])
+            lat = np.array([-fwd[1], fwd[0]])
+            j = float(S.rng.uniform(-BIM_HO_JITTER_M, BIM_HO_JITTER_M))
+            for fd in np.arange(BIM_HO_FWD_M[0], BIM_HO_FWD_M[1], 0.02):
+                po = np.asarray(st[:2]) + fwd * (fd + j) - lat * lat_m        # item: the robot's right
+                pc = np.asarray(st[:2]) + fwd * (fd + j) + lat * lat_m        # receiver: its left
+                if inner.contains(S5.rect_poly(po, st[2], a.lo, a.hi)) \
+                        and inner.contains(S5.rect_poly(pc, st[2], ca.lo, ca.hi)):
+                    break
+            else:
+                continue
+            break
+        else:
+            raise S5.SampleError(f"no spot for the item and the receiver on {src.name}")
+        zo = w.plane_z(src, po) - a.lo[2] + 0.002
+        zc = w.plane_z(src, pc) - ca.lo[2] + 0.002
+        yaw = math.degrees(st[2])
+        plc = [S5.Placement(S.uprim(aid), aid, (round(float(po[0]), 4), round(float(po[1]), 4), round(float(zo), 4)),
+                            round(yaw, 2), src.name),
+               S5.Placement(S.uprim(cid), cid, (round(float(pc[0]), 4), round(float(pc[1]), 4), round(float(zc), 4)),
+                            round(yaw, 2), src.name)]
+    sites = [{"stance": S5._st(st), "targets": []}]
+    geo = _common_geo(S, src, st, plc[1].prim, ca)
+    L = S._layout(st, plc, sites, geo, removed=removed, primary=plc[0].xyz[:2])
+    L.params["targets"] = {"container": _container_target(S, ca, plc[1])}
+    L.params["card_objs"] = {"obj": plc[0].prim, "container": plc[1].prim}
+    return L
+
+
+BIM_HOLD_LIFT_CM = 2.0        # bim_hold_insert card: the receiver is held this high off the table
 BIM_HO_MIN_CM = 10.0           # bim_handover card: the item is this high above the table while both hands hold it
 BIM_HO_FWD_M = (0.50, 0.70)    # bim_handover: item / container centre ahead of the fixed stance
 BIM_HO_LAT_M = 0.22            # ... and this far to the right (item) / left (container) of the midline
@@ -3662,6 +3730,35 @@ def card(spec, assets, n_roles: dict) -> dict:
         fails = {"never_lifted": {"desc": "没用双手抬起来", "when": {"not": {"step_done": {"id": "lifted"}}}}}
         c = _hdr(spec, "basic", params, ["$obj"], instr)
         c.update(steps=steps, goal={"step_ok": {"id": "placed"}}, violations=VIOL, failure_tags={**fails, **_common_fail(["$obj"])})
+        return c
+    if kind in ("bim_hold_insert", "bim_hold_cap"):   # BIM-1 / BIM-3: one hand holds, the other works (bmkgen/bim2.py)
+        params = {"obj": _ref(cat(b["obj"])), "container": _ref(cat(b["container"])), "geo": {"type": "text"}}
+        lift = float(b.get("hold_lift_cm", BIM_HOLD_LIFT_CM if kind == "bim_hold_insert" else 0.0))
+        hold = {"holding": {"obj": "$container", "hand": "left"}}
+        if lift > 0:
+            hold = {"all": [hold, {"lifted": {"obj": "$container", "min_cm": lift}}]}
+        work = {"all": [hold, {"holding": {"obj": "$obj", "hand": "right"}},
+                        {"lifted": {"obj": "$obj", "min_cm": 3}}]}
+        if kind == "bim_hold_insert":
+            done = {"all": [_inbox("$obj", "$container"), {"released": {"obj": "$obj"}}]}
+            tag, desc = "not_in", "回合结束时物体不在承接件里"
+        else:
+            done = {"all": [{"on": {"a": "$obj", "b": "$container", "gap_cm": float(b.get("gap_cm", 2.0))}},
+                            {"centered": {"a": "$obj", "b": "$container", "max_cm": float(b.get("center_cm", 3.0))}},
+                            {"released": {"obj": "$obj"}}]}
+            tag, desc = "not_capped", "回合结束时盖子没有正着盖在杯口上"
+        steps = [{"id": "held", "expr": hold},
+                 {"id": "both_busy", "expr": work},
+                 {"id": "done", "expr": done, "hold_s": 1.0, "keep_until": "end"}]
+        fails = {"no_hold": {"desc": "左手自始至终没有扶住" + ("并抬起" if lift > 0 else "") + "承接件",
+                             "when": {"not": {"step_done": {"id": "held"}}}},
+                 "single_hand": {"desc": "没有一只手扶住、另一只手操作",
+                                 "when": {"not": {"step_done": {"id": "both_busy"}}}},
+                 tag: {"desc": desc, "when": {"not": done}}}
+        c = _hdr(spec, "basic", params, ["$obj", "$container"], instr)
+        c["order"] = "sequential"
+        c.update(steps=steps, goal={"step_ok": {"id": "done"}}, violations=VIOL,
+                 failure_tags={**fails, **_common_fail(["$obj", "$container"])})
         return c
     if kind == "bim_handover":                 # BIM-4: right hand -> left hand -> container (bmkgen/bim2.py)
         params = {"obj": _ref(cat(b["obj"])), "container": _ref(cat(b["container"])), "geo": {"type": "text"}}
