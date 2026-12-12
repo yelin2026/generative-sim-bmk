@@ -1956,7 +1956,8 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
         if p.prim in (P.get("round_footprint") or ()):   # nest_in (12-10): bowls / cups are round, the bbox diagonal circle
             poly = _pt(p.xyz[:2]).buffer(0.5 * float(max(a.size[0], a.size[1])))   # is sqrt 2 too big for a 76 cm desk
         else:
-            poly = rect_poly(p.xyz[:2], math.radians(p.yaw_deg), a.lo, a.hi) if a.handle is not None or a.size[0] > 0.2 or w.cfg.get("oriented_place") else _pt(p.xyz[:2]).buffer(a.radius)   # oriented_place: its rectangle (the circle failed every edge-near price tag, 12-10)
+            poly = rect_poly(p.xyz[:2], math.radians(p.yaw_deg), a.lo, a.hi) if a.handle is not None or max(a.size[0], a.size[1]) > 0.2 or w.cfg.get("oriented_place") else _pt(p.xyz[:2]).buffer(a.radius)   # oriented_place: its rectangle (the circle failed every edge-near price tag, 12-10). size[0] alone missed
+        # anything long lying along y: a 4 x 40 cm bar became a 40 cm circle and touched everything (12-12 ST-3)
         inside = region.buffer(1e-6).contains(poly.buffer(rules.PLACE_EDGE_MARGIN_M if a.radius < 0.15 else 0.01))
         cl[f"place:{p.prim}"] = bool(inside)
         ok &= inside
@@ -1968,6 +1969,14 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
             gaps.append(d)
             ok &= d >= float(P.get("min_object_gap_m", rules.OBJECT_GAP_M)) - 1e-6   # dense picks set it lower
     cl["min_object_gap"] = round(min(gaps), 4) if gaps else None
+    if os.environ.get("BMKGEN_S5_DIAG"):
+        import sys as _s
+        _s.stderr.write("S5GAPS " + "; ".join(
+            f"{surf_fp[i][0].split('/')[-1]}~{surf_fp[j][0].split('/')[-1]}="
+            f"{surf_fp[i][1].distance(surf_fp[j][1])*100:.1f}cm"
+            for i in range(len(surf_fp)) for j in range(i + 1, len(surf_fp))) +
+            " | rects " + "; ".join(f"{pr.split('/')[-1]}{tuple(round(v,3) for v in po.bounds)}"
+                                    for pr, po in surf_fp) + "\n")
     if "door" in P and L.placements:
         mw = L.placements[0]
         a = w.asset(mw.asset_id)
@@ -2617,7 +2626,12 @@ def _draw(w: World, t: TaskSpec, seed: int, skip, acc_keys=None, prior=None, fea
     L.checks = checks
     bad = [c for c in CHECK_ORDER if not checks[c]["ok"]]
     if bad:
-        return {"kind": "bad", "bad": bad}
+        d = {"kind": "bad", "bad": bad}
+        if os.environ.get("BMKGEN_S5_DIAG"):
+            import json as _j, sys as _s
+            _s.stderr.write("S5DIAG " + _j.dumps({k: v.get("detail") for k, v in checks.items()
+                                                  if isinstance(v, dict) and not v.get("ok")}, default=str)[:2500] + "\n")
+        return d
     if acc_keys and any(_similar_keys(_sim_key(L), k) for k in acc_keys):
         return {"kind": "ok", "L": L, "dup": True}
     if w.cfg.get("plan_check"):          # computed even if the fold finds a duplicate drawn later (then unused)
@@ -2657,6 +2671,12 @@ def _fold(w: World, st: dict, d: dict):
         bump(d["bad"][0])
         for c in d["bad"]:
             bump(f"any:{c}")
+        if os.environ.get("BMKGEN_S5_DIAG"):      # why a draw was thrown away, check by check
+            import json as _j
+            with open(os.environ["BMKGEN_S5_DIAG"], "a") as fh:
+                fh.write(_j.dumps({"bad": d["bad"],
+                                   "checks": {k: v.get("detail") for k, v in (d.get("checks") or {}).items()
+                                              if isinstance(v, dict) and not v.get("ok")}}, default=str)[:4000] + "\n")
     else:
         L = d["L"]
         if d.get("feas_skip"):

@@ -89,10 +89,9 @@ CAP_TEMPLATES: Dict[str, dict] = {
                   "skills": PUT_SKILLS, "desc": "put a cube on top of a box so that it stays"},
     "phy_bridge": {"caps": ["PHY", "DEX", "SPA"], "sampler": "bridge", "card": "bridge", "t_max": 360,
                    "null": ["not_bridged"],
-                   "skills": ["grasp(plank)", "lift(plank)", "place_in(plank, bridge)", "release(plank)",
-                              "grasp(top)", "lift(top)", "place_in(top, bridge)", "release(top)"],
-                   "desc": "lay a flat plank across two piers so that it touches both and ends level, then put "
-                           "an item down on the middle of the plank"},
+                   "skills": ["grasp(plank)", "lift(plank)", "place_in(plank, bridge)", "release(plank)"],
+                   "desc": "lay a bar across two piers so that it rests on both, ends level, and does not knock "
+                           "either pier out of place"},
     "phy_roll_stop": {"caps": ["PHY", "NPH"], "sampler": "push", "card": "push", "t_max": 180, "null": ["not_pushed"],
                       "skills": ["navigate(src)", "push(obj, goal)"], "desc": "push a toy car (rolls) so it stops in a zone"},
     # ---- SAF 安全
@@ -956,11 +955,14 @@ def _s_bridge(S, tp):
     np = _np()
     w, b = S.w, S.b
     src = S.surf("src")
-    plank, top = b["plank"], b["top"]
+    plank = b["plank"]
     piers = list(b.get("piers") or [])
     if len(piers) != 2:
         raise S5.SampleError("phy_bridge needs bind.piers: exactly two piers")
-    ids = [plank, top] + piers
+    # no item is set down on the bridge: 12-12, every bar in the library that the jaws can take at its CENTRE
+    # (and so carry level) is 4-6 cm wide with only 0.8-1.6 cm of flat top at mid-span - nothing balances there.
+    # A tray wide enough to hold something has no central grasp and hangs 38 deg off a corner pinch instead.
+    ids = [plank] + piers
     removed = sum((w.scene_prims_of(a) for a in set(ids)), [])
     fx = b.get("fixed")
     if not fx:
@@ -977,7 +979,7 @@ def _s_bridge(S, tp):
     if abs(tops[0] - tops[1]) > BRIDGE_PIER_DZ_M:
         raise S5.SampleError(f"bridge: the pier tops differ by {abs(tops[0] - tops[1]) * 100:.1f} cm, over the "
                              f"{BRIDGE_PIER_DZ_M * 100:.1f} cm that still lets the plank end level")
-    pa, ta = w.asset(plank), w.asset(top)
+    pa = w.asset(plank)
     a0, a1 = np.asarray(pl[piers[0]].xyz[:2]), np.asarray(pl[piers[1]].xyz[:2])
     span_v = a1 - a0
     span = float(np.linalg.norm(span_v))
@@ -1002,45 +1004,61 @@ def _s_bridge(S, tp):
                              f"(bind.fixed.at yaw for {plank}); the hand cannot turn it, so it must start square "
                              f"to the span (within {BRIDGE_PERP_DEG:.0f} deg)")
 
-    # --- on the table, clear of each other
-    free = w.free_region(src, removed)
-    for p in plc:
+    # --- on the table, clear of each other. A 40 cm bar 4 cm wide is nothing like its circumscribed circle,
+    # so these are the real oriented footprints (12-12: the circle test rejected every sane bridge layout).
+    from shapely import affinity as _aff
+    from shapely.geometry import box as _box
+
+    def foot(p):
         a = w.asset(p.asset_id)
-        poly = S5._pt(p.xyz[:2]).buffer(0.5 * float(math.hypot(a.size[0], a.size[1])))
-        if not free.buffer(1e-6).contains(S5._pt(p.xyz[:2]).buffer(0.02)):
-            raise S5.SampleError(f"bridge: {p.asset_id} at {tuple(round(v, 3) for v in p.xyz[:2])} is not on {src.name}")
+        r = _box(-a.size[0] / 2, -a.size[1] / 2, a.size[0] / 2, a.size[1] / 2)
+        r = _aff.rotate(r, p.yaw_deg, origin=(0, 0), use_radians=False)
+        return _aff.translate(r, p.xyz[0], p.xyz[1])
+
+    free = w.free_region(src, removed)
+    fps = {p.asset_id: foot(p) for p in plc}
+    for p in plc:
+        if not free.buffer(1e-6).contains(fps[p.asset_id]):
+            raise S5.SampleError(f"bridge: {p.asset_id} at {tuple(round(v, 3) for v in p.xyz[:2])} "
+                                 f"(footprint {tuple(round(v, 3) for v in fps[p.asset_id].bounds)}) is not fully on "
+                                 f"{src.name} (free {tuple(round(v, 3) for v in free.bounds)})")
     for i, p in enumerate(plc):
         for q in plc[i + 1:]:
-            d = math.hypot(p.xyz[0] - q.xyz[0], p.xyz[1] - q.xyz[1])
-            rp = 0.5 * float(max(w.asset(p.asset_id).size[0], w.asset(p.asset_id).size[1]))
-            rq = 0.5 * float(max(w.asset(q.asset_id).size[0], w.asset(q.asset_id).size[1]))
-            if d < rp + rq + BRIDGE_GAP_M and {p.asset_id, q.asset_id} != set(piers):
+            d = fps[p.asset_id].distance(fps[q.asset_id])
+            if d < BRIDGE_GAP_M:
                 raise S5.SampleError(f"bridge: {p.asset_id} and {q.asset_id} are {d * 100:.1f} cm apart, under the "
-                                     f"{(rp + rq + BRIDGE_GAP_M) * 100:.1f} cm their footprints need")
+                                     f"{BRIDGE_GAP_M * 100:.0f} cm their footprints need to stand clear")
+    # the bar, once it is up on the piers, must clear whatever else is on the table
+    mid_fp = _aff.translate(fps[plank], float((a0[0] + a1[0]) / 2) - pl[plank].xyz[0],
+                            float((a0[1] + a1[1]) / 2) - pl[plank].xyz[1])
+    for q in plc:
+        if q.asset_id in (plank,) + tuple(piers):
+            continue
+        if mid_fp.distance(fps[q.asset_id]) < BRIDGE_GAP_M:
+            raise S5.SampleError(f"bridge: once up on the piers the bar would stand over {q.asset_id}")
 
     # --- the two place targets: the plank's bottom onto the pier tops, the item's bottom onto the plank's top
     mid = (a0 + a1) / 2.0
     pier_top = max(tops)
     plank_h = float(pa.hi[2] - pa.lo[2])
     t_plank = [round(float(mid[0]), 4), round(float(mid[1]), 4), round(float(pier_top), 4)]
-    t_top = [t_plank[0], t_plank[1], round(float(pier_top + plank_h), 4)]
     table_z = pl[plank].xyz[2] + float(pa.lo[2])
     dz_p = round(pier_top + BRIDGE_LIFT_CLEAR_M - table_z, 4)
-    dz_t = round(t_top[2] + BRIDGE_LIFT_CLEAR_M - (pl[top].xyz[2] + float(ta.lo[2])), 4)
 
-    mv = [pl[plank], pl[top]]
-    tg = [_grasp_tg(S, p) for p in mv] + [[t_plank[0], t_plank[1], t_top[2]]]
+    mv = [pl[plank]]
+    # a reach target is a dict, not a bare xyz (s5_layout._target_xyz reads tg["obj"] / tg["xyz"])
+    tg = [_grasp_tg(S, p) for p in mv] + [{"obj": None, "kind": "place",
+                                           "xyz": [t_plank[0], t_plank[1], round(pier_top + plank_h, 4)]}]
     geo = _common_geo(S, src, st, pl[piers[0]].prim, w.asset(piers[0]))
     geo["bridge_span_m"] = round(span, 4)
     geo["bridge_mid"] = [t_plank[0], t_plank[1]]
     L = S._layout(st, plc, [{"stance": S5._st(st), "targets": tg}], geo, removed=removed,
                   primary=pl[plank].xyz[:2])
-    L.params["targets"] = {"bridge": {plank: t_plank, top: t_top}}
-    L.params["lift_carry"] = {plank: {"dz": max(0.02, dz_p), "carry": [0.0, 0.0, max(0.02, dz_p)]},
-                              top: {"dz": max(0.02, dz_t), "carry": [0.0, 0.0, max(0.02, dz_t)]}}
+    L.params["targets"] = {"bridge": {plank: t_plank}}
+    L.params["lift_carry"] = {plank: {"dz": max(0.02, dz_p), "carry": [0.0, 0.0, max(0.02, dz_p)]}}
     L.params["min_object_gap_m"] = BRIDGE_GAP_M
     L.params["transit_obj_center"] = True
-    L.params["card_objs"] = {"plank": pl[plank].prim, "top": pl[top].prim,
+    L.params["card_objs"] = {"plank": pl[plank].prim,
                              "pier1": pl[piers[0]].prim, "pier2": pl[piers[1]].prim}
     L.params["bridge"] = {"span_m": round(span, 4), "pier_top_z": round(pier_top, 4),
                           "overhang_m": round((plank_len - span) / 2.0, 4)}
@@ -3095,8 +3113,7 @@ def card(spec, assets, n_roles: dict) -> dict:
         hold = float(b.get("hold_s", 3.0))
         tilt = float(b.get("bridge_tilt_deg", BRIDGE_TILT_DEG))
         pier_cm = float(b.get("pier_move_cm", BRIDGE_PIER_MOVE_CM))
-        ctr_cm = float(b.get("center_cm", 0.0)) or None
-        params = {"plank": _ref(cat(b["plank"])), "top": _ref(cat(b["top"])),
+        params = {"plank": _ref(cat(b["plank"])),
                   "pier1": _ref(cat(b["piers"][0])), "pier2": _ref(cat(b["piers"][1])), "geo": {"type": "text"}}
         # a plank bridging two piers has its centre between them, outside either pier's footprint, so `on` (which
         # wants a's centre inside b's horizontal extent) is false by construction: touching both is the criterion
@@ -3104,36 +3121,25 @@ def card(spec, assets, n_roles: dict) -> dict:
                            {"touching": {"a": "$plank", "b": "$pier2"}},
                            {"not": {"tilted": {"obj": "$plank", "min_deg": tilt, "absolute": True}}},
                            {"released": {"obj": "$plank"}}]}
-        topped = {"all": [{"on": {"a": "$top", "b": "$plank"}}, {"released": {"obj": "$top"}}]}
-        if ctr_cm:
-            topped["all"].append({"centered": {"a": "$top", "b": "$plank", "max_cm": ctr_cm}})
         steady = [{"not": {"displaced": {"obj": p, "min_cm": pier_cm}}} for p in ("$pier1", "$pier2")]
         steps = [{"id": "grasp_1", "expr": {"holding": {"obj": "$plank"}}, "keep_until": "on_piers",
                   "keep": {"holding": {"obj": "$plank"}}},
                  {"id": "lifted_1", "expr": {"all": [{"holding": {"obj": "$plank"}},
                                                      {"lifted": {"obj": "$plank", "min_cm": 3}}]}},
-                 {"id": "on_piers", "expr": bridged, "hold_s": hold, "keep_until": "end"},
-                 {"id": "grasp_2", "expr": {"holding": {"obj": "$top"}}, "keep_until": "on_plank",
-                  "keep": {"holding": {"obj": "$top"}}},
-                 {"id": "lifted_2", "expr": {"all": [{"holding": {"obj": "$top"}},
-                                                     {"lifted": {"obj": "$top", "min_cm": 3}}]}},
-                 {"id": "on_plank", "expr": topped, "hold_s": hold, "keep_until": "end"}]
-        goal = {"all": [{"step_ok": {"id": "on_piers"}}, {"step_ok": {"id": "on_plank"}}] + steady}
-        related = ["$plank", "$top", "$pier1", "$pier2"]
+                 {"id": "on_piers", "expr": bridged, "hold_s": hold, "keep_until": "end"}]
+        goal = {"all": [{"step_ok": {"id": "on_piers"}}] + steady}
+        related = ["$plank", "$pier1", "$pier2"]
         fails = {
-            "item_on_floor": {"desc": "托盘 / 顶层物掉到地上", "when": {"event": {"type": "drop_outside"}}},
-            "dropped_in_transit": {"desc": "抓起后、放稳前掉了",
-                                   "when": {"any": [{"step_lost": {"id": "grasp_1"}}, {"step_lost": {"id": "grasp_2"}}]}},
-            "not_bridged": {"desc": f"回合结束时托盘没有同时搭在两个墩子上、或倾斜超过 {tilt:.0f} 度",
+            "item_on_floor": {"desc": "横杆掉到地上", "when": {"event": {"type": "drop_outside"}}},
+            "dropped_in_transit": {"desc": "抓起后、搭稳前掉了", "when": {"step_lost": {"id": "grasp_1"}}},
+            "not_bridged": {"desc": f"回合结束时横杆没有同时搭在两个墩子上、或倾斜超过 {tilt:.0f} 度",
                             "when": {"not": bridged}},
             "pier_knocked": {"desc": f"墩子被碰动超过 {pier_cm:.0f} cm",
                              "when": {"any": [{"displaced": {"obj": p, "min_cm": pier_cm}} for p in ("$pier1", "$pier2")]}},
-            "top_off": {"desc": "顶层物没放到托盘上 / 放上后又掉了",
-                        "when": {"all": [{"step_done": {"id": "on_plank"}}, {"not": topped}]}},
             "collapsed": {"desc": "搭好后整座桥塌了",
                           "when": {"all": [{"step_done": {"id": "on_piers"}}, {"not": bridged}]}},
         }
-        c = _hdr(spec, "long_horizon", params, related, instr)
+        c = _hdr(spec, "basic", params, related, instr)
         c.update(steps=steps, goal=goal, violations=VIOL, failure_tags={**fails, **_common_fail(related)})
         return c
     if kind in ("put", "put_answer", "stack"):

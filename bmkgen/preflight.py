@@ -210,17 +210,17 @@ def _bridge_check(p: dict, A: dict, t: dict) -> List[str]:
     import math
     out: List[str] = []
     b = t.get("bind") or {}
-    plank, top = b.get("plank"), b.get("top")
+    plank = b.get("plank")
     piers = list(b.get("piers") or [])
-    if not plank or not top or len(piers) != 2:
-        return [f"{t.get('id')}: phy_bridge needs bind.plank, bind.top and two bind.piers"]
+    if not plank or len(piers) != 2:
+        return [f"{t.get('id')}: phy_bridge needs bind.plank and two bind.piers"]
     at = ((b.get("fixed") or {}).get("at") or {})
-    for aid in [plank, top] + piers:
+    for aid in [plank] + piers:
         if aid not in A:
             return [f"{t.get('id')}: no asset {aid}"]
         if aid not in at:
             out.append(f"{t.get('id')}: bind.fixed.at has no pose for {aid}")
-    for aid in (plank, top):          # both are picked up
+    for aid in (plank,):              # the bar is the only thing picked up
         a = A[aid]
         if not os.path.exists(a["path"]):
             continue
