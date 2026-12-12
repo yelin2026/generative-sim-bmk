@@ -42,6 +42,8 @@ HO_PICK_FRAC = 0.55      # a level picking grasp: this far up the item's height 
                          # so a tall item does not pivot in the jaws)
 HO_RECV_FRAC = 0.25      # the receiving hand under a top-down pick: this far up the item
 HO_PAD_GAP_M = 0.045     # two level grasps: how far apart their pads stay
+HO_LONG_RATIO = 1.8      # an item this much longer than it is wide is handed over end to end: the two hands take
+HO_LONG_FRAC = 0.25      # ... points this far either side of its centre along that axis, instead of its middle
 HO_CARRY_YAWS_DEG = (0.0, 30.0, -30.0, 60.0, -60.0, 90.0, -90.0)   # the receiving hand may turn about the vertical
                          # while it carries the item away (the grip is on the item's own axis, so it stays put): the
                          # orientation that takes the item in the air between both arms is rarely the one that
@@ -60,6 +62,19 @@ HO_PICK_GRASPS = (([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]), ([1.0, 0.0, 0.0], [0.0, 1.
 HO_TIP_CLEAR_M = 0.03    # a receiving hand from above: its fingertips stay this far over the picking pads
 
 
+def _long_axis(g0, stance, size):
+    """(index of the item's long horizontal axis, the offset either hand keeps from its centre, the sign that puts
+    the picking hand's end on the robot's right, the axis as a base-frame xy unit vector), or (None, 0, 0, None)
+    for a compact item: a screwdriver or a box far longer than it is wide is taken by its two ends, not twice in
+    the middle, and the picking (right) hand takes the end on its own side so the arms do not cross"""
+    i = 0 if size[0] >= size[1] else 1
+    if float(size[i]) < HO_LONG_RATIO * float(size[1 - i]):
+        return None, 0.0, 0.0, None
+    psi = math.radians(float(g0.get("yaw", 0.0)) - float(stance[2]))
+    u = (math.cos(psi), math.sin(psi)) if i == 0 else (-math.sin(psi), math.cos(psi))
+    return i, HO_LONG_FRAC * float(size[i]), (-1.0 if u[1] > 0 else 1.0), u
+
+
 def _pick_steps(g0, stance, size, frac=HO_PICK_FRAC):
     """the item on the table as grasp steps: its own (top-down) grasp first -- a tall item hangs stably under a
     top-down grip, while a level grip below its centre of mass lets it pivot in the jaws (12-11 L0: the can tilted
@@ -68,13 +83,17 @@ def _pick_steps(g0, stance, size, frac=HO_PICK_FRAC):
     # a top-down grasp of its own, not the asset's first one: s1's own list starts at a body grasp low on the item,
     # and a level grip below the centre of mass lets a tall item pivot in the jaws (12-11 L0: the can hung over and
     # the receiving gripper closed on air at the item's axis). The grasp clamps put the hand just under its top.
-    out = [dict(g0, op="grasp", grasps=[{"pos": [0.0, 0.0, 0.0], "approach": [0.0, 0.0, -1.0],
+    i, d, sgn, _u = _long_axis(g0, stance, size)
+    off = [0.0, 0.0, 0.0]
+    if i is not None:
+        off[i] = sgn * d                 # the picking hand takes the end on the robot's own side (item frame)
+    out = [dict(g0, op="grasp", grasps=[{"pos": [off[0], off[1], 0.0], "approach": [0.0, 0.0, -1.0],
                                          "closing": [1.0, 0.0, 0.0], "kind": "top", "score": 1.0,
                                          "width_m": float(min(size[0], size[1]))}])]
     for app, clo in HO_PICK_GRASPS:
         w = float(size[1] if abs(clo[1]) > 0.5 else size[0])
         out.append(dict(g0, yaw=float(stance[2]), round=False, lie=None, shelf=None, side_fwd=None, grasp_pref=None,
-                        grasps=[{"pos": [0.0, 0.0, -bo + frac * float(size[2])], "approach": list(app),
+                        grasps=[{"pos": [off[0], off[1], -bo + frac * float(size[2])], "approach": list(app),
                                  "closing": list(clo), "kind": "side", "score": 1.0, "width_m": w}]))
     return out
 
@@ -97,13 +116,19 @@ def _recv_steps(g0, ho_w, stance, size, pstep, pick_h, frac=HO_RECV_FRAC):
     bo, h = float(g0["bottom_offset"]), float(size[2])
     w = float(size[1] if abs(float(clo[1])) > 0.5 else size[0])
 
-    def step(a, up, kind):
+    def step(a, up, kind, off=(0.0, 0.0)):
         return dict(g0, xyz=[float(v) for v in ho_w], yaw=float(stance[2]), bottom_offset=None, round=False,
                     op="handover", lie=None, shelf=None, side_fwd=None, container=None, grasp_pref=None,
-                    grasps=[{"pos": [0.0, 0.0, -bo + up], "approach": list(a), "closing": [float(v) for v in clo],
-                             "kind": kind, "score": 1.0, "width_m": w}])
+                    grasps=[{"pos": [float(off[0]), float(off[1]), -bo + up], "approach": list(a),
+                             "closing": [float(v) for v in clo], "kind": kind, "score": 1.0, "width_m": w}])
 
     out = []
+    li, d, sgn, u = _long_axis(g0, stance, size)
+    if li is not None:
+        # end to end: the same grasp as the picking hand, at the item's other end (the receiving step reads its
+        # vectors in the base frame, so the long axis comes back as a base-frame direction)
+        kind = "top" if float(app[2]) < -0.9 else "side"
+        out.append(step(app, max(pick_h, 0.015), kind, off=(-sgn * d * u[0], -sgn * d * u[1])))
     if float(app[2]) < -0.9:              # picked from above: take it level, as high under the picking fingertips
         up = min(pick_h - tip_depth_measured(w) - 0.02, h - 0.015)   # as the item allows (a higher grip carries
         if up >= 0.015:                                              # better and clears a container rim sooner)
