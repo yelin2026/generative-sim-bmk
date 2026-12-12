@@ -19,7 +19,7 @@ assets:
   # 纸杯 6.25 cm 才有余量；内腔 5.4 cm，装得下 4 cm 的积木
   - {id: bowl, path: "{assets_root}/simready/objects/real2sim/real2sim_31d1e7d1350f4d53a5c8ca807b34ada2/asset.usda",
      provided: {annotation: {category: cup, name_zh: 纸杯, aliases: [paper cup],
-                             container_inner: {lo: [-0.027, -0.027, -0.034], hi: [0.027, 0.027, 0.0375]}}}}
+                             container_inner: {lo: [-0.027, -0.027, 0.005], hi: [0.027, 0.027, 0.0776]}}}}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
@@ -36,7 +36,7 @@ tasks:
     # 固定位姿（站位坐标系：前方 m、左方 m、相对朝向 deg）；BIM-4 的 3 个 layout 共用这组数，只换资产
     - {id: bim1_hold_insert, template: bim_hold_insert, src: S03,
        bind: {obj: can, container: bowl, release_dz: 0.012, assist_mode: insert, hold_lift_m: 0.04,
-              fixed: {stance: [-5.7112, -0.2299, 99.53], at: {can: [0.657, -0.26, 0.0], bowl: [0.657, 0.10, 0.0]}}},
+              fixed: {stance: [-5.7112, -0.2299, 99.53], at: {can: [0.657, -0.26, 0.0], bowl: [0.55, 0.02, 0.0]}}},
        name_zh: "BIM-1 持座插入：左手端起纸杯，右手把积木放进去",
        zh: ["用左手把纸杯从桌面端起来拿稳，再用右手把红色小积木放进纸杯里"],
        en: ["Lift the paper cup off the table with your left hand and hold it there, then drop the small red block into it with your right hand."]}

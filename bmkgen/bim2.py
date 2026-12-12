@@ -299,7 +299,7 @@ AS_HOLD_LAT_M = 0.26     # reach it too), and no further left than this (the hol
                          # These only clamp a receiver that starts out of reach: a held receiver is lifted where
                          # it stands. Moving it 5 cm sideways cost 3-9 cm of slip in the grip (12-12 BIM-1) and
                          # the oracle aims the working hand at the planned pose, not the real one.
-AS_HOLD_UP_M = 0.14      # ... this high above the table
+AS_HOLD_UP_M = 0.045     # ... this high above the table
 # the holding hand grips the receiver level: from the robot's own left first (pads fore-aft), then reaching forward
 AS_HOLD_GRASPS = (([0.0, -1.0, 0.0], [1.0, 0.0, 0.0]), ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]))
 
