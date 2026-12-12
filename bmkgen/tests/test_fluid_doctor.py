@@ -79,3 +79,24 @@ def test_the_pour_knobs_are_in_the_catalogue_and_clamped():
     assert "pour_tilt_deg" in KNOBS and "pour_hold_pts" in KNOBS
     assert validate_knobs({"pour_tilt_deg": 999, "pour_hold_pts": 3})[0] == {"pour_tilt_deg": 150.0,
                                                                             "pour_hold_pts": 20}
+
+
+def test_the_live_pose_wins_over_the_layout(tmp_path):
+    """12-12 LIQ-2 L0: the stream pushed the bowl 6 cm; measured against the layout the water read 0.93 inside,
+    against the pose the run ended with 0.62 - and 0.62 is what the judge said."""
+    water = [(0.3, 0.0, 0.76)] * 100
+    run = _run(tmp_path, water)
+    lay = _layout()
+    assert D.fluid_follow(run, lay)["in_dst"] == 1.0
+    moved = D.fluid_follow(run, lay, {"Cup": [0.0, 0.0, 0.76], "Target": [0.42, 0.0, 0.76]})
+    assert moved["in_dst"] == 0.0 and moved["spilled"] == 1.0
+
+
+def test_a_receiver_the_stream_pushed_away_is_its_own_failure(tmp_path):
+    water = [(0.3, 0.0, 0.76)] * 60 + [(0.46, 0.0, 0.72)] * 40
+    ev = {"run_dir": _run(tmp_path, water), "layout_json": _layout(), "objects": {},
+          "objects_world": {"Cup": [0.0, 0.0, 0.76], "Target": [0.36, 0.0, 0.76]},
+          "result": {"failure_tags": ["spilled", "goal_unmet:fluid_le"], "checkpoints": {}}}
+    c = D.classify(ev)
+    assert c["type"] == "fluid_receiver_pushed"
+    assert D.rule_patch({"grasps": [{}]}, c, [])["patch"] == {"pour_lip_back_m": 0.03}

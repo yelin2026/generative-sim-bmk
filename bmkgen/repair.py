@@ -65,6 +65,13 @@ KNOBS = {
                       "about": "pour: how far the source is turned over (default primitives.POUR_TILT_DEG 105; a wide "
                                "shallow mug keeps a tenth of its water at 105 and empties at 135). Raise it when the "
                                "water that is left sits in the source, never to chase a spill"},
+    "pour_lip_back_m": {"type": "float", "lo": 0.0, "hi": 0.08,
+                        "about": "pour: keep the lip this far back towards the source so the stream lands mid-mouth "
+                                 "(tasks.pour.lip_back_m). Raise it when the jet hits the far wall and shoves the "
+                                 "receiver away"},
+    "pour_late_drop_m": {"type": "float", "lo": 0.0, "hi": 0.06,
+                         "about": "pour: lower the lip by this much past 90 deg (tasks.pour.late_drop_m) - a shorter "
+                                  "fall carries less momentum into the receiver"},
     "pour_hold_pts": {"type": "int", "lo": 20, "hi": 400,
                       "about": "pour: waypoints held at full tilt (default primitives.POUR_HOLD_PTS 50, body grasp "
                                "100). Raise it when the water is still running when the episode ends"},

@@ -590,6 +590,10 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                 steps[-1]["tilt_deg"] = float(rp["pour_tilt_deg"])
             if rp.get("pour_hold_pts") is not None:
                 steps[-1]["hold_pts"] = int(rp["pour_hold_pts"])
+            if rp.get("pour_lip_back_m") is not None:
+                steps[-1]["lip_back"] = float(rp["pour_lip_back_m"])
+            if rp.get("pour_late_drop_m") is not None:
+                steps[-1]["late_drop"] = float(rp["pour_late_drop_m"])
             for x in steps:                               # the grasp of the jug: side pinch on the handle
                 if x.get("op") == "grasp" and x.get("asset_id") == aid and mode == "body":
                     x["grasp_pref"] = "pour"              # round container held around its body (no pre-shape)

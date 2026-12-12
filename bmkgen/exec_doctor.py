@@ -160,7 +160,7 @@ def evidence(out: Path, pmap: list, task_id: str, layout: str) -> dict:
     if rd:
         tj = _jl(rd / "targets.json") or {}
         end = (tj.get("objects") if isinstance(tj, dict) else None) or {}
-    moved = {}
+    moved, world = {}, {}
     if stance is not None:
         from .primitives import _yaw_to_base
         z_of = {}
@@ -183,8 +183,16 @@ def evidence(out: Path, pmap: list, task_id: str, layout: str) -> dict:
                 moved[name]["dz_m"] = round(dz - off, 3)
                 moved[name]["on_floor"] = bool(moved[name]["end_base"][2] < -0.2)
                 moved[name]["moved_m"] = round(math.hypot(moved[name]["moved_xy_m"], dz - off), 3)
+            # the same end poses back in the world frame (targets.json is the base frame of the last stance, its z
+            # off by the constant `off` above): the judge measures the water against where the containers ACTUALLY
+            # are, and a receiver nudged by the pour moves its cavity with it
+            from .primitives import _base_to_world
+            for name in list(moved):
+                w = _base_to_world(stance, [end[name][:3]])[0]
+                world[name] = [round(float(w[0]), 4), round(float(w[1]), 4), round(float(w[2] - off), 4)]
     ev["objects"] = moved
     ev["layout_json"] = L                 # world-frame placements: the particle record is in the world frame too
+    ev["objects_world"] = world           # ... and where the objects ended up, same frame
     # physics of the grasped assets
     phys = {}
     for g in grasps:
@@ -208,29 +216,52 @@ def evidence(out: Path, pmap: list, task_id: str, layout: str) -> dict:
 
 
 # ----------------------------------------------------------------------------------------------------- 2. classify
-def _pose_of(name: Optional[str], layout: Optional[dict]):
-    """world pose of the binding's object in the layout. The binding names the prim as s6 built it (CupS3), the
-    layout the asset (cup_s3) or, in a style-transferred layout, still the anchor's (cup): match on letters and
-    digits, exactly first, then on the longer of the two being the other's prefix."""
-    if not name or not layout:
+def _pose_of(name: Optional[str], layout: Optional[dict], world: Optional[dict] = None):
+    """world pose of the binding's object: where it ENDED if the run says (`world`, from targets.json), else where
+    the layout put it. The judge measures the water against the live pose, so a receiver the pour nudged - or one
+    that settled a centimetre - moves its cavity with it; measuring against the layout then reads a spill that the
+    judge does not see, or hides one it does (12-12 LIQ-2 L0: 0.93 in the bowl by the layout pose, 0.62 by the
+    judge's).
+
+    The binding names the prim as s6 built it (CupS3), the layout the asset (cup_s3) or, in a style-transferred
+    layout, still the anchor's (cup): match on letters and digits, exactly first, then on prefixes."""
+    if not name:
         return None
-    def norm(x):
-        return "".join(c for c in str(x).lower() if c.isalnum())
-    want = norm(name)
-    cands = []
+    if world:
+        hit = _match(name, {k: v for k, v in world.items()})
+        if hit is not None:
+            return hit
+    if not layout:
+        return None
+    by_key = {}
     for p in layout.get("placements") or []:
         for key in (Path(p.get("prim", "")).name, p.get("asset_id")):
-            k = norm(key)
-            if not k or not p.get("xyz"):
-                continue
-            if k == want:
-                return p["xyz"]
-            if want.startswith(k) or k.startswith(want):
-                cands.append((len(k), p["xyz"]))
+            if key and p.get("xyz"):
+                by_key[key] = p["xyz"]
+    return _match(name, by_key)
+
+
+def _norm(x) -> str:
+    return "".join(c for c in str(x).lower() if c.isalnum())
+
+
+def _match(name: str, poses: dict):
+    """the pose whose key is `name` on letters and digits, else the longest key that is a prefix of it (or it of)"""
+    want = _norm(name)
+    cands = []
+    for key, xyz in (poses or {}).items():
+        k = _norm(key)
+        if not k or xyz is None:
+            continue
+        if k == want:
+            return list(xyz)
+        if want.startswith(k) or k.startswith(want):
+            cands.append((len(k), list(xyz)))
     return max(cands)[1] if cands else None
 
 
-def fluid_follow(run_dir: Optional[str], layout: Optional[dict] = None) -> Optional[dict]:
+def fluid_follow(run_dir: Optional[str], layout: Optional[dict] = None,
+                 world: Optional[dict] = None) -> Optional[dict]:
     """water vs container from the judge hook's particle record (hook/*/fluid_particles.{json,bin}, 5 Hz) and the
     binding the hook judged by (hook/*/meta.json bindings.geo.fluid): how far the median particle moved, the share
     that ended scattered, and - when the layout poses are there and the containers did not move - the judge's own
@@ -262,8 +293,8 @@ def fluid_follow(run_dir: Optional[str], layout: Optional[dict] = None) -> Optio
         out = float((np.linalg.norm(P1[:, :2] - m1[:2], axis=1) > 0.06).mean())
         r = {"water_moved_m": round(float(np.linalg.norm(m1 - m0)), 3), "scattered_end": round(out, 3), "frames": k}
         geo = (_jl(js[-1].parent / "meta.json") or {}).get("bindings", {}).get("geo", {}).get("fluid")
-        src = _pose_of(geo.get("src") if geo else None, layout)
-        dst = _pose_of(geo.get("dst") if geo else None, layout)
+        src = _pose_of(geo.get("src") if geo else None, layout, world)
+        dst = _pose_of(geo.get("dst") if geo else None, layout, world)
         # self-check: at t = 0 every particle is in the source, so the layout pose that belongs to this run sits
         # under the water. A stale layout file (style transfer rewrites it; the run kept the older build's prim
         # names) would otherwise be measured against the wrong object and read as a huge spill.
@@ -292,6 +323,22 @@ def fluid_follow(run_dir: Optional[str], layout: Optional[dict] = None) -> Optio
         return {"error": f"{type(e).__name__}: {e}"[:200]}
 
 
+def _receiver_moved(ev: dict) -> Optional[float]:
+    """how far the pour's receiver ended from where the layout put it (metres), from the world-frame end poses"""
+    w = ev.get("objects_world") or {}
+    lay = {p.get("asset_id") or Path(p.get("prim", "")).name: p.get("xyz")
+           for p in (ev.get("layout_json") or {}).get("placements") or []}
+    best = None
+    for name, end in w.items():
+        if not _norm(name).startswith(("target", "container", "receiver", "bowl")):
+            continue
+        p0 = _match(name, lay)
+        if p0 and end:
+            best = max(best or 0.0, math.hypot(end[0] - p0[0], end[1] - p0[1]))
+    return round(best, 3) if best is not None else None
+
+
+RECEIVER_PUSHED_M = 0.03     # the receiver this far from its layout pose = the stream pushed it, not a bad aim
 UNDER_FLOOR_SHARE = 0.5      # this much of the "spilled" water resting just under the receiver floor = a binding fault
 NOT_EMPTIED_SHARE = 0.08     # this much still in the source at the end = the tilt did not empty it
 
@@ -312,9 +359,10 @@ def classify(ev: dict) -> dict:
     first_fail = next((t.split(":", 1)[1] for t in tags if t.startswith("first_fail:")), None)
     all_cps = bool(cps) and all(v is not None for v in cps.values())
     if "spilled" in tags or "too_little" in tags or any(u.startswith("fluid") for u in unmet):
-        ff = fluid_follow(ev.get("run_dir"), ev.get("layout_json")) or {}
+        ff = fluid_follow(ev.get("run_dir"), ev.get("layout_json"), ev.get("objects_world")) or {}
         objs = ev.get("objects") or {}
         cmove = max((v.get("moved_m") or 0.0 for v in objs.values()), default=0.0)
+        dmove = _receiver_moved(ev)
         facts.append(f"judge: fluid goal unmet {unmet}; container moved {cmove:.2f} m; particles {ff}")
         leak = bool(ff.get("water_moved_m") is not None and cmove > 0.2 and ff["water_moved_m"] < 0.05)
         under = ff.get("under_floor")
@@ -328,6 +376,11 @@ def classify(ev: dict) -> dict:
             facts.append(f"{100 * under:.0f} % of the 'spilled' water rests inside the receiver's radius just under "
                          f"the floor fluid.cavity measured (median {ff.get('spill_xy_to_dst_m')} m off its axis): "
                          f"the pour landed, the binding's floor pad is short")
+        elif dmove is not None and dmove >= RECEIVER_PUSHED_M and ff.get("spilled", 0) > 0.1:
+            typ = "fluid_receiver_pushed"
+            facts.append(f"the receiver ended {100 * dmove:.0f} cm from where the layout put it and "
+                         f"{100 * ff['spilled']:.0f} % of the water is outside it: the stream shoved it away as it "
+                         f"poured, so the water lands where it used to be (pour_lip_back_m / pour_late_drop_m)")
         elif ff.get("in_src", 0) >= NOT_EMPTIED_SHARE and "too_little" in tags:
             typ = "fluid_not_emptied"
             facts.append(f"{100 * ff['in_src']:.0f} % of the water never left the source: the tilt did not empty it "
@@ -418,6 +471,10 @@ def rule_patch(ev: dict, cls: dict, tried: List[dict]) -> Optional[dict]:
                       "slipped while turning upright: grasp nearer the centre (half the grip_up lever), slow pace"))
     if cls["type"] == "fluid_spill":
         cands.append(({"slow": True}, "water spilled while the container moved: slow pace on every arm segment"))
+    if cls["type"] == "fluid_receiver_pushed":
+        cands.append(({"pour_lip_back_m": 0.03}, "the stream pushed the receiver: aim it nearer the mouth's centre"))
+        cands.append(({"pour_lip_back_m": 0.03, "pour_late_drop_m": 0.03},
+                      "... and pour from lower, so the water carries less momentum into it"))
     if cls["type"] == "fluid_not_emptied":
         tilt = float(((ev.get("repair_in_plan") or {}).get("pour_tilt_deg")) or 105.0)
         cands.append(({"pour_tilt_deg": min(round(tilt + 30.0), 150.0)},

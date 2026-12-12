@@ -63,7 +63,13 @@ doctor 的 `fluid_follow` 会按绑定的圆柱重算末帧的 `in_src / in_dst 
 | `fluid_judge_floor` | ≥ 50 % 的"洒出"水贴着接收容器底 | 判定/绑定问题，调 `CAVITY_FLOOR_PAD_M` 或修容器内腔测量，重建 s6 —— 任何 plan 旋钮都没用 |
 | `fluid_not_emptied` | 末帧 ≥ 8 % 的水还在源容器 | 倾角 / 保持时长：`pour_tilt_deg`、`pour_hold_pts` |
 | `fluid_container_leak` | 容器动了但水没跟着 | 资产：重跑 `tools/fluid_prep.py` |
+| `fluid_receiver_pushed` | 接收容器末态离布局位置 ≥ 3 cm 且洒出 > 10 % | 水流把碗推走了，后面的水落在原位置：`pour_lip_back_m`（把落点拉向碗口中心）、`pour_late_drop_m`（倒得更低）|
 | `fluid_spill` | 其余 | 真洒了：减速 `slow`、改预倒位点、换资产对 |
+
+**比例一定要按容器的实时位姿算，不能用布局位姿。** 判定器用的是回合里容器当前的位置，碗被水流推走 5 cm，
+它的内腔也跟着走；拿布局位姿去量会得出完全不同的结论（12-12 LIQ-2 L0：布局位姿 0.93 在碗里，实时位姿 0.62，
+判定器给的就是 0.62）。`fluid_follow` 读 `targets.json` 的末态位姿（经 `_base_to_world` 转回世界系）优先，
+取不到才退回布局位姿。
 
 `fluid_follow` 还有一道自检：t=0 时所有水都在源容器里，如果布局文件里的源位置离水 > 5 cm，说明布局文件
 和这次运行的构建对不上（样式迁移会重写布局），此时不给比例，只报 `pose_mismatch_m`——别拿它下结论，重建重跑。
