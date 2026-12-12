@@ -1989,6 +1989,7 @@ def _grasp_candidates(step, stance):
 PUSH_CLEAR_M = 0.04          # fingertip / tool edge starts this far behind the object's face
 PUSH_STOP_M = 0.012          # ... and stops this far short of the goal (the object keeps sliding a little)
 PUSH_ABOVE_M = 0.10          # pre-push / post-push height above the contact line
+PUSH_STOP_MIN_M = 0.006      # a stroke needs at least this much predicted travel to get a push_stop
 BOUNDS_SLACK_M = 0.012       # how far past spec.bounds a single stroke may still take the object
 TOOL_CLEAR_M = 0.008         # held tool: its bottom runs this high over the support (layout.params.tool_clear_m)
 
@@ -2167,6 +2168,9 @@ def stroke_stop(spec, stroke):
     g = np.asarray(stroke["pose_after"], float)[:2]
     d = np.asarray(stroke["dir"], float)[:2]
     d = d / max(1e-9, float(np.linalg.norm(d)))
+    now = np.asarray(stroke.get("pose_before") or [0.0, 0.0, 0.0], float)[:2]
+    if float(np.dot(np.asarray(g, float) - now, d)) < PUSH_STOP_MIN_M:
+        return None          # the stroke mostly turns the object: let it run its planned length
     return {"obj": spec.get("obj"),
             "goal": [float(st[0] + c * g[0] - s_ * g[1]), float(st[1] + s_ * g[0] + c * g[1])],
             "dir": [float(c * d[0] - s_ * d[1]), float(s_ * d[0] + c * d[1])],
