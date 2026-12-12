@@ -13,11 +13,12 @@ scene:
   freeze_props: true
   flat_supports: true
 assets:
-  - {id: can, path: "{assets_root}/objects/benchmark/medicine_bottle/benchmark_medicine_bottle_000/Aligned.usda",
-     provided: {annotation: {category: bottle, name_zh: 药瓶, aliases: [medicine bottle, pill bottle]}}}
-  - {id: bowl, path: "{assets_root}/objects/nine_fine/ring_cup_holder/Aligned.usda",
-     provided: {annotation: {category: holder, name_zh: 杯托, aliases: [cup holder, bottle holder],
-                             container_inner: {lo: [-0.020, -0.020, -0.0145], hi: [0.020, 0.020, 0.0205]}}}}
+  - {id: can, path: "{assets_root}/objects/benchmark/building_blocks/benchmark_building_blocks_073/Aligned.usda",
+     provided: {annotation: {category: block, name_zh: 小积木, aliases: [small block, small red cube]}}}
+  # 笔筒外径 7 cm（夹爪开口 8.96 cm，端得住），内腔 6 cm，装得下 4 cm 的积木；杯托外径 8.8 cm 夹不住
+  - {id: bowl, path: "{assets_root}/objects/iros/pen_cup/iros_pen_cup_000/Aligned.usda",
+     provided: {annotation: {category: pen_holder, name_zh: 笔筒, aliases: [pen holder, pen cup],
+                             container_inner: {lo: [-0.030, -0.030, -0.042], hi: [0.030, 0.030, 0.0456]}}}}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
@@ -35,9 +36,9 @@ tasks:
     - {id: bim1_hold_insert, template: bim_hold_insert, src: S03,
        bind: {obj: can, container: bowl, release_dz: 0.012, assist_mode: insert, hold_lift_m: 0.04,
               fixed: {stance: [-5.7112, -0.2299, 99.53], at: {can: [0.657, -0.22, 0.0], bowl: [0.657, 0.22, 0.0]}}},
-       name_zh: "BIM-1 持座插入：左手端起杯托，右手把药瓶插进去",
-       zh: ["用左手把杯托从桌面端起来拿稳，再用右手把药瓶竖着放进杯托里"],
-       en: ["Lift the cup holder off the table with your left hand and hold it there, then put the medicine bottle upright into it with your right hand."]}
+       name_zh: "BIM-1 持座插入：左手端起笔筒，右手把积木放进去",
+       zh: ["用左手把笔筒从桌面端起来拿稳，再用右手把红色小积木放进笔筒里"],
+       en: ["Lift the pen holder off the table with your left hand and hold it there, then drop the small red block into it with your right hand."]}
 layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 30, irm: false}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 25420}}
@@ -48,4 +49,4 @@ external:
   bmk_repo: "{bmk_repo}"
   bmk_mirror: "{bmk_mirror}"
   genie_sim: "{genie_sim}"
-report: {name_zh: "BIM-1 持座插入（替代资产）药瓶 -> 杯托"}
+report: {name_zh: "BIM-1 持座插入（替代资产）积木 -> 笔筒"}

@@ -409,8 +409,11 @@ def plan_assist(plan: dict, block: List[dict], stance0, q0, home, log):
                         q = tr[-1]
                         return _jt(tr, name, slow=slow)
 
+                    # the oracle drives the plan's own arm (right) or both at once, so the holding (left) hand can
+                    # only be closed by closing both -- and the working hand has to be opened again before it goes
+                    # for the item (12-12 BIM-1: it reached the bottle with its jaws already shut)
                     out += [seg("as_hold_approach", AL, h_app, slow=False), seg("as_hold_take", AL, hpath),
-                            _both("closed", 4), _both("closed", 2)]
+                            _both("closed", 4), _both("closed", 2), _grip("open", 2)]
                     if lift > 1e-6:
                         out.append(seg("as_hold_lift", AL, h_up))
                     out += [seg("as_put_approach", AR, r_app, slow=False), seg("as_put_descend", AR, r_down),
