@@ -1,0 +1,47 @@
+# 精细操作 ST-2 三层叠套 L1（陶土花盆），台球房西墙边橡木边桌，机器人不动（12-12）
+name: fine_st2_l1
+out: "{assets_root}/bmkgen_out/20261210_fine/fine_st2_l1"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/external/robowild/billiards_fine/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/external/robowild/billiards_fine/bmk/genie_g2
+  genie_scene_usd: simready/scenes/external/robowild/billiards_fine/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+  enable_collisions: true
+assets:
+  - {id: cup_big, path: "{assets_root}/objects/behavior1k_dec/plant_pot/gtnmis/usd/gtnmis.usd", keep_colliders: true, provided: {annotation: {mass_kg: 0.5}}}
+  - {id: cup_mid, path: "{assets_root}/objects/behavior1k_dec/plant_pot/gtnmis/usd/gtnmis.usd", keep_colliders: true, scale: 0.58, rim_grasps: {depth_m: 0.016}, provided: {annotation: {mass_kg: 0.16}}}
+  - {id: cup_small, path: "{assets_root}/objects/behavior1k_dec/plant_pot/gtnmis/usd/gtnmis.usd", keep_colliders: true, scale: 0.336, rim_grasps: {body: true, depth_m: 0.012}, provided: {annotation: {mass_kg: 0.06}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    # 固定位姿（站位坐标系：前方 m、左方 m、相对朝向 deg）；同一 BMK 的 3 个 layout 共用这组数，只换资产
+    - {id: st2_nest_stack, template: nest_in, src: S02,
+       bind: {objs: [cup_mid, cup_small], container: cup_big, release_dz: 0.012, hold_s: 2.0,
+              fixed: {stance: [-1.65, 1.82, 180.0], at: {cup_big: [0.72, -0.16, 0.0], cup_mid: [0.555, -0.385, 0.0], cup_small: [0.535, 0.025, 0.0]}}},
+       name_zh: "ST-2 三层叠套", zh: ["把三个花盆由大到小叠套成一摞：先把中号放进大号，再把小号放进中号"],
+       en: ["Stack the three flower pots: put the medium one into the big one, then the small one into the medium one."]}
+layout: {host: gpu4, per_task: 1, min_layouts: 1, n_try: 30, irm: false}
+physics: {host: gpu4}
+accept: {oracle: {port_base: 26760}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "精细操作 ST-2 三层叠套 L1（陶土花盆）"}
