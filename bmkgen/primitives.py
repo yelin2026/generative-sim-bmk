@@ -2186,7 +2186,12 @@ def door_push_points(s, stance, dz: float = 0.0):
     back = pts[-1] - np.r_[d * DOOR_PUSH_BACK_M, 0.0]
     post = back + [0, 0, DOOR_PUSH_UP_M]
     pre = pts[0] + [0, 0, DOOR_PUSH_UP_M]
-    return pre, pts, back, post, (a0, a1)
+    # the fingertips ride `off` clear of the leaf plane, which is itself an angle about the hinge: at the handle
+    # radius this microwave's 4.95 cm offset is 8.3 deg. Without it the executor paces the hand onto the arc angle
+    # the leaf is at and the fingers only graze it (12-12: a whole sweep moved the door 0.4 deg)
+    r_end = W if on_handle else W * DOOR_PUSH_R[1]
+    phi = math.degrees(math.atan2(abs(off), max(0.05, r_end))) * (1.0 if s["to"] != "open" else -1.0)
+    return pre, pts, back, post, (a0, a1, phi)
 
 
 def door_push_dirs(pts):
@@ -2301,7 +2306,7 @@ def _plan_door_push(arm, s, stance, q, log=print):
     errs = []
     for dz in DOOR_PUSH_DZ:
       try:
-        pre, pts, back, post, (_a0, _a1) = door_push_points(s, stance, dz)
+        pre, pts, back, post, (_a0, _a1, _phi) = door_push_points(s, stance, dz)
       except PlanError as e:
         errs.append(str(e)[:80])
         continue
@@ -2328,8 +2333,8 @@ def _plan_door_push(arm, s, stance, q, log=print):
                           # and stops when it is shut. Open loop, the arc either overshot into the leaf or stopped
                           # short of the judged 5 deg, because the door does not follow the planned angle (12-12)
                           dpj["joint_track"] = {"joint": f"{s['obj']}.door", "alt": f"{s['obj']}.joint0",
-                                                "a0": _a0, "a1": _a1, "to": float(s["to_deg"]),
-                                                "tol": DOOR_CLOSE_TOL_DEG}
+                                                "a0": _a0, "a1": _a1, "phi": _phi,
+                                                "to": float(s["to_deg"]), "tol": DOOR_CLOSE_TOL_DEG}
                       uj = _jt(up, "push_up")
                       if dpj.get("joint_track"):     # the sweep may stop anywhere along the arc: retreat from there
                           uj["lift_from_here"] = DOOR_PUSH_UP_M

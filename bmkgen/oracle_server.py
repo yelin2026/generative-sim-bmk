@@ -269,7 +269,7 @@ def null_step(q):
 
 
 TOUCHDOWN_DZ_M = 0.003     # place 'down' with touchdown: the held item rose this much relative to the hand -> stop
-JOINT_TRACK_GAP_DEG = 8.0      # the hand may stand this far ahead of the door along the sweep, and no further.
+JOINT_TRACK_GAP_DEG = 5.0      # the fingertips may press this far INTO the leaf, and no further.
                                # It is also the push: the executor tracks positions, so the lead IS the force. At
                                # 3 deg (1.8 cm at the handle radius) the fingertips rested on the leaf and moved it
                                # 0.4 deg in a whole sweep; the hinge needs 1.5 N.m to break away (12-12)
@@ -544,8 +544,13 @@ def step(req):
                 # and 12-12 the door sat 15 deg inside that, further than the lead - the hand stopped short of the
                 # leaf, the door never moved, and the sweep gave up without ever touching it
                 a0, a1 = float(jtk["a0"]), float(jtk["a1"])
-                gap = float(jtk.get("gap", JOINT_TRACK_GAP_DEG)) * (-1.0 if a1 < a0 else 1.0)
-                f = (cur + gap - a0) / (a1 - a0) if abs(a1 - a0) > 1e-6 else 1.0
+                d = -1.0 if a1 < a0 else 1.0
+                # phi: the fingertips ride clear of the leaf plane, which is itself an angle about the hinge, so the
+                # arc angle that puts them ON the leaf is cur - phi. The lead is measured from there (12-12: without
+                # phi an 8 deg lead landed the fingers 0.3 deg off the leaf and the sweep pushed nothing)
+                a_hit = cur - float(jtk.get("phi", 0.0))
+                a_allow = a_hit + d * float(jtk.get("gap", JOINT_TRACK_GAP_DEG))
+                f = (a_allow - a0) / (a1 - a0) if abs(a1 - a0) > 1e-6 else 1.0
                 kcap = int(round(min(1.0, max(0.0, f)) * len(traj)))
                 st["jt_cur"] = cur
         nxt = traj[st["k"]:min(st["k"] + per, max(st["k"], kcap))]
