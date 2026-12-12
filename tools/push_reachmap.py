@@ -23,8 +23,7 @@ def main():
     w = S5.World(ctx)
     tasks, _ = S5.load_tasks(ctx)
     t = tasks[0]
-    d = S5._draw(w, t, 1, {})
-    L = d["L"]
+    L = S5.Sampler(w, t, np.random.default_rng(1)).sample()   # the checks may fail: this is a probe
     plan = PR.build_plan(t, L, None, w.metas(), w.rc)
     s = next(x for x in plan["steps"] if x["op"] in ("push_pose", "push"))
     spec = PR.push_pose_spec(s, plan["start"]) if s["op"] == "push_pose" else None
