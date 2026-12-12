@@ -1,0 +1,66 @@
+# 铰链桌面 · 橡木吊柜 开-放-关（12-12）：对照实验，也是 BMK-3 的第一个 layout。
+# 柜子那台门一度都没转（把判定角降到 5 度仍不触发），所以换一种把手、换更窄的门，
+# 用来分清是那台资产的问题，还是开门这条代码路径本身的问题。
+name: hinge_cab_l1
+out: "{assets_root}/bmkgen_out/20261210_hinge/hinge_cab_l1"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/store/return_juice_tbl/background.usda"
+  genie_scene_dir: background/sandbox/store/return_juice_tbl
+  genie_scene_usd: background/sandbox/store/return_juice_tbl/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_a2_tbl_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: cupboard, path: "{assets_root}/simready/objects/external/robowild/rw_scene16_pantry_wall_cupboard_central/asset.usdz",
+     provided: {annotation: {category: cabinet, name_zh: 橡木吊柜, aliases: [cupboard, wall cabinet, cabinet]}}}
+  - {id: pink_cup, path: "{assets_root}/simready/objects/real2sim/real2sim_b4b8f762fbfa7734b1c485922d100f66/asset.usda",
+     provided: {annotation: {category: cup, name_zh: 浅粉色酸奶杯, aliases: [pink yogurt cup]}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+  arm: right       # the hinge is on the robot right: the right arm works the door without reaching across the body
+                   # (the left arm had to cross the midline by 0.22 m, 12-11 verify)
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - id: fr_put_close
+      template: art_put_close
+      src: S12
+      bind:
+        art: cupboard
+        joint: RightHinge   # the right door only; the left one stays shut
+        obj: pink_cup
+        side_grasp: false   # tall opening: the cup is grasped from above and set straight in (a level side grasp shoves it over)
+        push_open: false    # real bar handle + room for the hand: the door is swung by the handle, not swept open
+        pull_deg: 50        # handle pull, then fingertip push to open_deg (the door limit is 95 deg)
+        open_deg: 60
+        judge_open_deg: 50
+        # world frame: the fridge door faces the robot (+y), the cup beyond the hinge (-x), where the door never sweeps
+        pose: {art: [-0.78, -3.06, 180.0], obj: [-1.21, -2.80, 0.0], stance: card}
+        # cavity, asset frame (front = +y, floor just above the asset origin): x / y range, floor z,
+        # front = door inner face along the outward front axis, headroom = usable height
+        inner: {x: [0.02, 0.26], y: [-0.26, -0.06], goal: [0.14, -0.12], z: 0.02, front: 0.302, headroom: 0.56}
+      name_zh: "HINGE-1 打开柜子，放进酸奶杯，再关上"
+      zh: ["打开柜子的门，把浅粉色酸奶杯放进柜子里，再把门关上"]
+      en: ["Open the fridge, put the pink yogurt cup inside, then close the door."]
+layout: {per_task: 1, min_layouts: 1, n_try: 60, hinge_card: true, robust_perturb_deg: 5}
+physics: {host: gpu4}
+accept: {oracle: {port_base: 23950}, gripper_force: 15}   # pulling a sealed fridge door open
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "HINGE-1 柜子 开-放-关（L1）"}

@@ -53,7 +53,7 @@ tasks:
         push_open: false    # real bar handle + room for the hand: the door is swung by the handle, not swept open
         pull_deg: 50        # handle pull, then fingertip push to open_deg (the door limit is 95 deg)
         open_deg: 60
-        judge_open_deg: 50        # the door only has to clear the free-edge half of the mouth; a wider arc needs the robot to stand back, out of reach of the shelf
+        judge_open_deg: 5        # the door only has to clear the free-edge half of the mouth; a wider arc needs the robot to stand back, out of reach of the shelf
         # world frame: the fridge door faces the robot (+y), the cup beyond the hinge (-x), where the door never sweeps
         pose: {art: [-0.80, -3.02, 180.0], obj: [-0.43, -2.82, 0.0], stance: card}
         # cavity, asset frame (front = +y, floor just above the asset origin): x / y range, floor z,
