@@ -52,7 +52,12 @@ def _pick_steps(g0, stance, size, frac=HO_PICK_FRAC):
     top-down grip, while a level grip below its centre of mass lets it pivot in the jaws (12-11 L0: the can tilted
     away and the receiving gripper closed on air) -- then one per HO_PICK_GRASPS level approach (base frame)"""
     bo = float(g0["bottom_offset"])
-    out = [dict(g0, op="grasp")] if g0.get("grasps") else []
+    # a top-down grasp of its own, not the asset's first one: s1's own list starts at a body grasp low on the item,
+    # and a level grip below the centre of mass lets a tall item pivot in the jaws (12-11 L0: the can hung over and
+    # the receiving gripper closed on air at the item's axis). The grasp clamps put the hand just under its top.
+    out = [dict(g0, op="grasp", grasps=[{"pos": [0.0, 0.0, 0.0], "approach": [0.0, 0.0, -1.0],
+                                         "closing": [1.0, 0.0, 0.0], "kind": "top", "score": 1.0,
+                                         "width_m": float(min(size[0], size[1]))}])]
     for app, clo in HO_PICK_GRASPS:
         w = float(size[1] if abs(clo[1]) > 0.5 else size[0])
         out.append(dict(g0, yaw=float(stance[2]), round=False, lie=None, shelf=None, side_fwd=None, grasp_pref=None,
@@ -86,9 +91,9 @@ def _recv_steps(g0, ho_w, stance, size, pstep, pick_h, frac=HO_RECV_FRAC):
                              "kind": kind, "score": 1.0, "width_m": w}])
 
     out = []
-    if float(app[2]) < -0.9:              # picked from above: take it level, under the picking fingertips
-        up = min(frac * h, pick_h - tip_depth_measured(w) - 0.02)
-        if up >= 0.015:
+    if float(app[2]) < -0.9:              # picked from above: take it level, as high under the picking fingertips
+        up = min(pick_h - tip_depth_measured(w) - 0.02, h - 0.015)   # as the item allows (a higher grip carries
+        if up >= 0.015:                                              # better and clears a container rim sooner)
             out += [step([0.0, -1.0, 0.0], up, "side"), step([0.0, 1.0, 0.0], up, "side")]
         return out
     if abs(float(app[1])) > 0.5:          # picked from one side: take it level from the other

@@ -20,10 +20,13 @@ def _block():
             {"op": "release_hand"}]
 
 
-def test_pick_grasps_are_level_and_leave_the_top_free():
+def test_pick_grasps_start_from_above_then_level():
     steps = bim2._pick_steps(_step(), [0.0, 0.0, 0.0], SIZE)
-    assert len(steps) == len(bim2.HO_PICK_GRASPS)
-    for st in steps:
+    assert len(steps) == 1 + len(bim2.HO_PICK_GRASPS)
+    top = steps[0]["grasps"][0]
+    assert top["approach"] == [0.0, 0.0, -1.0] and top["kind"] == "top"   # a tall item hangs stably under it
+    assert top["width_m"] == min(SIZE[0], SIZE[1]) and steps[0]["op"] == "grasp"
+    for st in steps[1:]:
         gr = st["grasps"][0]
         assert gr["approach"][2] == 0.0 and gr["kind"] == "side"          # level: nothing above the item
         assert abs(gr["pos"][2] - (-SIZE[2] / 2 + bim2.HO_PICK_FRAC * SIZE[2])) < 1e-9
@@ -125,6 +128,7 @@ def test_grip_order_matches_the_oracle(monkeypatch):
     monkeypatch.setattr(bim2, "_grasp_candidates",
                         lambda st, stance: [(np.zeros(3), _R(), np.zeros(3))])
     plan = {"arm": "right", "ik_cfg": "x", "init_state": {"init_arm": [0.0] * 14, "body_state": [0] * 5}}
+    monkeypatch.setattr(bim2, "_recv_steps", lambda *a, **k: [{"grasps": [{"kind": "side"}]}])
     out, stance, q = bim2.plan_handover(plan, _block(), [0.0, 0.0, 0.0], np.zeros(14), np.zeros(14), lambda m: None)
     grips = [(s["grip"], bool(s.get("both"))) for s in out if s["kind"] == "grip"]
     assert grips == [("closed", False), ("closed", False), ("closed", True), ("closed", True),
