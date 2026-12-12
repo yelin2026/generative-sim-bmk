@@ -145,6 +145,20 @@ def idle_cap(t: float, idle_t, idle_max: float) -> bool:
     return idle_t is not None and idle_max > 0 and t >= idle_t + idle_max
 
 
+def may_stop(held: bool, static: bool, t: float, idle_t, grace: float, idle_max: float, hold_ff: bool = True) -> bool:
+    """may the judge be fast-forwarded from here? (the early-stop decision, free of Isaac so it can be tested)
+
+    held: the judge is inside a hold window (the goal holds and is being timed); static: the scene has settled.
+    A moving scene is cut only idle_max sim seconds after the idle signal (idle_cap), and a hold window is never
+    cut while the scene moves - replaying a static frame is what a settled hold would have seen anyway, a moving
+    one is not. hold_ff False restores the pre-12-12 behaviour: a hold window is never fast-forwarded."""
+    if idle_t is None or t < idle_t + grace:
+        return False
+    if held:
+        return static and hold_ff
+    return static or idle_cap(t, idle_t, idle_max)
+
+
 def patch_early_stop(idle_file: str) -> None:
     sys.path.insert(0, PKG_ROOT)
     from bmkgen import judge_replay as JR
@@ -186,9 +200,7 @@ def patch_early_stop(idle_file: str) -> None:
                 return done
             fl = list(frames)
             forced = not JR.is_static(fl)
-            if in_hold(j) and (forced or not hold_ff):
-                return done                        # a hold window is only fast-forwarded from a scene that has settled
-            if forced and not idle_cap(s.t, st["idle_t"], idle_max):
+            if not may_stop(in_hold(j), not forced, s.t, st["idle_t"], grace, idle_max, hold_ff):
                 return done
             rate = JR.steps_per_s(fl, default=float(getattr(j, "control_hz", None) or 30.0))
             t0 = time.time()
