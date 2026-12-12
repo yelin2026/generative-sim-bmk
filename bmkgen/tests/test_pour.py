@@ -226,3 +226,15 @@ def test_pour_feasible_drops_the_pairs_that_cost_an_acceptance(monkeypatch):
 def test_pour_feasible_only_gates_the_grasp_for_a_body_grasp(monkeypatch):
     assert _feas(monkeypatch, 0.12, 0.03, 0.09, grasp="side")["ok"]
     assert not _feas(monkeypatch, 0.12, 0.03, 0.09, grasp="body")["ok"]
+def test_the_receiver_floor_pad_covers_resting_particles():
+    """12-12 LIQ-2: water resting in the bowl sat 3-8 mm below the measured inner floor and counted as spilled,
+    failing all three layouts. The pad has to clear that; the source keeps a tighter one."""
+    from bmkgen import fluid as F
+    src = {"c": [0.0, 0.0], "r_in": 0.035, "r_ring": 0.044, "r_out": 0.06, "floor": -0.04, "mouth": 0.10, "top": 0.10}
+    dst = {"c": [0.0, 0.0], "r_in": 0.0845, "r_ring": 0.09, "r_out": 0.136, "floor": -0.0259, "mouth": 0.0661,
+           "top": 0.0661}
+    g = F.geo_fluid({}, "Cup", "Target", src, dst, 1000)
+    assert g["dst_cav"]["z0"] == -0.0459            # floor - 0.02: 8 mm of resting particles fit
+    assert dst["floor"] - g["dst_cav"]["z0"] >= 0.008
+    assert g["src_env"]["z0"] == -0.05              # floor - 0.01, tighter: a puddle at the cup's base is a spill
+    assert 0 < src["floor"] - g["src_env"]["z0"] < dst["floor"] - g["dst_cav"]["z0"]

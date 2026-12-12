@@ -39,6 +39,13 @@ WALL_PREFIX = "Wall_"
 ENV_PAD_M = 0.015                          # source envelope: body wall ring + this, floor - 3 mm .. rim + 3x this
                                            # (a puddle on the table beside the jug is outside it: spilled)
 CAVITY_RIM_PAD_M = 0.01                    # receiver: particles up to this above the rim still count as inside
+CAVITY_FLOOR_PAD_M = 0.02                  # ... and down to this below its measured inner floor. Resting PBD
+# particles sit with their centres under the mesh floor (contact offset + particle radius, and `cavity` reads the
+# inner floor of the wall ring, which a thick base lifts): 12-12 LIQ-2 pooled ~21 % of the water 3-8 mm under the
+# bowl's floor and the judge called it spilled, failing all three layouts of a pour that had visibly worked. Nothing
+# can be below a container's floor and inside its radius without being in the container, so the pad is free.
+SRC_FLOOR_PAD_M = 0.01                     # the source gets half of it: it is put back on the table at the end, and
+# too deep a floor would count a puddle at its base as still-in-the-cup, understating the spill.
 DIAG_PAD_M = 0.03                          # spill diagnostics (fluid.spill_at_src / _at_dst / _low)
 
 
@@ -214,8 +221,9 @@ def geo_fluid(cfg: dict, src_obj: str, dst_obj: str, src_cav: dict, dst_cav: dic
     return {"particles": f"/Workspace/Fluid/{liquid_name}/{PARTICLES_REL}", "count": int(count),
             "src": src_obj, "dst": dst_obj,
             "src_env": {"c": src_cav["c"], "r": round(src_cav.get("r_ring", src_cav["r_out"]) + ENV_PAD_M, 4),
-                        "z0": round(src_cav["floor"] - 0.003, 4), "z1": round(src_cav["top"] + 3 * ENV_PAD_M, 4)},
-            **({"dst_cav": {"c": dst_cav["c"], "r": dst_cav["r_in"], "z0": round(dst_cav["floor"] - 0.005, 4),
+                        "z0": round(src_cav["floor"] - SRC_FLOOR_PAD_M, 4),
+                        "z1": round(src_cav["top"] + 3 * ENV_PAD_M, 4)},
+            **({"dst_cav": {"c": dst_cav["c"], "r": dst_cav["r_in"], "z0": round(dst_cav["floor"] - CAVITY_FLOOR_PAD_M, 4),
                             "z1": round(dst_cav["mouth"] + CAVITY_RIM_PAD_M, 4)}, "dst_r_out": dst_cav["r_out"]}
                if dst_cav else {})}
 
