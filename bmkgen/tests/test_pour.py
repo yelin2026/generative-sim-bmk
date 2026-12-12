@@ -238,3 +238,21 @@ def test_the_receiver_floor_pad_covers_resting_particles():
     assert dst["floor"] - g["dst_cav"]["z0"] >= 0.008
     assert g["src_env"]["z0"] == -0.05              # floor - 0.01, tighter: a puddle at the cup's base is a spill
     assert 0 < src["floor"] - g["src_env"]["z0"] < dst["floor"] - g["dst_cav"]["z0"]
+
+
+def test_the_pre_pour_standoff_clears_a_wide_bowl():
+    """12-12 LIQ-2 L0: a 21.6 cm bowl read 9.6 cm of outer radius (fluid.cavity's r_out measures the CAVITY), and the
+    mug's handle reached 7.0 cm from its centre while its lip reached 5.0, so the pre-pour pose parked the mug on the
+    bowl's rim: states.jsonl shows contacts ['Cup', 'Target'] from t=27.8 s at up to 98 N and 6 cm of shove, all with
+    the water still in the cup. The standoff has to clear both bodies, measured from the source's widest point."""
+    mug = AssetMeta("mug", "x", "/nonexistent.usda", size_m=(0.14, 0.10, 0.10),
+                    grasps=[Grasp((0.0, -0.05, 0.05), (0, 1, 0), (1, 0, 0), 0.015, kind="pinch")])
+    bowl = AssetMeta("bowl", "x", "/nonexistent.usda", size_m=(0.216, 0.216, 0.114))
+    s = primitives.pour_step("mug", "bowl", Placement("/World/Objects/mug", "mug", (1.0, 0.0, 0.76), 0.0, "t"),
+                             Placement("/World/Objects/bowl", "bowl", (1.0, 0.3, 0.76), 0.0, "t"),
+                             {"mug": mug, "bowl": bowl}, mode="body")
+    r_src, r_dst = max(mug.size_m[:2]) / 2, max(bowl.size_m[:2]) / 2
+    r_lip = math.hypot(s["lip_local"][0], s["lip_local"][1])
+    # the source centre sits pre_back + r_lip from the mouth centre: that has to clear both radii
+    assert s["pre_back"] + r_lip - r_src - r_dst == pytest.approx(primitives.POUR_RIM_CLEAR_M, abs=1e-3)
+    assert primitives._r_out(bowl, "bowl", {}) == pytest.approx(0.108)      # the shell, never the cavity

@@ -896,16 +896,14 @@ POUR_RIM_CLEAR_M = 0.015      # body grasp: pre-pour lip this far outside the re
 
 
 def _r_out(ra, hid, assets) -> float:
-    """the receiver's outer radius in the pour direction. fluid.cavity's r_out is the distance to the *corner* of the
-    bounding box, so it overstates a round container by sqrt(2) (12-12 LIQ-2: a 9.1 x 7.2 cm coffee cup read 6.76 cm
-    instead of 3.7 cm, pushing the pre-pour lip 3 cm too far back; a 24 x 21 cm mixing bowl would read 16 cm). The
-    footprint's half-width is exact for a round body and right for a handled one too (the handle is one axis)."""
-    bb = max(ra.size_m[0], ra.size_m[1]) / 2 if ra else 0.06
-    try:
-        from .genie_task import fluid_cavity
-        return min(float(fluid_cavity(ra.usd)["r_out"]), bb)
-    except Exception:  # noqa: BLE001
-        return bb
+    """the receiver's outer *shell* radius: how far the pre-pour source must stay from the mouth centre not to touch
+    it. The footprint's half-width is exact for a round body and right for a handled one too (the handle is one axis).
+    fluid.cavity's r_out measures the cavity, not the shell, and is the distance to the *corner* of its bounding box:
+    it both overstates a handled cup by sqrt(2) (12-12 LIQ-2: a 9.1 x 7.2 cm coffee cup read 6.76 cm instead of
+    3.7 cm) and understates a thick-walled bowl (LIQ-2 L0: a 21.6 cm bowl read 9.6 cm instead of 10.8 cm, so the
+    pre-pour cup stood ON its rim -- contacts ['Cup','Target'] from t=27.8 s with up to 98 N, 6 cm of shove, all
+    before a drop was poured). Neither container's cavity says anything about its outside, so do not read it here."""
+    return max(ra.size_m[0], ra.size_m[1]) / 2 if ra else 0.06
 
 
 def pour_clearance(H: float, mouth_h: float, r_out: float):
@@ -969,6 +967,13 @@ def pour_step(aid, hid, src_pl, dst_pl, assets, mode: str = "side") -> dict:
     if mode == "body":
         clear, pre_up, pre_back, desc = pour_clearance(hi[2] - lo[2], dst_pl.xyz[2] + mouth - (src_pl.xyz[2] + lo[2]),
                                                        _r_out(ra, hid, assets))
+        # the lip is the source's rim point, but a handle / spout reaches further: the standoff is measured from the
+        # source's widest point, or the part sticking out past the lip rests on the receiver (12-12 LIQ-2 L0: the mug's
+        # footprint is 14.0 x 10.4 cm, lip 4.4 cm out, so 3.2 cm of it hung over the bowl's rim at the pre-pour pose)
+        # both radii are measured from the asset origin, which s0 puts at the footprint's bbox centre (schema
+        # AssetMeta.usd): the cavity centre is a different origin, and mixing the two costs a centimetre of standoff
+        r_src = max(sa.size_m[0], sa.size_m[1]) / 2 if sa else 0.05
+        pre_back = round(pre_back + max(0.0, r_src - math.hypot(lip[0], lip[1])), 4)
     return {"op": "pour", "obj": aid, "container": hid, "mouth": [c[0], c[1], dst_pl.xyz[2] + mouth],
             "lip_local": [round(v, 4) for v in lip], "spout_local": [round(d[0], 4), round(d[1], 4)],
             "obj_yaw": src_pl.yaw_deg, "obj_xyz": list(src_pl.xyz), "tilt_deg": POUR_TILT_DEG,

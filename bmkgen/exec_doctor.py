@@ -219,8 +219,35 @@ def evidence(out: Path, pmap: list, task_id: str, layout: str) -> dict:
                                      for i, r in enumerate(res)]}
     ev["physics"] = phys
     ev["fluid_goal"] = _fluid_goal(art, task_id)
+    ev["pour_standoff"] = _pour_standoff(art, task_id, layout, run_dir)
     ev["overrides_now"] = (_jl(art / "repair" / "oracle_overrides" / task_id / f"{layout}.json") or {}).get("overrides")
     return ev
+
+
+def _pour_standoff(art: Path, task_id: str, layout: str, run_dir) -> Optional[dict]:
+    """how much clear air the plan leaves between the source and the receiver at the pre-pour pose, where the source
+    hangs over the receiver's mouth untilted. Negative = the source stands on the receiver's rim and shoves it long
+    before a drop is poured, which no pour knob can undo (12-12 LIQ-2 L0: -2.2 cm, and states.jsonl has
+    contacts ['Cup', 'Target'] from t=27.8 s at up to 98 N while the water was all still in the cup)."""
+    try:
+        plan = _jl(art / "s6_build" / task_id / f"{layout}_plan.json") or {}
+        steps = plan.get("steps") if isinstance(plan, dict) else plan
+        st = next((x for x in (steps or []) if isinstance(x, dict) and x.get("op") == "pour"), None)
+        if not st or st.get("pre_back") is None:
+            return None
+        sz = (_jl(Path(run_dir) / "targets.json") or {}).get("objects_size") or {}
+        rad = {k: [max(float(v[0]), float(v[1])) / 2] for k, v in sz.items() if len(v) >= 2}
+        r_src, r_dst = _match(st.get("obj", ""), rad), _match(st.get("container", ""), rad)
+        if not r_src or not r_dst:
+            return None
+        r_src, r_dst = r_src[0], r_dst[0]
+        lip = st.get("lip_local") or [0.0, 0.0, 0.0]        # asset frame; s0 puts the origin at the bbox centre
+        r_lip = math.hypot(lip[0], lip[1])
+        return {"pre_back_m": round(float(st["pre_back"]), 4), "r_lip_m": round(r_lip, 4),
+                "r_source_m": round(r_src, 4), "r_receiver_m": round(r_dst, 4),
+                "margin_m": round(float(st["pre_back"]) + r_lip - r_src - r_dst, 4)}
+    except Exception:  # noqa: BLE001 - evidence is best effort
+        return None
 
 
 # ----------------------------------------------------------------------------------------------------- 2. classify
@@ -372,6 +399,7 @@ def _receiver_moved(ev: dict) -> Optional[float]:
 
 
 RECEIVER_PUSHED_M = 0.03     # the receiver this far from its layout pose = the stream pushed it, not a bad aim
+STANDOFF_MIN_M = 0.005       # ... as long as the plan left the source clear of it to begin with
 UNDER_FLOOR_SHARE = 0.5      # this much of the "spilled" water resting just under the receiver floor = a binding fault
 NOT_EMPTIED_SHARE = 0.08     # this much still in the source at the end = the tilt did not empty it
 NOT_EMPTIED_SPILL = 0.1      # ... as long as no more than this much went anywhere else
@@ -420,6 +448,15 @@ def classify(ev: dict) -> dict:
             facts.append(f"{100 * under:.0f} % of the 'spilled' water rests inside the receiver's radius just under "
                          f"the floor fluid.cavity measured (median {ff.get('spill_xy_to_dst_m')} m off its axis): "
                          f"the pour landed, the binding's floor pad is short")
+        elif (dmove is not None and dmove >= RECEIVER_PUSHED_M
+              and ((ev.get("pour_standoff") or {}).get("margin_m") is not None)
+              and ev["pour_standoff"]["margin_m"] < STANDOFF_MIN_M):
+            # a receiver that moved is not evidence of a stream pushing it when the plan parks the source ON it
+            typ = "fluid_standoff_short"
+            facts.append(f"the receiver ended {100 * dmove:.0f} cm from its layout pose, but the pre-pour pose leaves "
+                         f"only {100 * ev['pour_standoff']['margin_m']:.1f} cm between the two bodies "
+                         f"({ev['pour_standoff']}): the source rests on the receiver before any water moves, so the "
+                         f"shove is the arm's, not the stream's")
         elif dmove is not None and dmove >= RECEIVER_PUSHED_M and ff.get("spilled", 0) > 0.1:
             typ = "fluid_receiver_pushed"
             facts.append(f"the receiver ended {100 * dmove:.0f} cm from where the layout put it and "
@@ -499,6 +536,10 @@ NO_KNOB_TYPES = {
                           "check what it measured against (the live object poses from targets.json, not the layout; "
                           "a layout file rewritten since the run; a binding changed by a rebuild)",
     "fluid_container_leak": "asset: the container's fluid colliders leak (regenerate with tools/fluid_prep.py)",
+    "fluid_standoff_short": "geometry, not the plan knobs: the pre-pour standoff (primitives.pour_clearance / "
+                            "_r_out, plus the source's own overhang) is shorter than the two bodies' radii, so the "
+                            "source stands on the receiver. Rebuild (s6) after fixing the standoff - every pour knob "
+                            "only changes what happens AFTER the contact",
     "fluid_judge_floor": "judging, not the plan: the water is in the receiver, below the floor fluid.cavity measures. "
                          "Raise bmkgen.fluid.CAVITY_FLOOR_PAD_M (2 cm since 12-12) or fix the receiver's cavity "
                          "measurement, then rebuild (s6) and rerun - no plan knob can help",

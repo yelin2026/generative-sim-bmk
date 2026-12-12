@@ -127,3 +127,42 @@ def test_the_goal_thresholds_come_from_the_card(tmp_path):
 
 def test_the_agent_is_told_to_read_end_poses_not_the_layout():
     assert "end pose" in D.AGENT_SYSTEM and "layout is only where it started" in D.AGENT_SYSTEM
+
+
+def _plan_run(tmp: Path, water, pre_back: float):
+    """a run dir plus the artifacts the standoff check reads: the pour step's plan and the episode's object sizes"""
+    run = Path(_run(tmp / "run", water))
+    (run / "targets.json").write_text(json.dumps({"objects_size": {"Cup": [0.14, 0.104, 0.10],
+                                                                   "Target": [0.216, 0.216, 0.114]}}))
+    art = tmp / "artifacts"
+    (art / "s6_build" / "pour__t").mkdir(parents=True)
+    (art / "s6_build" / "pour__t" / "L0_plan.json").write_text(json.dumps({"steps": [
+        {"op": "pour", "obj": "cup", "container": "target", "pre_back": pre_back,
+         "lip_local": [0.044, 0.0, 0.056], "aabb_c": [0.0, 0.0]}]}))
+    return art, run
+
+
+def test_a_source_parked_on_the_receiver_is_not_a_stream_push(tmp_path):
+    """12-12 LIQ-2 L0: pre_back 0.1111 against a 10.8 cm bowl and a mug 7.0 cm wide from its centre leaves -2.3 cm,
+    so the arm shoves the bowl before a drop is poured. Six pour-knob candidates failed on it; the doctor has to say
+    the standoff is the thing to fix."""
+    art, run = _plan_run(tmp_path, [(0.42, 0.0, 0.76)] * 40 + [(0.3, 0.0, 0.80)] * 60, 0.1111)
+    so = D._pour_standoff(art, "pour__t", "L0", run)
+    assert so["margin_m"] == -0.0229 and so["r_receiver_m"] == 0.108
+    ev = {"run_dir": str(run), "layout_json": _layout(), "objects": {}, "pour_standoff": so,
+          "objects_world": {"Cup": [0.0, 0.0, 0.76], "Target": [0.3, 0.06, 0.76]},
+          "result": {"failure_tags": ["spilled", "goal_unmet:fluid_le"], "checkpoints": {}}}
+    c = D.classify(ev)
+    assert c["type"] == "fluid_standoff_short"
+    assert "fluid_standoff_short" in D.NO_KNOB_TYPES and "s6" in D.NO_KNOB_TYPES["fluid_standoff_short"]
+
+
+def test_a_sound_standoff_still_reads_as_a_stream_push(tmp_path):
+    """the same evidence with the standoff the fixed planner gives (0.155) stays a stream push, knobs and all"""
+    art, run = _plan_run(tmp_path, [(0.42, 0.0, 0.76)] * 40 + [(0.3, 0.0, 0.80)] * 60, 0.155)
+    so = D._pour_standoff(art, "pour__t", "L0", run)
+    assert so["margin_m"] > 0.005
+    c = D.classify({"run_dir": str(run), "layout_json": _layout(), "objects": {}, "pour_standoff": so,
+                    "objects_world": {"Cup": [0.0, 0.0, 0.76], "Target": [0.3, 0.06, 0.76]},
+                    "result": {"failure_tags": ["spilled", "goal_unmet:fluid_le"], "checkpoints": {}}})
+    assert c["type"] == "fluid_receiver_pushed"
