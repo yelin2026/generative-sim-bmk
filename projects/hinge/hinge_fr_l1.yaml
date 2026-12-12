@@ -1,4 +1,4 @@
-# 铰链桌面 BMK-1 · L1（12-11 改版）：打开迷你冰箱门 -> 把浅粉色酸奶杯放进去 -> 关上门。机器人不动，超市工作台 S12。
+# 铰链桌面 BMK-1 · L1（12-11 改版）：打开迷你冰箱门 -> 把浅粉色酸奶杯放进去 -> 关上门。机器人不动，kosmo 茶水间中央岛桌（实拍重建）。
 # 微波炉版本作废：内腔只有 19 cm 高，逼出水平侧抓，手掌每次都把杯子推飞（12-11 连跑 5 轮）。
 # 开口高的容器（迷你冰箱门开 0.5 m）可以从上方抓取并直接放入，这是整个任务能成立的前提。
 # 铰链在机器人右侧，门向右开，所以物品放左边、用左臂，手臂不会扫到开着的门。
@@ -8,13 +8,13 @@ path_map:
   - ["{assets_root}", /geniesim_assets]
   - ["{genie_sim}", /workspace]
 scene:
-  usd: "{assets_root}/background/sandbox/store/return_juice_tbl/background.usda"
-  genie_scene_dir: background/sandbox/store/return_juice_tbl
-  genie_scene_usd: background/sandbox/store/return_juice_tbl/background.usda
+  usd: "{assets_root}/background/kosmo_appliances/scene.usda"
+  collision_usd: "{assets_root}/background/kosmo_appliances/collision.usdc"
+  genie_scene_dir: background/kosmo_appliances/genie_g2
   enable_collisions: true
   freeze_props: true
   sim_support: false
-  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_a2_tbl_g2m/artifacts/s2_scene/scene_meta.json"}
+  provided: {scene_meta: "{assets_root}/bmkgen_out/cap_teahouse_b_g2m/artifacts/s2_scene/scene_meta.json"}
 assets:
   - {id: fridge_mini, path: "{assets_root}/simready/objects/internal/real2sim/real2sim_be0f983236a1ddb422d232c3c4b605ed/asset.usdz",
      provided: {annotation: {category: fridge, name_zh: 迷你冰箱, aliases: [mini fridge, fridge, refrigerator]}}}
@@ -36,7 +36,7 @@ tasks:
   capability:
     - id: fr_put_close
       template: art_put_close
-      src: S12
+      src: center_south_island_table
       bind:
         art: fridge_mini
         joint: door_hinge
@@ -45,7 +45,7 @@ tasks:
         pull_deg: 20        # handle pull, then fingertip push to open_deg (the door limit is 95 deg)
         open_deg: 80
         # world frame: the fridge door faces the robot (+y), the cup beyond the hinge (-x), where the door never sweeps
-        pose: {art: [-0.86, -2.91, 0.0], obj: [-1.20, -2.82, 0.0], stance: card}
+        pose: {art: [-8.60, -2.42, 180.0], obj: [-9.01, -2.27, 0.0], stance: card}
         # cavity, asset frame (front = +y, floor just above the asset origin): x / y range, floor z,
         # front = door inner face along the outward front axis, headroom = usable height
         inner: {x: [-0.12, 0.12], y: [-0.14, 0.08], goal: [0.0, 0.02], z: 0.014, front: 0.133, headroom: 0.44}
@@ -54,7 +54,7 @@ tasks:
       en: ["Open the mini fridge, put the pink yogurt cup inside, then close the door."]
 layout: {per_task: 1, min_layouts: 1, n_try: 60, hinge_card: true, robust_perturb_deg: 5}
 physics: {host: gpu4}
-accept: {oracle: {port_base: 23930}}
+accept: {oracle: {port_base: 24040}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:
   cmd: tools/run_in_isaac.sh

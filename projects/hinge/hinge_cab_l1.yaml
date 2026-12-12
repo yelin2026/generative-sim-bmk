@@ -7,13 +7,13 @@ path_map:
   - ["{assets_root}", /geniesim_assets]
   - ["{genie_sim}", /workspace]
 scene:
-  usd: "{assets_root}/background/sandbox/store/return_juice_tbl/background.usda"
-  genie_scene_dir: background/sandbox/store/return_juice_tbl
-  genie_scene_usd: background/sandbox/store/return_juice_tbl/background.usda
+  usd: "{assets_root}/background/kosmo_appliances/scene.usda"
+  collision_usd: "{assets_root}/background/kosmo_appliances/collision.usdc"
+  genie_scene_dir: background/kosmo_appliances/genie_g2
   enable_collisions: true
   freeze_props: true
   sim_support: false
-  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_a2_tbl_g2m/artifacts/s2_scene/scene_meta.json"}
+  provided: {scene_meta: "{assets_root}/bmkgen_out/cap_teahouse_b_g2m/artifacts/s2_scene/scene_meta.json"}
 assets:
   - {id: cupboard, path: "{assets_root}/simready/objects/external/robowild/rw_scene16_pantry_wall_cupboard_central/asset.usdz",
      provided: {annotation: {category: cabinet, name_zh: 橡木吊柜, aliases: [cupboard, wall cabinet, cabinet]}}}
@@ -35,7 +35,7 @@ tasks:
   capability:
     - id: fr_put_close
       template: art_put_close
-      src: S12
+      src: center_south_island_table
       bind:
         art: cupboard
         joint: RightHinge   # the right door only; the left one stays shut
@@ -46,7 +46,7 @@ tasks:
         open_deg: 60
         judge_open_deg: 50
         # world frame: the fridge door faces the robot (+y), the cup beyond the hinge (-x), where the door never sweeps
-        pose: {art: [-0.78, -3.06, 180.0], obj: [-1.21, -2.80, 0.0], stance: card}
+        pose: {art: [-8.60, -2.42, 180.0], obj: [-9.01, -2.27, 0.0], stance: card}
         # cavity, asset frame (front = +y, floor just above the asset origin): x / y range, floor z,
         # front = door inner face along the outward front axis, headroom = usable height
         inner: {x: [0.02, 0.26], y: [-0.26, -0.06], goal: [0.14, -0.12], z: 0.02, front: 0.302, headroom: 0.56}
@@ -55,7 +55,7 @@ tasks:
       en: ["Open the fridge, put the pink yogurt cup inside, then close the door."]
 layout: {per_task: 1, min_layouts: 1, n_try: 60, hinge_card: true, robust_perturb_deg: 5}
 physics: {host: gpu4}
-accept: {oracle: {port_base: 23950}, gripper_force: 15}   # pulling a sealed fridge door open
+accept: {oracle: {port_base: 24020}, gripper_force: 15}   # pulling a sealed fridge door open
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:
   cmd: tools/run_in_isaac.sh
