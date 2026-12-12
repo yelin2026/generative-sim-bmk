@@ -517,7 +517,10 @@ def write_scene(d: Path, objs: List[dict], overrides: Optional[str], note: str, 
 
 
 FIXED_ART_ROOT_KG = 120.0     # root link of a fixed floor-standing articulated object (fridge body)
-PINNED_ART_ROOT_KG = 2000.0   # root link of a pinned tabletop appliance (layout.params.fixed_prims): bolted down.
+PINNED_ART_ROOT_KG = 200.0    # root link of a pinned tabletop appliance (layout.params.fixed_prims): bolted down.
+                              # NOT more: an articulation whose root is 800x its door went NaN in PhysX (12-12 oak
+                              # cupboard, joints NaN in s7 and the cup flung 977 km). 200 kg holds against a push
+                              # and keeps the mass ratio near the 80:1 that worked on the microwaves.
                               # 120 kg was not enough - the position-controlled fingertip door push still slid the
                               # microwave 8-12 cm (12-11 BMK-1); a push drives through whatever it contacts.
 
