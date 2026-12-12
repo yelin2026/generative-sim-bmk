@@ -114,7 +114,7 @@ class HingeCards:
         return c
 
 
-def build_card(w, task, make_layout, h_w, fwd, left, yaw_r, log=print) -> dict:
+def build_card(w, task, make_layout, h_w, fwd, left, yaw_r, log=print, quick: bool = False) -> dict:
     """evaluate the door block on the handle-offset grid: make_layout(stance) -> Layout for that stance (asset pose and
     targets fixed); returns {"ok": [[x, y], ...], "bad": [...], "kinds": {...}}.
     Coarse to fine: every COARSE-th cell first, then the fine cells within one coarse step of a feasible coarse cell
@@ -151,6 +151,10 @@ def build_card(w, task, make_layout, h_w, fwd, left, yaw_r, log=print) -> dict:
         for j in range(j0 % C, len(ys), C):
             ev(i, j)
     seeds = [k for k, v in res.items() if v]
+    if quick:            # layout-check scans arms x angles: the coarse pass is enough to say feasible / not
+        ok_ = [[xs[i], ys[j]] for (i, j), v in sorted(res.items()) if v]
+        return {"ok": ok_, "bad": [], "kinds": kinds, "grid": [list(GRID_X), list(GRID_Y)],
+                "evaluated": len(res), "cells": len(ok_), "quick": True}
     if not seeds:        # nothing on the coarse grid: the blob may be narrower than one coarse step -> every fine cell
         for i in range(len(xs)):
             for j in range(len(ys)):
