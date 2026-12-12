@@ -36,6 +36,12 @@ PLAN_TIMEOUT_S = float(os.environ.get("BMKGEN_PLAN_TIMEOUT_S") or 300)
 LAZY_CARRY = os.environ.get("BMKGEN_LAZY_CARRY", "1") != "0"
 SEED_CALIB = os.environ.get("BMKGEN_SEED_CALIB") or ""
 SEED_LIB_N = 30000                # layout.ik_seed_lib: FK sample library of one arm (irm._library; ~1 s to build)
+SEED_RAND = int(os.environ.get("BMKGEN_IK_SEED_RAND") or 0)   # uniform random seeds kept alongside the library ones.
+# Measured on kosmo_teahouse (235 accepted layouts + 563 rejected draws, 12-12), against the 240 random seeds:
+#   lib 96            verdicts 786/798, 4 accept->reject, 8 reject->accept, plan-check CPU 1314 -> 713 s (x1.8)
+#   lib 96 + rand 48  verdicts 789/798, 2 accept->reject, 7 reject->accept, plan-check CPU 1314 -> 1044 s (x1.3)
+# The random seeds buy two of the four back for half the saving, so they are off; raise ik_seed_rand where a layout
+# that s5 accepts is expensive to lose (the flips are a different branch set, not a different judgement).
 SEED_GATE_M = 0.0                 # ... and an optional gate on the nearest library pose (0 = off): a grasp candidate
                                   # with no library configuration within this (position [m] + 0.15 x approach /
                                   # x-axis, the irm._feature metric) would be out of the arm's workspace. Measured
@@ -122,7 +128,7 @@ class HostPlanner:
     the oracle's strict pass would find a branch (fewer than CARRY_STRICT_BRANCHES clearance failures before it)."""
 
     def __init__(self, card, arm: str, body_state, init_arm, n_seeds: int = 240, scene=None, lazy_carry: bool = LAZY_CARRY,
-                 precheck: bool = False, seed_lib: int = 0, seed_gate_m: float = SEED_GATE_M):
+                 precheck: bool = False, seed_lib: int = 0, seed_gate_m: float = SEED_GATE_M, seed_rand: int = SEED_RAND):
         import numpy as np
         from . import kin, primitives as PR, rules
         self.np, self.PR = np, PR
@@ -137,6 +143,7 @@ class HostPlanner:
         # that comes free with the same query (see lib_seeds)
         self.seed_lib = int(seed_lib or 0)
         self.seed_gate = float(seed_gate_m)
+        self.seed_rand = int(seed_rand)
         self._seed_libs = {}
         self.seed_stats = {"targets": 0, "gated": 0, "rows": 0, "rows_random": 0}
         # drive clearance (s5, arm-aware nav): scene = primitives.SceneCloud of the static colliders. Every drive leg
@@ -517,14 +524,20 @@ class HostPlanner:
         Gc = np.asarray([c[0] for c in cands], float)
         Rc = np.asarray([c[1].as_matrix() for c in cands], float)
         Pc = np.asarray([c[2] for c in cands], float)
+        rng = np.random.default_rng(0)
+        lo, hi = T.lo[T.arm_idx], T.hi[T.arm_idx]
         if self.seed_lib:
-            k = self.seed_lib
-            Q0, tid, reach, _ = self.lib_seeds(side, Gc, Rc, k)
+            Q0, tid, reach, _ = self.lib_seeds(side, Gc, Rc, self.seed_lib)
+            if self.seed_rand:             # a few uniform random seeds as well, for branches the library misses
+                r = self.seed_rand
+                keep = np.nonzero(reach)[0]
+                rid = np.repeat(keep, r)
+                QR = T.full(np.tile(rng.uniform(lo, hi, (r, len(lo))), (len(keep), 1)))
+                self.seed_stats["rows_random"] += len(rid)
+                tid, Q0 = np.concatenate([tid, rid]), np.concatenate([Q0, QR])
             if not len(Q0):
                 return None, None, None, None, None
             return Gc[tid], Rc[tid], Pc[tid], tid, Q0
-        rng = np.random.default_rng(0)
-        lo, hi = T.lo[T.arm_idx], T.hi[T.arm_idx]
         seeds = rng.uniform(lo, hi, (n_seeds, len(lo)))
         cid = np.repeat(np.arange(len(cands)), n_seeds)
         self.seed_stats["rows_random"] += len(cid)
@@ -563,8 +576,8 @@ class HostPlanner:
             T, home = self.tracker(sd)
             qs = q0 if sd == self.side else home
             c = [(g, Rc, pre) for g, Rc, pre, zf in cands[sd]]
-            ZF = np.concatenate([np.repeat(np.asarray(zf, float)[None], 120, 0) for *_, zf in cands[sd]])
             Qg, Qpre, alive, cid, G, R = self.branches(T, c, qs, 120)
+            ZF = np.asarray([zf for *_, zf in cands[sd]], float)[cid]
             idx = np.nonzero(alive)[0]
             alive[idx[~self.interp_ok(T, np.repeat(qs[None], idx.size, 0), Qpre[idx][:, T.arm_idx])]] = False
             idx = np.nonzero(alive)[0]
@@ -607,9 +620,9 @@ class HostPlanner:
             T, home = self.tracker(sd)
             qs = q0 if sd == self.side else home
             c = [(g, Rc, pre) for g, Rc, pre, _ in cands[sd]]
-            GP = np.concatenate([np.repeat(PR.bim_place_point(gw, g0, place, stance1, stance0)[None], n, 0) for *_, gw in cands[sd]])
             Qg, Qpre, alive, cid, G, R = self.branches(T, c, qs, n)
-            PRE = np.concatenate([np.repeat(np.asarray(x[2], float)[None], n, 0) for x in c])
+            GP = np.asarray([PR.bim_place_point(gw, g0, place, stance1, stance0) for *_, gw in cands[sd]], float)[cid]
+            PRE = np.asarray([x[2] for x in c], float)[cid]
             Qh, alive = self.march(Qpre, alive, PRE, PRE + np.array([0.0, 0.0, PR.BIM_HOVER_M]), R, T=T)
             idx = np.nonzero(alive)[0]
             alive[idx[~self.interp_ok(T, np.repeat(qs[None], idx.size, 0), Qh[idx][:, T.arm_idx])]] = False
@@ -619,8 +632,8 @@ class HostPlanner:
             alive[idx[~self.box_clear(sd, np.repeat(qs[None], idx.size, 0), Qh[idx][:, T.arm_idx], g0, stance0)]] = False
             up = G + np.array([0.0, 0.0, lift])
             Ql, alive = self.chain_pts(Qg, alive, [G, up], R, T=T)
-            PREs = np.concatenate([np.repeat(np.asarray(x[2], float)[None], n, 0) for x in c])
-            Gs = np.concatenate([np.repeat(np.asarray(x[0], float)[None], n, 0) for x in c])
+            PREs = PRE
+            Gs = np.asarray([x[0] for x in c], float)[cid]
             back = [GP + [0.0, 0.0, PR.BIM_RETREAT_M]] if not PR.bim_squeeze(g0) else [
                 GP + (PREs - Gs) / np.maximum(np.linalg.norm(PREs - Gs, axis=1, keepdims=True), 1e-9) * PR.BIM_SQUEEZE_BACK_M,
                 GP + (PREs - Gs) / np.maximum(np.linalg.norm(PREs - Gs, axis=1, keepdims=True), 1e-9) * PR.BIM_SQUEEZE_BACK_M

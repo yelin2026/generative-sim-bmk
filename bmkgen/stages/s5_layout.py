@@ -177,7 +177,8 @@ PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported"
                  "feas_min_n": 100, "feas_refit": 25, "feas_l2": 1.0, "feas_loo": 0.8,
                  "plan_precheck": True, "cand_prefilter": True, "fit_retries": 8,
                  "constraint_gen": True, "constraint_raw_share": 0.15, "ik_backend": "cpu",
-                 "ik_seed_lib": 96, "ik_seed_gate_m": 0.0}
+                 "ik_seed_lib": 96,
+    "ik_seed_rand": 0, "ik_seed_gate_m": 0.0}
 IRM_TEMPLATES = ("pick_place", "fetch_from_shelf")
 IRM_TOP = 3                      # the sampler picks one of the best IRM_TOP stances at random (layout diversity)
 IRM_SCENE_TOP = 12               # stances ranked by the IRM that get the scene-clearance test per query
@@ -424,7 +425,9 @@ class World:
                                                                  or self.cfg.get("ik_seed_lib") or 0),
                                                     seed_gate_m=float(os.environ.get("BMKGEN_IK_SEED_GATE")
                                                                       or self.cfg.get("ik_seed_gate_m")
-                                                                      or reach_check.SEED_GATE_M))
+                                                                      or reach_check.SEED_GATE_M),
+                                                    seed_rand=int(os.environ.get("BMKGEN_IK_SEED_RAND")
+                                                                  or self.cfg.get("ik_seed_rand") or 0))
         return self._planner
 
     def scene(self):

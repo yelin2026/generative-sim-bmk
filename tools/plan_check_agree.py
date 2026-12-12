@@ -56,7 +56,11 @@ def main():
     for f in sorted((ctx.art / "s5_layout").glob("*/L*.json")):
         if f.parent.name in tmap:
             jobs.append(("layout", f.parent.name, str(f)))
-    for tid in a.tasks:
+    want = a.tasks
+    if len(want) == 1 and want[0].startswith("ALL"):          # ALL or ALL:<n>: the project's first n tasks
+        n = int(want[0].split(":")[1]) if ":" in want[0] else len(ids)
+        want = ids[:n]
+    for tid in want:
         rng = np.random.default_rng(1000 + ids.index(tid))
         for _ in range(a.seeds):
             jobs.append(("draw", tid, int(rng.integers(1 << 30))))

@@ -50,3 +50,24 @@ def test_lib_seeds_shapes_and_gate(card):
     pl.seed_gate = 0.0                                           # 0 = off
     _, _, reach, _ = pl.lib_seeds("right", G, R, 8)
     assert reach.all()
+
+
+@needs_g2
+def test_branch_rows_are_k_per_candidate_whatever_the_caller_asks(card):
+    """the branch rows of a candidate are the library's k, not the n_seeds the caller passes (cart / bimanual ask for
+    their own seed count): every companion array of a row has to be built from the returned cid, never by repeating
+    each candidate n_seeds times - that mismatch crashed the bimanual block"""
+    from scipy.spatial.transform import Rotation
+    pl = _planner(card, seed_lib=6)
+    T = pl.T
+    rng = np.random.default_rng(1)
+    lo, hi = T.lo[T.arm_idx], T.hi[T.arm_idx]
+    F = T.fk(T.full(rng.uniform(lo + 0.3, hi - 0.3, (4, 7))))
+    cands = [(F[i, :3, 3], Rotation.from_matrix(F[i, :3, :3]), F[i, :3, 3] - [0.05, 0, 0]) for i in range(4)]
+    for n_seeds in (120, 240):
+        Qg, Qpre, alive, cid, G, R = pl.branches(T, cands, T.full(np.zeros((1, 7)))[0], n_seeds)
+        assert len(cid) == 4 * 6 == len(G) == len(R) == len(Qg) == len(alive)
+        assert np.array_equal(cid, np.repeat(np.arange(4), 6))
+    pl.seed_rand = 5                                             # layout.ik_seed_rand: library seeds + random ones
+    _, _, _, cid, G, _ = pl.branches(T, cands, T.full(np.zeros((1, 7)))[0], 120)
+    assert len(cid) == 4 * (6 + 5) == len(G)
