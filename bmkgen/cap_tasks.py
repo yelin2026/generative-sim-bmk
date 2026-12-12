@@ -2357,6 +2357,10 @@ def fixed_placements(S, src, st, fx: dict, prims: dict = None):
         for k, q in enumerate(poses):
             xy = fixed_xy(st, q)
             yaw = math.degrees(st[2]) + (float(q[2]) if len(q) > 2 else 0.0)
+            cx, cy = float(a.lo[0] + a.hi[0]) / 2, float(a.lo[1] + a.hi[1]) / 2
+            if abs(cx) > 1e-6 or abs(cy) > 1e-6:      # the pose is the object's footprint centre, not its origin
+                cc, ss = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+                xy = (xy[0] - (cc * cx - ss * cy), xy[1] - (ss * cx + cc * cy))
             z = S.w.plane_z(src, xy) - (a.hi[2] - 0.0005 if aid in sink else a.lo[2] - 0.002)
             prim = ((prims or {}).get(aid) if k == 0 else None) or S.uprim(aid)
             out.append(S5.Placement(prim, aid, (round(xy[0], 4), round(xy[1], 4), round(z, 4)), round(yaw, 2), src.name))
@@ -2510,6 +2514,7 @@ def _s_push_pose(S, tp):
           "max_strokes": int(b.get("max_strokes") or 10),
           "bounds": b.get("bounds") or _surface_bounds(src, st),
           "seat": b.get("seat"),            # PSH-3: press it into the corner along this direction at the end
+          "max_stroke_m": b.get("max_stroke_m"),   # short strokes = more re-measurements, less overshoot
           "reach_box": b.get("reach_box") or push_reach_box(S, src, st, float(opl.xyz[2]))}
     z = float(opl.xyz[2])
     tg = [{"kind": "touch", "obj": None, "xyz": [float(opl.xyz[0]), float(opl.xyz[1]), z], "approach": "top"},

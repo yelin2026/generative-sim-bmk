@@ -2204,8 +2204,11 @@ def stroke_options(spec, pose_b, n=PUSH_POSE_TRIES):
     Strokes whose contact line leaves spec.reach_box (where s5 found the closed fingertips can be put down on this
     surface) are dropped first: without that the model kept proposing contacts behind the object, out of reach."""
     from . import pushing
+    lim = pushing.max_useful_len(pose_b, spec["goal"], spec["c2"], spec["sym_deg"])
+    if spec.get("max_stroke_m"):
+        lim = min(lim, float(spec["max_stroke_m"]))
     opts = pushing.best_strokes(pose_b, spec["goal"], spec["hull"], spec["c2"], spec["centroid"],
-                                sym_deg=spec["sym_deg"], n=int(n) * 3, ok=_pose_ok(spec))
+                                sym_deg=spec["sym_deg"], n=int(n) * 3, ok=_pose_ok(spec), max_len=lim)
     rb = spec.get("reach_box")
     if rb:
         def inside(xy):
