@@ -421,10 +421,14 @@ def run_doctor(proj: dict, proj_path: Path, src_out: Path, task: str, ask: Calla
         if diag_lines:
             ev["plan_failures"] = diag_evidence(diag_lines)
         for rnd in range(1, rounds + 1):
-            prompt = json.dumps({"evidence": ev, "probed": hist, "per_round": per_round,
-                                 "task_changes_allowed": "task" in cat,
-                                 "goal": f"at least {target} accepted layouts in a probe"}, ensure_ascii=False,
-                                default=str)
+            from . import playbook
+            pb = playbook.text(playbook.family_of((ev.get("task_spec") or {}).get("template")))
+            prompt = ("PLAYBOOK (measured on earlier BMKs; say which measurement you override if you go against "
+                      "one):\n" + pb + "\n\n"
+                      + json.dumps({"evidence": ev, "probed": hist, "per_round": per_round,
+                                    "task_changes_allowed": "task" in cat,
+                                    "goal": f"at least {target} accepted layouts in a probe"}, ensure_ascii=False,
+                                   default=str))
             ans = ask(SYSTEM, prompt, SCHEMA) or {}
             diagnoses.append({"round": rnd, "diagnosis": ans.get("diagnosis"),
                               "code_suspects": ans.get("code_suspects") or []})

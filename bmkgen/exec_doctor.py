@@ -396,7 +396,11 @@ def agent_prompt(ev: dict, cls: dict, tried: List[dict], per_round: int) -> str:
 
 
 def agent_patches(ask, ev, cls, tried, per_round) -> dict:
-    ans = ask(AGENT_SYSTEM, agent_prompt(ev, cls, tried, per_round), AGENT_SCHEMA) or {}
+    from . import playbook
+    pb = playbook.text(playbook.family_of(((ev.get("task_spec") or {}).get("template"))
+                                          or (ev.get("task") or {}).get("template")))
+    ans = ask(AGENT_SYSTEM, "PLAYBOOK (measured on earlier BMKs; say which measurement you override if you go "
+              "against one):\n" + pb + "\n\n" + agent_prompt(ev, cls, tried, per_round), AGENT_SCHEMA) or {}
     out = []
     for p in (ans.get("patches") or [])[:per_round]:
         try:

@@ -148,14 +148,22 @@ RULES: List[dict] = [
 ]
 
 
+FAMILY_BY_TEMPLATE = {"art_put_close": "hinge", "art_open": "hinge", "cooler_pick": "hinge"}
+
+
+def family_of(template: Optional[str]) -> Optional[str]:
+    """which family's rules apply to a task template (unknown template -> the general rules only)"""
+    return FAMILY_BY_TEMPLATE.get(template or "")
+
+
 def text(family: Optional[str] = None, ids: Optional[List[str]] = None) -> str:
     """the playbook as prose, for an agent prompt or the console. family: also includes the 'any' rules."""
     out = []
     for r in RULES:
         if ids and r["id"] not in ids:
             continue
-        if family and r["family"] not in (family, "any"):
-            continue
+        if family != "all" and r["family"] not in ((family, "any") if family else ("any",)):
+            continue   # no family: the general rules only, so an unrelated family is not given door advice
         out.append(f"- [{r['family']}] {r['id']}: when {r['when']}, {r['do']}. {r['why']} (seen: {r['seen']})")
     return "\n".join(out)
 
@@ -169,10 +177,10 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     if a.json:
-        rules = [r for r in RULES if not a.family or r["family"] in (a.family, "any")]
+        rules = [r for r in RULES if not a.family or r["family"] in (a.family, "any")]   # --json: family or all
         print(json.dumps(rules, indent=1, ensure_ascii=False))
     else:
-        print(text(a.family))
+        print(text(a.family or "all"))
     return 0
 
 
