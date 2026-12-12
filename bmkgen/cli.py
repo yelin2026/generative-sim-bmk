@@ -112,6 +112,12 @@ def main(argv=None):
     x.add_argument("--max-layouts", type=int, help="at most N base layouts per task (the first passing ones)")
     x.add_argument("--pick", help="json file {task: [layout, ...]}: only these base layouts (written by accept)")
     x.add_argument("--install", action="store_true", help="install into this machine's evaluate_sim_bmk / genie_sim / assets")
+    hp = sub.add_parser("hinge-plan", help="agent-proposed designs for an open-put-close task, scored by the cheap checks")
+    hp.add_argument("project")
+    hp.add_argument("--task")
+    hp.add_argument("-n", type=int, default=5)
+    hp.add_argument("--out")
+    hp.add_argument("--json", action="store_true")
     lc = sub.add_parser("layout-check", help="can this articulated put-away layout work, and what must change")
     lc.add_argument("project")
     lc.add_argument("--task")
@@ -157,6 +163,11 @@ def main(argv=None):
         info = export_eval.build(a.project, select=a.select, variants=a.variants, dest=a.dest, tar=not a.no_tar, max_layouts=a.max_layouts,
                                  pick=pick)
         sys.exit(export_eval.install_local(a.project, info) if a.install else 0)
+    if a.cmd == "hinge-plan":
+        from . import hinge_agent
+        argv2 = [a.project] + (["--task", a.task] if a.task else []) + ["-n", str(a.n)] \
+                + (["--out", a.out] if a.out else []) + (["--json"] if a.json else [])
+        sys.exit(hinge_agent.main(argv2))
     if a.cmd == "layout-check":
         from . import layout_check
         sys.exit(layout_check.main([a.project] + (["--task", a.task] if a.task else []) + (["--json"] if a.json else [])))
