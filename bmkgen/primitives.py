@@ -2195,7 +2195,9 @@ def stroke_options(spec, pose_b, n=PUSH_POSE_TRIES):
             pre, a0, a1, post = stroke_points(spec, o)
             if inside(a0[:2]) and inside(a1[:2]):
                 keep.append(o)
-        opts = keep
+        # the box is where s5 measured the fingertips can push; if the object has drifted to where none of its
+        # contacts are inside it, hand the unfiltered list to the IK rather than giving up (12-12 PSH-2)
+        opts = keep or opts
     return opts[:int(n)]
 
 

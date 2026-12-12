@@ -244,13 +244,24 @@ def plan(pose: Sequence[float], goal: Sequence[float], hull, c2: float, centroid
     return out
 
 
+def max_useful_len(pose, goal, c2, sym_deg=360.0) -> float:
+    """longest stroke worth trying from here: the pusher travels at least as far as the object moves, and a turn
+    of dth needs about 2*c*dth of travel. Longer strokes only overshoot (12-12 PSH-2: the block ran past the goal
+    and the fingertips could not get behind it again)."""
+    dp, dth = err(pose, goal, sym_deg)
+    return float(max(0.03, min(max(STROKE_M), dp + 2.0 * math.sqrt(max(c2, 1e-9)) * dth)))
+
+
 def best_strokes(pose, goal, hull, c2, centroid=(0.0, 0.0), *, sym_deg: float = 360.0, depth: int = 2,
-                 beam: int = 8, n: int = 12, ok=None, cands: Optional[List[Dict]] = None) -> List[Dict]:
+                 beam: int = 8, n: int = 12, ok=None, cands: Optional[List[Dict]] = None,
+                 max_len: Optional[float] = None) -> List[Dict]:
     """the n most promising next strokes (planning frame, best first), each with the pose it is predicted to leave.
 
     The IK of a stroke is not this module's business, so the caller walks the list and takes the first stroke its
     arm can actually run (a contact point behind the object may be out of reach while the one beside it is not)."""
     cands = cands if cands is not None else candidates(hull, centroid)
+    lim = max_useful_len(pose, goal, c2, sym_deg) if max_len is None else float(max_len)
+    cands = [c for c in cands if c["len"] <= lim + 1e-9] or cands
     ok = _ok_here(ok, pose)
     out: List[Dict] = []
     seen = set()
