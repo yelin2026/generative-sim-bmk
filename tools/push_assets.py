@@ -49,7 +49,7 @@ SCALED = {
     "ruler_short": (BH / "ruler/gajhql/usd/gajhql.usd", (1.0, 1.0, 1.0), 0.25, "block", "三棱尺", ["triangular ruler", "ruler"]),
     # SimReady 玩具路 T 形块：1.3 cm 太薄，z 方向拉高一倍
     "toy_t": (Path("/home/yelin/codes/genie_sim_assets/simready/robowild_toy_rd_t_junction/asset.usdz"), (0.62, 0.62, 3.0), 0.15, "block",
-              "玩具路 T 形块", ["toy road t junction", "road piece"]),
+              "玩具路 T 形块", ["toy road t junction", "road piece"], (180, 0, 0)),   # the SimReady piece is modelled z-down
     # BEHAVIOR 三角尺缩到和程序化小三角尺差不多大，并加厚
     "tri_be_xs": (BH / "set_triangle/swlgkg/usd/swlgkg.usd", (1.03, 1.03, 3.0), 0.05, "block", "三角尺",
                   ["set triangle", "set square"]),
