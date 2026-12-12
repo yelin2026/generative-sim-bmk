@@ -20,7 +20,7 @@ assets:
      provided: {annotation: {category: tool, name_zh: 白板擦, aliases: [whiteboard eraser, eraser]}}}
   - {id: pan, path: "{assets_root}/objects/robodojo/rigid/broom_shovel/robodojo_broom_shovel_00000/Aligned.usda", keep_colliders: true,
      provided: {annotation: {category: container, name_zh: 簸箕, aliases: [dustpan], mass_kg: 1.0,
-                             container_inner: {lo: [-0.08, -0.07, 0.0], hi: [0.08, 0.07, 0.07]}}}}
+                             container_inner: {lo: [-0.085, -0.13, -0.028], hi: [0.085, 0.13, 0.04]}}}}
   - {id: chip, path: "{assets_root}/objects/behavior1k_dec/toy_dice/akguod/usd/akguod.usd",
      provided: {annotation: {category: other, name_zh: 骰子, aliases: [dice, die]}}}
 robot:

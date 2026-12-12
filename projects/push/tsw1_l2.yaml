@@ -20,7 +20,7 @@ assets:
      provided: {annotation: {category: tool, name_zh: 扫帚, aliases: [broom, brush]}}}
   - {id: pan, path: "{assets_root}/objects/behavior1k_dec/dustpan/espzwv/usd/espzwv.usd", keep_colliders: true,
      provided: {annotation: {category: container, name_zh: 簸箕, aliases: [dustpan], mass_kg: 1.0,
-                             container_inner: {lo: [-0.09, -0.06, 0.0], hi: [0.09, 0.06, 0.06]}}}}
+                             container_inner: {lo: [-0.14, -0.065, -0.015], hi: [0.14, 0.065, 0.04]}}}}
   - {id: chip, path: "{assets_root}/objects/behavior1k_dec/sugar_cube/xqhxqy/usd/xqhxqy.usd",
      provided: {annotation: {category: other, name_zh: 方糖, aliases: [sugar cube, cube]}}}
 robot:

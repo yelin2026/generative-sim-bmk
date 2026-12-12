@@ -19,7 +19,7 @@ assets:
   - {id: broom, path: "{assets_root}/objects/push_sweep/broom_flat/asset.usda", keep_colliders: true}
   - {id: pan, path: "{assets_root}/objects/robodojo/rigid/broom_shovel/robodojo_broom_shovel_00000/Aligned.usda", keep_colliders: true,
      provided: {annotation: {category: container, name_zh: 簸箕, aliases: [dustpan], mass_kg: 1.0,
-                             container_inner: {lo: [-0.08, -0.07, 0.0], hi: [0.08, 0.07, 0.07]}}}}
+                             container_inner: {lo: [-0.085, -0.13, -0.028], hi: [0.085, 0.13, 0.04]}}}}
   - {id: chip, path: "{assets_root}/simready/robowild_poker_chip_025/asset.usdz",
      provided: {annotation: {category: other, name_zh: 筹码, aliases: [poker chip, chip]}}}
 robot:

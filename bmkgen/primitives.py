@@ -2150,6 +2150,26 @@ def push_pose_spec(s, stance) -> dict:
             "stance": [float(stance[0]), float(stance[1]), float(stance[2])]}
 
 
+def stroke_stop(spec, stroke):
+    """oracle_server push_stop for one stroke: the object's PREDICTED centre and the push direction, in world.
+
+    Without it the stroke runs its full planned length and the object slides on (12-12 PSH-2: the model's 6 cm
+    stroke moved the block 12 cm, it ended 10 cm past the goal and no contact was reachable any more)."""
+    import numpy as np
+    st = spec.get("stance")
+    if not st or not stroke.get("pose_after"):
+        return None
+    yaw = math.radians(float(st[2]))
+    c, s_ = math.cos(yaw), math.sin(yaw)
+    g = np.asarray(stroke["pose_after"], float)[:2]
+    d = np.asarray(stroke["dir"], float)[:2]
+    d = d / max(1e-9, float(np.linalg.norm(d)))
+    return {"obj": spec.get("obj"),
+            "goal": [float(st[0] + c * g[0] - s_ * g[1]), float(st[1] + s_ * g[0] + c * g[1])],
+            "dir": [float(c * d[0] - s_ * d[1]), float(s_ * d[0] + c * d[1])],
+            "tol": PUSH_GOAL_TOL_M}
+
+
 def stroke_points(spec, stroke):
     """hand points (pre, contact start, contact end, post) of one stroke, base frame"""
     import numpy as np
@@ -2225,7 +2245,7 @@ def plan_seat_stroke(arm, spec, q, pose_b, log=print, home=None):
     d = np.asarray(d, float)[:2]
     d = d / max(1e-9, float(np.linalg.norm(d)))
     goal = [float(pose_b[0]) + d[0] * SEAT_PUSH_M, float(pose_b[1]) + d[1] * SEAT_PUSH_M, float(pose_b[2])]
-    sub = dict(spec, goal=goal, tol_m=0.005, tol_deg=2.0, bounds=None)
+    sub = dict(spec, goal=goal, tol_m=0.005, tol_deg=2.0, bounds=None, no_stop=True)
     log(f"[primitives] push_pose {spec.get('obj')}: seating stroke along {d.round(2).tolist()}")
     return plan_one_stroke(arm, sub, q, pose_b, log=log, home=home)
 
@@ -2278,8 +2298,13 @@ def plan_one_stroke(arm, spec, q, pose_b, log=print, home=None):
                         log(f"[primitives] push_pose {spec.get('obj')}: stroke {float(stroke['len']):.3f} m "
                             f"(option {oi + 1}/{len(opts)}{' via home' if pre_steps else ''}; off by "
                             f"{dp * 100:.1f} cm, {math.degrees(dth):.0f} deg)")
+                        pj, uj = _jt(mv, "push", slow=True), _jt(up, "push_up", slow=True)
+                        stop = None if spec.get("no_stop") else stroke_stop(spec, stroke)
+                        if stop:         # closed loop inside the stroke: stop when the object is where the model
+                            pj["push_stop"] = stop               # says it should be, and lift from there
+                            uj["lift_from_here"] = float(post[2] - a1[2])
                         return (head + [_jt(approach, "approach"), _jt(path, "push_down", slow=True),
-                                        _jt(mv, "push", slow=True), _jt(up, "push_up", slow=True)], up[-1], stroke)
+                                        pj, uj], up[-1], stroke)
     raise PlanError(f"push_pose {spec.get('obj')}: none of the {len(opts)} stroke options has an IK branch "
                     + "; ".join(errs[:3]))
 
