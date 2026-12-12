@@ -38,7 +38,7 @@ tasks:
         mat: desk_mat
         fixed:
           stance: [-0.81, -2.22, -90.0]
-          at: {t_red: [0.66, -0.34, 0.0], desk_mat: [0.66, 0.12, 0.0]}
+          at: {t_red: [0.66, -0.34, 0.0], desk_mat: [0.66, 0.02, 0.0]}
           sink: [desk_mat]
         goal_offset: [0.0, -0.12]   # 垫子中心偏左 12 cm（这块垫子窄一些）
         mat_margin: 0.02
