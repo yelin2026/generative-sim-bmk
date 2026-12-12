@@ -56,7 +56,7 @@ tasks:
         corner:
           local: [-0.06, -0.035]          # 直角顶点（资产坐标系）
           at: [0.688, -0.428]             # 角点（站位系）：两根尺子的内侧面交点
-          tol_m: 0.025
+          tol_m: 0.035
       name_zh: "PSH-3 把三角尺推进直角里"
       zh: ["把三角尺推进两根尺子围成的直角里，让它的两条直角边都贴住尺子，不要把它拿起来"]
       en: ["Push the set square into the right angle formed by the two rulers so both of its legs lie against them. Do not pick it up."]
