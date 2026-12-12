@@ -32,8 +32,14 @@ import numpy as np
 SRC = Path(__file__).with_name("ik_kernel.cu")
 CACHE = Path(os.environ.get("BMKGEN_IK_CACHE", str(Path.home() / ".cache" / "bmkgen" / "ik")))
 BACKENDS = ("numpy", "cpu", "cuda", "auto")
-AUTO_GPU_ROWS = 1024      # auto: rows per call from which the GPU beats the C++ loop (12-08, RTX PRO 6000: ~21 ms
-                          # per call = one row's 200 float64 iterations, 44k rows/s at 960 rows; C++ ~23k rows/s)
+AUTO_GPU_ROWS = 4096      # auto: rows per call from which the GPU beats the C++ loop. 12-12 (tools/bench_ik_kernel.py,
+                          # RTX PRO 6000, G2 right arm, converging targets): C++ 147k rows/s flat, CUDA ~29 ms fixed
+                          # per call + 1.2M rows/s at 100k rows, so they cross at ~4.3k rows (28k rows/s at 480,
+                          # 65k at 1920). s5 never gets there: its biggest call is one grasp block's candidates x
+                          # seeds (480 rows with the planner's random seeds, ~190 with layout.ik_seed_lib), and the
+                          # draws run in parallel worker processes, whose C++ IK together (16 x 147k rows/s) beats
+                          # the one GPU even at 100k-row batches - batching s5's IK across draws onto the GPU would
+                          # be slower, not faster
 NMAX = 16                 # chain joints the kernel holds (ik_kernel.cu NMAX)
 MODES = {"pose": 0, "pos": 1, "axis": 2}
 
