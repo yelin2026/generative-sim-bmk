@@ -193,3 +193,36 @@ def test_write_fluid_reroots_and_moves_particles():
     assert np.abs(P - Wexp).max() < 1e-5
     rel = st.GetPrimAtPath(pp).GetRelationship("physxParticle:particleSystem").GetTargets()
     assert [str(x) for x in rel] == ["/World/Fluid/liquid/entity/System"]
+
+
+# --------------------------------------------------------------------------- pour feasibility (bmkgen/fluid.py)
+# The thresholds are calibrated on the runs that measured them, so pin both sides here: every pair that an
+# acceptance actually passed stays in, and every pair that cost an acceptance run is dropped.
+def _feas(monkeypatch, grip_w, rim_r, mouth_r, grasp="body"):
+    from bmkgen import fluid
+    cav = {"src": {"r_in": rim_r, "lo": [-grip_w / 2, -0.2, 0.0], "hi": [grip_w / 2, 0.2, 0.1]},
+           "dst": {"r_in": mouth_r, "lo": [-0.1, -0.1, 0.0], "hi": [0.1, 0.1, 0.1]}}
+    monkeypatch.setattr(fluid, "cavity", lambda u: cav[u])
+    return fluid.pour_feasible("src", "dst", grasp)
+
+
+def test_pour_feasible_keeps_every_measured_pass(monkeypatch):
+    for grip_w, rim_r, mouth_r in [(0.085, 0.0377, 0.0844),   # LIQ-3 L1
+                                   (0.084, 0.0375, 0.0845),   # LIQ-3 L2
+                                   (0.064, 0.0261, 0.0961),   # LIQ-3 L3
+                                   (0.083, 0.0368, 0.0961)]:  # LIQ-1 anchor
+        assert _feas(monkeypatch, grip_w, rim_r, mouth_r)["ok"]
+
+
+def test_pour_feasible_drops_the_pairs_that_cost_an_acceptance(monkeypatch):
+    # water_glass/nfoydb: 0.090 m footprint, abort_on_miss on every episode (12-11)
+    r = _feas(monkeypatch, 0.090, 0.0308, 0.0961)
+    assert not r["ok"] and "grasp limit" in r["why"]
+    # mug/ppdqbj -> coffee_cup/ckkwmj: the rim is wider than the mouth, 0/3 on fluid_spill (12-12)
+    r = _feas(monkeypatch, 0.088, 0.0354, 0.0322)
+    assert not r["ok"] and r["ratio"] == 0.91
+
+
+def test_pour_feasible_only_gates_the_grasp_for_a_body_grasp(monkeypatch):
+    assert _feas(monkeypatch, 0.12, 0.03, 0.09, grasp="side")["ok"]
+    assert not _feas(monkeypatch, 0.12, 0.03, 0.09, grasp="body")["ok"]

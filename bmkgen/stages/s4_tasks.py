@@ -160,8 +160,19 @@ def pour_cfg(cfg: dict) -> dict:
     return p
 
 
-def enumerate_candidates(assets, scene, card, allowed, cfg=None):
+def _pour_feasible(a, r, grasp: str):
+    """asset-level pour precheck (bmkgen/fluid.py): None when the cavities cannot be read (the pair is then kept and
+    the simulator decides, as before)"""
+    try:
+        from ..fluid import pour_feasible
+        return pour_feasible(a.usd, r.usd, grasp)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def enumerate_candidates(assets, scene, card, allowed, cfg=None, log=None):
     gmax = _gripper_max(card)
+    log = log or (lambda *_a, **_k: None)
     mobile_ok = bool(card.mobile) if card else True
     grasp = [a for a in assets.values() if _graspable(a, gmax)]
     surf = [s for s in scene.surfaces if _usable(s, card)]
@@ -208,6 +219,12 @@ def enumerate_candidates(assets, scene, card, allowed, cfg=None):
             for r in recs:
                 if r.asset_id == a.asset_id:
                     continue
+                f = _pour_feasible(a, r, pc.get("grasp", "side"))
+                if f and not f["ok"]:
+                    log(f"[s4] pour {a.asset_id} -> {r.asset_id}: dropped, {f['why']}")
+                    continue
+                if f and f["level"] == "warn":
+                    log(f"[s4] pour {a.asset_id} -> {r.asset_id}: {f['why']}")
                 for s in tables:
                     if any(k in s.name.lower() for k in POUR_SKIP_NAME):
                         continue
@@ -841,7 +858,7 @@ def run(ctx) -> dict:
     allowed = cfg.get("templates") or list(TEMPLATES)
     n = int(cfg.get("max_tasks", 20))
     share = float(cfg.get("require_mobile_share", 0.6))
-    cands = enumerate_candidates(assets, scene, card, allowed, cfg)
+    cands = enumerate_candidates(assets, scene, card, allowed, cfg, ctx.log)
     for c in cands:
         if any(x in json.dumps(c["bindings"]) for x in cfg.get("exclude", [])):
             c["excluded"] = True

@@ -65,6 +65,48 @@ def load_template(scene: str, source_prim: str = SOURCE_PRIM, liquid_prim: str =
     return {"scene": scene, "liquid_prim": liquid_prim, "source_prim": source_prim, "local": L, "count": int(len(L))}
 
 
+# ----------------------------------------------------------------------------- pour feasibility (seconds, offline)
+# Two asset properties decide a body-grasp pour before any layout is solved, and both cost whole acceptance runs when
+# they are found in the simulator instead (12-11/12 LIQ-3 S3 and LIQ-2 v1, ~2.5 h each):
+#
+#  1. the source has to fit the gripper. The grasp annotation's width_m is not enough: water_glass/nfoydb is annotated
+#     narrower than its 0.090 m footprint and aborted on abort_on_miss in every episode.
+#  2. a container with no spout pours a sheet along its whole rim, not a jet, so the receiver's mouth has to be wider
+#     than the source's rim. LIQ-2 v1 poured a 3.54 cm mug rim into a 3.22 cm cup (ratio 0.91) and 30 % of the
+#     particles landed in, against min_in 0.7. Measured: 2.24 / 2.25 / 2.3-3.8 pass, 0.91 / 0.83 fail. The band
+#     between is untested, so RIM_RATIO_WARN only warns there.
+POUR_GRIP_FAIL_M = 0.088      # footprint width (narrow axis) at or above which the G2 misses the grasp (nfoydb 0.090)
+POUR_GRIP_WARN_M = 0.084      # measured passes: zbridw 0.085, evaida 0.084 - no margin left above this
+RIM_RATIO_FAIL = 1.25         # receiver mouth r / source rim r
+RIM_RATIO_WARN = 1.8
+
+
+def _footprint(c: dict) -> float:
+    """narrow axis of the asset's footprint: what the gripper has to close across for a body grasp (a handle or a
+    spout sticks out along the other axis, so min() is the body)"""
+    return min(c["hi"][0] - c["lo"][0], c["hi"][1] - c["lo"][1])
+
+
+def pour_feasible(src_usd: str, dst_usd: str, grasp: str = "body") -> dict:
+    """{ok, level, why, grip_w, rim_r, mouth_r, ratio} for pouring src into dst, from the baked *_fluid.usda cavities
+    alone. level: ok | warn | fail. Cheap enough to run on every candidate pair in s4 and from tools/pour_check.py."""
+    cs, cd = cavity(src_usd), cavity(dst_usd)
+    w, rs, rd = _footprint(cs), cs["r_in"], cd["r_in"]
+    out = {"grip_w": round(w, 4), "rim_r": round(rs, 4), "mouth_r": round(rd, 4),
+           "ratio": round(rd / rs, 2) if rs else 0.0}
+    if grasp == "body" and w >= POUR_GRIP_FAIL_M:
+        return dict(out, ok=False, level="fail", why=f"source footprint {w:.3f} m >= the G2 grasp limit {POUR_GRIP_FAIL_M}")
+    if out["ratio"] < RIM_RATIO_FAIL:
+        return dict(out, ok=False, level="fail",
+                    why=f"receiver mouth r {rd:.4f} is only {out['ratio']:.2f}x the source rim r {rs:.4f}: a rimless "
+                        f"pour spreads over the source rim, so the receiver cannot catch it")
+    if grasp == "body" and w >= POUR_GRIP_WARN_M:
+        return dict(out, ok=True, level="warn", why=f"source footprint {w:.3f} m is close to the grasp limit")
+    if out["ratio"] < RIM_RATIO_WARN:
+        return dict(out, ok=True, level="warn", why=f"mouth / rim {out['ratio']:.2f}x is in the untested band")
+    return dict(out, ok=True, level="ok", why="")
+
+
 def cavity(asset_usd: str) -> dict:
     """{r_in, floor, mouth, r_out, top, c: [x, y]} of a container in its root frame (Wall_* colliders: inner radius =
     the smallest horizontal distance of a wall box to the wall ring's centre, floor = lowest wall bottom, mouth =
