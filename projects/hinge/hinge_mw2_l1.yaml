@@ -28,6 +28,9 @@ robot:
   usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
   mobile: true
   provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+  # shutting the door with the fingertips reaches 0.215 m past the body midline; a person does the same,
+  # and the default limit is 0.20
+  posture: {cross_m: 0.24}
   arm: right       # the hinge is on the robot right: the right arm works the door without reaching across the body
                    # (the left arm had to cross the midline by 0.22 m, 12-11 verify)
 tasks:
@@ -41,8 +44,9 @@ tasks:
         art: mw_hall
         joint: door_hinge
         obj: pink_cup
+        fix_kg: 1200        # closing the door still shoved the 200 kg pinned body 15 cm (12-12)
         side_grasp: false   # tall opening: the cup is grasped from above and set straight in (a level side grasp shoves it over)
-        push_open: false    # real bar handle + room for the hand: the door is swung by the handle, not swept open
+        push_open: true     # shut it with a fingertip push: going back to re-grasp the handle on the open door fought it (jerr 0.39) and ran out of episode (12-12)
         pull_deg: 35
         open_deg: 45
         judge_open_deg: 38

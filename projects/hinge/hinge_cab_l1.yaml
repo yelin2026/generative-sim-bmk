@@ -40,7 +40,6 @@ tasks:
         art: cupboard
         joint: RightHinge   # the right door only; the left one stays shut
         obj: pink_cup
-        fix_art: false      # diagnostic: unpinned, a grip that holds will drag the whole body
         side_grasp: false   # tall opening: the cup is grasped from above and set straight in (a level side grasp shoves it over)
         push_open: false    # real bar handle + room for the hand: the door is swung by the handle, not swept open
         pull_deg: 50        # handle pull, then fingertip push to open_deg (the door limit is 95 deg)

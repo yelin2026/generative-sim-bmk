@@ -517,10 +517,12 @@ def write_scene(d: Path, objs: List[dict], overrides: Optional[str], note: str, 
 
 
 FIXED_ART_ROOT_KG = 120.0     # root link of a fixed floor-standing articulated object (fridge body)
-PINNED_ART_ROOT_KG = 200.0    # root link of a pinned tabletop appliance (layout.params.fixed_prims): bolted down.
-                              # NOT more: an articulation whose root is 800x its door went NaN in PhysX (12-12 oak
-                              # cupboard, joints NaN in s7 and the cup flung 977 km). 200 kg holds against a push
-                              # and keeps the mass ratio near the 80:1 that worked on the microwaves.
+PINNED_ART_ROOT_KG = 1200.0    # root link of a pinned tabletop appliance (layout.params.fixed_prims): bolted down.
+                              # Every hinged container is pinned: a door cannot be worked at all if operating it
+                              # pushes the body away (12-10 microwave shoved 0.21 m by the door push, 12-12 the
+                              # same microwave shoved 0.15 m while the door was being shut at 200 kg).
+                              # bind.fix_kg raises it further. The oak cupboard that went NaN did so unpinned too,
+                              # so that was the asset, not the mass ratio.
                               # 120 kg was not enough - the position-controlled fingertip door push still slid the
                               # microwave 8-12 cm (12-11 BMK-1); a push drives through whatever it contacts.
 
@@ -1125,8 +1127,8 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
             objs[-1]["fixed"] = True
             # articulated (fridge): heavy root link; plain rigid body (person): kinematic
             objs[-1]["fixed_link"] = root_link(ctx.local(usd))
-            if pinned:
-                objs[-1]["fixed_kg"] = PINNED_ART_ROOT_KG
+            if pinned:   # layout.params.fixed_kg (bind.fix_kg) raises it where a push still shifts the body
+                objs[-1]["fixed_kg"] = float(layout.params.get("fixed_kg") or PINNED_ART_ROOT_KG)
         if pl.support == "floor":      # s5 spawns floor objects rules.FLOOR_SPAWN_CLEAR_M up: s7 expects that drop
             objs[-1]["spawn_clear_m"] = float(rules.FLOOR_SPAWN_CLEAR_M)
         phys = (layout.params.get("physics") or {}).get(obj_name(pl.prim))
