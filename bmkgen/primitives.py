@@ -681,7 +681,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                           **({"open_m": float(P["open_m"])} if P.get("open_m") is not None else {})})
             if (P.get("door") or {}).get("full"):   # art_put_close: the whole arc (the close re-grasp is planned there)
                 steps[-1]["min_deg"] = float(P.get("open_deg", 70.0))
-        elif prim == "push_joint" and (P.get("door") or {}).get("no_push"):
+        elif prim == "push_joint" and (P.get("door") or {}).get("no_push") \
+                and not (P.get("close_push") and (args[1] if len(args) > 1 else "open") != "open"):
             # bind.push_open false: the door has a real handle and enough room for the hand, so it is swung by the
             # handle (as the open-door BMKs always did) instead of swept with the fingertips. Opening is then one
             # arc in the follow_joint above and this step only closes it: re-grasp the handle where the arc left it.

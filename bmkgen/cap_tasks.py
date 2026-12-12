@@ -2054,6 +2054,9 @@ def _s_art_put_close(S, tp):
         L.params["door"] = {"joint": b.get("joint"), "hinge_side": -hs, "front_local": [float(v) for v in f_loc], "full": True}
         no_push = not b.get("push_open", True)
         L.params["door"]["no_push"] = no_push
+        # bind.close_push: opened by the handle (fast, 20 s on 12-12) and shut with the fingertips (no second
+        # grasp on the open door, which fought it and spent the whole episode)
+        L.params["close_push"] = bool(b.get("close_push")) and no_push
         # no_push: one handle arc straight to open_deg; otherwise a short pull and then a fingertip push
         L.params["open_deg"] = float(b.get("open_deg", ART_PUT_OPEN_DEG)) if no_push else float(b.get("pull_deg", ART_PUT_PULL_DEG))
         L.params["push_deg"] = float(b.get("open_deg", ART_PUT_OPEN_DEG))
