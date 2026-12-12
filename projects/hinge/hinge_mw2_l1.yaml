@@ -18,6 +18,10 @@ scene:
 assets:
   - {id: mw_hall, path: "{assets_root}/simready/scenes/qiyu/8_office_hallway/objects/8_office_hallway_microwave/asset.usda",
      provided: {annotation: {category: microwave, name_zh: 微波炉, aliases: [microwave, microwave oven]}}}
+  - {id: mw_black, path: "{assets_root}/simready/objects/internal/real2sim/microwave/asset.usda",
+     provided: {annotation: {category: microwave, name_zh: 微波炉, aliases: [microwave, microwave oven]}}}
+  - {id: mw_kosmo, path: "{assets_root}/background/kosmo_appliances/assets/microwave/asset.usda",
+     provided: {annotation: {category: microwave, name_zh: 微波炉, aliases: [microwave, microwave oven]}}}
   - {id: pink_cup, path: "{assets_root}/simready/objects/real2sim/real2sim_b4b8f762fbfa7734b1c485922d100f66/asset.usda",
      provided: {annotation: {category: cup, name_zh: 浅粉色酸奶杯, aliases: [pink yogurt cup]}}}
 robot:
@@ -42,6 +46,7 @@ tasks:
       src: S12
       bind:
         art: mw_hall
+        card_variants: [mw_hall, mw_black, mw_kosmo]
         joint: door_hinge
         obj: pink_cup
         fix_kg: 1200        # closing the door still shoved the 200 kg pinned body 15 cm (12-12)
