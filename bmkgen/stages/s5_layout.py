@@ -2680,8 +2680,18 @@ def _fold(w: World, st: dict, d: dict):
                          + "\n")
         if w.cfg.get("plan_check"):
             if not L.checks["plan"]["ok"]:
+                dd = L.checks["plan"]["detail"] or {}
                 bump("plan")
-                bump(f"plan:{L.checks['plan']['detail'].get('kind') or 'other'}")
+                bump(f"plan:{dd.get('kind') or 'other'}")
+                # the counts alone say a plan failed, never why; 12-12 ST-2 L2 read "plan:posture 1" and nothing more,
+                # and finding the reason meant patching this line. The first few are worth a line each.
+                n = st.setdefault("_plan_why", 0)
+                if n < 3:
+                    st["_plan_why"] = n + 1
+                    err = str(dd.get("error") or "")[:300].replace("\n", " ")
+                    rep = "; ".join(f"{x.get('kind')}: {str(x.get('error'))[:120]}" for x in (dd.get("replans") or [])[:2])
+                    w.ctx.log(f"[s5] {st['task'].task_id} plan rejected ({dd.get('kind') or 'other'}): {err}"
+                              + (f" | replans: {rep}" if rep else ""))
                 return
             if L.checks["plan"]["detail"].get("replans"):
                 bump("replanned")
