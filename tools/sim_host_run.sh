@@ -120,12 +120,11 @@ retry() { local n=0; until "$@"; do n=$((n + 1)); [ $n -lt ${BMKGEN_SIM_RETRIES:
 # means a transfer that does time out resumes, so waiting longer costs nothing and saves the restart.
 RSYNC=(retry rsync -z --timeout=${BMKGEN_RSYNC_TIMEOUT:-600} --partial)
 
-# one transfer as several rsyncs over disjoint slices of a --files-from list. The link is loss-limited, not
-# bandwidth-limited (216 ms to the cloud hosts, ~1 % loss, cubic at both ends), so one TCP stream collapses while
-# n of them carry about n times as much; see Remote._fan_out in tools/sim_batch.py. BMKGEN_RSYNC_STREAMS=1 = one.
+# one transfer as several rsyncs over disjoint slices of a --files-from list. Off by default (one stream):
+# see RSYNC_STREAMS in tools/sim_batch.py for what was measured and why it is not on.
 rsync_par() {   # $1 = list file, rest = rsync arguments ending in source and destination
   local lst=$1; shift
-  local n=${BMKGEN_RSYNC_STREAMS:-4} total rc=0 d f p
+  local n=${BMKGEN_RSYNC_STREAMS:-1} total rc=0 d f p
   total=$(wc -l < "$lst")
   if [ "$n" -le 1 ] || [ "$total" -lt 2 ]; then
     "${RSYNC[@]}" --files-from="$lst" "$@"

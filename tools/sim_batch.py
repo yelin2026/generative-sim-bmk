@@ -140,7 +140,14 @@ def _list_file(kind: str) -> Path:
     return Path(name)
 
 
-RSYNC_STREAMS = 4          # parallel rsyncs per transfer (BMKGEN_RSYNC_STREAMS; 1 = one stream)
+# parallel rsyncs per transfer (BMKGEN_RSYNC_STREAMS). Default 1: the mechanism is here and tested, but on
+# 12-12 it could not be shown to help. Several streams pay off on a path whose limit is loss, where each stream's
+# congestion window collapses on its own; this path looks capped instead - upload ran at 2.1 MB/s while download
+# ran at 8.5 KB/s, a 250x asymmetry that TCP does not explain. The A/B (8 x 4 MB down, 90 s windows, 1/4/1/4)
+# gave 8.5, 0, 0, 0 KB/s: the link fell to nothing mid-test under the other windows' traffic, so it says nothing
+# about stream count either way. Re-measure on a quiet link before raising this; more connections also take
+# capacity from the other windows.
+RSYNC_STREAMS = 1
 HEAVY = ["--exclude=states.jsonl", "--exclude=snapshots.jsonl", "--exclude=cloth_nodes.bin",
          "--exclude=fluid_particles.bin"]
 # sim hosts and their GPUs from the site (bmkgen/sitecfg.py hosts.<name>.gpus; defaults 8-GPU host "0 2 3 6 7", its 1/4/5
