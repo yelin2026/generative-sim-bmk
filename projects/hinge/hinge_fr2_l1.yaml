@@ -18,7 +18,14 @@ scene:
   provided: {scene_meta: "{assets_root}/bmkgen_out/mk_a2_tbl_g2m/artifacts/s2_scene/scene_meta.json"}
 assets:
   - {id: fridge2, path: "{assets_root}/simready/objects/external/robowild/robowild_compact_double_door_fridge/asset.usdz",
-     provided: {annotation: {category: fridge, name_zh: 小型双门冰箱, aliases: [compact fridge, fridge, refrigerator]}}}
+     # hinge friction pinned at the code default: s1b calibrated it up to 3.0 N*m, which needs 8 N at the handle,
+     # and the fingers hold this horizontal bar by friction alone, so the grip slipped and the door never opened
+     # (12-11/12 sim). 1.5 N*m = 4 N is what the microwaves use and what a small fridge door feels like.
+     provided: {annotation: {category: fridge, name_zh: 小型双门冰箱, aliases: [compact fridge, fridge, refrigerator]},
+                # the door needs 8 N at the handle (s1b calibrates the hinge to 3.0 N*m: at 1.5 it calls the door
+                # too light for a sealed fridge). The fingers hold this horizontal bar by friction alone, so the
+                # grip slipped - a rubbery handle (1.0, the top of the range) doubles that margin
+                physics: {params: {static_friction: 1.0, dynamic_friction: 0.8}}}}
   - {id: pink_cup, path: "{assets_root}/simready/objects/real2sim/real2sim_b4b8f762fbfa7734b1c485922d100f66/asset.usda",
      provided: {annotation: {category: cup, name_zh: 浅粉色酸奶杯, aliases: [pink yogurt cup]}}}
 robot:
@@ -57,7 +64,7 @@ tasks:
       en: ["Open the fridge, put the pink yogurt cup inside, then close the door."]
 layout: {per_task: 1, min_layouts: 1, n_try: 60, hinge_card: true, robust_perturb_deg: 5}
 physics: {host: gpu4}
-accept: {oracle: {port_base: 23940}}
+accept: {oracle: {port_base: 23940}, gripper_force: 15}   # pulling a sealed fridge door open
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:
   cmd: tools/run_in_isaac.sh

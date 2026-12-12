@@ -471,6 +471,18 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                     if hl is not None:
                         lp = rot(hl)
                         h["hinge_xy"] = [s["xyz"][0] + lp[0], s["xyz"][1] + lp[1]]
+                if P.get("bar_top_grasp") and (h.get("grip_d") or s.get("grip_d")) \
+                        and abs(float(h.get("closing", [0, 0, 1])[2])) > 0.7:
+                    # opt-in (layout.params.bar_top_grasp): on the G2 this reaches no feasible stance at all on a
+                    # 1.25 m fridge bar (12-12 scan: 0 stances at every angle), so the side grasp stays the default
+                    # horizontal pull bar: come down on it and close front-to-back along the pull, so the finger
+                    # behind the bar carries the pull (above / below it, only pad friction does - 12-12 fridge)
+                    ap0 = list(h["approach"])
+                    h["approach"] = [0.0, 0.0, -1.0]
+                    h["closing"] = [float(ap0[0]), float(ap0[1]), 0.0]
+                    h["bar_top"] = True
+                    h["grip_d"] = 0.0
+                    s["grip_d"] = 0.0
                 if "sign" not in h:
                     h["sign"] = float((P.get("door") or {}).get("hinge_side", 1.0))
                 fl_ = (P.get("door") or {}).get("front_local")

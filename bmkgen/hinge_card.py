@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-CARD_VERSION = 3
+CARD_VERSION = 4
 COARSE = 2                       # coarse pass: every 2nd cell (10 cm), then 5 cm around feasible ones
 GRID_X = (0.40, 1.00, 0.05)      # handle forward of the base centre: start, stop (inclusive), step (m)
 GRID_Y = (-0.45, 0.45, 0.05)     # handle to the left (+) / right (-) of the base centre

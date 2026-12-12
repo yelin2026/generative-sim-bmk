@@ -926,21 +926,48 @@ class Accept:
         import threading
 
         def work():
+            out = {}
             try:
                 from .pipeline import Project
                 pr = Project.load(self.project)
-                usds = [a_["path"] for a_ in (pr.assets or []) if a_.get("path") and Path(a_["path"]).exists()]
-                if not usds:
-                    return
-                r = subprocess.run([sys.executable, "-m", "bmkgen.cli", "door-check", "--json", *usds],
-                                   capture_output=True, text=True, timeout=600, cwd=str(REPO))
-                out = json.loads(r.stdout) if r.stdout.strip().startswith("[") else {"stderr": r.stderr[-400:]}
-                Path(self.out, "preflight.json").write_text(json.dumps(out, indent=1))
-                bad = [x for x in out if isinstance(x, dict) and x.get("verdict") == "reject"] if isinstance(out, list) else []
-                for x in bad:
-                    self.log(f"[preflight] {Path(x['usd']).parent.name}: REJECT - {(x.get('why') or [''])[0][:160]}")
+                caps = [c for c in ((pr.tasks or {}).get("capability") or []) if (c.get("bind") or {}).get("art")]
+                by_id = {a_.get("id"): a_.get("path") for a_ in (pr.assets or [])}
+                usds, items = [], {}
+                for c in caps:                      # only the containers a task opens, and the item it puts away
+                    b_ = c["bind"]
+                    u = by_id.get(b_["art"])
+                    if u and Path(u).exists() and u not in usds:
+                        usds.append(u)
+                        oa = by_id.get(b_.get("obj"))
+                        items[u] = oa
+                if usds:
+                    cmd = [sys.executable, "-m", "bmkgen.cli", "door-check", "--json", *usds]
+                    r = subprocess.run(cmd, capture_output=True, text=True, timeout=900, cwd=str(REPO))
+                    out["door"] = json.loads(r.stdout) if r.stdout.strip().startswith("[") else {"stderr": r.stderr[-400:]}
+                    for x in out["door"] if isinstance(out["door"], list) else []:
+                        if x.get("verdict") == "reject":
+                            self.log(f"[preflight] {Path(x['usd']).parent.name}: REJECT - "
+                                     f"{(x.get('why') or [''])[0][:170]}")
+                for c in caps:                      # the design question: arm, opening angle, sweep, reach
+                    r = subprocess.run([sys.executable, "-m", "bmkgen.cli", "layout-check", self.project,
+                                        "--task", c["id"], "--json"],
+                                       capture_output=True, text=True, timeout=1800, cwd=str(REPO))
+                    if not r.stdout.strip().startswith("{"):
+                        continue
+                    d = json.loads(r.stdout)
+                    out.setdefault("layout", {})[c["id"]] = d
+                    am = d.get("arm") or {}
+                    if am.get("best_stances") is not None:
+                        self.log(f"[preflight] {c['id']}: {d.get('verdict')}, best arm {am.get('best')} at "
+                                 f"{am.get('best_open_deg')} deg ({am.get('best_stances')} stances); "
+                                 f"scan {d.get('stances_by_arm_angle')}")
+                    for wmsg in (d.get("why") or [])[:2]:
+                        self.log(f"[preflight] {c['id']}: {wmsg[:170]}")
             except Exception as e:  # noqa: BLE001 - a preflight must never stop an acceptance
                 self.log(f"[preflight] skipped: {type(e).__name__}: {e}")
+            finally:
+                if out:
+                    Path(self.out, "preflight.json").write_text(json.dumps(out, indent=1, default=str))
         threading.Thread(target=work, daemon=True).start()
 
     def run(self) -> int:
