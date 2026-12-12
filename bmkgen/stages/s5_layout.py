@@ -526,6 +526,13 @@ class World:
         for s in self.meta.surfaces:
             if s.name == name:
                 return s
+        # s2 lets the LLM name surfaces (name_surfaces), so the same table is "S03" with the LLM off and
+        # "conference_table" with it on. A project binds src: S03 and keeps working only until s2 re-runs -- 12-12,
+        # adding two assets to dt_cloth_in re-ran s1b, which re-ran s2, and every draw died on "surface 'S03' not in
+        # scene_meta" with the layout untouched. The code id is the stable key and s2 already stores it.
+        for s in self.meta.surfaces:
+            if str(((self.extra.get("surfaces") or {}).get(s.name) or {}).get("id") or "") == name:
+                return s
         h = (hints or {}).get(name)
         if h:
             from shapely.geometry import Point, Polygon
@@ -2361,7 +2368,8 @@ def _run(ctx) -> dict:
             _s = w.surface(_t.bindings.get("src"), (_t.bindings or {}).get("surface_hints") or {})
         except Exception:
             continue
-        asset_fit.report(ctx, w, _t, float(_s.top_z), _rid, _strict)
+        asset_fit.report(ctx, w, _t, float(_s.top_z), _rid, _strict,
+                         ((ctx.p.raw.get("layout") or {}).get("asset_variants") or {}))
     out = ctx.art / "s5_layout"
     skip = rejected_seeds(ctx, out)          # layouts later stages rejected (repair loop): never drawn again
     key = _input_key(ctx)

@@ -43,8 +43,14 @@ def bound(robot: str, role: str, surface_z: float):
     return None if best is None else best[1]
 
 
-def check(w, task, surface_z: float, robot: str) -> List[dict]:
-    """every bound asset of `task` whose height is over the recorded ceiling for its role"""
+def check(w, task, surface_z: float, robot: str, variants: dict = None) -> List[dict]:
+    """every asset `task` can put in a role -- the bound one and its layout.asset_variants -- that is over the ceiling
+
+    The variants need checking in their own right: s5 draws and plans with the BOUND asset only, and the variant
+    layouts are copies of L0 with the asset swapped in, never replanned. So a variant that does not fit is not caught
+    by anything until the oracle fails on that layout, which is the same late, unattributed failure this module
+    exists to prevent -- one step further down the pipeline (12-12, BMK-3's second and third container styles).
+    """
     out = []
     for role, aid in (task.bindings or {}).items():
         if not isinstance(aid, str):
@@ -52,24 +58,29 @@ def check(w, task, surface_z: float, robot: str) -> List[dict]:
         e = bound(robot, role, surface_z)
         if e is None:
             continue
-        try:
-            h = float(w.asset(aid).size[2])
-        except Exception:
-            continue
-        if h > float(e["max_height_m"]) + 1e-6:
-            out.append({"role": role, "asset": aid, "height_m": round(h, 4),
-                        "max_height_m": float(e["max_height_m"]), "surface_z": round(float(surface_z), 3),
-                        "measured": e.get("measured", ""), "evidence": e.get("evidence", "")})
+        for a in [aid] + [v for v in ((variants or {}).get(aid) or []) if v != aid]:
+            try:
+                h = float(w.asset(a).size[2])
+            except Exception:
+                continue
+            if h > float(e["max_height_m"]) + 1e-6:
+                out.append({"role": role, "asset": a, "height_m": round(h, 4), "variant_of": None if a == aid else aid,
+                            "max_height_m": float(e["max_height_m"]), "surface_z": round(float(surface_z), 3),
+                            "measured": e.get("measured", ""), "evidence": e.get("evidence", "")})
     return out
 
 
-def report(ctx, w, task, surface_z: float, robot: str, strict: bool = False) -> List[dict]:
+def report(ctx, w, task, surface_z: float, robot: str, strict: bool = False, variants: dict = None) -> List[dict]:
     """log the breaches and file one blocking review item each; raise when strict"""
-    bad = check(w, task, surface_z, robot)
+    bad = check(w, task, surface_z, robot, variants)
     for b in bad:
-        msg = (f"{b['asset']} is {b['height_m']:.3f} m tall as the task's {b['role']}, over the {b['max_height_m']:.3f} m "
-               f"that {robot} was measured to manage on a {b['surface_z']:.2f} m surface ({b['measured']}). s5 will "
-               f"draw layouts the arm cannot plan and report them as sampler rejections.")
+        as_ = f"the task's {b['role']}" if not b.get("variant_of") else f"a {b['role']} variant of {b['variant_of']}"
+        msg = (f"{b['asset']} is {b['height_m']:.3f} m tall as {as_}, over the {b['max_height_m']:.3f} m "
+               f"that {robot} was measured to manage on a {b['surface_z']:.2f} m surface ({b['measured']}). "
+               + ("s5 will draw layouts the arm cannot plan and report them as sampler rejections."
+                  if not b.get("variant_of") else
+                  "Variant layouts are copies of L0 with the asset swapped in and are never replanned, so this one "
+                  "fails first at the oracle."))
         ctx.log(f"[asset_fit] {task.task_id}: {msg}")
         ctx.review.add(f"s5.{task.task_id}.asset_fit.{b['asset']}", "s5_layout", msg, source="code",
                        blocking=True, evidence=b)
