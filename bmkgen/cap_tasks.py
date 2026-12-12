@@ -2582,6 +2582,7 @@ def _s_sweep(S, tp):
     L.params["card_objs"] = roles
     L.params["pinned"] = [pprim]
     L.params["min_object_gap_m"] = float(b.get("gap_m") or 0.015)
+    L.params["tool_clear_m"] = float(b.get("tool_clear_m") or 0.002)   # the broom head runs 2 mm over the table
     return L
 
 

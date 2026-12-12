@@ -447,6 +447,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             if tg is None:
                 raise ValueError(f"layout {layout.name}: no push target {args[1]!r} (params.targets)")
             s.update(op="push", goal=[float(v) for v in tg], support_z=float(s["xyz"][2]) - float(s["bottom_offset"]))
+            if P.get("tool_clear_m") is not None:          # sweeping: the tool runs just above the table
+                s["tool_clear_m"] = float(P["tool_clear_m"])
             steps.append(s)
             moved[(aid, k)] = {"xyz": [tg[0], tg[1], s["xyz"][2]], "yaw": s["yaw"]}
         elif prim == "push_pose":           # NPH push to a POSE (PSH-2 / PSH-3): goal = xy + yaw, closed loop
@@ -1987,6 +1989,7 @@ def _grasp_candidates(step, stance):
 PUSH_CLEAR_M = 0.04          # fingertip / tool edge starts this far behind the object's face
 PUSH_STOP_M = 0.012          # ... and stops this far short of the goal (the object keeps sliding a little)
 PUSH_ABOVE_M = 0.10          # pre-push / post-push height above the contact line
+TOOL_CLEAR_M = 0.008         # held tool: its bottom runs this high over the support (layout.params.tool_clear_m)
 
 
 def _ext_along(size, yaw_rad, d):
@@ -2042,7 +2045,9 @@ def push_points(s, stance, tool=None, hand=None):
         org = np.asarray(hand, float) - np.asarray(tool["off"], float)          # tool origin (base frame)
         lead_pt = org[:2] + d * _ext_along(tool["size"], math.radians(tool["yaw_b"]), d)
         lead = lead_pt - np.asarray(hand, float)[:2]
-        z = sup + 0.008 + float(tool["off"][2]) + float(tool["bottom_offset"])
+        # how high the tool's bottom runs over the support: 8 mm is right for pushing a box along, but a broom
+        # sweeping 3 mm chips has to touch the table (12-12 TSW-1: the broom passed over every chip)
+        z = sup + float(s.get("tool_clear_m", TOOL_CLEAR_M)) + float(tool["off"][2]) + float(tool["bottom_offset"])
     a0 = np.array([c0[0] - lead[0], c0[1] - lead[1], z])
     a1 = np.array([c1[0] - lead[0], c1[1] - lead[1], z])
     return a0 + [0, 0, PUSH_ABOVE_M], a0, a1, a1 + [0, 0, PUSH_ABOVE_M]
