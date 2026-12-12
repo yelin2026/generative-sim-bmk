@@ -6,13 +6,13 @@ path_map:
   - ["{assets_root}", /geniesim_assets]
   - ["{genie_sim}", /workspace]
 scene:
-  usd: "{assets_root}/background/sandbox/store/return_juice_tbl/background.usda"
-  genie_scene_dir: background/sandbox/store/return_juice_tbl
-  genie_scene_usd: background/sandbox/store/return_juice_tbl/background.usda
+  usd: "{assets_root}/background/sandbox/table_only/background.usda"
+  genie_scene_dir: background/sandbox/table_only
+  genie_scene_usd: background/sandbox/table_only/background.usda
   enable_collisions: true
   freeze_props: true
   sim_support: false
-  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_a2_tbl_g2m/artifacts/s2_scene/scene_meta.json"}
+  provided: {scene_meta: "{assets_root}/background/sandbox/table_only/scene_meta.json"}
 assets:
   - {id: t_red, path: "{assets_root}/objects/push_sweep/t_red/asset.usda", keep_colliders: true}
   # SimReady 办公桌垫 0.60 × 0.26 × 0.004 m（薄片，嵌平在桌面里，固定不动）
@@ -32,7 +32,7 @@ tasks:
   capability:
     - id: psh1_push_mat
       template: push_onto
-      src: S12
+      src: S01
       bind:
         obj: t_red
         mat: desk_mat

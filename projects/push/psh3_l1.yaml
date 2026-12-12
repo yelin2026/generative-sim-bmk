@@ -6,13 +6,13 @@ path_map:
   - ["{assets_root}", /geniesim_assets]
   - ["{genie_sim}", /workspace]
 scene:
-  usd: "{assets_root}/background/sandbox/store/return_juice_tbl/background.usda"
-  genie_scene_dir: background/sandbox/store/return_juice_tbl
-  genie_scene_usd: background/sandbox/store/return_juice_tbl/background.usda
+  usd: "{assets_root}/background/sandbox/table_only/background.usda"
+  genie_scene_dir: background/sandbox/table_only
+  genie_scene_usd: background/sandbox/table_only/background.usda
   enable_collisions: true
   freeze_props: true
   sim_support: false
-  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_a2_tbl_g2m/artifacts/s2_scene/scene_meta.json"}
+  provided: {scene_meta: "{assets_root}/background/sandbox/table_only/scene_meta.json"}
 assets:
   # 程序化 30-60 三角尺 0.225 × 0.13 × 0.006 m（库里只有一款三角尺，见方案页）
   - {id: tri, path: "{assets_root}/objects/push_sweep/tri_xs_green/asset.usda", keep_colliders: true}
@@ -33,7 +33,7 @@ tasks:
   capability:
     - id: psh3_push_corner
       template: push_pose
-      src: S12
+      src: S01
       bind:
         obj: tri
         frame: wall_a
