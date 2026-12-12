@@ -1,3 +1,16 @@
+# RETIRED 2026-12-12. ST-2 ships two layouts, L1 and L2.
+#
+# There is no third bowl in the library that plans at ST-2's shared tabletop positions. Measured that day:
+#   * only the robowild pet bowl (27.1 cm) is wide enough to be the bottom of a three-deep chain. deudkt and
+#     xifive have geometry nest.profile cannot read; bsgybx leaves 0.2-0.4 cm of bore.
+#   * with it at the bottom, the middle bowl has to be under about 15 cm or the two footprints overlap at the
+#     fixed positions. Of the three that fit, white serving bowl (13.7 cm) plans 1/1 and is ST-2 L1's; kasebx
+#     (14.4 cm) is rejected on stance clearance whatever the small bowl is; jfvjep (14.9 cm) overlaps.
+#   * the tvtive version this file started as never planned either: the transit leg of the carry finds no
+#     continuous IK branch, at mid scales 0.60 / 0.66 / 0.72 and pinch depths 0.010 / 0.016 / 0.020, and with
+#     the human-posture filter switched off as well.
+#
+# Reviving it needs ST-2's three positions moved apart, which means re-running L1 and L2 at the new ones.
 # 精细操作 ST-2 三层叠套 L3（浅碗 tvtive），台球房西墙边橡木边桌，机器人不动（12-12）
 name: fine_st2_l3
 out: "{assets_root}/bmkgen_out/20261210_fine/fine_st2_l3"
