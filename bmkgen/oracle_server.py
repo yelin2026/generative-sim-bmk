@@ -269,7 +269,10 @@ def null_step(q):
 
 
 TOUCHDOWN_DZ_M = 0.003     # place 'down' with touchdown: the held item rose this much relative to the hand -> stop
-JOINT_TRACK_GAP_DEG = 3.0      # the hand may stand this far ahead of the door along the sweep, and no further
+JOINT_TRACK_GAP_DEG = 8.0      # the hand may stand this far ahead of the door along the sweep, and no further.
+                               # It is also the push: the executor tracks positions, so the lead IS the force. At
+                               # 3 deg (1.8 cm at the handle radius) the fingertips rested on the leaf and moved it
+                               # 0.4 deg in a whole sweep; the hinge needs 1.5 N.m to break away (12-12)
 JOINT_TRACK_MOVE_DEG = 0.5     # door movement that counts as progress
 JOINT_TRACK_STALL = 60         # calls without door movement before the sweep gives up
 

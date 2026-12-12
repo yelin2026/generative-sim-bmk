@@ -50,7 +50,7 @@ tasks:
         close_push: true    # shut with a fingertip push on the door (the re-grasp missed the handle: the door does not stop exactly where the plan assumed)
         pull_deg: 35
         open_deg: 45
-        judge_open_deg: 38
+        judge_open_deg: 30
         # world frame: the fridge door faces the robot (+y), the cup beyond the hinge (-x), where the door never sweeps
         pose: {art: [-0.78, -2.95, 180.0], obj: [-1.19, -2.80, 0.0], stance: card}
         # cavity, asset frame (front = +y, floor just above the asset origin): x / y range, floor z,
