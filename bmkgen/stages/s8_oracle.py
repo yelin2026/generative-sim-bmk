@@ -318,9 +318,14 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
     groot = os.environ.get("BMKGEN_GENIE_ROOT") or "/workspace"
     # timeout -k: Isaac installs its own SIGTERM handler and can hang inside it, and plain `timeout` then waits for
     # ever (12-11: a stand_still episode held a mm-dev4 slot for 35 h, every other batch queued behind it)
-    sim = subprocess.Popen(["bash", "-lc", "cd %s && exec timeout -k 60 %d %s" % (shlex.quote(groot), int(tmo), " ".join(shlex.quote(c) for c in cmd))],
-                           env=env, cwd=groot, stdout=open(W / "sim.log", "w"), stderr=subprocess.STDOUT,
-                           start_new_session=True)
+    inner = "cd %s && timeout -k 60 %d %s 2>&1" % (shlex.quote(groot), int(tmo), " ".join(shlex.quote(c) for c in cmd))
+    if cfg.get("log_collapse", True):
+        inner = "set -o pipefail; " + inner + " | " + LOG_COLLAPSE + " > " + shlex.quote(str(W / "sim.log"))
+        sim = subprocess.Popen(["bash", "-lc", inner], env=env, cwd=groot, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.STDOUT, start_new_session=True)
+    else:
+        sim = subprocess.Popen(["bash", "-lc", "exec " + inner], env=env, cwd=groot,
+                               stdout=open(W / "sim.log", "w"), stderr=subprocess.STDOUT, start_new_session=True)
     try:
         while sim.poll() is None:
             ps = plan_state()
@@ -457,6 +462,17 @@ def extreme_values(ctx, e: dict) -> dict:
             v = PR.corner(P, side, names)
             out[side][ob["name"]] = {k: round(v[k], 5) for k in names + ("restitution",) if k in v}
     return out
+
+
+# sim.log is written through this: consecutive lines that differ only in their numbers become one line and
+# a count. Isaac repeats a single physx warning once per contact - 12-12: 3.36 M of 3.39 M lines across eight
+# large logs were "PxShape::getMaterialFromInternalFaceIndex received ...", one 287 MB log was 98.5 % that one
+# line, and .log files were 90.7 % of the 10.9 GB synced back over two days, across a link doing 37 KB/s.
+# Nothing is dropped: the count says how often it happened. oracle.log_collapse = false writes the raw stream.
+LOG_COLLAPSE = r"""awk '{s=$0; gsub(/[0-9]+/,"#",s); if (s==p && NR>1) {n++; next}
+  if (n) {printf "    ... the line above, %d more times\n", n; n=0}
+  p=s; print; fflush()}
+  END {if (n) printf "    ... the line above, %d more times\n", n}'"""
 
 
 def stop_on_fail_watch(ctx, e: dict, n_want: int):
