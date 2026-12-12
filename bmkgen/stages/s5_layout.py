@@ -2377,7 +2377,8 @@ def _run(ctx) -> dict:
             _s = w.surface(_t.bindings.get("src"), (_t.bindings or {}).get("surface_hints") or {})
         except Exception:
             continue
-        asset_fit.report(ctx, w, _t, float(_s.top_z), _rid, _strict)
+        asset_fit.report(ctx, w, _t, float(_s.top_z), _rid, _strict,
+                         ((ctx.p.raw.get("layout") or {}).get("asset_variants") or {}))
     out = ctx.art / "s5_layout"
     skip = rejected_seeds(ctx, out)          # layouts later stages rejected (repair loop): never drawn again
     key = _input_key(ctx)

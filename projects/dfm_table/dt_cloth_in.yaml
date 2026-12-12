@@ -39,6 +39,12 @@ assets:
   - {id: basket_woven, path: "{assets_root}/objects/bmkgen_dfm/woven_basket_small/woven_basket_small.usda",
      provided: {annotation: {category: laundry_basket, name_zh: 编织收纳篮, aliases: [storage basket, basket]},
                 physics: {params: {mass_kg: 0.5, static_friction: 0.6, dynamic_friction: 0.5}}}}
+  - {id: basket_crate, path: "{assets_root}/objects/robodojo/geometry/basket/robodojo_basket_00005/Aligned.usda",
+     provided: {annotation: {category: laundry_basket, name_zh: 黑色塑料收纳筐, aliases: [storage bin, crate, basket]},
+                physics: {params: {mass_kg: 0.5, static_friction: 0.6, dynamic_friction: 0.5}}}}
+  - {id: tray_toolbox, path: "{assets_root}/objects/robodojo/geometry/toolbox/robodojo_toolbox_00000/Aligned.usda",
+     provided: {annotation: {category: laundry_basket, name_zh: 敞口工具盘, aliases: [open tray, toolbox, tray]},
+                physics: {params: {mass_kg: 0.5, static_friction: 0.6, dynamic_friction: 0.5}}}}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
@@ -56,7 +62,7 @@ tasks:
     - {id: bmk3_cloth_in, template: dfm_cloth_in, src: S03, bind: {obj: cloth_blue, container: basket_woven}, name_zh: "BMK-3 会议室：布放进篮子",
        zh: ["把桌上的布放进篮子里"], en: ["Put the cloth on the table into the basket."]}
 layout: {host: gpu8b, per_task: 1, min_layouts: 3, n_try: 3000, cloth_fwd_max: 0.68, cloth_lat: [-0.02, 0.10], verify_rounds: 6,
-         asset_variants: {cloth_blue: [cloth_blue, cloth_yellow, cloth_red], basket_woven: [basket_woven]}}
+         asset_variants: {cloth_blue: [cloth_blue, cloth_yellow, cloth_red], basket_woven: [basket_woven, basket_crate, tray_toolbox]}}
 physics: {host: gpu8b, local_fallback: false, allow_unverified_grasp: true}
 oracle: {abort_on_miss: false, abort_on_drop: false, physics_extremes: false, reuse_trajectories: false, port_base: 26200}
 accept: {oracle: {port_base: 26200}, bmk_layouts: 3}
