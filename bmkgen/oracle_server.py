@@ -471,7 +471,7 @@ def step(req):
             info.update(dp_cm=round(dp * 100, 1), dyaw_deg=round(math.degrees(dth), 1), left=left,
                         pose=[round(v, 3) for v in pose])
             if PR.push_pose_done(sp, pose):
-                seat = sp.get("seat") and not w.get("seated")
+                seat = sp.get("seat") and int(w.get("seats") or 0) < int(sp.get("seat_tries") or 3)
                 got = None
                 if seat:
                     try:
@@ -481,7 +481,7 @@ def step(req):
                         log(event="push_pose_seat_fail", error=str(e)[:200])
                 if got is not None:
                     subs, _, stroke = got
-                    STEPS[st["i"] + 1:st["i"] + 1] = list(subs) + [dict(w, left=left, seated=True)]
+                    STEPS[st["i"] + 1:st["i"] + 1] = list(subs) + [dict(w, left=left, seats=int(w.get("seats") or 0) + 1)]
                     log(event="push_pose_seat", len_m=round(float(stroke["len"]), 3), dp_cm=round(dp * 100, 1))
                 else:
                     log(event="push_pose_done", obj=sp.get("obj"), dp_cm=round(dp * 100, 1),
