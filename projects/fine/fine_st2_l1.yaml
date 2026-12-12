@@ -35,7 +35,7 @@ tasks:
        name_zh: "ST-2 三层叠套", zh: ["把三个花盆由大到小叠套成一摞：先把中号放进大号，再把小号放进中号"],
        en: ["Stack the three flower pots: put the medium one into the big one, then the small one into the medium one."]}
 layout: {host: gpu4, per_task: 1, min_layouts: 1, n_try: 30, irm: false}
-physics: {host: gpu4}
+physics: {host: gpu4, grasp_push_mm: 20}
 accept: {oracle: {port_base: 26760}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:

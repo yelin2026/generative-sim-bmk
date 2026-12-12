@@ -183,7 +183,11 @@ def _rig(ctx, card, cfg) -> dict:
             "pad_links": [ee.replace("center_link", "support_link1"), ee.replace("center_link", "support_link2")],
             "robot_base_link": arm.base_link if arm else "base_link",
             "max_width_m": float(grip.max_width_m) if grip else 0.10,
-            "drive_max_force": float(cfg.get("gripper_force", rules.GRIPPER_FORCE_DEFAULT))}
+            "drive_max_force": float(cfg.get("gripper_force", rules.GRIPPER_FORCE_DEFAULT)),
+            # how far closing may shove the object (physics.grasp_push_mm). The default guards against a pinch so deep
+            # it knocks the object away; a tapered rim slides under the outer finger whatever the depth, and 12-12's
+            # pot moved 17 mm on all three sectors while the hold itself was perfect (sag 2 mm, 1.5 deg).
+            "push_mm": cfg.get("grasp_push_mm")}
 
 
 def _task_assets(ctx):
