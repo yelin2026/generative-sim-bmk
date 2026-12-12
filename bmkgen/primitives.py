@@ -893,6 +893,7 @@ POUR_BODY_HOLD_PTS = 100
 POUR_BODY_DESCEND_DEG = 60.0  # body grasp: the lip reaches the mouth centre at this tilt (its bottom swings back / up)
 POUR_TABLE_CLEAR_M = 0.02     # body grasp: the source's lowest point stays this far above the table it stands on
 POUR_RIM_CLEAR_M = 0.015      # body grasp: pre-pour lip this far outside the receiver's outer radius
+POUR_RIM_V_CLEAR_M = 0.01     # and this far above its rim while it moves in over it
 
 
 def _r_out(ra, hid, assets) -> float:
@@ -979,7 +980,7 @@ def pour_step(aid, hid, src_pl, dst_pl, assets, mode: str = "side") -> dict:
             "obj_yaw": src_pl.yaw_deg, "obj_xyz": list(src_pl.xyz), "tilt_deg": POUR_TILT_DEG,
             "min_tilt_deg": POUR_BODY_MIN_TILT_DEG if mode == "body" else POUR_MIN_TILT_DEG, "descend_deg": desc, "clear": clear,
             "pre_up": pre_up, "pre_back": pre_back, "hold_pts": POUR_BODY_HOLD_PTS if mode == "body" else POUR_HOLD_PTS,
-            "body": body, "mode": mode,
+            "body": body, "mode": mode, "src_h": round(hi[2] - lo[2], 4),
             "aabb_c": [round((lo[0] + hi[0]) / 2, 4), round((lo[1] + hi[1]) / 2, 4)]}
 
 
@@ -2697,10 +2698,25 @@ def _pour(arm, q, hand, Rc, s, gstep, stance, g):
     from scipy.spatial.transform import Rotation as R
     lip_off, d, a, T = _pour_geom(s, gstep, stance, g)
     pre = pour_lip(s, T, d, 0.0) - lip_off
-    try:
-        seg = arm.chain(q, [hand, np.array([hand[0], hand[1], max(hand[2], pre[2])]), pre], Rc)
-    except PlanError as e:
-        raise PlanError(f"pour: pre-pour pose: {e}"[:160])
+    # come down onto the pre-pour pose from above the receiver's rim, never sideways into it: the pose itself hangs
+    # the source beside the receiver with most of its body BELOW the rim (a 10 cm mug over a bowl whose mouth is 2 cm
+    # under its lip hangs 8 cm low), so the lateral standoff is all that keeps them apart and any path that travels
+    # at that height clips the rim (12-12 LIQ-2 L0: contacts ['Cup','Target'] at t=27.8 s, 7 s before the pour, with
+    # the plan's own standoff intact)
+    lift = max(0.0, float(s.get("src_h", 0.0)) + POUR_RIM_V_CLEAR_M - float(s["clear"]) - float(s.get("pre_up", 0.0)))
+    over = pre + np.array([0.0, 0.0, lift])
+    seg = None
+    for way in ([hand, np.array([hand[0], hand[1], max(hand[2], over[2])]), over, pre] if lift > 1e-4 else [],
+                [hand, np.array([hand[0], hand[1], max(hand[2], pre[2])]), pre]):
+        if not way:
+            continue
+        try:
+            seg = arm.chain(q, way, Rc)
+            break
+        except PlanError as e:
+            err = e
+    if seg is None:
+        raise PlanError(f"pour: pre-pour pose: {err}"[:160])
     qq = seg[-1]
     tilt, n_ok = [], 0.0
     th_max, th_d = float(s["tilt_deg"]), float(s["descend_deg"])
@@ -2729,10 +2745,14 @@ def _pour(arm, q, hand, Rc, s, gstep, stance, g):
             raise PlanError(f"pour: tilt {th:.0f} deg: {why} (needs {s['min_tilt_deg']:.0f})")
         tilt.append(q1)
         qq, n_ok = q1, th
-    back = tilt[::-1][1:] + [seg[-1]]
+    back, end = tilt[::-1][1:] + [seg[-1]], pre
+    try:                                        # out over the rim too, for whatever the next step does with the hand
+        back, end = back + arm.chain(seg[-1], [pre, over], Rc), over
+    except PlanError:
+        pass
     out = [_jt(seg, "pour_pre", slow=True), _jt(tilt + [tilt[-1]] * int(s["hold_pts"]), "pour_tilt", slow=True),
            _jt(back, "pour_back", slow=True), _grip("closed", 1)]
-    return out, seg[-1], pre
+    return out, back[-1], end
 
 
 def _twist_arc(arm, q, hand, Rc, c, deg):

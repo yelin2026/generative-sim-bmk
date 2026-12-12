@@ -256,3 +256,19 @@ def test_the_pre_pour_standoff_clears_a_wide_bowl():
     # the source centre sits pre_back + r_lip from the mouth centre: that has to clear both radii
     assert s["pre_back"] + r_lip - r_src - r_dst == pytest.approx(primitives.POUR_RIM_CLEAR_M, abs=1e-3)
     assert primitives._r_out(bowl, "bowl", {}) == pytest.approx(0.108)      # the shell, never the cavity
+
+
+def test_the_pre_pour_pose_is_reached_from_above_the_rim():
+    """the pose hangs the source beside the receiver with most of its body BELOW the rim, so the lateral standoff is
+    all that keeps them apart and a path that travels at that height clips the rim: 12-12 LIQ-2 L0 hit the bowl at
+    t=27.8 s, 7 s before the pour, with its own standoff intact. The plan carries the source's height so the
+    executor can rise over the rim and come down onto the pose."""
+    mug = AssetMeta("mug", "x", "/nonexistent.usda", size_m=(0.14, 0.10, 0.10),
+                    grasps=[Grasp((0.0, -0.05, 0.05), (0, 1, 0), (1, 0, 0), 0.015, kind="pinch")])
+    bowl = AssetMeta("bowl", "x", "/nonexistent.usda", size_m=(0.216, 0.216, 0.114))
+    s = primitives.pour_step("mug", "bowl", Placement("/World/Objects/mug", "mug", (1.0, 0.0, 0.76), 0.0, "t"),
+                             Placement("/World/Objects/bowl", "bowl", (1.0, 0.3, 0.76), 0.0, "t"),
+                             {"mug": mug, "bowl": bowl}, mode="body")
+    assert s["src_h"] == pytest.approx(0.10, abs=1e-3)
+    lift = s["src_h"] + primitives.POUR_RIM_V_CLEAR_M - s["clear"] - s["pre_up"]
+    assert lift > 0.05          # a 10 cm mug whose lip hovers 2 cm over the mouth has to rise most of its height
