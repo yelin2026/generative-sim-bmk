@@ -13,6 +13,14 @@ sampler, the same remote genie plan check -- and reports where it stops working.
 robot) pair rather than to one BMK: record it once and every later BMK on that table starts inside it, instead of
 rediscovering the bound a day at a time.
 
+Capping the draws per probe does not work, and is worse than not working (measured 12-12). The idea was that a
+probe only has to answer "does this height lay out at all", so 15 draws should do where the project asks for
+thousands. It saved 7% of 1161 s -- inside the noise, because the cost is not the draw count: per-draw time on a
+shared devbox swung 11 to 36 s between runs of the SAME height. And at 15 draws a height that DOES lay out (0.06 m,
+which needs ~22) came back as 0 layouts: a false "this asset does not fit", which is the one answer this tool must
+never give. Parallelise the heights if this needs to be faster; do not cut the draws.
+
+
     python tools/asset_envelope.py projects/<p>.yaml --task <id> --asset <id> --src <asset.usdz>
         [--short 0.22] [--heights 0.06,0.09,0.12,0.16,0.20] [--out <dir>]
 """
@@ -81,12 +89,6 @@ def one(args, h, work: Path):
     s = re.sub(r'(\{id: %s, path: ")[^"]*(")' % re.escape(args.asset), r"\g<1>%s\g<2>" % usd, s)
     s = re.sub(r"^name: .*$", f"name: {args.name}", s, flags=re.M)
     s = re.sub(r'^out: "[^"]*"$', f'out: "{args.out_tpl}"', s, flags=re.M)
-    # a probe only has to answer "does this height lay out at all", so cap the draws: a height that cannot costs the
-    # full n_try otherwise, and it is the useless heights that are slowest (12-12: 700 s against 17 s for one that
-    # works). The cap is what keeps a sweep affordable enough to run before a BMK rather than after it.
-    s = re.sub(r"(\n\s*layout: \{)",
-               lambda m: m.group(1) + "n_try: %d, give_up_any: 0, per_task: 1, min_layouts: 1, " % args.n_try,
-               s, count=1)
     y.write_text(s)
 
     t0 = time.time()
@@ -114,7 +116,6 @@ def main():
     ap.add_argument("--src", required=True, help="its source .usdz, rescaled for each height")
     ap.add_argument("--short", type=float, default=0.22, help="short side to hold while the height varies")
     ap.add_argument("--heights", default="0.06,0.09,0.12,0.16,0.20")
-    ap.add_argument("--n-try", type=int, default=60, help="draws per height: enough to tell a workable height from one that is not")
     ap.add_argument("--work", default="/tmp/asset_envelope")
     ap.add_argument("--mirror", default="/home/yelin/codes/genie_sim_assets/objects/bmkgen_envelope")
     ap.add_argument("--remote-mirror",
