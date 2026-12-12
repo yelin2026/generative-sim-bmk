@@ -289,11 +289,16 @@ AS_LIFT_B_M = 0.10       # ... and lifts the item this far off the table before 
 AS_RETREAT_M = 0.10
 AS_DROP_M = 0.004        # item released this far above where it would rest (bind.release_dz)
 AS_HOLD_FRAC = 0.45      # the holding hand grips this far up the receiver's height
+AS_RIM_CLEAR_M = 0.015   # insert: the item is let go with its bottom at least this far above the receiver's rim --
+                         # the pads holding it are wider than the item, so they cannot go down inside (12-12 BIM-1)
 # A receiver that is lifted is also brought in front of the body: the working hand cannot reach across the midline
 # to where the receiver stood (12-12 BIM-1: every branch of the carry hit a joint limit), and a hand that holds
 # something in the air can just as well hold it where both arms are comfortable.
-AS_HOLD_FWD_M = 0.55     # receiver no further out than this while it is held (the working hand has to
-AS_HOLD_LAT_M = 0.06     # reach it too), and no further left than this (the holding hand is the left one)
+AS_HOLD_FWD_M = 0.70     # receiver no further out than this while it is held (the working hand has to
+AS_HOLD_LAT_M = 0.26     # reach it too), and no further left than this (the holding hand is the left one).
+                         # These only clamp a receiver that starts out of reach: a held receiver is lifted where
+                         # it stands. Moving it 5 cm sideways cost 3-9 cm of slip in the grip (12-12 BIM-1) and
+                         # the oracle aims the working hand at the planned pose, not the real one.
 AS_HOLD_UP_M = 0.14      # ... this high above the table
 # the holding hand grips the receiver level: from the robot's own left first (pads fore-aft), then reaching forward
 AS_HOLD_GRASPS = (([0.0, -1.0, 0.0], [1.0, 0.0, 0.0]), ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]))
@@ -329,6 +334,9 @@ def assist_target(h0, lift: float, mode: str, item):
         mid = (lo[:2] + hi[:2]) / 2.0
         xy = c[:2] + [math.cos(yw) * mid[0] - math.sin(yw) * mid[1], math.sin(yw) * mid[0] + math.cos(yw) * mid[1]]
         z = float(c[2]) + float(lo[2])
+        drop = float(item.get("release_dz") or AS_DROP_M)
+        # ... but no lower than just over the rim: the pads are wider than the item and would wedge on it
+        z = max(z + drop, float(c[2]) + float(hi[2]) + AS_RIM_CLEAR_M) - drop
     else:
         xy, z = c[:2], bot + float(size[2])
     rest = float(z) + lift + float(item.get("release_dz") or AS_DROP_M)      # the item's bottom there
