@@ -44,11 +44,11 @@ tasks:
         goal: [0.63, -0.02, 0.0]   # 站位系：平移 28 cm + 转 90°
         # 实测的推动可达带（tools/probe_contact.py，12-11）：手指只在这块区域里能下压推动
         bounds: [[0.54, -0.44], [0.64, 0.06]]   # T 块中心允许到的范围：别被推到手够不着的深处
-        max_stroke_m: 0.05   # 实物比模型滑得远：每笔短一点，多测几次
+        max_stroke_m: 0.04   # 实物比模型滑得远：每笔短一点，多测几次
         reach_box: [[0.40, -0.50], [0.66, 0.02]]   # 右臂实测：右侧到 -0.48 都能推，左侧 +0.10 完全不行
         tol_m: 0.02
         tol_deg: 8.0
-        max_strokes: 10
+        max_strokes: 16
       name_zh: "PSH-2 把 T 形块推转到标记上"
       zh: ["把木纹 T 形块推到桌上的 T 形标记上，并且让它的方向和标记一致，不要把它拿起来"]
       en: ["Push the wooden T block onto the T-shaped mark on the table and line it up with the mark. Do not pick it up."]
