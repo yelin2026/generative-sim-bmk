@@ -132,10 +132,16 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #                     FK sample library (bmkgen/reach_check.py lib_seeds, the seeding bmkgen/irm.py already used)
 #                     instead of 240 uniform random seeds; 0 = the planner's random seeds. That one call is 60-75 %
 #                     of all s5 IK rows (12-12 profile: 480 rows x 57 of 500 calls on nine_art_mw) and the fused
-#                     kernel is 42 % of the plan check's CPU. 12-12 A/B (tools/plan_check_agree.py, 103 layouts over
-#                     nine_art_mw / nine_grs / nine_cart_plc1 / nine_fine / feas1_mobile_fetch): at 96 seeds every
-#                     verdict and kind is unchanged and the plan check costs 21-47 % less CPU (IK rows -70 to -90 %);
-#                     at 48 and 24 seeds it is faster still but 2 / 3 of 41 verdicts flip, so 96 is the default
+#                     kernel is 42 % of the plan check's CPU. 12-12 A/B (tools/plan_check_agree.py): over 103 layouts
+#                     of nine_art_mw / nine_grs / nine_cart_plc1 / nine_fine / feas1_mobile_fetch, 96 seeds left every
+#                     verdict unchanged at 21-47 % less CPU (IK rows -70 to -90 %); the wider kosmo_teahouse run (235
+#                     accepted layouts + 346 draws, 1327 -> 832 s CPU, x1.6) then showed it is NOT verdict-neutral:
+#                     568/581 agree, 9 verdicts turn reject -> accept (mostly carry / drive - the library seeds find a
+#                     grasp branch the random ones missed) and 4 turn accept -> reject. Both directions are search
+#                     coverage, not a looser test - the check only ever accepts a branch that passes every geometric
+#                     test - so a flip to accept removes a false rejection and a flip to reject costs one redraw.
+#                     The plan check itself is deterministic (581/581 over two runs of the same code), so the churn is
+#                     the seed set, not noise. At 48 and 24 seeds 2 / 3 of 41 verdicts flip, so 96 is the default
 #   ik_seed_gate_m    optional unreachable-candidate gate on that query (0 = off, see reach_check.SEED_GATE_M)
 #   ik_backend        IK backend of the s5 plan checks (bmkgen/kin_fast.py: cpu = fused C++ build, numpy, cuda, auto);
 #                     env BMKGEN_IK wins; restored after s5 so later stages keep theirs (12-08 combined A/B with
