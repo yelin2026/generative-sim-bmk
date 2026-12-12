@@ -9,7 +9,7 @@
 #    c 张开的夹爪进刀时不能扫到杆身——kqrmrh 的中心夹取点被 5.8 cm 宽的杆体挡死。
 #    d 平底不滚——库里能整抓的长条（crivoa、各种调料瓶）全是圆的。
 #    全库 598 个资产里没有一个原尺寸同时满足。按形状比例重扫，blocks_022 是 6.0 x 1.5 x 1.5 cm 的实心方块
-#    条（体积填充率 1.00），放大 3.667 倍 = 22.1 x 5.5 x 5.5 cm：整抓（5.5 < 夹爪 6.0 上限）、夹点离桌面
+#    条（体积填充率 1.00），放大 3.2 倍 = 19.2 x 4.8 x 4.8 cm：整抓（5.5 < 夹爪 6.0 上限）、夹点离桌面
 #    2.75 cm、平底。另有 2-3 个资产能缩放成同样的条，作 L2 / L3。
 #
 # 2) 去掉「再把物体放到托盘中央」这一步。能整抓的条只有 5.5 cm 宽，跨中放不住东西；顶面够宽的托盘又没有
@@ -28,7 +28,7 @@ scene:
   flat_supports: true
   enable_collisions: true
 assets:
-  - {id: bar, path: "{assets_root}/objects/benchmark/building_blocks/benchmark_building_blocks_022/Aligned.usd", keep_colliders: true, scale: 3.667, provided: {annotation: {mass_kg: 0.35}}}
+  - {id: bar, path: "{assets_root}/objects/benchmark/building_blocks/benchmark_building_blocks_022/Aligned.usd", keep_colliders: true, scale: 3.2, provided: {annotation: {mass_kg: 0.20}}}
   - {id: pier_near, path: "{assets_root}/simready/objects/usdcraft/261125/aruco_cube_1x1x1_56/aruco_cube_1x1x1_56.usd", keep_colliders: true, provided: {annotation: {mass_kg: 0.22}}}
   - {id: pier_far, path: "{assets_root}/simready/objects/usdcraft/261125/aruco_cube_1x1x1_56/aruco_cube_1x1x1_56.usd", keep_colliders: true, provided: {annotation: {mass_kg: 0.22}}}
 robot:
@@ -47,9 +47,9 @@ tasks:
     # 桌面 S02 实测 0.48 x 0.76 m：站位系前方 0.446-0.926、左方 -0.56..+0.20；两墩沿「左右」排开（桌子宽
     # 的那一边），横杆长轴在 yaw 0 时就是左右向，不需要在手里转——这台机器人转不了（place 不改物体朝向）。
     - {id: st3_bridge, template: phy_bridge, src: S02,
-       bind: {plank: bar, piers: [pier_near, pier_far], hold_s: 3.0,
+       bind: {plank: bar, piers: [pier_near, pier_far], hold_s: 3.0, release_dz: 0.005,
               fixed: {stance: [-1.65, 1.82, 180.0],
-                      at: {pier_near: [0.55, -0.27, 0.0], pier_far: [0.55, -0.13, 0.0],
+                      at: {pier_near: [0.55, -0.26, 0.0], pier_far: [0.55, -0.14, 0.0],
                            bar: [0.70, -0.20, 90.0]}}},
        name_zh: "ST-3 两墩承重搭桥",
        zh: ["把横杆架到两个方块墩子上，让它同时搭在两个墩子上、放平，别把墩子碰倒"],

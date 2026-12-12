@@ -59,3 +59,49 @@ anything, that is said too. Add to this file when a run teaches something; do no
   a 24 cm side) or the towel drapes over the rim.
 - Node spacing must be 2 cm or finer: genie pins the nodes inside a 3 cm sphere, and a corner grasp needs more
   than one or two of them.
+
+## [bridge] 搭桥 / 端平长条（phy_bridge，12-12 实测）
+
+单夹爪要把一个长条端平放到两个墩子上，承重件必须同时满足四条，缺一就不是调参数能救的：
+
+1. **夹取点在重心附近**。夹在边角上，物体必然绕夹点转到重心朝下。BEHAVIOR 托盘 avotsj（29 cm，三个
+   夹取点都在 x=±0.09~0.13、物体半长 0.145）s1b 实测转 38.5 度、下坠 57 mm；把质量从 0.4 调到 0.1 kg，
+   角度从 38.40 变成 38.46——静力学，不是参数。判据：`geom.antipodal_grasps` 的俯抓点里，要有离 XY 中心
+   5 cm 以内的。
+2. **夹取点离桌面够高**。毛巾杆 ibrplo 高 1.3 cm，平躺时四个前后位置全部「没有 IK 分支够得到夹取点」。
+   `antipodal_grasps(support_clear=3 mm)` 放行的薄边，真夹爪进不去；实用下限约 2.5 cm。
+3. **张开的夹爪进刀时不能扫到物体本身**。毛巾杆 kqrmrh 的中心夹取点（14.8 mm）陷在 5.8 cm 宽的杆体里，
+   s5 判「every grasp branch sweeps the open gripper through the object」。安全做法是整抓：截面 ≤ 6.0 cm。
+4. **平底**。库里能整抓的长条（crivoa 圆杆、各种调料瓶）全是圆的，放到平顶墩子上会滚，`tilted` 判据也
+   会把滚动读成倾斜。
+
+全库 598 个资产里没有一个原尺寸同时满足。可行解是**按形状找、再缩放**：挑长宽比 3-9、截面接近正方、体积
+填充率高的实心条，缩放到截面 5.5 cm。blocks_022（6.0 x 1.5 x 1.5 实心块，填充率 1.00）放大 3.667 倍 =
+22.1 x 5.5 x 5.5 cm，s5 一次过。
+
+墩距要留量：`BRIDGE_OVERHANG_M` 3 cm，所以 22 cm 的条最多跨 16 cm。两墩必须等高（±5 mm）。
+
+机器人不会在手里转物体（`place` 不改朝向，只跟底盘走），所以条的长轴在 bind.fixed 里就要摆成对着两墩的
+连线——计划里写「抓起来转 90 度」的，直接改摆位。
+
+## [general] 东西夹不夹得起来，1 秒就能问出来
+
+`preflight.pickable(path, scale)` 返回俯抓位姿数和最宽的夹宽。碗杯之外的东西（托盘、板、条、盒）用它，
+不要用 `nest.profile` 的径向逻辑——它对非回转体不说话。12-12 ST-3：三款木茶盘、实验室托盘、铝托盘、
+BEHAVIOR 金属线托盘，全是 0 个可夹位姿（薄壳没有第二个面，或边沿贴着桌面），而整个 BMK 已经围着它们设计
+好了。尺寸合适的 15 块桥板里只有 4 块能被夹起来。
+
+## [general] 资产 `scale` 只信仿真里量出来的尺寸
+
+项目里给资产写 `scale:`，以前是折进 USD 的 transform op 的。USD 这边怎么量都对（`geom.prim_mesh` 读的是合成后的
+舞台），但 Isaac 那边不一定认：带 RigidBodyAPI 的根 prim 被对象加载器重新写 translate/orient/scale 时，我们那条
+transform op 会被顶掉，物体就以**原始尺寸**进场。2026-12-12 ST-3 的 3.2 倍横杆就是这样——USD 19.25 cm，仿真里
+6 cm，连跑三轮预言机都把杆放进两个墩之间，而不是架上去；三轮的 hook AABB 和静止时的质心高度都指着原尺寸。
+同一天的碗（scale 0.66 / 0.436）却是对的，所以这事**按资产而异，不会报错**。
+
+现在 s0_ingest 把 scale 烤进几何：逐个 gprim 改 `points` / `extent` / `size` / `radius` / `height`，并把子层
+的 translate 一起乘上去，用 `over` 盖在引用之上；根 prim 自己的变换不动（它在 caller 的 M 里）。烤完会拿合成
+包围盒自检一遍，差 1% 以上就报错——实例化（instanceable）的几何 override 盖不进去，那种资产只能在磁盘上先缩放。
+
+**排查口诀**：物体行为不对且说不清时，先读 `runs/*/targets.json` 的 `objects_size`，拿它跟
+`artifacts/s1b_physics/<id>.meta.json` 的 `size_m` 对一下。对不上，别再调质量和摩擦。

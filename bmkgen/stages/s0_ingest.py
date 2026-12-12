@@ -139,6 +139,59 @@ def _set_xform(prim, M):
     x.SetXformOpOrder([op])
 
 
+def _bake_scale(st, child, sst, rsrc, sc: float) -> int:
+    """Scale the referenced subtree by writing the factor into the geometry, not into a transform.
+
+    A `xformOp:scale` (or a transform op that carries one) on the object root is honoured by USD but NOT by the
+    sim: Isaac loaded a 3.2x bar at its original 6 cm and the oracle kept laying it down between the piers
+    (12-12 ST-3; three runs, each with the raw size in the hook's AABB and in the resting centre height).
+    `pxr`-side checks all passed, which is why this went unnoticed - geom.prim_mesh reads the composed stage.
+    So bake: multiply every gprim's points / sizes and every descendant translation by `sc`, as `over` prims on
+    top of the reference. The root's own transform is left alone: it lives in the matrix the caller sets on
+    `child`, and scaling the subtree's local coordinates is exactly `M @ diag(sc)` without the scale op.
+    """
+    from pxr import Gf, Usd, UsdGeom
+    base, cp, n = rsrc.GetPath(), child.GetPath(), 0
+
+    def _v3(v):
+        return type(v)(v[0] * sc, v[1] * sc, v[2] * sc)
+
+    for prim in Usd.PrimRange(rsrc):
+        rel = prim.GetPath().MakeRelativePath(base)
+        over = child if prim == rsrc else st.OverridePrim(cp.AppendPath(rel))
+        hit = False
+        for attr in ("points", "extent"):                        # Mesh / Points / BasisCurves / any boundable
+            a = prim.GetAttribute(attr)
+            v = a.Get() if a and a.HasAuthoredValue() else None
+            if v is not None:
+                over.CreateAttribute(attr, a.GetTypeName()).Set(type(v)([_v3(p) for p in v]))
+                hit = True
+        for attr in ("size", "radius", "height", "widths"):      # Cube / Sphere / Cylinder / Cone / Capsule
+            a = prim.GetAttribute(attr)
+            v = a.Get() if a and a.HasAuthoredValue() else None
+            if v is None:
+                continue
+            over.CreateAttribute(attr, a.GetTypeName()).Set(
+                type(v)([x * sc for x in v]) if hasattr(v, "__len__") else v * sc)
+            hit = True
+        if prim != rsrc:                                         # the root's ops are replaced by the caller's M
+            x = UsdGeom.Xformable(prim)
+            for op in (x.GetOrderedXformOps() if x else []):
+                v, nm = op.Get(), op.GetOpName()
+                if v is None:
+                    continue
+                if op.GetOpType() == UsdGeom.XformOp.TypeTranslate:
+                    over.CreateAttribute(nm, op.GetAttr().GetTypeName()).Set(_v3(v))
+                    hit = True
+                elif op.GetOpType() == UsdGeom.XformOp.TypeTransform:
+                    m = Gf.Matrix4d(v)
+                    m.SetTranslateOnly(Gf.Vec3d(*[c * sc for c in m.ExtractTranslation()]))
+                    over.CreateAttribute(nm, op.GetAttr().GetTypeName()).Set(m)
+                    hit = True
+        n += bool(hit)
+    return n
+
+
 def _ingest_usd(ctx, aid, src: Path, d: Path) -> AssetMeta:
     from pxr import Gf, UsdPhysics, UsdGeom
     sst = geom.open_stage(src)
@@ -181,16 +234,21 @@ def _ingest_usd(ctx, aid, src: Path, d: Path) -> AssetMeta:
     xc = UsdGeom.XformCache()
     M = geom.gf2np(xc.GetLocalToWorldTransform(rsrc)) @ N
     sc = float(entry.get("scale") or 1.0)
-    if abs(sc - 1.0) > 1e-9:     # project asset `scale` (12-10 fine nest: BEHAVIOR mixing bowls 29 cm -> 22 cm, a desk fit)
-        import numpy as _np
-        M = M @ _np.diag([sc, sc, sc, 1.0])
-        notes.append(f"scale {sc:g} (project asset scale)")
     name = geom.safe_name(aid)
     out = d / "asset.usda"
     st, root = _new_stage(out, name)
     child = st.DefinePrim(root.GetPath().AppendChild("src"))
     child.GetReferences().AddReference(_relref(src, d), rsrc.GetPath())
     _set_xform(child, M)
+    if abs(sc - 1.0) > 1e-9:     # project asset `scale` (12-10 fine nest: BEHAVIOR mixing bowls 29 cm -> 22 cm, a desk fit)
+        lo0, hi0 = geom.prim_mesh(st, root.GetPath()).bounds
+        n = _bake_scale(st, child, sst, rsrc, sc)
+        lo1, hi1 = geom.prim_mesh(st, root.GetPath()).bounds
+        got = (np.asarray(hi1) - np.asarray(lo1)) / np.maximum(np.asarray(hi0) - np.asarray(lo0), 1e-9)
+        if np.abs(got - sc).max() > 0.01 * sc:   # instanced or procedural geometry the overrides cannot reach
+            raise ValueError(f"scale {sc:g}: baking reached only {np.round(got, 3).tolist()} of the geometry "
+                             "(instanceable prims?) - scale the asset on disk instead")
+        notes.append(f"scale {sc:g} (project asset scale) baked into {n} prim(s)")
     nmat = carry_materials(st, child, sst, rsrc, _relref(src, d))
     if nmat:
         notes.append(f"{nmat} visual material binding(s) outside {rsrc.GetName()} re-pointed to the referenced materials")
