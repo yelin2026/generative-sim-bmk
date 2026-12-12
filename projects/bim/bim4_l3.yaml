@@ -1,0 +1,49 @@
+# 双臂分工 BIM-4 左右手交接 L3（PH2 螺丝刀 -> 黄色金属盒身），会议室会议桌，机器人站定不动（12-11）
+name: bim4_l3
+out: "{assets_root}/bmkgen_out/20261211_bim/bim4_l3"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/kosmo/5_meeting_room/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/kosmo/5_meeting_room/bmk/genie_g2
+  genie_scene_usd: simready/scenes/kosmo/5_meeting_room/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+assets:
+  # 螺丝刀：资产自带质量为 0，圆柄在斜面测试里必然滚动（和本任务无关）——直接给定物理参数并跳过 Isaac 测试
+  - {id: can, path: "{assets_root}/simready/objects/bim/objects/external/nvidia/nvidia_handTool_screwdriver_phillips_ph2_a01/asset.usdz",
+     provided: {physics: {verified: true, params: {mass_kg: 0.12, static_friction: 0.6, dynamic_friction: 0.45, restitution: 0.02}}}}
+  - {id: bowl, path: "{assets_root}/simready/objects/bim/objects/external/robowild/robowild_cc0_yellow_tin_box_base/asset.usdz", keep_colliders: true}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  posture: false     # 双臂交接：单臂的人形姿态过滤器把右手水平取物和左手接物都判成非人姿态（12-11）
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    # 固定位姿（站位坐标系：前方 m、左方 m、相对朝向 deg）；BIM-4 的 3 个 layout 共用这组数，只换资产
+    - {id: bim4_handover, template: bim_handover, src: S03,
+       bind: {obj: can, container: bowl, release_dz: 0.01,
+              fixed: {stance: [-5.7112, -0.2299, 99.53], at: {can: [0.657, -0.22, 90.0], bowl: [0.72, 0.34, 90.0]}}},
+       name_zh: "BIM-4 左右手交接：螺丝刀放进金属盒",
+       zh: ["用右手拿起桌上的十字螺丝刀，在身体正前方把它交到左手，再用左手把它放进左边的黄色金属盒里"],
+       en: ["Pick up the Phillips screwdriver with your right hand, pass it to your left hand in front of you, then put it into the yellow tin box on the left."]}
+layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 30, irm: false, oriented_place: true}
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 25400}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "BIM-4 左右手交接 L3 螺丝刀 -> 金属盒"}
