@@ -81,6 +81,7 @@ import signal
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -124,7 +125,23 @@ def infra_run(r: dict) -> bool:
 CM_PATH = "/tmp/bmkgen_cm_%u_%r@%h:%p"
 SSH_BASE = ["-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=8", "-o", "ConnectTimeout=20"]
 SSH_OPTS = [*SSH_BASE, "-o", "ControlMaster=no", "-o", f"ControlPath={CM_PATH}"]
-HEAVY = ["--exclude=states.jsonl", "--exclude=snapshots.jsonl"]
+# the recordings a unit writes stay on the sim host with states.jsonl: the deformable one is read there (the
+# replay renders on the sim host), the fluid one by exec_doctor, which fetches it when it needs it. 12-12: of a
+# dfm2 batch's 44 MB of run dirs these were 27 MB, and the final judge unit spent 622 s of its 625 s syncing.
+def _list_file(kind: str) -> Path:
+    """a --files-from list, outside every directory this syncs.
+
+    It used to be written into the project out dir, which is itself synced: a concurrent sync listed the file,
+    its owner deleted it before the transfer reached it, and rsync ended 23 ("some files were not transferred")
+    on every one of its retries, which failed the batch. Three runs died that way on 12-12, and the early replay
+    video made it likelier by adding a writer of its own."""
+    fd, name = tempfile.mkstemp(prefix=f"bmkgen_rsync_{kind}_", suffix=".txt")
+    os.close(fd)
+    return Path(name)
+
+
+HEAVY = ["--exclude=states.jsonl", "--exclude=snapshots.jsonl", "--exclude=cloth_nodes.bin",
+         "--exclude=fluid_particles.bin"]
 # sim hosts and their GPUs from the site (bmkgen/sitecfg.py hosts.<name>.gpus; defaults 8-GPU host "0 2 3 6 7", its 1/4/5
 # are other people's = forbidden_gpus; 4-GPU devbox "0 1 2 3")
 DEFAULT_GPUS = sitecfg.batch_gpus()
@@ -304,24 +321,26 @@ class Remote:
     def rsync_up(self, src_root: Path, rels: list, dst_root: str) -> int:
         """rsync the relative files src_root/<rel> (local) -> dst_root/<rel> on the host; -u: never replaces a newer
         file there; owned by the container user on the 8-GPU host"""
-        lst = Path(src_root) / f".bmkgen_rsync_up_{os.getpid()}_{time.time_ns()}.txt"
+        lst = _list_file("up")
         lst.write_text("\n".join(rels) + "\n")
         try:
-            r = subprocess.run(["rsync", "-rlt", "-u", "-z", "--timeout=120", *([f"--chown={self.chown}"] if self.chown else []),
+            # --timeout 600 (not 120) + --partial: the link stalls for minutes when several windows sync at once,
+            # and a restart from zero costs more than the wait (tools/sim_host_run.sh says what this was measured on)
+            r = subprocess.run(["rsync", "-rlt", "-u", "-z", "--timeout=600", "--partial", *([f"--chown={self.chown}"] if self.chown else []),
                                 "-e", "ssh " + " ".join(SSH_OPTS), f"--files-from={lst}", f"{src_root}/", f"{self.target}:{dst_root}/"],
-                               capture_output=True, text=True, timeout=600)
+                               capture_output=True, text=True, timeout=1800)
             return r.returncode
         finally:
             lst.unlink(missing_ok=True)
 
     def rsync_back(self, src_root: str, rels: list, dst_root: Path, extra=()) -> int:
         """rsync the relative paths (files or dirs) src_root/<rel> -> dst_root/<rel>; missing ones are fine"""
-        lst = dst_root / f".bmkgen_rsync_{os.getpid()}_{time.time_ns()}.txt"
+        lst = _list_file("back")
         dst_root.mkdir(parents=True, exist_ok=True)
         lst.write_text("\n".join(rels) + "\n")
         try:
             for k in range(4):
-                r = subprocess.run(["rsync", "-rlt", "-z", "--timeout=120", "--partial", *extra, "-e", "ssh " + " ".join(SSH_OPTS),
+                r = subprocess.run(["rsync", "-rlt", "-z", "--timeout=600", "--partial", *extra, "-e", "ssh " + " ".join(SSH_OPTS),
                                     f"--files-from={lst}", f"{self.target}:{src_root}/", f"{dst_root}/"],
                                    capture_output=True, text=True, timeout=1800)
                 if r.returncode in (0, 23, 24):      # 23: some listed paths do not exist (yet): fine
@@ -1029,7 +1048,9 @@ class Batch:
             if rel.startswith("runs/") and d.is_dir():
                 for x in d.iterdir():
                     if x.is_dir() and not (x / "SIM_LOCATION").exists() and (x.stat().st_mtime >= (u.get("job_t0") or 0) - 5):
-                        (x / "SIM_LOCATION").write_text(f"full run dir (states.jsonl, snapshots.jsonl): {pool.r.target}:{pool.p_out}/{rel}/{x.name}\n")
+                        (x / "SIM_LOCATION").write_text(f"full run dir (states.jsonl, snapshots.jsonl, "
+                                                        f"cloth_nodes.bin, fluid_particles.bin): "
+                                                        f"{pool.r.target}:{pool.p_out}/{rel}/{x.name}\n")
         pool.fetch_log(wid, job, Path(u["log"]))
         if u["kind"] == "N" and len(self.pools) > 1:   # the null phase result serves the T unit on any host
             nf = f"artifacts/s9_judge/nulls/{u['task']}.json"
