@@ -28,8 +28,10 @@ articulation re-rooted at <base>/base_link; a frame = set poses / joint position
 physics time is checked to stay constant). Frames after the hook's early stop (bmkgen_early_stop: copies of the last
 state) are cut to HOLD_S.
 
-Views (side by side, title bar on top): "follow" = a camera behind and above the robot base looking past it
-(smoothed, so it does not swing with every base turn) and "head" = the robot's head camera (what a policy sees).
+Views (a 2x2 tile when there are more than two, title bar on top): "follow" = a camera behind and above the robot
+base looking past it
+(smoothed, so it does not swing with every base turn), "head" = the robot's head camera (what a policy sees) and
+"wrist_l" / "wrist_r" = the two hand cameras (WRIST_CAMS), skipped on a robot without them.
 The follow camera keeps clear of the background scene: Occluders (world boxes of the scene's meshes: shelf, plant,
 wall ...) and SplatField (3D Gaussian splat backgrounds, ParticleField3DGaussianSplat: the opacity-weighted gaussian
 density in front of the lens). When its eye sits in / next to one or the near part of its line of sight crosses one,
@@ -55,6 +57,8 @@ GENIE_ROOT = os.environ.get("BMKGEN_GENIE_ROOT", "/workspace")
 ASSETS_ROOT = os.environ.get("BMKGEN_ASSETS_ROOT", "/geniesim_assets")
 GS_REL = "source/geniesim_benchmark/src/geniesim_benchmark"
 HEAD_CAM = "head_link3/head_front_Camera"
+WRIST_CAMS = (("wrist_l", "gripper_l_camera_link/Left_Camera"),      # the two hand cameras, when the robot has them
+              ("wrist_r", "gripper_r_camera_link/Right_Camera"))
 GRIP_LINK = {"left": "gripper_l_center_link", "right": "gripper_r_center_link"}
 HOLD_S = 2.0                 # seconds of the final state kept after the episode's early stop
 WARMUP_RENDERS = 40          # renders before the first frame (shader compile, texture streaming)
@@ -715,6 +719,10 @@ class Replay:
         head = f"{rp}/{HEAD_CAM}"
         if stage.GetPrimAtPath(head).IsValid():
             self.views["head"] = head
+        for _vn, _rel in WRIST_CAMS:
+            _cam = f"{rp}/{_rel}"
+            if stage.GetPrimAtPath(_cam).IsValid():
+                self.views[_vn] = _cam
         self.ann = {}
         for k, cam in self.views.items():
             prod = rep.create.render_product(cam, (w, h))
@@ -974,7 +982,9 @@ def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
         rp.apply(frames[0], period)
         rp.render(WARMUP_RENDERS)
         nv = len(rp.views)
-        enc = Encoder(out, size[0] * nv, size[1] + 44, fps)
+        cols = 2 if nv > 2 else nv                      # 3 or 4 views: a 2x2 tile, not one very wide strip
+        rows = (nv + cols - 1) // cols
+        enc = Encoder(out, size[0] * cols, size[1] * rows + 44, fps)
         verdict = {True: ("SUCCESS", (90, 220, 90)), False: (f"FAIL ({res.get('end_reason') or '?'})", (90, 90, 240))}
         vtxt, vcol = verdict.get(res.get("success"), ("no verdict", (200, 200, 200)))
         title = ep.get("title") or task
@@ -983,7 +993,10 @@ def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
             errs.append(rp.apply(fr, fr["t"] - prev_t))
             prev_t = fr["t"]
             imgs = rp.render()
-            img = np.hstack([imgs[k] for k in rp.views])
+            tiles = [imgs[k] for k in rp.views]
+            while len(tiles) % cols:
+                tiles.append(np.zeros_like(tiles[0]))
+            img = np.vstack([np.hstack(tiles[i:i + cols]) for i in range(0, len(tiles), cols)])
             grip = " ".join(f"{h[0].upper()}:{'closed' if c else 'open'}" for h, c in sorted(fr["closed"].items()))
             enc.write(title_bar(img, [(title[:150], (235, 235, 235)),
                                       (f"t={fr['t']:6.1f}s  x{speed:g}  {grip}   result: {vtxt}   views: {' | '.join(rp.views)}",
