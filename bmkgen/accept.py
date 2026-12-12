@@ -63,7 +63,10 @@ from . import sitecfg, state_tools
 
 REPO = Path(__file__).resolve().parents[1]
 # oracle settings of the acceptance batch (the former tools/accept_unattended.sh, 11-27), overridable by the project's accept.oracle
-ACCEPT_ORACLE = {"runs": 1, "null_policies": ["stand_still", "declare_done", "flail"], "gpu_free_mb": 9500, "port_base": 19440}
+# runs: one episode cannot tell a reliable reference solution from a lucky one (12-12: dfm2_fold_towel passed accept
+# on its single episode, then scored 1/3 on the same layout). The episodes share the Isaac process and the scene, and
+# oracle.stop_on_fail ends the process on a first-episode failure, so a layout that never works still costs one.
+ACCEPT_ORACLE = {"runs": 3, "null_policies": ["stand_still", "declare_done", "flail"], "gpu_free_mb": 9500, "port_base": 19440}
 STEPS = ["recover", "version", "workstation", "regress", "keep", "sim", "doctor", "select", "freeze", "summary", "export", "videos", "report"]
 BMK_LAYOUTS = 5                      # layouts per BMK (accept --bmk-layouts / project accept.bmk_layouts)
 

@@ -222,8 +222,9 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
         srv_cmd += ["--abort-on-drop"]
     if policy == "oracle" and cfg.get("abort_on_miss", True):
         srv_cmd += ["--abort-on-miss"]
-    if policy == "flail" and early and float(cfg.get("flail_s", rules.FLAIL_S) or 0) > 0:
-        srv_cmd += ["--flail-s", str(float(cfg.get("flail_s", rules.FLAIL_S)))]
+    flail_s = float(cfg.get("flail_s", rules.FLAIL_S) or 0) if (policy == "flail" and early) else 0.0
+    if flail_s > 0:
+        srv_cmd += ["--flail-s", str(flail_s)]
     if cfg.get("steps_in") and (policy == "oracle" or "oracle" in (episode_policies or [])):
         srv_cmd += ["--steps-in", ctx.local(cfg["steps_in"])]     # debug / sub-tests: scripted executor steps
     lib = traj_reuse.write_lib(ctx, e, W / "traj_lib.json", cfg) if policy == "oracle" else None
@@ -274,8 +275,10 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
     env["BMKGEN_BMK_ROOT"] = mss
     if early:
         env["BMKGEN_IDLE_FILE"] = str(W / "idle")
+    if flail_s:                 # the sim side ends the sweep: it counts SIM seconds (oracle_server.flail_over)
+        env["BMKGEN_FLAIL_S"] = str(flail_s)
     if n_ep > 1:
-        env["BMKGEN_FRESH_FILES"] = os.pathsep.join([str(tf), str(W / "idle")])
+        env["BMKGEN_FRESH_FILES"] = os.pathsep.join([str(tf), str(W / "idle"), str(W / "idle") + ".stop"])
     if episode_env:
         (W / "episode_env.json").write_text(json.dumps(episode_env, indent=1))
         env["BMKGEN_EPISODE_ENV"] = str(W / "episode_env.json")
@@ -461,8 +464,13 @@ def stop_on_fail_watch(ctx, e: dict, n_want: int):
 
     s8 only accepts a layout when every oracle episode succeeds, so the episodes after the first failure decide
     nothing and the doctor reads its evidence from the failed one. A failing episode usually runs its whole t_max,
-    so each one skipped is minutes (12-12: oracle episodes averaged 0.125 s a step)."""
-    seen = {"n": 0}
+    so each one skipped is minutes (12-12: oracle episodes averaged 0.125 s a step).
+
+    A failure AFTER a success is a different thing and does not stop the process: the reference solution is flaky,
+    and how flaky decides what to do with the layout (a patch cannot fix randomness), so the rest of the episodes
+    are worth their minutes. 12-12: dfm2_fold_towel passed accept on its single episode and then scored 1/3 on the
+    same layout in one process."""
+    seen = {"n": 0, "ok": 0}
 
     def watch(W):
         res = sorted(glob.glob(str(Path(W) / "hook" / "*" / "result.json")))
@@ -472,10 +480,18 @@ def stop_on_fail_watch(ctx, e: dict, n_want: int):
             except ValueError:                        # still being written
                 return None
             seen["n"] += 1
-            if not r["success"] and r["end_reason"] != "no_result":
-                ctx.log(f"[s8] {e['task_id']}/{e['layout']}: episode {seen['n']} failed ({r['end_reason']}), "
-                        f"skipping the {n_want - seen['n']} after it")
-                return "oracle episode failed"
+            if r["success"]:
+                seen["ok"] += 1
+                continue
+            if r["end_reason"] == "no_result":
+                continue
+            if seen["ok"]:
+                ctx.log(f"[s8] {e['task_id']}/{e['layout']}: episode {seen['n']} failed ({r['end_reason']}) after "
+                        f"{seen['ok']} passed: flaky, running the {n_want - seen['n']} after it to measure it")
+                continue
+            ctx.log(f"[s8] {e['task_id']}/{e['layout']}: episode {seen['n']} failed ({r['end_reason']}), "
+                    f"skipping the {n_want - seen['n']} after it")
+            return "oracle episode failed"
         return None
 
     return watch
@@ -604,7 +620,9 @@ def run(ctx) -> dict:
         steps = [r.get("steps_used") or 0 for r in runs]
         agree = ok and len({r["end_reason"] for r in runs}) == 1 and (max(steps) - min(steps) <= 0.1 * max(steps) if steps else True)
         hz = float(e.get("control_hz", 30.0))
-        summ = {"ok": bool(ok and agree), "task": e["task"], "layout": e["layout"], "runs": runs, "agree": agree,
+        n_ok = sum(bool(r["success"]) for r in runs)
+        rel = {"ok": n_ok, "ran": len(runs), "of": n_runs, "flaky": bool(n_ok and n_ok < len(runs))}
+        summ = {"ok": bool(ok and agree), "reliability": rel, "task": e["task"], "layout": e["layout"], "runs": runs, "agree": agree,
                 "reuse_key": e["_key"], "sim_version": sim_version.short(sim_version.describe(ctx.p.raw, ctx.local)),
                 "duration_s": round(max(steps) / hz, 1) if steps else None, "steps_used": steps}
         ru = traj_reuse.reuse_info(runs[0]["run_dir"]) if runs and runs[0].get("run_dir") else None
@@ -633,9 +651,12 @@ def run(ctx) -> dict:
         _write_shared(d / f"{e['layout']}_summary.json", json.dumps(summ, indent=1, ensure_ascii=False))
         out[f"{e['task_id']}/{e['layout']}"] = summ["ok"]
         if not summ["ok"]:
-            ctx.review.add(f"s8.{e['task']}", "s8_oracle", f"oracle failed on {e['task']}: "
-                           f"{[(r['end_reason'], r.get('failure_tags')) for r in runs]}", source="code",
-                           evidence={"runs": [r["run_dir"] for r in runs]}, blocking=True)
+            why = (f"reference solution of {e['task']} is flaky on {e['layout']}: {n_ok}/{len(runs)} episodes passed "
+                   f"in one process, same scene and same plan - the physics decides, so a patch cannot fix it"
+                   if rel["flaky"] else
+                   f"oracle failed on {e['task']}: {[(r['end_reason'], r.get('failure_tags')) for r in runs]}")
+            ctx.review.add(f"s8.{e['task']}", "s8_oracle", why, source="code",
+                           evidence={"runs": [r["run_dir"] for r in runs], "reliability": rel}, blocking=True)
     return {"ok": all(out.values()), "layouts": out, "physics_extreme_episodes": n_ext,
             "ik_plannable": f"{sum(v['ok'] for v in ik.values())}/{len(ik)}" if ik else None}
 

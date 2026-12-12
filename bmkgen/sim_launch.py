@@ -27,6 +27,11 @@ BMKGEN_IDLE_FILE=<path>  (early stop; needs BMK_SPEC + BMK_CARD_END)
   ("forced": true in the note). Until 12-05 such episodes ran to t_max at sim speed: liq3 L5 604 sim-s = 50 min wall,
   hri3 L3 242 sim-s = 10 min, while the oracle had stopped moving at 99 / 42 s.
 
+BMKGEN_FLAIL_S=<seconds>  (null policy "flail": end the sweep after this many SIM seconds and write
+  <BMKGEN_IDLE_FILE>.stop, which makes oracle_server hold the posture and signal idle. The server cannot time
+  its own sweep: it counts the control rows it sends, and genie may spend several control steps on one row
+  (12-12: 1800 rows = 120 sim-seconds), so its 60 s cap swept 120 s and every flail null cost twice its budget.)
+
 BMKGEN_PHYS_EPISODES=<json file>  (s8 physics-extreme oracle episodes)
   {"<episode index>": {"<object name>": {"mass_kg": .., "static_friction": .., "dynamic_friction": .., "restitution": ..}}}
   genie resets the episodes of one process in place (no scene reload: APICore._reset_env, once per episode on the
@@ -168,6 +173,7 @@ def patch_early_stop(idle_file: str) -> None:
     grace = float(os.environ.get("BMKGEN_IDLE_GRACE_S") or 1.0)
     idle_max = float(os.environ.get("BMKGEN_IDLE_MAX_S") or IDLE_MAX_S)
     hold_ff = (os.environ.get("BMKGEN_HOLD_FASTFORWARD") or "1") != "0"   # 0 = the pre-12-12 behaviour, for A/B
+    flail_s = float(os.environ.get("BMKGEN_FLAIL_S") or 0)   # end the flail sweep after this many SIM seconds
     H = gh.BmkJudgeHook
     start0, end0 = H.start_callback, H.end_callback
 
@@ -183,7 +189,7 @@ def patch_early_stop(idle_file: str) -> None:
         if j is None or not os.environ.get("BMK_CARD_END"):
             return
         frames = deque(maxlen=int(40 * float((self.spec or {}).get("judge_hz", 20))))   # ~40 s of frames
-        st = {"idle_t": None, "stopped": None}
+        st = {"idle_t": None, "stopped": None, "flail_stop": False}
         step0 = j.step
 
         def step(s):
@@ -191,6 +197,10 @@ def patch_early_stop(idle_file: str) -> None:
             if done or st["stopped"]:
                 return done
             frames.append(state_to_dict(s))
+            if flail_s and not st["flail_stop"] and s.t >= flail_s:
+                st["flail_stop"] = True          # the policy server ends its sweep and holds (oracle_server.flail_over)
+                open(idle_file + ".stop", "w").close()
+                log(f"flail sweep capped at t={s.t:.2f} s (step {s.step})")
             if st["idle_t"] is None:
                 if os.path.exists(idle_file):
                     st["idle_t"] = s.t
