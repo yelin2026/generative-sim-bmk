@@ -25,6 +25,8 @@ from typing import List
 
 import yaml
 
+from . import rules
+
 MAX_OPEN_M = 0.07
 GRASP_MARGIN_M = 0.01
 MIN_DIM_M = 0.025          # ST-1 L3's small bowl is 5.5 x 3.2 cm and is picked up and nested every run, so 3.5
@@ -190,6 +192,13 @@ def pickable(path: str, scale: float = 1.0, max_w: float = MAX_OPEN_M):
     room for a finger beside it, and geom.antipodal_grasps answers it in about a second with no sim.
     12-12 ST-3: three wooden tea trays, a lab tray, an aluminium tray and a wire tray all came back 0 - thin
     shells with no second face, or a rim lying flat on the table. The plan had built a whole BMK around them.
+
+    It calls the sampler with the SAME rules constants s1_annotate uses, and that is the point of it: a
+    pre-check that is easier to pass than the pipeline is worse than none. Called without the clearances it
+    passed robodojo_stack_base_00000, which s1 then wrote off as `non_graspable`; the run reached the oracle
+    with no grasp test and no grasp hints and failed there, an hour later, looking like a slip (12-12 ST-3 L2).
+    The asset is a 1 cm plate with a 7 mm spine: every opposed pair sits 3-7 mm off the table, under
+    GRASP_SUPPORT_CLEAR_M, so no finger fits beside it.
     """
     from . import geom
     import numpy as np
@@ -200,7 +209,9 @@ def pickable(path: str, scale: float = 1.0, max_w: float = MAX_OPEN_M):
         m = m.copy()
         m.apply_scale(float(scale))
     lo, _ = geom.bbox(m)
-    gs = geom.antipodal_grasps(m, max_width=max_w, support_z=float(lo[2]))
+    gs = geom.antipodal_grasps(m, max_width=max_w, margin=rules.GRASP_MARGIN_M, n_samples=1000,
+                               clear=rules.GRASP_FINGER_CLEAR_M, support_z=float(lo[2]),
+                               support_clear=rules.GRASP_SUPPORT_CLEAR_M)
     tops = [g for g in gs if float(np.asarray(g["approach"])[2]) < -0.7]
     return len(tops), (max([g["width_m"] for g in tops]) * 1000 if tops else 0.0)
 

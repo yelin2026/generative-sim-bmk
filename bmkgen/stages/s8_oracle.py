@@ -160,6 +160,53 @@ def _summ(res_path: Optional[Path]) -> dict:
             "episode_wall_s": round(((r.get("diag") or {}).get("wall_end") or 0) - ((r.get("diag") or {}).get("wall_start") or 0), 1)}
 
 
+SIZE_TOL_M = 0.004          # the sim rounds and the AABB follows the pose; 4 mm is well under any real mismatch
+
+
+def size_mismatch(ctx, W: Path) -> dict:
+    """{obj: [sim size, what the pipeline thinks]} for every object the sim loaded at a different size.
+
+    Everything the pipeline believes about an asset it measured on the pxr side, on the composed stage. The sim
+    is a different consumer of the same USD and can disagree - a transform the loader rewrites, a unit, a
+    collider. Nothing ever compared the two, so a disagreement showed up only as behaviour: 12-12 ST-3 ran four
+    oracle rounds on a bar Isaac had loaded at a third of its size, and every round read as a slipping grasp.
+    The run already writes both numbers; this just subtracts them. Compared sorted, because the AABB in
+    targets.json is world-axis-aligned and the object is placed at a yaw.
+    """
+    import numpy as np
+    try:
+        tg = json.loads((W / "targets.json").read_text())
+    except Exception:  # noqa: BLE001
+        return {}
+    amap = {}
+    try:                                  # obj name -> asset id, for every object the scene builder placed
+        man = json.loads((ctx.out / "manifest_g2m.json").read_text())
+        for t in (man if isinstance(man, list) else [man]):
+            for o in (t.get("objects") or []):
+                if o.get("name") and o.get("asset_id"):
+                    amap[o["name"]] = o["asset_id"]
+    except Exception:  # noqa: BLE001
+        pass
+    bad = {}
+    for oid, got in (tg.get("objects_size") or {}).items():
+        for cand in (amap.get(oid), oid, oid.lower()):
+            mf = ctx.art / "s1b_physics" / f"{cand}.meta.json" if cand else None
+            if mf is not None and mf.exists():
+                break
+        else:
+            continue
+        try:
+            want = (json.loads(mf.read_text()) or {}).get("size_m")
+        except Exception:  # noqa: BLE001
+            continue
+        if not want or len(want) != 3:
+            continue
+        a, b = np.sort(np.asarray(got, float)), np.sort(np.asarray(want, float))
+        if float(np.abs(a - b).max()) > SIZE_TOL_M:
+            bad[oid] = {"sim_cm": [round(float(x) * 100, 1) for x in a], "pipeline_cm": [round(float(x) * 100, 1) for x in b]}
+    return bad
+
+
 def run_posture(ctx, run: Optional[dict], plan: dict) -> Optional[dict]:
     """bmkgen/posture.check_run on the first oracle episode (recorded arm joints of server_log.jsonl, else
     steps.json). Paths through ctx.local (s8 runs on the sim host). Never fails s8: errors -> ok None"""
@@ -352,6 +399,17 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
         out.append(s)
         ctx.log(f"[run] {e['task']} {s['policy']} {t}: success={s['success']} end={s['end_reason']} steps={s.get('steps_used')} "
                 f"tags={s.get('failure_tags')} ({s.get('episode_wall_s')} s episode, {wall} s process)")
+    bad = size_mismatch(ctx, W)
+    if bad:
+        for sx in out:
+            sx["size_mismatch"] = bad
+            sx.setdefault("failure_tags", []).append("size_mismatch")
+        ctx.log(f"[run] {e['task']}: THE SIM LOADED {len(bad)} OBJECT(S) AT A DIFFERENT SIZE: {bad} - every other "
+                "reading from this episode is about a different scene than the one the pipeline planned")
+        ctx.review.add(f"s8.{e['task']}.size_mismatch", "s8_oracle",
+                       f"{e['task']}: the sim loaded {sorted(bad)} at a size the pipeline does not agree with; "
+                       "fix the asset before reading anything else from this run", source="code", blocking=True,
+                       evidence=bad)
     (W / "summary.json").write_text(json.dumps(out[0] if n_ep == 1 else out, indent=1, ensure_ascii=False))
     return out
 

@@ -1,8 +1,17 @@
-# 精细操作 ST-3 两墩承重搭桥 L2（方木条 stack_base），台球房西墙边橡木边桌 S02，机器人不动（12-12）
+# 精细操作 ST-3 两墩承重搭桥 L2（纸巾包 tissue_00001），台球房西墙边橡木边桌 S02，机器人不动（12-12）
 #
 # 三个 layout 的物体位置完全相同，只换承重件的资产。承重件的筛选条件见 L1 文件头的四条，都是量出来的；
 # 这里只记这一个资产的实测数：
-#   robodojo_stack_base_00000 原尺寸 25.9 x 6.5 x 6.5 cm，缩 0.73 倍 = 18.9 x 4.7 x 4.8 cm：12 个俯抓点（最宽 47 mm，夹爪上限 60 mm）、底面 100% 落在最低 2 mm 内（起伏 0.1 mm）、跨 12 cm 两端各悬 3.45 cm。
+#   robodojo_tissue_00001 原尺寸 32.0 x 5.4 x 8.1 cm，缩 0.59 倍 = 18.9 长 x 3.2 宽 x 4.8 高 cm：
+#   12 个俯抓点（整抓 31 mm 窄面，夹点离桌面 2.4 cm）、两条墩线处的底面起伏 0.2-2.3 mm、跨 12 cm 两端各悬 3.45 cm。
+#
+# 这一版的前一个选择 robodojo_stack_base_00000 是错的，错得很值得记：它的外包围盒 25.9 x 6.5 x 6.5 像根方条，
+# 底面也平，但它其实是一块 1 cm 厚的底板上立了一条 7 mm 的脊——抓取面全在离桌面 3-7 mm 的高度，低于
+# GRASP_SUPPORT_CLEAR_M（1.5 cm），手指根本伸不进去。s1 判了 non_graspable，于是 s1b 的抓取测试被跳过、
+# 规划器也拿不到抓取点，一路跑到预言机才失败（抓住了、抬不起来）。
+# 当时 preflight.pickable 没带 clear / support_clear，比流水线自己的判据宽松，所以放行了。已改成完全照抄
+# s1_annotate 的参数；s4 也补上了「要抓的物体一个抓取点都没有」= 抓取测试失败。现在这一条 1 秒就被拦下。
+#
 # 墩子（5.6 cm ArUco 方块）三个 layout 共用：换掉它们并不改变任务，只会多一轮验收风险。
 name: fine_st3_l2
 out: "{assets_root}/bmkgen_out/20261210_fine/fine_st3_l2"
@@ -18,7 +27,7 @@ scene:
   flat_supports: true
   enable_collisions: true
 assets:
-  - {id: bar, path: "{assets_root}/objects/robodojo/geometry/stack_base/robodojo_stack_base_00000/Aligned.usda", keep_colliders: true, scale: 0.73, provided: {annotation: {mass_kg: 0.2, static_friction: 0.7, dynamic_friction: 0.6}}}
+  - {id: bar, path: "{assets_root}/objects/robodojo/clutter/tissue/robodojo_tissue_00001/Aligned.usda", keep_colliders: true, scale: 0.59, provided: {annotation: {mass_kg: 0.20, static_friction: 0.7, dynamic_friction: 0.6}}}
   - {id: pier_near, path: "{assets_root}/simready/objects/usdcraft/261125/aruco_cube_1x1x1_56/aruco_cube_1x1x1_56.usd", keep_colliders: true, provided: {annotation: {mass_kg: 0.22}}}
   - {id: pier_far, path: "{assets_root}/simready/objects/usdcraft/261125/aruco_cube_1x1x1_56/aruco_cube_1x1x1_56.usd", keep_colliders: true, provided: {annotation: {mass_kg: 0.22}}}
 robot:
@@ -54,4 +63,4 @@ external:
   bmk_repo: "{bmk_repo}"
   bmk_mirror: "{bmk_mirror}"
   genie_sim: "{genie_sim}"
-report: {name_zh: "精细操作 ST-3 两墩承重搭桥 L2（方木条 stack_base）"}
+report: {name_zh: "精细操作 ST-3 两墩承重搭桥 L2（纸巾包 tissue_00001）"}

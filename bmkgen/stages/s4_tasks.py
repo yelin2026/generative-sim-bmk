@@ -729,18 +729,41 @@ def _s1b_result(ctx, aid: str) -> dict:
         return {}
 
 
+def _s1b_meta(ctx, aid: str):
+    f = ctx.art / "s1b_physics" / f"{aid}.meta.json"
+    try:
+        return json.loads(f.read_text()) if f.exists() else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _grasp_evidence(ctx, aid: str) -> list:
     return [{k: g.get(k) for k in ("kind", "width_mm", "closed_on_object", "settle_push_mm", "slip_mm", "dropped")}
             for g in ((_s1b_result(ctx, aid).get("tests") or {}).get("grasp_hold") or {}).get("grasps") or []]
 
 
 def grasp_unverified(ctx, skills: list, b: dict) -> list:
-    """grasped assets whose s1b grasp_hold test ran and failed (12-01: scraper / chips / paper cup slipped in s8 after
-    s1b had already failed; the pipeline went on). Assets without a test result (s1b off) are not blocked."""
+    """grasped assets the s1b grasp test condemned, or never got to try (12-01: scraper / chips / paper cup slipped
+    in s8 after s1b had already failed; the pipeline went on). Assets with no s1b result at all (s1b off) are not
+    blocked.
+
+    "Never got to try" counts: s1b only runs grasp_hold when s1 found a grasp, so an asset s1 wrote off as
+    non_graspable sails through here with nothing to fail. 12-12 ST-3 L2 did exactly that - a 1 cm plate with a
+    7 mm spine, zero grasps, no test, and an hour later an oracle run that closed the jaws and never lifted.
+    A failed test and a test with nothing to test are the same answer: the robot cannot pick this up.
+    """
     bad = []
     for aid in grasp_targets(skills, b):
-        t = (_s1b_result(ctx, aid).get("tests") or {}).get("grasp_hold")
-        if t and not t.get("pass"):
+        r = _s1b_result(ctx, aid)
+        if not r:
+            continue                                  # s1b never ran for this asset
+        t = (r.get("tests") or {}).get("grasp_hold")
+        if t is None:
+            meta = _s1b_meta(ctx, aid)
+            if meta is not None and not (meta.get("grasps") or []):
+                bad.append(aid)
+            continue
+        if not t.get("pass"):
             bad.append(aid)
     return bad
 
