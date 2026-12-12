@@ -123,7 +123,8 @@ def run(ctx) -> dict:
     # geometry gate (bmkgen/stages/nest_gate.py, 12-11): the built reference solution against the judge, here and
     # not in a 30-minute sim round. Nothing ships while a plan and its judge disagree.
     from . import nest_gate
-    bad = nest_gate.check(ctx, man)
+    from . import cloth_gate
+    bad = nest_gate.check(ctx, man) + cloth_gate.check(ctx, man)
     for j, msg in enumerate(bad):
         ctx.review.add(f"s6.nest_gate.{j}", "s6_build", msg, source="code", blocking=True)
     if bad:

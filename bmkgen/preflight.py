@@ -75,6 +75,11 @@ def _surface_z(p: dict, name: str):
     root = os.path.expanduser("~/codes/genie_sim_assets")
     sm = (((p.get("scene") or {}).get("provided") or {}).get("scene_meta") or "").replace("{assets_root}", root)
     if not sm or not os.path.exists(sm):
+        # a project with its own s2_scene (the SimReady ones): the surfaces are in its out dir after one run
+        own = os.path.join(str(p.get("out") or "").replace("{assets_root}", root),
+                           "artifacts", "s2_scene", "scene_meta.json")
+        sm = own if os.path.exists(own) else ""
+    if not sm:
         return None
     try:
         for s in json.load(open(sm)).get("surfaces") or []:

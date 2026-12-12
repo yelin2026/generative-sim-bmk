@@ -203,6 +203,10 @@ def evidence(out: Path, pmap: list, task_id: str, layout: str) -> dict:
                                      for i, r in enumerate(res)]}
     ev["physics"] = phys
     ev["overrides_now"] = (_jl(art / "repair" / "oracle_overrides" / task_id / f"{layout}.json") or {}).get("overrides")
+    # what the built plan and the assets already say (bmkgen/stages/nest_gate.py, cloth_gate.py). classify() returns
+    # early on these: 12-11 the doctor spent four sim rounds raising the lift and the grip force on a bowl that
+    # cleared its parent by 1.5 mm, which no parameter it can set would have changed.
+    ev["geometry_facts"] = [f for f in geometry_facts(out, task_id, layout) if not f.startswith("(")]
     return ev
 
 
@@ -251,9 +255,21 @@ def geometry_facts(out: Path, task_id: str, layout: str) -> List[str]:
         ctx = Ctx.__new__(Ctx)                     # the gate only reads ctx.art / ctx.local
         ctx.art = out / "artifacts"
         ctx.local = lambda s: s
-        return nest_gate.check(ctx, man)
+        from .stages import cloth_gate
+        return nest_gate.check(ctx, man) + cloth_gate.from_artifacts(ctx.art, task_id, layout)
     except Exception as e:  # noqa: BLE001 - facts are best effort; the doctor still runs without them
         return [f"(geometry check unavailable: {type(e).__name__}: {e})"]
+
+
+def _geo_stop(ev: dict) -> bool:
+    return bool(ev.get("geometry_facts"))
+
+
+def _geo_verdict(ev: dict, last) -> dict:
+    """the plan and the judge already disagree about the geometry: say so instead of tuning force and height"""
+    return {"type": "geometry", "phase": (last or {}).get("name"), "facts": list(ev["geometry_facts"]),
+            "unmet": None, "no_llm": True,
+            "fix": "the layout or the assets have to change; parameters cannot fix this"}
 
 
 def classify(ev: dict) -> dict:
@@ -325,15 +341,15 @@ def classify(ev: dict) -> dict:
             typ = "grasp_missed"
     elif lost:
         ph_ = (phase or "").lower()
-        geo = ev.get("geometry_facts") or []
-        if geo:          # the plan and the judge already disagree: say so instead of tuning force and height
-            return {"type": "geometry", "phase": (last or {}).get("name"), "facts": geo, "unmet": None,
-                    "no_llm": True, "fix": "the layout or the assets have to change; parameters cannot fix this"}
+        if _geo_stop(ev):
+            return _geo_verdict(ev, last)
         typ = ("slip_reorient" if "upright" in ph_ or "turn" in ph_ else
                "slip_lift" if "lift" in ph_ else
                "slip_carry" if ph_ in ("drive", "carry") or "carry" in ph_ else
                "slip_place" if ph_ in ("over_container", "down", "place") else "slip")
     elif all_cps and unmet:
+        if _geo_stop(ev):    # every move came off and the goal still failed: the geometry, not the execution
+            return _geo_verdict(ev, last)
         typ = "goal_unmet"
         facts.append(f"every checkpoint reached, the final predicates failed: {unmet}")
     elif res.get("end_reason") == "timeout":
@@ -348,6 +364,11 @@ def classify(ev: dict) -> dict:
 # failure types the plan knobs cannot fix: the doctor reports where the fix belongs instead of trying patches
 NO_KNOB_TYPES = {
     "fluid_container_leak": "asset: the container's fluid colliders leak (regenerate with tools/fluid_prep.py)",
+    # classify() returns this when nest_gate / cloth_gate already measured why the task cannot be judged a success.
+    # No knob the doctor can turn moves a 1.5 mm clearance or makes a towel wider, and on 12-11 it spent four sim
+    # rounds (about 30 minutes of a GPU) on the lift height and the grip force before anyone looked at the geometry.
+    "geometry": "the layout or the assets have to change: the geometry cannot meet the judge, whatever the "
+                "parameters (bmkgen/stages/nest_gate.py, cloth_gate.py; try `bmkgen.cli fit` to search it)",
 }
 
 
