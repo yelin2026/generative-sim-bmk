@@ -61,6 +61,13 @@ KNOBS = {
                       "about": "bimanual squeeze of a closed box: fingertips this far past the end faces (position "
                                "control: deeper = more squeeze force; default primitives.BIM_SQUEEZE_M 0.015)"},
     "gripper_force": {"type": "float", "lo": 4.0, "hi": 15.0, "about": "gripper drive force (default rules.GRIPPER_FORCE_DEFAULT = 4; the thermos needed 15)"},
+    "pour_tilt_deg": {"type": "float", "lo": 90.0, "hi": 150.0,
+                      "about": "pour: how far the source is turned over (default primitives.POUR_TILT_DEG 105; a wide "
+                               "shallow mug keeps a tenth of its water at 105 and empties at 135). Raise it when the "
+                               "water that is left sits in the source, never to chase a spill"},
+    "pour_hold_pts": {"type": "int", "lo": 20, "hi": 400,
+                      "about": "pour: waypoints held at full tilt (default primitives.POUR_HOLD_PTS 50, body grasp "
+                               "100). Raise it when the water is still running when the episode ends"},
 }
 
 
@@ -84,6 +91,8 @@ def validate_knobs(p: dict):
             return v if v in spec["values"] else None
         if t == "bool":
             return bool(v)
+        if t == "int":
+            return int(min(max(round(float(v)), spec["lo"]), spec["hi"]))
         if t == "vec3":
             if not isinstance(v, (list, tuple)) or len(v) != 3:
                 return None

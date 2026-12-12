@@ -176,6 +176,8 @@ bmkgen 明确记录并固定它用哪个 genie_sim / G2 控制版本仿真（`bm
 
 ### 4.1 液体：倒水模板 pour（2026-11-30）
 
+> 做新的液体 BMK 前先读 **`docs/FLUID.md`**：选资产的硬阈值、倾角、判定圆柱的坑和失败分类，都在那里（12-12 LIQ-1/2/3 的教训）。
+
 把量杯里的水倒进量筒，再把量杯立着放回桌上。流体不是 create_bmk 自己模拟的，复用 genie_sim 已有的粒子流体（`bmkgen/fluid.py`）。
 
 **流体从哪来**：genie_sim 的 `pour_50ml_into_graduated_cylinder_*` 场景里烘焙了 PBD 流体，位于 `/World/Objects/liquid`，包括：
@@ -196,7 +198,7 @@ genie 不需要任何代码来创建它。只要子场景被引用、app 打开 
 - 读数写进 `WorldState.coverage`。该字段会序列化进 `states.jsonl`，所以 `judge_replay` 离线重判也是同一份值；`judge_replay` 和 s9 的 bmk cli 也注册了这些谓词。
 - 判定信号：
   - `fluid.in_dst`：在量筒内腔里的比例。内腔是量筒局部系里的圆柱，半径、底、口都由资产的 `Wall_*` 碰撞体算出，和 genie 的 `PourVolume` 一样。
-  - `fluid.in_src`：在量杯里的比例。范围是量杯壁环外扩 1.5 cm，从杯底下 3 mm 到杯口上 4.5 cm。
+  - `fluid.in_src`：在量杯里的比例。范围是量杯壁环外扩 1.5 cm，从杯底下 1 cm（`SRC_FLOOR_PAD_M`）到杯口上 4.5 cm。接收容器的内腔底再往下放宽 2 cm（`CAVITY_FLOOR_PAD_M`）：静止粒子的中心会沉到测得底面以下，余量不够就会把倒进去的水判成洒出（12-12）。
   - `fluid.spilled`：两者都不在的比例。
   - `fluid.total`：粒子总数比例。
   - 诊断量（不进判定）：`spill_at_src`、`spill_at_dst`、`spill_low`。

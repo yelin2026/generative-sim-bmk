@@ -184,6 +184,7 @@ def evidence(out: Path, pmap: list, task_id: str, layout: str) -> dict:
                 moved[name]["on_floor"] = bool(moved[name]["end_base"][2] < -0.2)
                 moved[name]["moved_m"] = round(math.hypot(moved[name]["moved_xy_m"], dz - off), 3)
     ev["objects"] = moved
+    ev["layout_json"] = L                 # world-frame placements: the particle record is in the world frame too
     # physics of the grasped assets
     phys = {}
     for g in grasps:
@@ -207,9 +208,37 @@ def evidence(out: Path, pmap: list, task_id: str, layout: str) -> dict:
 
 
 # ----------------------------------------------------------------------------------------------------- 2. classify
-def fluid_follow(run_dir: Optional[str]) -> Optional[dict]:
-    """water vs container from the judge hook's particle record (hook/*/fluid_particles.{json,bin}, 5 Hz): how far
-    the median particle moved and the share of particles that ended > 6 cm from it. None without a record."""
+def _pose_of(name: Optional[str], layout: Optional[dict]):
+    """world pose of the binding's object in the layout. The binding names the prim as s6 built it (CupS3), the
+    layout the asset (cup_s3) or, in a style-transferred layout, still the anchor's (cup): match on letters and
+    digits, exactly first, then on the longer of the two being the other's prefix."""
+    if not name or not layout:
+        return None
+    def norm(x):
+        return "".join(c for c in str(x).lower() if c.isalnum())
+    want = norm(name)
+    cands = []
+    for p in layout.get("placements") or []:
+        for key in (Path(p.get("prim", "")).name, p.get("asset_id")):
+            k = norm(key)
+            if not k or not p.get("xyz"):
+                continue
+            if k == want:
+                return p["xyz"]
+            if want.startswith(k) or k.startswith(want):
+                cands.append((len(k), p["xyz"]))
+    return max(cands)[1] if cands else None
+
+
+def fluid_follow(run_dir: Optional[str], layout: Optional[dict] = None) -> Optional[dict]:
+    """water vs container from the judge hook's particle record (hook/*/fluid_particles.{json,bin}, 5 Hz) and the
+    binding the hook judged by (hook/*/meta.json bindings.geo.fluid): how far the median particle moved, the share
+    that ended scattered, and - when the layout poses are there and the containers did not move - the judge's own
+    three fractions at the last frame plus where the "spilled" water is.
+
+    `under_floor` is the one that matters (12-12 LIQ-1 / LIQ-2): resting particles sit a few mm below the inner floor
+    `fluid.cavity` measures, so water that is plainly in the receiver can be judged spilled. A high share there means
+    the binding's floor pad is short, not that the pour missed."""
     if not run_dir:
         return None
     js = sorted(Path(run_dir).glob("hook/*/fluid_particles.json"))
@@ -231,10 +260,40 @@ def fluid_follow(run_dir: Optional[str]) -> Optional[dict]:
         P0, P1 = frame(0), frame(k - 1)
         m0, m1 = np.median(P0, 0), np.median(P1, 0)
         out = float((np.linalg.norm(P1[:, :2] - m1[:2], axis=1) > 0.06).mean())
-        return {"water_moved_m": round(float(np.linalg.norm(m1 - m0)), 3), "scattered_end": round(out, 3),
-                "frames": k}
+        r = {"water_moved_m": round(float(np.linalg.norm(m1 - m0)), 3), "scattered_end": round(out, 3), "frames": k}
+        geo = (_jl(js[-1].parent / "meta.json") or {}).get("bindings", {}).get("geo", {}).get("fluid")
+        src = _pose_of(geo.get("src") if geo else None, layout)
+        dst = _pose_of(geo.get("dst") if geo else None, layout)
+        # self-check: at t = 0 every particle is in the source, so the layout pose that belongs to this run sits
+        # under the water. A stale layout file (style transfer rewrites it; the run kept the older build's prim
+        # names) would otherwise be measured against the wrong object and read as a huge spill.
+        if src is not None and float(np.hypot(m0[0] - src[0], m0[1] - src[1])) > 0.05:
+            r["pose_mismatch_m"] = round(float(np.hypot(m0[0] - src[0], m0[1] - src[1])), 3)
+            r["note"] = ("the layout's source pose is not under the water at t=0: the layout file does not belong to "
+                         "this run (rebuild / rerun), fractions not computed")
+            src = None
+        if geo and src:
+            def inside(P, c, e):
+                d = np.hypot(P[:, 0] - (c[0] + e["c"][0]), P[:, 1] - (c[1] + e["c"][1]))
+                return (d <= e["r"]) & (P[:, 2] >= c[2] + e["z0"]) & (P[:, 2] <= c[2] + e["z1"])
+            in_d = inside(P1, dst, geo["dst_cav"]) if dst and geo.get("dst_cav") else np.zeros(n, bool)
+            in_s = (~in_d) & inside(P1, src, geo["src_env"])
+            sp = ~(in_d | in_s)
+            r.update(in_src=round(float(in_s.mean()), 3), in_dst=round(float(in_d.mean()), 3),
+                     spilled=round(float(sp.mean()), 3))
+            if sp.any() and dst and geo.get("dst_cav"):
+                e = geo["dst_cav"]
+                d = np.hypot(P1[sp, 0] - (dst[0] + e["c"][0]), P1[sp, 1] - (dst[1] + e["c"][1]))
+                low = (d <= e["r"]) & (P1[sp, 2] < dst[2] + e["z0"]) & (P1[sp, 2] > dst[2] + e["z0"] - 0.03)
+                r["under_floor"] = round(float(low.mean()), 3)
+                r["spill_xy_to_dst_m"] = round(float(np.median(d)), 3)
+        return r
     except Exception as e:  # noqa: BLE001 - evidence is best effort
         return {"error": f"{type(e).__name__}: {e}"[:200]}
+
+
+UNDER_FLOOR_SHARE = 0.5      # this much of the "spilled" water resting just under the receiver floor = a binding fault
+NOT_EMPTIED_SHARE = 0.08     # this much still in the source at the end = the tilt did not empty it
 
 
 def classify(ev: dict) -> dict:
@@ -252,18 +311,29 @@ def classify(ev: dict) -> dict:
     unmet = sorted(t.split(":", 1)[1] for t in tags if t.startswith("goal_unmet:"))
     first_fail = next((t.split(":", 1)[1] for t in tags if t.startswith("first_fail:")), None)
     all_cps = bool(cps) and all(v is not None for v in cps.values())
-    if "spilled" in tags or any(u.startswith("fluid") for u in unmet):
-        ff = fluid_follow(ev.get("run_dir"))
+    if "spilled" in tags or "too_little" in tags or any(u.startswith("fluid") for u in unmet):
+        ff = fluid_follow(ev.get("run_dir"), ev.get("layout_json")) or {}
         objs = ev.get("objects") or {}
         cmove = max((v.get("moved_m") or 0.0 for v in objs.values()), default=0.0)
-        facts.append(f"judge: water spilled (unmet {unmet}); container moved {cmove:.2f} m; particles {ff}")
-        leak = bool(ff and ff.get("water_moved_m") is not None and cmove > 0.2 and ff["water_moved_m"] < 0.05)
+        facts.append(f"judge: fluid goal unmet {unmet}; container moved {cmove:.2f} m; particles {ff}")
+        leak = bool(ff.get("water_moved_m") is not None and cmove > 0.2 and ff["water_moved_m"] < 0.05)
+        under = ff.get("under_floor")
+        typ = "fluid_spill"
         if leak:
+            typ = "fluid_container_leak"
             facts.append("the water stayed where the container started: the container's fluid colliders do not hold "
                          "it (asset: tools/fluid_prep.py walls / floor), not a motion problem")
-        return {"type": "fluid_container_leak" if leak else "fluid_spill", "phase": "carry" if all_cps else
-                (ev.get("last_segment") or {}).get("name"), "facts": facts, "fluid": ff, "unmet": unmet,
-                "end_reason": res.get("end_reason")}
+        elif under is not None and under >= UNDER_FLOOR_SHARE and ff.get("spilled", 0) > 0.02:
+            typ = "fluid_judge_floor"
+            facts.append(f"{100 * under:.0f} % of the 'spilled' water rests inside the receiver's radius just under "
+                         f"the floor fluid.cavity measured (median {ff.get('spill_xy_to_dst_m')} m off its axis): "
+                         f"the pour landed, the binding's floor pad is short")
+        elif ff.get("in_src", 0) >= NOT_EMPTIED_SHARE and "too_little" in tags:
+            typ = "fluid_not_emptied"
+            facts.append(f"{100 * ff['in_src']:.0f} % of the water never left the source: the tilt did not empty it "
+                         f"(pour_tilt_deg / pour_hold_pts), nothing was spilled on the way")
+        return {"type": typ, "phase": "carry" if all_cps else (ev.get("last_segment") or {}).get("name"),
+                "facts": facts, "fluid": ff, "unmet": unmet, "end_reason": res.get("end_reason")}
     if first_fail == "both_hands" or ("never_lifted" in tags and any("bim" in (s.get("name") or "")
                                                                      for s in ev.get("segments") or [])):
         grips = [s.get("grip") for s in ev.get("segments") or [] if s.get("kind") == "grip" and s.get("grip") is not None]
@@ -325,6 +395,9 @@ def classify(ev: dict) -> dict:
 # failure types the plan knobs cannot fix: the doctor reports where the fix belongs instead of trying patches
 NO_KNOB_TYPES = {
     "fluid_container_leak": "asset: the container's fluid colliders leak (regenerate with tools/fluid_prep.py)",
+    "fluid_judge_floor": "judging, not the plan: the water is in the receiver, below the floor fluid.cavity measures. "
+                         "Raise bmkgen.fluid.CAVITY_FLOOR_PAD_M (2 cm since 12-12) or fix the receiver's cavity "
+                         "measurement, then rebuild (s6) and rerun - no plan knob can help",
 }
 
 
@@ -345,6 +418,11 @@ def rule_patch(ev: dict, cls: dict, tried: List[dict]) -> Optional[dict]:
                       "slipped while turning upright: grasp nearer the centre (half the grip_up lever), slow pace"))
     if cls["type"] == "fluid_spill":
         cands.append(({"slow": True}, "water spilled while the container moved: slow pace on every arm segment"))
+    if cls["type"] == "fluid_not_emptied":
+        tilt = float(((ev.get("repair_in_plan") or {}).get("pour_tilt_deg")) or 105.0)
+        cands.append(({"pour_tilt_deg": min(round(tilt + 30.0), 150.0)},
+                      f"the water stayed in the source: turn it further over than {tilt:.0f} deg"))
+        cands.append(({"pour_hold_pts": 150}, "the water was still running at the end: hold the tilt longer"))
     if cls["type"].startswith("slip_") and not any("gripper_force" in json.dumps(t["patch"]) for t in tried):
         cands.append(({"gripper_force": 12.0}, "slipped in hand: stronger grip"))
     seen = [json.dumps(t["patch"], sort_keys=True) for t in tried]
@@ -369,13 +447,29 @@ AGENT_SCHEMA = {"type": "object", "properties": {
     "required": ["diagnosis", "code_suspect", "patches", "give_up"]}
 
 
+FLUID_NOTES = (
+    "Liquid tasks (docs/FLUID.md). The judge measures two upright cylinders: src_env (still in the source) and "
+    "dst_cav (in the receiver); water in neither is spilled. What the evidence's `fluid` block means:\n"
+    "- in_src high at the end: the source was never emptied. Turn it further over (pour_tilt_deg; 105 deg leaves a "
+    "wide shallow mug a tenth full, 135 empties it) or hold the tilt longer (pour_hold_pts). This is NOT a spill.\n"
+    "- under_floor high: the 'spilled' water rests inside the receiver's radius just under the floor the binding "
+    "measured. The pour landed; no plan knob can fix it - say give_up and name bmkgen/fluid.py's floor pad.\n"
+    "- water that ended far off the receiver's axis with the container still: a real spill. The source rim must be "
+    "narrower than the receiver's mouth (tools/pour_check.py); if it is not, no knob helps, give_up and say so.\n"
+    "- pose_mismatch_m present: the layout and the run disagree, the fractions are missing; do not guess from them.\n"
+    "A pour is planned as pre-pour lip -> tilt in steps -> hold -> back; the source is held around its body, so a "
+    "grasp wider than 0.088 m misses. Never propose changes to the water volume, the goal or the judge."
+)
+
+
 def agent_prompt(ev: dict, cls: dict, tried: List[dict], per_round: int) -> str:
     from . import repair as RP
     slim = {k: ev.get(k) for k in ("task_id", "layout", "result", "plan_error", "grasps", "objects", "physics",
                                   "planner", "overrides_now")}
     slim["segments"] = [{k: s.get(k) for k in ("name", "kind", "calls", "max_jerr", "last_jerr", "hand_start",
                                               "hand_end", "done", "stalled", "grip")} for s in ev.get("segments") or []]
-    return (f"Knob catalogue (patch JSON keys; objects.<asset_id>.<knob> for per-object knobs):\n"
+    family = ("\n" + FLUID_NOTES + "\n\n") if str(cls.get("type", "")).startswith("fluid") else ""
+    return (family + f"Knob catalogue (patch JSON keys; objects.<asset_id>.<knob> for per-object knobs):\n"
             f"{json.dumps(RP.KNOBS, ensure_ascii=False)}\n\n"
             f"Failure classification (code): {json.dumps(cls, ensure_ascii=False)}\n\n"
             f"Evidence: {json.dumps(slim, ensure_ascii=False)[:14000]}\n\n"
