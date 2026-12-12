@@ -605,7 +605,9 @@ if [ "${BMKGEN_SIM_NO_SYNC:-0}" != 1 ]; then
     "${RSYNC[@]}" -a -r -u ${CHOWN:+--chown=$CHOWN} -e "$RSH" --files-from="/tmp/bmkgen_sel_$ID.txt" "$WS_OUT/" "$P:$P_OUT/"
     rm -f "/tmp/bmkgen_sel_$ID.txt"
   else
-    "${RSYNC[@]}" -a -u ${CHOWN:+--chown=$CHOWN} -e "$RSH" "${LATER[@]}" --exclude=/runs --exclude=/llm_cache --exclude=/cache --exclude='/tmp_*' --exclude=/pipeline.log \
+    # .bmkgen_rsync_*: a sync's own --files-from list (sim_batch writes them outside the tree since 12-12; an older
+    # run may still have left one here). Listing one and finding it gone mid-transfer ended this sync 23 on every retry
+    "${RSYNC[@]}" -a -u ${CHOWN:+--chown=$CHOWN} -e "$RSH" "${LATER[@]}" --exclude=/runs --exclude=/llm_cache --exclude=/cache --exclude='/tmp_*' --exclude='.bmkgen_rsync_*' --exclude=/pipeline.log \
       --exclude=/sim_logs --exclude=/p110_logs "$WS_OUT/" "$P:$P_OUT/"
   fi
   # the files the sims read by absolute path (plan / spec / contract / cards / task USDs) must equal the workstation's:
