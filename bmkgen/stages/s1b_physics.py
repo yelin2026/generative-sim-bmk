@@ -73,7 +73,12 @@ PROVIDED = (("asset", "physics"),)   # bmkgen/provided.py
 CODE_DEPS: list = ["physics_tests.py", "geom.py", "phys_ranges.py"]
 
 TRUSTED = ("provided", "human")      # sources that are not re-estimated (bounds fixed: a failure goes to review)
-MAX_GRASP_TRIALS = 2                 # best top grasp + best side grasp
+MAX_GRASP_TRIALS = 6                 # across kinds; see GRASP_TRIALS_PER_KIND
+GRASP_TRIALS_PER_KIND = 3            # 12-12: one trial per kind declared a bowl ungraspable on the luck of which rim
+                                     # sector scored highest. A rim's sectors all score 0.8 and differ only in wall
+                                     # thickness, and thickness decides everything: the pot's 8.6 mm sector shoved it
+                                     # 16 mm while closing (limit 10), thinner ones hold. Each extra trial costs ~6 s;
+                                     # each wrong "ungraspable" cost a four-minute pipeline round.
 LLM_SYSTEM = ("You estimate physical parameters of everyday objects for a robot physics simulator (PhysX). Give typical "
               "real-world values for the object shown (orthographic grey renders, same scale) with the given size. "
               "Friction is against a typical wooden / laminate table top. Answer only with the JSON object.")
@@ -332,8 +337,21 @@ def select_tests(m: AssetMeta, gmax: float) -> tuple:
     # containers too (12-01: tool_carry lifts the 1.06 kg bowl by its wall; it was never tested and its USD mass
     # stayed unchecked); s4 gates only the tasks that grasp the asset, so a placed-into container is not affected
     if not m.articulated and m.mass_kg <= 3.0 and fits:
-        top = sorted([g for g in fits if g.kind == "top"], key=lambda g: -g.score)[:1]
-        side = sorted([g for g in fits if g.kind != "top"], key=lambda g: -g.score)[:1]
+        def pick(gs):
+            """best few of a kind, spread over the widths: the widest bite and the narrowest behave differently"""
+            gs = sorted(gs, key=lambda g: (-g.score, g.width_m))
+            out, seen = [], []
+            for g in gs:
+                if len(out) >= per_kind:
+                    break
+                if any(abs(g.width_m - w) < 0.0015 for w in seen):   # same bite, no new information
+                    continue
+                out.append(g)
+                seen.append(g.width_m)
+            return out
+        per_kind = GRASP_TRIALS_PER_KIND
+        top = pick([g for g in fits if g.kind == "top"])
+        side = pick([g for g in fits if g.kind != "top"])
         grasps = (top + side)[:MAX_GRASP_TRIALS]
         tests += ["grasp_hold", "carry"]
     s = sorted(m.size_m)

@@ -396,6 +396,16 @@ class Accept:
 
     def workstation(self):
         py = sys.executable
+        try:                      # seconds, and it answers questions s1b would otherwise answer four minutes in
+            from . import preflight
+            bad = [ln for ln in preflight.check(self.project) if not ln.startswith("NOTE")]
+            for ln in preflight.check(self.project):
+                self.log(f"preflight: {ln}")
+            if bad and not getattr(self.a, "ignore_preflight", False):
+                self.log(f"preflight: {len(bad)} problem(s) no stage can fix; --ignore-preflight runs anyway")
+                return 1
+        except Exception as ex:  # noqa: BLE001 - a preflight that cannot run is not a reason to refuse the project
+            self.log(f"preflight: skipped ({type(ex).__name__}: {ex})")
         force = ["--force", *self.a.force] if getattr(self.a, "force", None) else []
         cmd = [py, "-m", "bmkgen.cli", "run", self.project, "--until", "s6_build", *force, "--yes"]
         rc = self.sh(cmd)
@@ -948,6 +958,8 @@ def add_args(ap):
                     help="rerun these workstation stages even when cached (passed to bmkgen.cli run; 12-12: a grasp "
                          "mode changed in the project but s1_annotate stayed cached, and the only way to redo it was "
                          "a separate run before the acceptance)")
+    ap.add_argument("--ignore-preflight", action="store_true",
+                    help="run even when the asset preflight (bmkgen/preflight.py) found something it says no stage can fix")
     ap.add_argument("--no-videos", action="store_true", help="skip the last step (replay videos, bmkgen.cli videos)")
     ap.add_argument("--videos-detach", action="store_true",
                     help="do not wait for the background videos: the acceptance reports its result as soon as the "

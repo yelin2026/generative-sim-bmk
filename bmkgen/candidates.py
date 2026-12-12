@@ -22,7 +22,10 @@ import os
 import sys
 from typing import Dict, List, Optional
 
-SCALE_LADDER = (0.75, 0.70, 0.66, 0.62, 0.58, 0.54, 0.50)
+SCALE_LADDER = (0.75, 0.70, 0.66, 0.62, 0.58, 0.54, 0.50, 0.44, 0.38, 0.33, 0.30)
+# 12-12: the jaws open 7 cm but need GRASP_MARGIN_M of room, so a body grasp wants 6 cm. Screening at 7 offered body
+# grasps for 6.5 cm bowls; s1_annotate then quietly fell back to a rim pinch and s1b dropped the asset two rounds later.
+GRASP_MARGIN_M = 0.01
 MIN_PINCH_W_M = 0.005       # a thinner rim is pinched at your peril: offer the body grasp for that item instead
 MIN_ITEM_R_M = 0.025        # smaller than this is a toy, not a bowl
 
@@ -41,7 +44,7 @@ def _profiles(usd_dir: str) -> Dict[str, dict]:
     return out
 
 
-def nest_candidates(usd_dir: str, want_gap: float = 0.012, max_open: float = 0.07, n_items: int = 3,
+def nest_candidates(usd_dir: str, want_gap: float = 0.012, max_open: float = 0.07 - GRASP_MARGIN_M, n_items: int = 3,
                     depth_m: float = 0.012) -> List[dict]:
     """every (model, size ladder) that nests n_items deep with want_gap of clearance, best first.
 
@@ -121,7 +124,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="bmkgen.candidates", description=__doc__.splitlines()[0])
     ap.add_argument("usd_dir", help="directory of assets, one folder per model")
     ap.add_argument("--want-gap", type=float, default=0.012)
-    ap.add_argument("--max-open", type=float, default=0.07, help="gripper opening")
+    ap.add_argument("--max-open", type=float, default=0.07 - GRASP_MARGIN_M,
+                    help="usable jaw width (the 7 cm opening less the grasp margin)")
     ap.add_argument("--items", type=int, default=3)
     ap.add_argument("--top", type=int, default=8)
     ap.add_argument("--from", dest="project", help="write candidate projects based on this one")

@@ -15,7 +15,7 @@ scene:
 assets:
   - {id: cup_big, path: "{assets_root}/objects/behavior1k_dec/bowl/tvtive/usd/tvtive.usd", keep_colliders: true, provided: {annotation: {mass_kg: 0.3}}}
   - {id: cup_mid, path: "{assets_root}/objects/behavior1k_dec/bowl/tvtive/usd/tvtive.usd", keep_colliders: true, scale: 0.66, rim_grasps: {depth_m: 0.016}, provided: {annotation: {mass_kg: 0.11}}}
-  - {id: cup_small, path: "{assets_root}/objects/behavior1k_dec/bowl/tvtive/usd/tvtive.usd", keep_colliders: true, scale: 0.436, rim_grasps: {body: true, depth_m: 0.012}, provided: {annotation: {mass_kg: 0.05}}}
+  - {id: cup_small, path: "{assets_root}/objects/behavior1k_dec/bowl/tvtive/usd/tvtive.usd", keep_colliders: true, scale: 0.30, rim_grasps: {body: true, depth_m: 0.012}, provided: {annotation: {mass_kg: 0.05}}}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
