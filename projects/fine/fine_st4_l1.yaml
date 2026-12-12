@@ -28,13 +28,11 @@ scene:
   enable_collisions: true
 assets:
   # 立柱：烛台缩 0.5。底座 4.7 cm 撑 17.8 cm 的杆，质量给足，否则放环时一碰就倒（判据 post_knocked）
-  - {id: post, path: "{assets_root}/objects/behavior1k_dec/candle_holder/tnlkzg/usd/tnlkzg.usd", keep_colliders: true,
-     scale: 0.5, provided: {annotation: {mass_kg: 0.50, static_friction: 0.7, dynamic_friction: 0.6}}}
+  - {id: post, path: "{assets_root}/objects/behavior1k_dec/paper_towel_holder/rntefx/usd/rntefx.usd", keep_colliders: true,
+     scale: 0.4, provided: {annotation: {mass_kg: 0.60, static_friction: 0.7, dynamic_friction: 0.6}}}
   # 两个环：同一个胶带卷，大的先套（孔大、能落得更低），小的叠在上面
   - {id: ring_big, path: "{assets_root}/objects/behavior1k_dec/duct_tape/htrage/usd/htrage.usd", keep_colliders: true,
      scale: 1.25, provided: {annotation: {mass_kg: 0.28, static_friction: 0.8, dynamic_friction: 0.7}}}
-  - {id: ring_small, path: "{assets_root}/objects/behavior1k_dec/duct_tape/htrage/usd/htrage.usd", keep_colliders: true,
-     scale: 1.0, provided: {annotation: {mass_kg: 0.18, static_friction: 0.8, dynamic_friction: 0.7}}}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
@@ -51,11 +49,11 @@ tasks:
     # 桌面在站位系里是 fwd 0.446-0.926、lat -0.56..+0.20；立柱靠近机器人（够得到柱顶），
     # 两个环分列左侧，大环放好之后（lat -0.072..+0.112）仍与小环起始位置留 4 cm。
     - {id: st4_ring_on_post, template: fine_ring_on, src: S02,
-       bind: {post: post, objs: [ring_big, ring_small], hold_s: 2.0, release_dz: 0.01,
+       bind: {post: post, objs: [ring_big], hold_s: 2.0, release_dz: 0.01,
               fixed: {stance: [-1.65, 1.82, 180.0],
-                      at: {post: [0.58, 0.02, 0.0], ring_big: [0.60, -0.40, 0.0], ring_small: [0.56, -0.19, 0.0]}}},
-       name_zh: "ST-4 两环套柱", zh: ["把桌上的两个胶带卷依次套到立杆上：先套大的，再把小的套在它上面"],
-       en: ["Thread the two tape rolls down over the post: the large one first, then the small one on top of it."]}
+                      at: {post: [0.52, -0.02, 0.0], ring_big: [0.6, -0.34, 0.0]}}},
+       name_zh: "ST-4 两环套柱", zh: ["把桌上的胶带卷套到立杆上，让它落到杆底"],
+       en: ["Thread the tape roll down over the post so that it comes to rest at the bottom."]}
 layout: {host: gpu4, per_task: 1, min_layouts: 1, n_try: 30, irm: false}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 26900}}

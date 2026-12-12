@@ -389,8 +389,47 @@ def run_manifest(ctx) -> dict:
     return m
 
 
+def _stale_binds(ctx, only, forced) -> list:
+    """capability tasks whose bind in the project yaml no longer matches the one in artifacts/s4_tasks/tasks.json.
+
+    s5 does not read the project: it reads s4's output. So editing bind.fixed.at and rerunning with
+    `--only s5_layout --force s5_layout` re-runs the sampler on the OLD poses, silently. 12-13 ST-4: nine
+    position sweeps in a row returned the same rejection text to the character before anyone noticed - and
+    identical text for different inputs is exactly the signature. s4_tasks costs well under a second, so the
+    only sane answer is to say so loudly.
+    """
+    import json as _json
+    f = ctx.art / "s4_tasks" / "tasks.json"
+    if "s4_tasks" in (forced or ()) or (only and "s4_tasks" in only) or not f.exists():
+        return []
+    try:
+        raw = _json.loads(f.read_text())          # a list of task dicts: task_id + bindings
+        built = {t.get("task_id"): (t.get("bindings") or {}) for t in (raw if isinstance(raw, list) else raw.get("tasks", []))}
+    except Exception:  # noqa: BLE001
+        return []
+    out = []
+    for t in ((ctx.p.raw.get("tasks") or {}).get("capability") or []):
+        tid = t.get("id")
+        want = t.get("bind") or {}
+        have = built.get(tid)
+        if have is None:
+            continue
+        for k, v in want.items():
+            if k in have and _json.dumps(have[k], sort_keys=True) != _json.dumps(v, sort_keys=True):
+                out.append(f"{tid}.bind.{k}: the project says {_json.dumps(v, ensure_ascii=False)[:90]}, "
+                           f"s4_tasks built {_json.dumps(have[k], ensure_ascii=False)[:90]}")
+    return out
+
+
 def _run_stages(ctx, project_path, start, only, forced, until, yes):
     summary, stopped_at = {}, None
+    stale = _stale_binds(ctx, only, forced)
+    if stale:
+        ctx.log("=== THE PROJECT'S BINDINGS NO LONGER MATCH artifacts/s4_tasks/tasks.json, WHICH IS WHAT s5 READS; "
+                "rerunning s4_tasks (it costs ~0 s). Pass --force s4_tasks,s5_layout when you edit a bind:")
+        for ln in stale:
+            ctx.log("    " + ln)
+        forced = set(forced or ()) | {"s4_tasks"}
     for name in STAGES[start:]:
         if only and name not in only:
             continue

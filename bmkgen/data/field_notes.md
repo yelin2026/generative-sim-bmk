@@ -156,3 +156,39 @@ ribbed_mounting_base、tea_tray_narrow …）有一半在这台机器的资产�
    三种形状同一个包围盒。scout.seat_profiles 从柱顶往下走半径剖面，返回每一格都还能过的最低高度。
 
 什么时候用：拿到一个新 BMK 的任务定义，先跑 scout 把候选列出来，再写项目 yaml。不要反过来。
+
+[general] 改了 yaml 还只 --force s5_layout，等于什么都没试
+s5 的位姿不是从项目 yaml 读的，是从 `artifacts/s4_tasks/tasks.json` 里的 bind 读的。
+所以这样扫位置：
+
+    sed -i "s/at: {post: .../" proj.yaml
+    bmkgen.cli run proj.yaml --only s5_layout --force s5_layout
+
+**每一轮用的都是同一组旧坐标**。12-13 ST-4 上我连扫 9 组位置，9 组给出一模一样的拒绝文字
+（"32 IK rows ... elbow_flip x15 by 1.4 cm"），一字不差——那串完全相同的数字就是它在告诉你
+它根本没重新采样。改 bind 的任何东西，都要 `--force s4_tasks,s5_layout`；改 scale 还要加
+`s0_ingest,s1_annotate,s1b_physics`（缩放在 s0 烘进几何）。
+
+一个经验法则：**两组不同的输入给出逐字相同的失败信息，先怀疑缓存，别怀疑物理。**
+
+[general] 拒绝原因会换层，换层就是进展
+同一个 BMK 调不通时，拒绝的"种类"比次数有用。ST-4 一路是：
+
+    plan:posture  ->（关掉姿态过滤器）plan:ik  ->（关掉 transit_obj_center）place_in 的 ik
+    ->（改掉陈旧的 s4 缓存）clearance  ->（三个大圆物件减成两个）plan:posture  ->（扫位姿）通过
+
+每一步都说明上一层已经不是瓶颈了。特别是：姿态过滤器看着像元凶（它报的数字最具体），
+关掉之后 101 条分支仍然全挂在 transit 上——**它只是第一个开口说话的检查，不是原因**。
+诊断的第一步永远是关掉最吵的那个过滤器，看问题还在不在。
+
+[general] 套柱类任务：手从上面抓，就下不到柱子根部
+环是俯抓拿的，手在环的正上方，离柱轴只有 6-7 cm。要把环送到柱底，手必须一路降到桌面高度，
+而柱子就在旁边立着——柱子比环高出一截时，这个动作 IK 解不出来。
+所以立柱高度不要远超过环（或环叠起来）的高度：柱高 ≈ 叠高 + 3~5 cm 就够，不是越高越壮观。
+另：`transit_obj_center` 会把手送到 "目标点 + 抓取偏置"，环大的时候这个偏置有 6-9 cm，
+足以把手推出可达带——transit 挂掉先量这个，不要先挪柱子。
+
+[general] 桌面只有 0.48 m 深，三个大圆物件摆不下
+ST-4 原计划两环一柱。两个胶带卷（外径 18.4 / 14.8 cm）加立柱放在那张边桌上，
+s5 的手臂扫掠 10 组位姿里 8 组直接判 clearance 不过。减成一环一柱，clearance 一次通过。
+物件数量是 s5 通过率的一阶变量，比位置更重要。
