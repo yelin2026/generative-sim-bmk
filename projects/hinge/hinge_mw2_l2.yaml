@@ -57,7 +57,7 @@ tasks:
         pose: {art: [-0.78, -2.95, 180.0], obj: [-1.19, -2.80, 0.0], stance: card}
         # cavity, asset frame (front = +y, floor just above the asset origin): x / y range, floor z,
         # front = door inner face along the outward front axis, headroom = usable height
-        inner: {x: [-0.12, 0.08], y: [-0.10, 0.04], goal: [0.0, -0.05], z: -0.0961, front: 0.1599, headroom: 0.26}
+        inner: {x: [-0.12, 0.08], y: [-0.10, 0.04], goal: [0.0, -0.12], z: -0.0961, front: 0.1599, headroom: 0.26}
       name_zh: "HINGE-1 打开微波炉，放进酸奶杯，再关上"
       zh: ["打开微波炉的门，把浅粉色酸奶杯放进微波炉里，再把门关上"]
       en: ["Open the fridge, put the pink yogurt cup inside, then close the door."]
