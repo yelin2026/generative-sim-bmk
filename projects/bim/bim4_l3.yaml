@@ -1,4 +1,4 @@
-# 双臂分工 BIM-4 左右手交接 L3（小纸盒 -> 黄色金属盒身），会议室会议桌，机器人站定不动（12-11）
+# 双臂分工 BIM-4 左右手交接 L3（小牛奶盒 -> 黄色金属盒身），会议室会议桌，机器人站定不动（12-11）
 name: bim4_l3
 out: "{assets_root}/bmkgen_out/20261211_bim/bim4_l3"
 path_map:
@@ -12,9 +12,11 @@ scene:
   freeze_props: true
   flat_supports: true
 assets:
-  # 小纸盒 5.5 x 10.0 x 8.0 cm。原来用 PH2 螺丝刀：圆柄在 s7 沉降里滚了 4.5 cm，右手照规划位置合爪时抓空并把它推跑（12-12）
-  - {id: can, path: "{assets_root}/objects/benchmark/box/benchmark_box_000/Aligned.usda",
-     provided: {annotation: {category: box, name_zh: 小纸盒, aliases: [small carton, paper box]},
+  # 小牛奶盒 6.6 x 5.8 x 10.1 cm：交接物的两个水平边都要窄于夹爪开口 8.96 cm，右手夹住一组对面，左手交叉夹另一组。
+  # 之前两次都栽在这里：PH2 螺丝刀圆柄在 s7 沉降里滚了 4.5 cm（右手抓空还把它推跑），换的 box_000 有一条 10 cm 的边，
+  # 左手交叉去接时张不开（合到 -0.909 空爪，右手一松手盒子就掉）（12-12）
+  - {id: can, path: "{assets_root}/objects/benchmark/carton/benchmark_carton_020/Aligned.usda",
+     provided: {annotation: {category: carton, name_zh: 小牛奶盒, aliases: [small milk carton]},
                 physics: {verified: true, params: {mass_kg: 0.15, static_friction: 0.6, dynamic_friction: 0.45, restitution: 0.02}}}}
   - {id: bowl, path: "{assets_root}/simready/objects/bim/objects/external/robowild/robowild_cc0_yellow_tin_box_base/asset.usdz", keep_colliders: true}
 robot:
@@ -34,9 +36,9 @@ tasks:
     - {id: bim4_handover, template: bim_handover, src: S03,
        bind: {obj: can, container: bowl, release_dz: 0.01,
               fixed: {stance: [-5.7112, -0.2299, 99.53], at: {can: [0.657, -0.22, 90.0], bowl: [0.72, 0.34, 90.0]}}},
-       name_zh: "BIM-4 左右手交接：小纸盒放进金属盒",
-       zh: ["用右手拿起桌上的小纸盒，在身体正前方把它交到左手，再用左手把它放进左边的黄色金属盒里"],
-       en: ["Pick up the small carton with your right hand, pass it to your left hand in front of you, then put it into the yellow tin box on the left."]}
+       name_zh: "BIM-4 左右手交接：小牛奶盒放进金属盒",
+       zh: ["用右手拿起桌上的小牛奶盒，在身体正前方把它交到左手，再用左手把它放进左边的黄色金属盒里"],
+       en: ["Pick up the small milk carton with your right hand, pass it to your left hand in front of you, then put it into the yellow tin box on the left."]}
 layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 30, irm: false, oriented_place: true}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 25400}}
@@ -47,4 +49,4 @@ external:
   bmk_repo: "{bmk_repo}"
   bmk_mirror: "{bmk_mirror}"
   genie_sim: "{genie_sim}"
-report: {name_zh: "BIM-4 左右手交接 L3 小纸盒 -> 金属盒"}
+report: {name_zh: "BIM-4 左右手交接 L3 小牛奶盒 -> 金属盒"}
