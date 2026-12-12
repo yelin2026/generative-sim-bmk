@@ -2148,7 +2148,8 @@ def push_pose_spec(s, stance) -> dict:
             "sym_deg": float(s.get("sym_deg") or 360.0), "tol_m": float(s.get("tol_m") or 0.02),
             "tol_deg": float(s.get("tol_deg") or 8.0), "z": z, "clear": PUSH_CLEAR_M, "above": PUSH_ABOVE_M,
             "bounds": s.get("bounds"), "reach_box": s.get("reach_box"), "seat": s.get("seat"),
-            "max_stroke_m": s.get("max_stroke_m"), "nominal": pose_now_b(s, stance),
+            "max_stroke_m": s.get("max_stroke_m"), "min_stroke_m": s.get("min_stroke_m"),
+            "nominal": pose_now_b(s, stance),
             "stance": [float(stance[0]), float(stance[1]), float(stance[2])]}
 
 

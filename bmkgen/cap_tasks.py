@@ -2515,6 +2515,7 @@ def _s_push_pose(S, tp):
           "bounds": b.get("bounds") or _surface_bounds(src, st),
           "seat": b.get("seat"),            # PSH-3: press it into the corner along this direction at the end
           "max_stroke_m": b.get("max_stroke_m"),   # short strokes = more re-measurements, less overshoot
+          "min_stroke_m": b.get("min_stroke_m"),   # ... but a too short one does not break stiction at all
           "reach_box": b.get("reach_box") or push_reach_box(S, src, st, float(opl.xyz[2]))}
     z = float(opl.xyz[2])
     tg = [{"kind": "touch", "obj": None, "xyz": [float(opl.xyz[0]), float(opl.xyz[1]), z], "approach": "top"},
