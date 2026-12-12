@@ -2191,12 +2191,18 @@ def plan_strokes(spec, pose_b, n=1):
                         tol_m=spec["tol_m"], tol_deg=spec["tol_deg"], max_strokes=int(n), ok=_pose_ok(spec))
 
 
-def _pose_ok(spec):
-    """the model may not push the object off the table (s5 passes the surface bounds in the spec)"""
+def _pose_ok(spec, pose=None):
+    """where the object may end up (spec.bounds, stance frame). Measured as a violation rather than a yes/no, so
+    that an object that has already overshot the box (the real push slides further than the model says) can still
+    be pushed back instead of leaving the planner with no candidate at all."""
     bb = spec.get("bounds")
     if not bb:
         return None
-    return lambda p: bb[0][0] <= p[0] <= bb[1][0] and bb[0][1] <= p[1] <= bb[1][1]
+
+    def viol(p):
+        return (max(0.0, bb[0][0] - p[0], p[0] - bb[1][0]) + max(0.0, bb[0][1] - p[1], p[1] - bb[1][1]))
+    v0 = viol(pose) if pose is not None else 0.0
+    return lambda p: viol(p) <= v0 + 1e-9
 
 
 def stroke_options(spec, pose_b, n=PUSH_POSE_TRIES):
@@ -2209,7 +2215,7 @@ def stroke_options(spec, pose_b, n=PUSH_POSE_TRIES):
     if spec.get("max_stroke_m"):
         lim = min(lim, float(spec["max_stroke_m"]))
     opts = pushing.best_strokes(pose_b, spec["goal"], spec["hull"], spec["c2"], spec["centroid"],
-                                sym_deg=spec["sym_deg"], n=int(n) * 3, ok=_pose_ok(spec), max_len=lim)
+                                sym_deg=spec["sym_deg"], n=int(n) * 3, ok=_pose_ok(spec, pose_b), max_len=lim)
     rb = spec.get("reach_box")
     if rb:
         def inside(xy):
@@ -2222,6 +2228,9 @@ def stroke_options(spec, pose_b, n=PUSH_POSE_TRIES):
         # the box is where s5 measured the fingertips can push; if the object has drifted to where none of its
         # contacts are inside it, hand the unfiltered list to the IK rather than giving up (12-12 PSH-2)
         opts = keep or opts
+    if spec.get("min_stroke_m"):      # the seating stroke: press it in, do not nudge it
+        long = [o for o in opts if float(o["len"]) >= float(spec["min_stroke_m"]) - 1e-9]
+        opts = long or opts
     return opts[:int(n)]
 
 
@@ -2249,7 +2258,8 @@ def plan_seat_stroke(arm, spec, q, pose_b, log=print, home=None):
     d = np.asarray(d, float)[:2]
     d = d / max(1e-9, float(np.linalg.norm(d)))
     goal = [float(pose_b[0]) + d[0] * SEAT_PUSH_M, float(pose_b[1]) + d[1] * SEAT_PUSH_M, float(pose_b[2])]
-    sub = dict(spec, goal=goal, tol_m=0.005, tol_deg=2.0, bounds=None, no_stop=True)
+    sub = dict(spec, goal=goal, tol_m=0.005, tol_deg=2.0, bounds=None, no_stop=True,
+               min_stroke_m=float(spec.get("seat_len_m") or 0.05))
     log(f"[primitives] push_pose {spec.get('obj')}: seating stroke along {d.round(2).tolist()}")
     return plan_one_stroke(arm, sub, q, pose_b, log=log, home=home)
 
