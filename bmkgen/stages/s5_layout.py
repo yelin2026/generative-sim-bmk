@@ -1954,8 +1954,11 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
         ok &= inside
         surf_fp.append((p.prim, poly))
     gaps = []
+    flush = {pr for pr in (P.get("flush_prims") or ())}   # decals set into the surface: objects may rest on them
     for i in range(len(surf_fp)):
         for j in range(i + 1, len(surf_fp)):
+            if surf_fp[i][0] in flush or surf_fp[j][0] in flush:
+                continue
             d = surf_fp[i][1].distance(surf_fp[j][1])
             gaps.append(d)
             ok &= d >= float(P.get("min_object_gap_m", rules.OBJECT_GAP_M)) - 1e-6   # dense picks set it lower

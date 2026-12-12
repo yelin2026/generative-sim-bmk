@@ -2367,7 +2367,7 @@ def fixed_placements(S, src, st, fx: dict, prims: dict = None):
     return out
 
 
-def _fixed_check(S, src, plc, removed, gap=PUSH_FIXED_GAP_M):
+def _fixed_check(S, src, plc, removed, gap=PUSH_FIXED_GAP_M, sink=()):
     """hand-made poses: everything on the table and clear of each other"""
     S5 = _S5()
     free = S.w.free_region(src, removed)
@@ -2379,6 +2379,8 @@ def _fixed_check(S, src, plc, removed, gap=PUSH_FIXED_GAP_M):
             raise S5.SampleError(f"fixed: {p.asset_id} at {tuple(round(v, 3) for v in p.xyz[:2])} is not on {src.name}")
     for i, p in enumerate(plc):
         for q in plc[i + 1:]:
+            if p.asset_id in sink or q.asset_id in sink:
+                continue                 # a sunk marker lies flush in the surface: objects may rest on it
             if polys[p.prim].distance(polys[q.prim]) < gap:
                 raise S5.SampleError(f"fixed: {p.asset_id} and {q.asset_id} are closer than {gap * 100:.0f} cm")
 
@@ -2461,7 +2463,7 @@ def _s_push_onto(S, tp):
     st = fixed_stance(S, src, fx)
     mprim = S.uprim(mid)
     plc = fixed_placements(S, src, st, fx, prims={mid: mprim})
-    _fixed_check(S, src, plc, removed)
+    _fixed_check(S, src, plc, removed, sink=tuple(fx.get("sink") or ()))
     opl = next(p for p in plc if p.asset_id == aid)
     mpl = next(p for p in plc if p.asset_id == mid)
     ma = w.asset(mid)
@@ -2501,7 +2503,7 @@ def _s_push_pose(S, tp):
     removed = sum((w.scene_prims_of(x) for x in ids), [])
     st = fixed_stance(S, src, fx)
     plc = fixed_placements(S, src, st, fx)
-    _fixed_check(S, src, plc, removed, gap=float(b.get("gap_m") or PUSH_FIXED_GAP_M))
+    _fixed_check(S, src, plc, removed, gap=float(b.get("gap_m") or PUSH_FIXED_GAP_M), sink=tuple(fx.get("sink") or ()))
     opl = next(p for p in plc if p.asset_id == aid)
     gv = b["goal"]                                   # [forward m, left m, yaw_deg] in the stance frame
     gxy = fixed_xy(st, gv)
@@ -2536,6 +2538,7 @@ def _s_push_pose(S, tp):
     L.params["pinned"] = [p.prim for p in plc if p.asset_id != aid]     # marker / frame: kinematic, they never move
     if b.get("gap_m"):          # PSH-3: the two walls of the corner stand against each other
         L.params["min_object_gap_m"] = float(b["gap_m"])
+    L.params["flush_prims"] = [p.prim for p in plc if p.asset_id in set((b.get("fixed") or {}).get("sink") or ())]
     L.params["targets"] = {"goal": [round(gxy[0], 4), round(gxy[1], 4), round(src.top_z, 4)]}
     L.params["card_objs"] = {"obj": opl.prim}
     for p in plc:                                    # the marker / frame keeps its own role name for the judge
@@ -2560,7 +2563,7 @@ def _s_sweep(S, tp):
     pprim, tprim = S.uprim(pid), S.uprim(tid)
     prims = {pid: pprim, tid: tprim}
     plc = fixed_placements(S, src, st, fx, prims=prims)
-    _fixed_check(S, src, plc, removed, gap=float(b.get("gap_m") or 0.015))
+    _fixed_check(S, src, plc, removed, gap=float(b.get("gap_m") or 0.015), sink=tuple(fx.get("sink") or ()))
     by_id = {}
     for p_ in plc:
         by_id.setdefault(p_.asset_id, []).append(p_)
@@ -2591,6 +2594,7 @@ def _s_sweep(S, tp):
     L.params["card_objs"] = roles
     L.params["pinned"] = [pprim]
     L.params["min_object_gap_m"] = float(b.get("gap_m") or 0.015)
+    L.params["flush_prims"] = [p.prim for p in plc if p.asset_id in set((b.get("fixed") or {}).get("sink") or ())]
     L.params["tool_clear_m"] = float(b.get("tool_clear_m") or 0.002)   # the broom head runs 2 mm over the table
     return L
 
