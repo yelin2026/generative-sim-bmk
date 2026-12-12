@@ -1,0 +1,14 @@
+{
+ "_about": "What a surface height, robot and role actually admit, measured by tools/asset_envelope.py by sweeping one dimension of the asset through the real pipeline. Read by bmkgen/asset_fit.py before s5 draws, so an asset that does not fit is named once instead of failing 1500 draws one at a time. These are measurements on one scene, carried to surfaces within asset_fit.SURFACE_TOL_M; re-measure rather than guess.",
+ "entries": [
+  {
+   "scene": "simready 5_meeting_room (S03)",
+   "surface_z": 0.766,
+   "robot": "g2_crsb_90d",
+   "role": "container",
+   "max_height_m": 0.12,
+   "measured": "2026-12-12 tools/asset_envelope.py, woven basket at a 0.22 m short side",
+   "evidence": "3 layouts at 0.06 / 0.09 / 0.12 m, 0 at 0.16 and 0.20 m (60 and 42 draws). The drop over a taller rim puts the right arm at the top of its workspace and s5 rejects the draws as verify_expand."
+  }
+ ]
+}

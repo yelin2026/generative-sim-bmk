@@ -2367,6 +2367,17 @@ def _run(ctx) -> dict:
         sel = {x.strip() for x in os.environ["BMKGEN_S5_TASKS"].split(",") if x.strip()}
         tasks = [t for t in tasks if t.task_id in sel]
     ctx.log(f"[s5] {len(tasks)} tasks from {src}; reach model: {w.reach_model}; footprint {w.fp}")
+    # say it now, not 1500 draws from now: an asset outside the measured envelope fails one draw at a time and every
+    # rejection count blames the sampler instead (12-11/12 dt_cloth_in, a day of it)
+    from .. import asset_fit
+    _rid = str(((ctx.p.raw.get("robot") or {}).get("id")) or "")
+    _strict = str((w.cfg or {}).get("asset_fit", "")).lower() == "strict"
+    for _t in tasks:
+        try:
+            _s = w.surface(_t.bindings.get("src"), (_t.bindings or {}).get("surface_hints") or {})
+        except Exception:
+            continue
+        asset_fit.report(ctx, w, _t, float(_s.top_z), _rid, _strict)
     out = ctx.art / "s5_layout"
     skip = rejected_seeds(ctx, out)          # layouts later stages rejected (repair loop): never drawn again
     key = _input_key(ctx)
