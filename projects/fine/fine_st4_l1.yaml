@@ -1,0 +1,69 @@
+# 精细操作 ST-4 两环套柱 L1（烛台立杆 + 两个胶带卷），台球房西墙边橡木边桌，机器人不动（12-13）
+#
+# 与方案页的差异（以这里为准）：
+#  1. 方案页点名的 SimReady 件（put_battery_holder_visual_v4 立柱、teal_ribbed_rubber_105mm /
+#     black_heavy_grip_125mm 两款宠物拉环、ribbed_mounting_base）在本机资产库里不存在，页面是从另一份目录
+#     生成的。改用 `bmkgen.cli scout` 全库按角色筛选的结果。
+#  2. **全库只有一个真正的"环"**：duct_tape/htrage（外 14.2、孔 5.1 cm）。看起来像环的另外 28 个资产，
+#     洞只在渲染网格上、碰撞体是凸包 —— 对物理来说是一块实心饼，什么都套不进去
+#     （robodojo_glasses 孔 11.4 cm、benchmark_dish_rack、hbjdlb 金属线托盘都在这一类里）。
+#     所以两个环只能是同一个胶带卷的两个尺寸，照 ST-1 L2/L3 "同款不同尺寸" 的先例。
+#  3. 立柱用 behavior1k 烛台 tnlkzg 缩到 0.5：高 17.8 cm，杆径 2.0-3.8 cm，底座 4.7 cm。
+#     量出来的落位（scout.seat_profiles）：大环停在 1.4 cm、小环叠在 6.8 cm，柱顶 17.8 cm，余量充足；
+#     径向间隙 1.10 / 1.53 cm，都高于 place 的 ±3 mm 释放抖动所需的 0.8 cm。
+#  4. 柱顶在桌面上方 0.178 m = 世界 0.970 m，手要越过约 1.03 m；G2 在这个高度前伸不超过 0.65 m，
+#     所以立柱放在 fwd 0.58（不是方案页的"离桌前沿 16 cm"）。
+name: fine_st4_l1
+out: "{assets_root}/bmkgen_out/20261210_fine/fine_st4_l1"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/external/robowild/billiards_fine/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/external/robowild/billiards_fine/bmk/genie_g2
+  genie_scene_usd: simready/scenes/external/robowild/billiards_fine/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+  enable_collisions: true
+assets:
+  # 立柱：烛台缩 0.5。底座 4.7 cm 撑 17.8 cm 的杆，质量给足，否则放环时一碰就倒（判据 post_knocked）
+  - {id: post, path: "{assets_root}/objects/behavior1k_dec/candle_holder/tnlkzg/usd/tnlkzg.usd", keep_colliders: true,
+     scale: 0.5, provided: {annotation: {mass_kg: 0.50, static_friction: 0.7, dynamic_friction: 0.6}}}
+  # 两个环：同一个胶带卷，大的先套（孔大、能落得更低），小的叠在上面
+  - {id: ring_big, path: "{assets_root}/objects/behavior1k_dec/duct_tape/htrage/usd/htrage.usd", keep_colliders: true,
+     scale: 1.25, provided: {annotation: {mass_kg: 0.28, static_friction: 0.8, dynamic_friction: 0.7}}}
+  - {id: ring_small, path: "{assets_root}/objects/behavior1k_dec/duct_tape/htrage/usd/htrage.usd", keep_colliders: true,
+     scale: 1.0, provided: {annotation: {mass_kg: 0.18, static_friction: 0.8, dynamic_friction: 0.7}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    # 固定位姿（站位坐标系：前方 m、左方 m、相对朝向 deg）；同一 BMK 的各 layout 共用这组数，只换资产。
+    # 桌面在站位系里是 fwd 0.446-0.926、lat -0.56..+0.20；立柱靠近机器人（够得到柱顶），
+    # 两个环分列左侧，大环放好之后（lat -0.072..+0.112）仍与小环起始位置留 4 cm。
+    - {id: st4_ring_on_post, template: fine_ring_on, src: S02,
+       bind: {post: post, objs: [ring_big, ring_small], hold_s: 2.0, release_dz: 0.01,
+              fixed: {stance: [-1.65, 1.82, 180.0],
+                      at: {post: [0.58, 0.02, 0.0], ring_big: [0.60, -0.40, 0.0], ring_small: [0.56, -0.19, 0.0]}}},
+       name_zh: "ST-4 两环套柱", zh: ["把桌上的两个胶带卷依次套到立杆上：先套大的，再把小的套在它上面"],
+       en: ["Thread the two tape rolls down over the post: the large one first, then the small one on top of it."]}
+layout: {host: gpu4, per_task: 1, min_layouts: 1, n_try: 30, irm: false}
+physics: {host: gpu4}
+accept: {oracle: {port_base: 26900}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "精细操作 ST-4 两环套柱 L1（烛台立杆 + 两个胶带卷）"}

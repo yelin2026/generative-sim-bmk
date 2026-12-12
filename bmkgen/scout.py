@@ -52,6 +52,10 @@ RING_CLEAR_M = 0.008        # least radial room between a ring's bore and the sh
 RING_MIN_HOLE_M = 0.020     # a hole the hand cannot aim at
 RING_MAX_OUTER_M = 0.22     # wider than the reach band allows to carry over a post
 POST_MIN_H_M = 0.06         # shorter and a ring "dropped over" it is just a ring put down next to it
+FACE_MAX = 200_000          # robodojo/clutter holds photogrammetry props of 1-3 M faces: one of them costs 5-7
+                            # CPU-minutes to sample and profile, and no fine-manipulation role will ever cast a
+                            # scanned garage or Chinese pavilion. Over this the record carries its size and says
+                            # so; it is not a silent pass (12-13).
 POST_SEAT_FRAC = 0.6        # the ring must come to rest below this share of the post's height, or it is perched
                             # on a taper near the tip rather than threaded on
 
@@ -152,6 +156,11 @@ def measure(path, scale: float = 1.0) -> dict:
             rec["vol_cm3"] = None
     except Exception as e:  # noqa: BLE001
         rec["error"] = f"mesh: {type(e).__name__}: {e}"
+        return rec
+
+    if len(m.faces) > FACE_MAX:
+        rec["error"] = f"too heavy to measure: {len(m.faces)} faces (over {FACE_MAX})"
+        rec["heavy"] = True
         return rec
 
     # the jaws, with the pipeline's own clearances (preflight.pickable; a looser test is worse than none)

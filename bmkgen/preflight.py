@@ -340,6 +340,62 @@ def _bridge_check(p: dict, A: dict, t: dict) -> List[str]:
     return out
 
 
+def _ring_check(p: dict, A: dict, t: dict):
+    """a fine_ring_on task: does each ring thread onto the post, and how far down does it stop.
+
+    The same scout measurements the library search used, now on the project's own assets at their own scales -
+    so a BMK cannot be written around a pair the search would have rejected. Costs about a second; the records
+    are cached by (path, mtime, scale) and the library scan has usually measured them already.
+    """
+    from . import scout
+    out = []
+    b = t.get("bind") or {}
+    post, rings = b.get("post"), list(b.get("objs") or [])
+    if not post or not rings:
+        return ["fine_ring_on: bind needs post and objs"]
+    clear = float(b.get("clear_m") or scout.RING_CLEAR_M)
+    try:
+        P = scout.get(A[post]["path"], A[post]["scale"])
+    except Exception as ex:  # noqa: BLE001
+        return [f"{post}: {type(ex).__name__}: {ex}"]
+    pp = scout.phys(P)
+    for why in scout.role_post(P):
+        out.append(f"{post}: {why}")
+    if pp is None:
+        return out + [f"{post}: no radial profile"]
+    out.append(f"NOTE {post}: {pp['h']*100:.1f} cm tall, base {pp['base_r']*200:.1f} cm, "
+               f"widest {pp['outer_max']*200:.1f} cm")
+    floor = 0.0
+    for aid in rings:
+        try:
+            R = scout.get(A[aid]["path"], A[aid]["scale"])
+        except Exception as ex:  # noqa: BLE001
+            out.append(f"{aid}: {type(ex).__name__}: {ex}")
+            continue
+        for why in scout.role_ring(R):
+            out.append(f"{aid}: {why}")
+        pr = scout.phys(R)
+        if pr is None:
+            continue
+        st = scout.seat_profiles(pr, pp, clear, floor_dz=floor)
+        if st is None:
+            out.append(f"{aid}: its {pr['hole_r']*200:.1f} cm hole never clears the {post}'s "
+                       f"{pp['outer_max']*200:.1f} cm shaft (it needs {clear*200:.1f} cm of play all the way down)")
+            continue
+        top = st["z_rest_m"] + pr["h"]
+        if top > pp["h"]:
+            out.append(f"{aid}: it would come to rest {st['z_rest_m']*100:.1f} cm up and stand "
+                       f"{top*100:.1f} cm, over the {pp['h']*100:.1f} cm post - the stack is taller than the shaft")
+        elif st["frac"] > scout.POST_SEAT_FRAC:
+            out.append(f"{aid}: stops {st['z_rest_m']*100:.1f} cm up a {pp['h']*100:.1f} cm post "
+                       f"({st['frac']*100:.0f} %) - perched on the taper, not threaded on")
+        else:
+            out.append(f"NOTE {aid}: hole {pr['hole_r']*200:.1f} cm, seats at {st['z_rest_m']*100:.1f} cm with "
+                       f"{st['gap_m']*100:.2f} cm of play, {st['covered_m']*100:.1f} cm of shaft through it")
+        floor = top
+    return out
+
+
 def _assets(p: dict) -> dict:
     out = {}
     root = os.path.expanduser("~/codes/genie_sim_assets")
@@ -378,6 +434,9 @@ def check(path: str) -> List[str]:
             continue
         if t.get("template") == "phy_bridge":
             out += _bridge_check(p, A, t)
+            continue
+        if t.get("template") == "fine_ring_on":
+            out += _ring_check(p, A, t)
             continue
         if t.get("template") != "nest_in":
             continue
@@ -450,7 +509,7 @@ def main(argv=None) -> int:
             print("   " + ln)
             bad += not ln.startswith("NOTE")
         if not lines:
-            print("   nothing to check (no nest_in, phy_bridge or dfm_cloth task)")
+            print("   nothing to check (no nest_in, phy_bridge, fine_ring_on or dfm_cloth task)")
     print(f"\n{bad} problem(s)")
     return 1 if bad else 0
 
