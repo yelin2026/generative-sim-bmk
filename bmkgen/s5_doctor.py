@@ -63,6 +63,35 @@ LAYOUT_KNOBS = {
     "plan_carry_replans_max": {"type": "int", "lo": 0, "hi": 10, "default": 3,
                                "about": "re-plans after a carry clearance failure"},
 }
+# design knobs: the layout decisions a person makes by hand, judged in seconds by the s5 plan check. Deltas are
+# applied to the task bind (pose / goal); the rest replace a bind value, except "arm", which is the robot's.
+DESIGN_KNOBS = {
+    "arm": {"type": "enum", "choices": ["left", "right"],
+            "about": "planning arm. Work the door with the arm on the hinge side: the far arm has to reach across "
+                     "the body (0.22 m past the midline on 12-11, over the posture limit)"},
+    "open_deg": {"type": "float", "lo": 20.0, "hi": 110.0,
+                 "about": "how far the door is opened. A rigid handle arc past ~60 deg has no feasible stance on "
+                          "the G2; a narrower opening needs the item to go in nearer the free edge"},
+    "pull_deg": {"type": "float", "lo": 10.0, "hi": 60.0,
+                 "about": "with push_open: how far the handle pull opens the door before the fingertips push it "
+                          "the rest of the way. Too small and the hand does not fit in the gap"},
+    "push_open": {"type": "bool", "about": "true: short handle pull then a fingertip push (lets the robot stand "
+                                           "closer); false: swing the door by the handle all the way"},
+    "side_grasp": {"type": "bool", "about": "true: level side grasp (needed when the cavity is too low for a hand "
+                                            "above the item, but it shoves a free-standing item over); "
+                                            "false: top grasp"},
+    "judge_open_deg": {"type": "float", "lo": 20.0, "hi": 90.0, "about": "angle the card counts as opened"},
+    "art_dx": {"type": "float", "lo": -0.3, "hi": 0.3, "about": "move the container along world x (m)"},
+    "art_dy": {"type": "float", "lo": -0.3, "hi": 0.3, "about": "move the container along world y (m)"},
+    "art_dyaw": {"type": "float", "lo": -45.0, "hi": 45.0, "about": "turn the container (deg)"},
+    "obj_dx": {"type": "float", "lo": -0.5, "hi": 0.5, "about": "move the item along world x (m): keep it off the "
+                                                                "door sweep and within reach of the load stance"},
+    "obj_dy": {"type": "float", "lo": -0.4, "hi": 0.4, "about": "move the item along world y (m)"},
+    "goal_dx": {"type": "float", "lo": -0.15, "hi": 0.15, "about": "move the goal inside the cavity, across (m)"},
+    "goal_dy": {"type": "float", "lo": -0.15, "hi": 0.15,
+                "about": "move the goal deeper (-) or nearer the mouth (+) (m): the cavity centre is often out of "
+                         "reach, so the goal belongs near the mouth"},
+}
 TASK_KEYS = ("src", "dst")                 # capability task surfaces (must be scene surfaces)
 POSTURE_NUM = ("elbow_up_m", "head_above_shoulder_m", "over_head_slack_m", "behind_x_m", "cross_m",
                "elbow_flip_m", "elbow_flip_deg", "jump_rad")   # robot.posture overrides (quality knobs), x0.5-2
@@ -78,8 +107,10 @@ scene clearance along every drive / carry, reach). A task came up short. From th
  - list what config cannot fix (code_suspects: a planner rule, a template limitation, an asset problem),
  - propose experiments: each a small patch (1-2 knobs) testing ONE hypothesis, only knobs from the catalogue,
    values inside their ranges; a task patch may change src / dst to a scene surface by its exact name.
-Do not repeat a patch that was already probed. Prefer task / layout knobs; posture knobs make the motion less
-human-like and are only allowed when the catalogue lists them. Answer with JSON only."""
+Do not repeat a patch that was already probed. Reach for the design knobs first - which arm, how far the door
+opens, pulled or pushed, where the container / item / goal sit - because they are what usually decides a layout;
+layout knobs only widen a limit, and posture knobs make the motion less human-like and are only allowed when the
+catalogue lists them. Answer with JSON only."""
 
 SCHEMA = {"type": "object", "required": ["diagnosis", "code_suspects", "experiments"],
           "properties": {
@@ -89,8 +120,9 @@ SCHEMA = {"type": "object", "required": ["diagnosis", "code_suspects", "experime
                   "type": "object", "required": ["name", "why", "patch"],
                   "properties": {"name": {"type": "string"}, "why": {"type": "string"},
                                  "patch": {"type": "string",
-                                           "description": 'JSON object {"layout": {knob: value}, "task": {...}, '
-                                                          '"posture": {...}} with catalogue knobs only'}}}}}}
+                                           "description": 'JSON object {"design": {knob: value}, "layout": {...}, '
+                                                          '"task": {...}, "posture": {...}} with catalogue knobs '
+                                                          'only'}}}}}}
 
 
 def _patch_obj(p) -> dict:
@@ -184,6 +216,15 @@ def knob_catalogue(proj: dict, task: str, allow_quality: bool, keep_task: bool =
         for k, v in (cap.get("bind") or {}).items():       # boolean template options (bind.lie, ...)
             if isinstance(v, bool):
                 cat["task"][f"bind.{k}"] = {"type": "bool", "current": v}
+    if cap is not None and not keep_task:
+        b = cap.get("bind") or {}
+        cur = {"arm": (proj.get("robot") or {}).get("arm"), "open_deg": b.get("open_deg"),
+               "pull_deg": b.get("pull_deg"), "push_open": b.get("push_open"), "side_grasp": b.get("side_grasp"),
+               "judge_open_deg": b.get("judge_open_deg")}
+        cat["design"] = {k: {**v, **({"current": cur[k]} if k in cur else {"current": 0.0})}
+                         for k, v in DESIGN_KNOBS.items()
+                         if k not in ("open_deg", "pull_deg", "push_open", "side_grasp", "judge_open_deg")
+                         or b.get("pose") is not None}
     if allow_quality:
         from . import posture
         cur = posture.rules_for(str((proj.get("robot") or {}).get("id") or "g2"),
@@ -234,6 +275,9 @@ def validate(patch: dict, cat: dict, surfaces: List[str]) -> tuple:
                 elif t == "surface":
                     if v not in surfaces:
                         raise ValueError(f"no surface {v!r}")
+                elif t == "enum":
+                    if v not in spec["choices"]:
+                        raise ValueError(f"{v!r} not in {spec['choices']}")
             except (TypeError, ValueError) as e:
                 dropped.append(f"{sec}.{k}={v!r}: {e}")
                 continue
@@ -254,6 +298,35 @@ def apply_patch(proj: dict, task: str, patch: dict) -> dict:
                 cap.setdefault("bind", {})[k[5:]] = v
             else:
                 cap[k] = v
+    if patch.get("design"):
+        d = dict(patch["design"])
+        if "arm" in d:
+            p.setdefault("robot", {})["arm"] = d.pop("arm")
+        cap = _cap_task(p, task)
+        if cap is None and d:
+            raise ValueError(f"{task}: design patches need a capability task")
+        if cap is not None:
+            b = cap.setdefault("bind", {})
+            for k in ("open_deg", "pull_deg", "push_open", "side_grasp", "judge_open_deg"):
+                if k in d:
+                    b[k] = d.pop(k)
+            pose = b.setdefault("pose", {}) if ("art_dx" in d or "art_dy" in d or "art_dyaw" in d
+                                                or "obj_dx" in d or "obj_dy" in d) else b.get("pose") or {}
+            for key, (dx, dy, dyaw) in (("art", ("art_dx", "art_dy", "art_dyaw")), ("obj", ("obj_dx", "obj_dy", None))):
+                if not any(x in d for x in (dx, dy) + ((dyaw,) if dyaw else ())):
+                    continue
+                v = list(pose.get(key) or [0.0, 0.0, 0.0])
+                v = (v + [0.0, 0.0, 0.0])[:3]
+                v[0] = round(float(v[0]) + float(d.pop(dx, 0.0)), 4)
+                v[1] = round(float(v[1]) + float(d.pop(dy, 0.0)), 4)
+                if dyaw:
+                    v[2] = round(float(v[2]) + float(d.pop(dyaw, 0.0)), 2)
+                pose[key] = v
+            if "goal_dx" in d or "goal_dy" in d:
+                inner = b.setdefault("inner", {})
+                g = list(inner.get("goal") or [0.0, 0.0])
+                inner["goal"] = [round(float(g[0]) + float(d.pop("goal_dx", 0.0)), 4),
+                                 round(float(g[1]) + float(d.pop("goal_dy", 0.0)), 4)]
     if patch.get("posture"):
         rob = p.setdefault("robot", {})
         rob["posture"] = {**(rob.get("posture") if isinstance(rob.get("posture"), dict) else {}), **patch["posture"]}

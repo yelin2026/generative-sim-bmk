@@ -112,6 +112,8 @@ def main(argv=None):
     x.add_argument("--max-layouts", type=int, help="at most N base layouts per task (the first passing ones)")
     x.add_argument("--pick", help="json file {task: [layout, ...]}: only these base layouts (written by accept)")
     x.add_argument("--install", action="store_true", help="install into this machine's evaluate_sim_bmk / genie_sim / assets")
+    pr = sub.add_parser("probe", help="read-only probes for debugging a layout (bmkgen/probe.py)")
+    pr.add_argument("rest", nargs=argparse.REMAINDER)
     d = sub.add_parser("door-check", help="openable container: handle / cavity / grasp admissibility (bmkgen/door_card.py)")
     d.add_argument("usd", nargs="+")
     d.add_argument("--joint")
@@ -151,6 +153,9 @@ def main(argv=None):
         info = export_eval.build(a.project, select=a.select, variants=a.variants, dest=a.dest, tar=not a.no_tar, max_layouts=a.max_layouts,
                                  pick=pick)
         sys.exit(export_eval.install_local(a.project, info) if a.install else 0)
+    if a.cmd == "probe":
+        from . import probe
+        sys.exit(probe.main(a.rest))
     if a.cmd == "door-check":
         from . import door_card
         argv2 = list(a.usd) + (["--joint", a.joint] if a.joint else []) + \
