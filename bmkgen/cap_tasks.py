@@ -139,7 +139,7 @@ CAP_TEMPLATES: Dict[str, dict] = {
                                 "navigate(src)", "grasp(obj)", "lift(obj)", "navigate(dst)", "place(obj, dst)", "release(obj)"],
                      "desc": "PLACE.INTO_COOLER: open the fridge, take the item from the source surface and put it on the "
                              "fridge's inner shelf (inside the fridge, released, upright)"},
-    "art_put_close": {"caps": ["DEX", "PLN", "SPA"], "sampler": "art_put_close", "card": "art_put_close", "t_max": 660,
+    "art_put_close": {"caps": ["DEX", "PLN", "SPA"], "sampler": "art_put_close", "card": "art_put_close", "t_max": 900,
                       "null": ["never_opened"],
                       # pull the door part-way on the handle, push it open / shut with the closed fingertips: a rigid
                       # 70-80 deg handle arc needs the stance ~0.70 m behind the handle, where the cavity is out of

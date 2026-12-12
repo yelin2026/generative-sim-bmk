@@ -47,7 +47,7 @@ tasks:
         fix_kg: 1200        # closing the door still shoved the 200 kg pinned body 15 cm (12-12)
         side_grasp: false   # tall opening: the cup is grasped from above and set straight in (a level side grasp shoves it over)
         push_open: false    # open by the handle: one arc, 20 s (a fingertip push open took 308 s)
-        close_push: true    # shut with the fingertips: no second grasp on the open door
+        close_push: true    # shut with a fingertip push on the door (the re-grasp missed the handle: the door does not stop exactly where the plan assumed)
         pull_deg: 35
         open_deg: 45
         judge_open_deg: 38

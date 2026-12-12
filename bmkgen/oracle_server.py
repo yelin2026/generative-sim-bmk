@@ -465,7 +465,7 @@ def step(req):
         if w["grip"] != "closed":
             st["held_obj"], st["away"] = None, 0            # releasing on purpose
             st["miss"].disarm()
-        elif not w.get("both") and st["grasp_obj"]:
+        elif not w.get("both") and st["grasp_obj"] and not w.get("no_grasp"):
             st["miss"].arm(st["grasp_obj"], st["grasp_off"])  # from here on an empty hand cuts the plan (abort-on-miss)
         elif adv and st["held_obj"] is None and st["grasp_obj"] in (info["touching"] or []):
             d = obj_hand_dist(tg, st["grasp_obj"])

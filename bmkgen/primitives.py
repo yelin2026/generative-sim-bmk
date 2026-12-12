@@ -2077,7 +2077,7 @@ def _plan_push(arm, s, stance, q, log=print):
                   pj["push_stop"] = push_stop_spec(s, stance)
                   uj["lift_from_here"] = float(post[2] - a1[2])
               log(f"[primitives] push {s.get('obj')}: overshoot {ov:.2f} m (closed-loop stop: {ov > 0})")
-              return ([_grip("closed", 4), _jt(approach, "approach"), _jt(path, "push_down", slow=True),
+              return ([_grip("closed", 4, no_grasp=True), _jt(approach, "approach"), _jt(path, "push_down", slow=True),
                        pj, uj, _grip("open", 2)], up[-1])
     raise PlanError(f"push {s.get('obj')}: no IK branch for the push line " + "; ".join(errs[:3]))
 
@@ -2184,7 +2184,7 @@ def _plan_door_push(arm, s, stance, q, log=print):
                           errs.append(f"twist {tw:+.0f}: {e}"[:90])
                           continue
                       log(f"[primitives] door push {s['to']} {dz:+.2f} m: {s['from_deg']:.0f} -> {s['to_deg']:.0f} deg, twist {tw:+.0f}")
-                      return ([_grip("closed", 4), _jt(approach, "approach"), _jt(path, "push_down", slow=True),
+                      return ([_grip("closed", 4, no_grasp=True), _jt(approach, "approach"), _jt(path, "push_down", slow=True),
                                _jt(mv, "door_push", slow=True), _jt(up, "push_up", slow=True), _grip("open", 2)], up[-1])
     raise PlanError(f"door push {s['to']}: no IK branch for the door sweep: " + "; ".join(errs[:3]))
 
@@ -2285,8 +2285,12 @@ def _jt(traj, name, slow=False, fix=None, tol=None):
     return d
 
 
-def _grip(g, n):
-    return {"kind": "grip", "grip": g, "n": n}
+def _grip(g, n, no_grasp: bool = False):
+    """no_grasp: the hand closes on purpose while holding nothing (a fingertip push). The oracle arms its
+    abort-on-miss watcher on any closed gripper while a grasp object is set, so without this flag a push
+    that follows a grasp cuts the plan - which is what ended every close of BMK-1 on 12-12, three
+    checkpoints in."""
+    return {"kind": "grip", "grip": g, "n": n, **({"no_grasp": True} if no_grasp else {})}
 
 
 def _hand_side(cands, size, sup):
