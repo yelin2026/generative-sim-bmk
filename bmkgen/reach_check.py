@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import fcntl
 import json
 import os
 import subprocess
@@ -32,7 +33,16 @@ PLAN_TIMEOUT_S = float(os.environ.get("BMKGEN_PLAN_TIMEOUT_S") or 300)
                                    # recheck: median 8 s, max 143 s over 211 plans, one plan ran > 8 min (a layout the
                                    # oracle would also spend that long planning in s8); 0 = no limit. Project
                                    # layout.plan_timeout_s / env BMKGEN_PLAN_TIMEOUT_S / --plan-timeout override it
-LAZY_CARRY = os.environ.get("BMKGEN_LAZY_CARRY", "1") != "0"   # HostPlanner: strict carry pass evaluated lazily in cost order (_block_lazy)
+LAZY_CARRY = os.environ.get("BMKGEN_LAZY_CARRY", "1") != "0"
+SEED_CALIB = os.environ.get("BMKGEN_SEED_CALIB") or ""
+SEED_LIB_N = 30000                # layout.ik_seed_lib: FK sample library of one arm (irm._library; ~1 s to build)
+SEED_GATE_M = 0.0                 # ... and an optional gate on the nearest library pose (0 = off): a grasp candidate
+                                  # with no library configuration within this (position [m] + 0.15 x approach /
+                                  # x-axis, the irm._feature metric) would be out of the arm's workspace. Measured
+                                  # 12-12 on nine_art_mw: the metric barely separates (reachable candidates
+                                  # 0.065-0.136, unreachable 0.058-0.163 at SEED_LIB_N), so a safe gate (0.15) drops
+                                  # only 8 % of the unreachable ones and buys no measurable time - off by default.
+                                  # bmkgen/irm.py (a real reachability map, built per card) is the tool for that job   # HostPlanner: strict carry pass evaluated lazily in cost order (_block_lazy)
 
 
 # ----------------------------------------------------------------------------- host: plans
@@ -112,7 +122,7 @@ class HostPlanner:
     the oracle's strict pass would find a branch (fewer than CARRY_STRICT_BRANCHES clearance failures before it)."""
 
     def __init__(self, card, arm: str, body_state, init_arm, n_seeds: int = 240, scene=None, lazy_carry: bool = LAZY_CARRY,
-                 precheck: bool = False):
+                 precheck: bool = False, seed_lib: int = 0, seed_gate_m: float = SEED_GATE_M):
         import numpy as np
         from . import kin, primitives as PR, rules
         self.np, self.PR = np, PR
@@ -122,6 +132,13 @@ class HostPlanner:
         self._trackers = {}
         self.T, self.home = self.tracker(side)
         self.n_seeds = n_seeds
+        # layout.ik_seed_lib: k nearest configurations of an FK sample library instead of n_seeds uniform random
+        # seeds per grasp candidate (bmkgen/irm.py builds the IRM the same way), and the unreachable-target gate
+        # that comes free with the same query (see lib_seeds)
+        self.seed_lib = int(seed_lib or 0)
+        self.seed_gate = float(seed_gate_m)
+        self._seed_libs = {}
+        self.seed_stats = {"targets": 0, "gated": 0, "rows": 0, "rows_random": 0}
         # drive clearance (s5, arm-aware nav): scene = primitives.SceneCloud of the static colliders. Every drive leg
         # sweeps base box + both arms (+ the held object) along primitives.drive_poses: empty legs at the current
         # posture, carry legs at the carry pose primitives._try_block would pick (its strict pass, emulated per branch)
@@ -223,6 +240,56 @@ class HostPlanner:
             T = kin.PoseTracker(ch, a.arm_joints, body, margin=PR.JOINT_MARGIN, keepout=[ko])
             self._trackers[side] = (T, self.init_arm[7:14] if side == "right" else self.init_arm[0:7])
         return self._trackers[side]
+
+    # ------------------------------------------------------------------ seed library (layout.ik_seed_lib)
+    def seed_tree(self, side: str):
+        """(library configurations (m, chain.n), cKDTree of their pose features) of one arm - built once per process
+        (~1 s for SEED_LIB_N rows); build it before a worker pool forks and the children share it copy-on-write"""
+        if side not in self._seed_libs:
+            from scipy.spatial import cKDTree
+            from .irm import _library
+            T, _ = self.tracker(side)
+            Q, f = _library(T, SEED_LIB_N, self.np.random.default_rng(0))
+            self._seed_libs[side] = (Q, cKDTree(f))
+        return self._seed_libs[side]
+
+    def lib_seeds(self, side, G, R, k: int):
+        """nearest library configurations as IK seeds for the targets (G (n,3), R (n,3,3)) of one arm.
+        -> (Q0 (m, chain.n) full chain rows, tid (m,) target of each row, reach (n,) bool, d0 (n,) nearest feature
+        distance). reach is the free unreachable-target gate: no library configuration within seed_gate of the
+        target pose means the arm cannot be there at all, so its rows are dropped before the IK runs."""
+        np = self.np
+        Q, tree = self.seed_tree(side)
+        feat = np.concatenate([np.asarray(G, float), 0.15 * R[:, :, 2], 0.15 * R[:, :, 0]], 1)
+        d, nn = tree.query(feat, k=k)
+        d = np.atleast_2d(d.reshape(len(feat), -1))
+        nn = np.atleast_2d(nn.reshape(len(feat), -1))
+        d0 = d[:, 0]
+        reach = d0 <= self.seed_gate if self.seed_gate > 0 else np.ones(len(d0), bool)
+        self.seed_stats["targets"] += len(feat)
+        self.seed_stats["gated"] += int((~reach).sum())
+        tid = np.repeat(np.nonzero(reach)[0], k)
+        Q0 = Q[nn[reach].reshape(-1)] if reach.any() else np.zeros((0, Q.shape[1]))
+        self.seed_stats["rows"] += len(Q0)
+        return Q0, tid, reach, d0
+
+    def _calib(self, cands, cid, alive):
+        """BMKGEN_SEED_CALIB=<file>: one json line per grasp candidate with its nearest library distance and whether
+        the planner's own random seeds found a branch there - the data the seed gate is set from"""
+        np = self.np
+        try:
+            G = np.asarray([c[0] for c in cands], float)
+            R = np.asarray([c[1].as_matrix() for c in cands], float)
+            _, _, _, d0 = self.lib_seeds(self.side, G, R, 1)
+            ok = np.zeros(len(cands), bool)
+            for r in np.nonzero(alive)[0]:
+                ok[cid[r]] = True
+            with open(SEED_CALIB, "a") as fh:
+                fcntl.flock(fh, fcntl.LOCK_EX)
+                for i in range(len(cands)):
+                    fh.write(json.dumps({"d0": round(float(d0[i]), 5), "ok": bool(ok[i])}) + "\n")
+        except Exception:  # noqa: BLE001
+            pass
 
     # ------------------------------------------------------------------ batched marching
     def march(self, Q, alive, p0, p1, R, step=0.02, T=None, slack=0.0):
@@ -438,18 +505,40 @@ class HostPlanner:
             ok &= PR.bim_box_intrusion(self.link_points(side, qa + (qb - qa) * (k / n)), step, stance) <= 0.0
         return ok
 
+    def _branch_rows(self, cands, T=None, side=None, n_seeds=None):
+        """IK rows of the grasp candidates [(g, Rc, pre)]: (G, R, PRE, cid, Q0), one row per (candidate, seed).
+        Seeds are n_seeds uniform random configurations per candidate (the planner's Arm.branches) or, with
+        layout.ik_seed_lib = k, the k nearest configurations of the arm's FK library - which also gates out the
+        candidates no library configuration comes near (G is None when that leaves nothing)."""
+        np = self.np
+        T = T or self.T
+        side = side or self._side_of(T)
+        n_seeds = self.n_seeds if n_seeds is None else n_seeds
+        Gc = np.asarray([c[0] for c in cands], float)
+        Rc = np.asarray([c[1].as_matrix() for c in cands], float)
+        Pc = np.asarray([c[2] for c in cands], float)
+        if self.seed_lib:
+            k = self.seed_lib
+            Q0, tid, reach, _ = self.lib_seeds(side, Gc, Rc, k)
+            if not len(Q0):
+                return None, None, None, None, None
+            return Gc[tid], Rc[tid], Pc[tid], tid, Q0
+        rng = np.random.default_rng(0)
+        lo, hi = T.lo[T.arm_idx], T.hi[T.arm_idx]
+        seeds = rng.uniform(lo, hi, (n_seeds, len(lo)))
+        cid = np.repeat(np.arange(len(cands)), n_seeds)
+        self.seed_stats["rows_random"] += len(cid)
+        return Gc[cid], Rc[cid], Pc[cid], cid, T.full(np.tile(seeds, (len(cands), 1)))
+
     def branches(self, T, cands, q0, n_seeds):
         """Arm.branches for every candidate (g, Rc, pre) at once: rng-0 seeds, solve at g, ok, dedupe, march g->pre.
         returns Qg (at g), Qpre, alive, cid, G, R"""
         np = self.np
-        rng = np.random.default_rng(0)
-        lo, hi = T.lo[T.arm_idx], T.hi[T.arm_idx]
-        seeds = rng.uniform(lo, hi, (n_seeds, len(lo)))
-        G = np.concatenate([np.repeat(np.asarray(c[0], float)[None], n_seeds, 0) for c in cands])
-        R = np.concatenate([np.repeat(c[1].as_matrix()[None], n_seeds, 0) for c in cands])
-        PRE = np.concatenate([np.repeat(np.asarray(c[2], float)[None], n_seeds, 0) for c in cands])
-        cid = np.repeat(np.arange(len(cands)), n_seeds)
-        Q, conv = T.solve(G, R, T.full(np.tile(seeds, (len(cands), 1))))
+        G, R, PRE, cid, Q0 = self._branch_rows(cands, T=T, n_seeds=n_seeds)
+        if G is None:                      # every candidate outside the arm's workspace (seed gate)
+            z = np.zeros((0, T.ch.n))
+            return z, z, np.zeros(0, bool), np.zeros(0, int), np.zeros((0, 3)), np.zeros((0, 3, 3))
+        Q, conv = T.solve(G, R, Q0)
         alive = conv & T.ok(Q)
         seen = set()
         for r in np.nonzero(alive)[0]:
@@ -668,20 +757,17 @@ class HostPlanner:
         else:
             gstep = g0
         cands = PR._grasp_candidates(gstep, stance0)
-        # ---- branches: 240 random seeds per candidate (rng 0 each, as Arm.branches), solve at g, dedupe, ok
-        rng = np.random.default_rng(0)
-        lo, hi = T.lo[T.arm_idx], T.hi[T.arm_idx]
-        seeds = rng.uniform(lo, hi, (self.n_seeds, len(lo)))
-        Gs, Rs, Pre, S, cid = [], [], [], [], []
-        for c, (g, Rc, pre) in enumerate(cands):
-            Gs.append(np.repeat(np.asarray(g, float)[None], self.n_seeds, 0))
-            Rs.append(np.repeat(Rc.as_matrix()[None], self.n_seeds, 0))
-            Pre.append(np.repeat(np.asarray(pre, float)[None], self.n_seeds, 0))
-            S.append(seeds)
-            cid += [c] * self.n_seeds
-        G, R, PRE = np.concatenate(Gs), np.concatenate(Rs), np.concatenate(Pre)
-        Q, conv = T.solve(G, R, T.full(np.concatenate(S)))
+        # ---- branches: n_seeds random seeds per candidate (rng 0 each, as Arm.branches), or layout.ik_seed_lib
+        # nearest library configurations (lib_seeds, which also drops candidates outside the arm's workspace),
+        # solve at g, dedupe, ok
+        G, R, PRE, cid, Q0 = self._branch_rows(cands)
+        if G is None:
+            return {"ok": False, "error": f"no IK branch reaches the grasp of {gstep.get('obj')} "
+                                          f"(every candidate outside the arm's workspace)", "kind": "ik"}
+        Q, conv = T.solve(G, R, Q0)
         alive = conv & T.ok(Q)
+        if SEED_CALIB:                              # tools/ik_prof.py gate calibration (random-seed runs only)
+            self._calib(cands, cid, alive)
         pg = self.posture_ok(T, Q)                  # the grasp posture itself (primitives.Arm.branches)
         self._pk += int((alive & ~pg).sum())
         alive &= pg

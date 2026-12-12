@@ -128,6 +128,15 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #                     draws, lowered to feas_loo x the lowest leave-one-out rank of a passing draw (weak features skip
 #                     little); a feas_eps share of seeds is always plan-checked (exploration). Labels are appended to
 #                     artifacts/s5_feas/<task>.jsonl; feas_warm also trains from that file (earlier runs)
+#   ik_seed_lib       plan check: seed each grasp candidate's IK with this many nearest configurations of the arm's
+#                     FK sample library (bmkgen/reach_check.py lib_seeds, the seeding bmkgen/irm.py already used)
+#                     instead of 240 uniform random seeds; 0 = the planner's random seeds. That one call is 60-75 %
+#                     of all s5 IK rows (12-12 profile: 480 rows x 57 of 500 calls on nine_art_mw) and the fused
+#                     kernel is 42 % of the plan check's CPU. 12-12 A/B (tools/plan_check_agree.py, 103 layouts over
+#                     nine_art_mw / nine_grs / nine_cart_plc1 / nine_fine / feas1_mobile_fetch): at 96 seeds every
+#                     verdict and kind is unchanged and the plan check costs 21-47 % less CPU (IK rows -70 to -90 %);
+#                     at 48 and 24 seeds it is faster still but 2 / 3 of 41 verdicts flip, so 96 is the default
+#   ik_seed_gate_m    optional unreachable-candidate gate on that query (0 = off, see reach_check.SEED_GATE_M)
 #   ik_backend        IK backend of the s5 plan checks (bmkgen/kin_fast.py: cpu = fused C++ build, numpy, cuda, auto);
 #                     env BMKGEN_IK wins; restored after s5 so later stages keep theirs (12-08 combined A/B with
 #                     feas_prior on: s5 wall 1500 -> 835 s over plc3/grs3/slot/hri, same layouts)
@@ -161,7 +170,8 @@ PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported"
                  "feas_prior": True, "feas_warm": False, "feas_q": 0.5, "feas_eps": 0.15, "feas_min_pos": 3,
                  "feas_min_n": 100, "feas_refit": 25, "feas_l2": 1.0, "feas_loo": 0.8,
                  "plan_precheck": True, "cand_prefilter": True, "fit_retries": 8,
-                 "constraint_gen": True, "constraint_raw_share": 0.15, "ik_backend": "cpu"}
+                 "constraint_gen": True, "constraint_raw_share": 0.15, "ik_backend": "cpu",
+                 "ik_seed_lib": 96, "ik_seed_gate_m": 0.0}
 IRM_TEMPLATES = ("pick_place", "fetch_from_shelf")
 IRM_TOP = 3                      # the sampler picks one of the best IRM_TOP stances at random (layout diversity)
 IRM_SCENE_TOP = 12               # stances ranked by the IRM that get the scene-clearance test per query
@@ -403,7 +413,12 @@ class World:
             from .. import reach_check
             st = self.rc["init_state"]
             self._planner = reach_check.HostPlanner(self.card, self.rc["arm"], st["body_state"], st["init_arm"],
-                                                    scene=self.scene(), precheck=bool(self.cfg.get("plan_precheck")))
+                                                    scene=self.scene(), precheck=bool(self.cfg.get("plan_precheck")),
+                                                    seed_lib=int(os.environ.get("BMKGEN_IK_SEED_LIB")
+                                                                 or self.cfg.get("ik_seed_lib") or 0),
+                                                    seed_gate_m=float(os.environ.get("BMKGEN_IK_SEED_GATE")
+                                                                      or self.cfg.get("ik_seed_gate_m")
+                                                                      or reach_check.SEED_GATE_M))
         return self._planner
 
     def scene(self):
@@ -2402,6 +2417,7 @@ def _run(ctx) -> dict:
                 f"{sum(not v['done'] for v in states.values())} tasks ({prev['n_rejected']} rejected layouts)")
     if w.cfg.get("plan_check") and w.plan_model == "g2":
         w.scene()                            # built once before the sampling workers fork
+        _warm_ik(w)                          # IK kernel build + seed library: once here, not in every worker
         w.irm_map()
     _feas_warm(ctx, w, states)
     _fill_all(w, states, list(states), n_workers(w), ctx.log, ctx=ctx)
@@ -2565,6 +2581,26 @@ def rejected_seeds(ctx, out: Path) -> Dict[str, Dict[str, str]]:
 
 _POOL_W: Optional["World"] = None
 _POOL_T: Dict[str, "TaskSpec"] = {}
+
+
+def _warm_ik(w: "World"):
+    """build what every sampling worker would otherwise build itself: the fused IK library (kin_fast, g++ ~2 s) and
+    the planner's FK seed library (~1 s), so the forked children inherit them copy-on-write"""
+    from .. import kin_fast, reach_check
+    try:
+        kin_fast.warm(str(w.cfg.get("ik_backend") or PLAN_DEFAULTS["ik_backend"]))
+    except Exception as e:  # noqa: BLE001
+        w.ctx.log(f"[s5] IK kernel warm-up skipped: {type(e).__name__}: {e}")
+    if w.cfg.get("plan_check") and (w.cfg.get("ik_seed_lib") or os.environ.get("BMKGEN_IK_SEED_LIB")):
+        try:
+            pl = w.planner()
+            if pl is not None:
+                import time as _t
+                t0 = _t.time()
+                pl.seed_tree(pl.side)
+                w.ctx.log(f"[s5] IK seed library ({reach_check.SEED_LIB_N} poses) {_t.time() - t0:.1f} s")
+        except Exception as e:  # noqa: BLE001
+            w.ctx.log(f"[s5] IK seed library skipped: {type(e).__name__}: {e}")
 
 
 def n_workers(w: "World") -> int:
