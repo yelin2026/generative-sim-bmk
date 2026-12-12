@@ -2186,7 +2186,7 @@ def door_push_points(s, stance, dz: float = 0.0):
     back = pts[-1] - np.r_[d * DOOR_PUSH_BACK_M, 0.0]
     post = back + [0, 0, DOOR_PUSH_UP_M]
     pre = pts[0] + [0, 0, DOOR_PUSH_UP_M]
-    return pre, pts, back, post
+    return pre, pts, back, post, (a0, a1)
 
 
 def door_push_dirs(pts):
@@ -2301,7 +2301,7 @@ def _plan_door_push(arm, s, stance, q, log=print):
     errs = []
     for dz in DOOR_PUSH_DZ:
       try:
-        pre, pts, back, post = door_push_points(s, stance, dz)
+        pre, pts, back, post, (_a0, _a1) = door_push_points(s, stance, dz)
       except PlanError as e:
         errs.append(str(e)[:80])
         continue
@@ -2328,9 +2328,13 @@ def _plan_door_push(arm, s, stance, q, log=print):
                           # and stops when it is shut. Open loop, the arc either overshot into the leaf or stopped
                           # short of the judged 5 deg, because the door does not follow the planned angle (12-12)
                           dpj["joint_track"] = {"joint": f"{s['obj']}.door", "alt": f"{s['obj']}.joint0",
-                                                "to": float(s["to_deg"]), "tol": DOOR_CLOSE_TOL_DEG}
+                                                "a0": _a0, "a1": _a1, "to": float(s["to_deg"]),
+                                                "tol": DOOR_CLOSE_TOL_DEG}
+                      uj = _jt(up, "push_up")
+                      if dpj.get("joint_track"):     # the sweep may stop anywhere along the arc: retreat from there
+                          uj["lift_from_here"] = DOOR_PUSH_UP_M
                       return ([_grip("closed", 4, no_grasp=True), _jt(approach, "approach"), _jt(path, "push_down", slow=True),
-                               dpj, _jt(up, "push_up"), _grip("open", 2)], up[-1])
+                               dpj, uj, _grip("open", 2)], up[-1])
     raise PlanError(f"door push {s['to']}: no IK branch for the door sweep: " + "; ".join(errs[:3]))
 
 

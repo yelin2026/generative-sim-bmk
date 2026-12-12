@@ -351,7 +351,7 @@ class HostPlanner:
         np, PR, T = self.np, self.PR, self.T
         from scipy.spatial.transform import Rotation as Rot
         try:
-            pre, pts, back, post = PR.door_push_points(s, stance, dz)
+            pre, pts, back, post, _arc = PR.door_push_points(s, stance, dz)
         except PR.PlanError as e:
             return {"ok": False, "error": str(e)[:300], "kind": "ik"}
         pts = [np.asarray(v, float) for v in pts]

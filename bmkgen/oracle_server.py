@@ -269,7 +269,7 @@ def null_step(q):
 
 
 TOUCHDOWN_DZ_M = 0.003     # place 'down' with touchdown: the held item rose this much relative to the hand -> stop
-JOINT_TRACK_LEAD = 0.12        # the hand may lead the door by this fraction of the sweep (door_push gap is 8 deg)
+JOINT_TRACK_GAP_DEG = 3.0      # the hand may stand this far ahead of the door along the sweep, and no further
 JOINT_TRACK_MOVE_DEG = 0.5     # door movement that counts as progress
 JOINT_TRACK_STALL = 60         # calls without door movement before the sweep gives up
 
@@ -522,7 +522,7 @@ def step(req):
         traj = st["traj"]
         per = a.slow_pts if w["slow"] else a.pts_per_call
         # joint_track (primitives door_push close): the sweep is paced against the door's own angle - the hand may run
-        # JOINT_TRACK_LEAD of the sweep ahead of the leaf and no further, so a coarse, fast arc cannot drive the
+        # JOINT_TRACK_GAP_DEG ahead of the leaf and no further, so a coarse, fast arc cannot drive the
         # fingertips into the door (12-12: a 15 deg open-loop sweep shoved the 1200 kg pinned microwave 9 cm)
         jtk, kcap = w.get("joint_track"), len(traj)
         if jtk:
@@ -532,11 +532,18 @@ def step(req):
                 cur = math.degrees(float(jvals[jtk["alt"]]))
             if cur is not None:
                 cur = float(cur)
+                if st.get("jt_i") != st["i"]:                 # a new sweep
+                    st["jt_i"], st["jt_from"] = st["i"], None
                 if st.get("jt_from") is None:
                     st["jt_from"], st["jt_ref"], st["jt_n0"] = cur, cur, st["n"]
-                span = float(jtk["to"]) - st["jt_from"]
-                f = (cur - st["jt_from"]) / span if abs(span) > 1e-6 else 1.0
-                kcap = int(round(min(1.0, max(0.0, f) + float(jtk.get("lead", JOINT_TRACK_LEAD))) * len(traj)))
+                # pace by ANGLE: the hand may stand JOINT_TRACK_GAP_DEG ahead of the door along the planned arc and
+                # no further. A fraction of the arc will not do: the arc starts where the door was PLANNED to be,
+                # and 12-12 the door sat 15 deg inside that, further than the lead - the hand stopped short of the
+                # leaf, the door never moved, and the sweep gave up without ever touching it
+                a0, a1 = float(jtk["a0"]), float(jtk["a1"])
+                gap = float(jtk.get("gap", JOINT_TRACK_GAP_DEG)) * (-1.0 if a1 < a0 else 1.0)
+                f = (cur + gap - a0) / (a1 - a0) if abs(a1 - a0) > 1e-6 else 1.0
+                kcap = int(round(min(1.0, max(0.0, f)) * len(traj)))
                 st["jt_cur"] = cur
         nxt = traj[st["k"]:min(st["k"] + per, max(st["k"], kcap))]
         st["k"] += len(nxt)
@@ -566,7 +573,7 @@ def step(req):
             adv = bool(reached) or stalled or (st["k"] >= len(traj) and jerr < float(w.get("tol") or 0.03))
             if adv:
                 st["jhold"] = np.array(q, float) if len(q) == 14 else st["jhold"]
-                st["k"] = len(traj)
+                st["k"], st["push_stopped"] = len(traj), True   # the retreat lifts from here, not the planned arc end
                 log(event="joint_track", i=st["i"], n=st["n"], deg=cur, reached=bool(reached), stalled=bool(stalled))
         ps = w.get("push_stop")
         if ps and not adv:
