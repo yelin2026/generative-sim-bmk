@@ -18,6 +18,9 @@ BMKGEN_IDLE_FILE=<path>  (early stop; needs BMK_SPEC + BMK_CARD_END)
   end (timeout / t_hold) - the verdict a full run of the idle remainder gives - and the episode ends through
   BMK_CARD_END. result.json gets "bmkgen_early_stop" {t, step, frames_extended, idle_t}.
   BMKGEN_IDLE_GRACE_S (default 1.0): sim seconds after the idle signal before the scene may count as static.
+  A judge inside a hold window (the goal holds and is being timed) is fast-forwarded only from a static scene: a
+  hold must not be granted while things still move. Before 12-12 it was never fast-forwarded at all, so a failing
+  carry episode ran its whole t_max (9 such episodes averaged 23.7 min).
   BMKGEN_IDLE_MAX_S (default 15; 0 = off): a scene that is still not static this many sim seconds after the idle signal
   (fluid particles, a human idling, an object rocking) is fast-forwarded the same way from its last frame
   ("forced": true in the note). Until 12-05 such episodes ran to t_max at sim speed: liq3 L5 604 sim-s = 50 min wall,
@@ -177,10 +180,12 @@ def patch_early_stop(idle_file: str) -> None:
                     st["idle_t"] = s.t
                     log(f"policy idle from t={s.t:.2f} (step {s.step})")
                 return done
-            if s.t < st["idle_t"] + grace or in_hold(j):
+            if s.t < st["idle_t"] + grace:
                 return done
             fl = list(frames)
             forced = not JR.is_static(fl)
+            if forced and in_hold(j):
+                return done                        # a hold window is only fast-forwarded from a scene that has settled
             if forced and not idle_cap(s.t, st["idle_t"], idle_max):
                 return done
             rate = JR.steps_per_s(fl, default=float(getattr(j, "control_hz", None) or 30.0))
