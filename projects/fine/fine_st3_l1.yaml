@@ -1,0 +1,59 @@
+# 精细操作 ST-3 两墩承重搭桥 L1（BEHAVIOR 托盘 avotsj），台球房西墙边橡木边桌，机器人不动（12-12）
+#
+# 计划页原定 L1 用「木茶盘·窄款」，12-12 量废了：库里尺寸合适的 15 块桥板里，只有 4 块平行夹爪能从上方
+# 夹起来（geom.antipodal_grasps，带 support_z 排除贴桌夹不进去的薄边）。三款茶盘、实验室托盘、铝托盘、
+# BEHAVIOR 金属线托盘全是 0 个可夹位姿——它们要么是没有内外两面的薄壳，要么边沿贴着桌面进不去手指。
+# 改用 tray__avotsj（29.0 x 16.1 x 3.4 cm，4 个俯抓位姿，夹宽 10-11 mm）。
+#
+# 两墩沿「前后」方向排开（不是左右）：机器人不动，手里的东西转不了方向（primitives 里物体的 yaw 只跟着
+# 底盘走），所以托盘一开始就得长轴对着两墩的连线摆好——计划页写的「旋转 90 度」这台机器人做不到。
+name: fine_st3_l1
+out: "{assets_root}/bmkgen_out/20261210_fine/fine_st3_l1"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/external/robowild/billiards_fine/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/external/robowild/billiards_fine/bmk/genie_g2
+  genie_scene_usd: simready/scenes/external/robowild/billiards_fine/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+  enable_collisions: true
+assets:
+  - {id: plank, path: "{assets_root}/objects/behavior1k_dec/tray/avotsj/usd/avotsj.usd", keep_colliders: true, provided: {annotation: {mass_kg: 0.40}}}
+  - {id: pier_near, path: "{assets_root}/simready/objects/usdcraft/261125/aruco_cube_1x1x1_56/aruco_cube_1x1x1_56.usd", keep_colliders: true, provided: {annotation: {mass_kg: 0.22}}}
+  - {id: pier_far, path: "{assets_root}/simready/objects/usdcraft/261125/aruco_cube_1x1x1_56/aruco_cube_1x1x1_56.usd", keep_colliders: true, provided: {annotation: {mass_kg: 0.22}}}
+  - {id: topobj, path: "{assets_root}/objects/behavior1k_dec/toy_dice/akguod/usd/akguod.usd", keep_colliders: true, provided: {annotation: {mass_kg: 0.03}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    # 固定位姿（站位坐标系：前方 m、左方 m、相对朝向 deg）；同一 BMK 的 layout 共用这组数，只换资产
+    - {id: st3_bridge, template: phy_bridge, src: S02,
+       bind: {plank: plank, piers: [pier_near, pier_far], top: topobj, hold_s: 3.0, center_cm: 6.0,
+              fixed: {stance: [-1.65, 1.82, 180.0],
+                      at: {pier_near: [0.47, -0.20, 0.0], pier_far: [0.65, -0.20, 0.0],
+                           plank: [0.55, 0.02, 0.0], topobj: [0.42, -0.40, 0.0]}}},
+       name_zh: "ST-3 两墩承重搭桥",
+       zh: ["把托盘横搭在两个方块墩子上，搭平，再把小木块放到托盘中央"],
+       en: ["Lay the tray across the two cube piers so it rests on both and stays level, then put the small block on the middle of the tray."]}
+layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 30, irm: false}
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 26840}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "精细操作 ST-3 两墩承重搭桥 L1（BEHAVIOR 托盘 avotsj）"}

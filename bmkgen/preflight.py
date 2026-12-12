@@ -41,6 +41,10 @@ COVER_RATIO = 1.3          # cover: towel short side over the opening. The two a
 IN_SHORT_RATIO = 0.5       # in: opening over the towel's short side. DFM-1 is 17.0 cm over 24 cm = 0.71.
 IN_LONG_RATIO = 0.4        # ... and over the long side: 17.0 over 32 = 0.53. Under these the towel drapes over
                            # the rim instead of going in, and the judge counts nodes.
+BRIDGE_OVERHANG_M = 0.03   # cap_tasks.BRIDGE_OVERHANG_M: the plank must stick out past each pier by this much
+BRIDGE_PERP_DEG = 20.0     # ... and start square to the span, because the hand cannot turn what it carries
+BRIDGE_PIER_DZ_M = 0.005   # the two pier tops must match this closely or the plank cannot end level
+
 FOLD_FWD = (0.48, 0.70)    # cap_tasks._s_cloth_flat draws the towel centre here (m ahead of the stance)
 
 
@@ -178,6 +182,96 @@ def _cloth_check(p: dict, A: dict, t: dict, mode: str) -> List[str]:
     return out
 
 
+def pickable(path: str, scale: float = 1.0, max_w: float = MAX_OPEN_M):
+    """(n top-down antipodal grasps, widest of them in mm) for a mesh the jaws must take off a table.
+
+    The radial rim logic (nest.profile / nest.rim_grasps) only speaks for bowls and cups. For a flat or boxy
+    thing - a tray, a board, a plank - the question is whether ANY pair of opposed faces fits the jaws with
+    room for a finger beside it, and geom.antipodal_grasps answers it in about a second with no sim.
+    12-12 ST-3: three wooden tea trays, a lab tray, an aluminium tray and a wire tray all came back 0 - thin
+    shells with no second face, or a rim lying flat on the table. The plan had built a whole BMK around them.
+    """
+    from . import geom
+    import numpy as np
+    m = geom.prim_mesh(geom.open_stage(path))
+    if m is None or not len(m.faces):
+        return 0, 0.0
+    if scale and abs(scale - 1.0) > 1e-9:
+        m = m.copy()
+        m.apply_scale(float(scale))
+    lo, _ = geom.bbox(m)
+    gs = geom.antipodal_grasps(m, max_width=max_w, support_z=float(lo[2]))
+    tops = [g for g in gs if float(np.asarray(g["approach"])[2]) < -0.7]
+    return len(tops), (max([g["width_m"] for g in tops]) * 1000 if tops else 0.0)
+
+
+def _bridge_check(p: dict, A: dict, t: dict) -> List[str]:
+    """phy_bridge: can the jaws take the plank at all, does it span the piers, is it square to them"""
+    import math
+    out: List[str] = []
+    b = t.get("bind") or {}
+    plank, top = b.get("plank"), b.get("top")
+    piers = list(b.get("piers") or [])
+    if not plank or not top or len(piers) != 2:
+        return [f"{t.get('id')}: phy_bridge needs bind.plank, bind.top and two bind.piers"]
+    at = ((b.get("fixed") or {}).get("at") or {})
+    for aid in [plank, top] + piers:
+        if aid not in A:
+            return [f"{t.get('id')}: no asset {aid}"]
+        if aid not in at:
+            out.append(f"{t.get('id')}: bind.fixed.at has no pose for {aid}")
+    for aid in (plank, top):          # both are picked up
+        a = A[aid]
+        if not os.path.exists(a["path"]):
+            continue
+        try:
+            n, w = pickable(a["path"], a["scale"])
+        except Exception as ex:       # noqa: BLE001
+            out.append(f"{aid}: cannot test the grasp ({type(ex).__name__}: {ex})")
+            continue
+        if not n:
+            out.append(f"{aid}: no top-down grasp fits the jaws anywhere on it (geom.antipodal_grasps, "
+                       f"{MAX_OPEN_M*100:.0f} cm open, resting on the table) - the robot cannot pick it up")
+        elif w < 6.0:
+            out.append(f"NOTE {aid}: {n} top-down grasps, the widest only {w:.1f} mm - a thin pinch, s1b decides")
+    if out and any(not o.startswith("NOTE") for o in out):
+        return out
+    from . import geom
+    import numpy as np
+    sz, zt = {}, {}
+    for aid in [plank] + piers:
+        m = geom.prim_mesh(geom.open_stage(A[aid]["path"]))
+        lo, hi = geom.bbox(m)
+        sz[aid] = (np.asarray(hi) - np.asarray(lo)) * A[aid]["scale"]
+        zt[aid] = float(hi[2] - lo[2]) * A[aid]["scale"]
+    if abs(zt[piers[0]] - zt[piers[1]]) > BRIDGE_PIER_DZ_M:
+        out.append(f"the piers are {zt[piers[0]]*100:.1f} and {zt[piers[1]]*100:.1f} cm tall: the plank cannot "
+                   f"end level on tops that differ by more than {BRIDGE_PIER_DZ_M*100:.1f} cm")
+    a0, a1 = at[piers[0]], at[piers[1]]
+    span = math.hypot(a0[0] - a1[0], a0[1] - a1[1])
+    L, W = float(max(sz[plank][0], sz[plank][1])), float(min(sz[plank][0], sz[plank][1]))
+    need = span + 2 * BRIDGE_OVERHANG_M
+    if L < need:
+        out.append(f"{plank} is {L*100:.1f} cm long and the piers are {span*100:.1f} cm apart: it needs "
+                   f"{need*100:.1f} cm to overhang both by {BRIDGE_OVERHANG_M*100:.0f} cm")
+    if span <= W:
+        out.append(f"the piers are {span*100:.1f} cm apart and {plank} is {W*100:.1f} cm wide: it would sit on "
+                   f"both piers without spanning a gap")
+    # the plank cannot be turned in the hand: its long axis must already be square to the line between the piers
+    long_x = float(sz[plank][0]) >= float(sz[plank][1])
+    yaw = math.radians(float(at[plank][2]) if len(at[plank]) > 2 else 0.0)
+    lv = np.asarray([math.cos(yaw), math.sin(yaw)]) if long_x else np.asarray([-math.sin(yaw), math.cos(yaw)])
+    sv = np.asarray([a1[0] - a0[0], a1[1] - a0[1]]) / max(span, 1e-9)
+    off = math.degrees(math.acos(min(1.0, abs(float(np.dot(lv, sv))))))
+    if off > BRIDGE_PERP_DEG:
+        out.append(f"{plank} starts {off:.0f} deg off the line between the piers; the hand cannot turn what it "
+                   f"carries, so bind.fixed.at must start it square to the span (within {BRIDGE_PERP_DEG:.0f} deg)")
+    else:
+        out.append(f"NOTE {plank} spans {span*100:.1f} cm with {(L-span)/2*100:.1f} cm over each pier, "
+                   f"{off:.0f} deg off square")
+    return out
+
+
 def _assets(p: dict) -> dict:
     out = {}
     root = os.path.expanduser("~/codes/genie_sim_assets")
@@ -213,6 +307,9 @@ def check(path: str) -> List[str]:
         mode = CLOTH_MODE.get(t.get("template"))
         if mode:
             out += _cloth_check(p, A, t, mode)
+            continue
+        if t.get("template") == "phy_bridge":
+            out += _bridge_check(p, A, t)
             continue
         if t.get("template") != "nest_in":
             continue
@@ -285,7 +382,7 @@ def main(argv=None) -> int:
             print("   " + ln)
             bad += not ln.startswith("NOTE")
         if not lines:
-            print("   nothing to check (no nest_in or dfm_cloth task)")
+            print("   nothing to check (no nest_in, phy_bridge or dfm_cloth task)")
     print(f"\n{bad} problem(s)")
     return 1 if bad else 0
 
