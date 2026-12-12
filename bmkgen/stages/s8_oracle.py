@@ -8,7 +8,8 @@ Output: artifacts/s8_oracle/<task_id>/<layout>_plan.json   plan + expanded execu
             zero wheels / stance hold during arm motion, gripper force 4, large steps per inference
   runner  : <external.bmk_mirror>/tools/bmk_bench.sh <task> with BMK_SPEC / BMK_BINDINGS / BMK_CONTRACT / BMK_CARD_END=1;
             one episode at a time (shared GPU: waits for GPU_FREE_MB), ports oracle.port_base (19400) + offset
-  project : oracle: {runs: n (default rules.ORACLE_RUNS), layouts: [L0, ...] subset, port_base, timeout_s, gripper_force,
+  project : oracle: {runs: n (default rules.ORACLE_RUNS), stop_on_fail (default True: the episodes after a failed
+            one are skipped, since a layout needs every episode to succeed), layouts: [L0, ...] subset, port_base, timeout_s, gripper_force,
             scene_clearance (default true: oracle_server --scene <scene.usd>, carry pose chosen by clearance along the drive),
             speed-ups (bmkgen/sim_launch.py, all default true): no_render (no camera render products / images),
             overlap_plan (Isaac starts while the server plans), early_stop (judged episodes end once the policy idles in a static scene; the judge is fast-forwarded to
@@ -312,7 +313,9 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
     plan_fail = None
     stopped = None
     groot = os.environ.get("BMKGEN_GENIE_ROOT") or "/workspace"
-    sim = subprocess.Popen(["bash", "-lc", "cd %s && exec timeout %d %s" % (shlex.quote(groot), int(tmo), " ".join(shlex.quote(c) for c in cmd))],
+    # timeout -k: Isaac installs its own SIGTERM handler and can hang inside it, and plain `timeout` then waits for
+    # ever (12-11: a stand_still episode held a mm-dev4 slot for 35 h, every other batch queued behind it)
+    sim = subprocess.Popen(["bash", "-lc", "cd %s && exec timeout -k 60 %d %s" % (shlex.quote(groot), int(tmo), " ".join(shlex.quote(c) for c in cmd))],
                            env=env, cwd=groot, stdout=open(W / "sim.log", "w"), stderr=subprocess.STDOUT,
                            start_new_session=True)
     try:
@@ -326,6 +329,11 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
             if why:                                 # the caller has what it needs (e.g. s7 failed): stop the sim
                 stopped = why
                 ctx.log(f"[run] {e['task']}: stopping the sim ({why})")
+                _kill_group(sim)
+                break
+            if time.time() - t1 > tmo + 300:        # belt and braces: the timeout process can hang with the sim
+                stopped = "timeout"
+                ctx.log(f"[run] {e['task']}: over its {int(tmo)} s budget, killing the sim")
                 _kill_group(sim)
                 break
             time.sleep(2)
@@ -448,6 +456,31 @@ def extreme_values(ctx, e: dict) -> dict:
     return out
 
 
+def stop_on_fail_watch(ctx, e: dict, n_want: int):
+    """watch for run_episodes: stop the Isaac process as soon as one oracle episode has failed.
+
+    s8 only accepts a layout when every oracle episode succeeds, so the episodes after the first failure decide
+    nothing and the doctor reads its evidence from the failed one. A failing episode usually runs its whole t_max,
+    so each one skipped is minutes (12-12: oracle episodes averaged 0.125 s a step)."""
+    seen = {"n": 0}
+
+    def watch(W):
+        res = sorted(glob.glob(str(Path(W) / "hook" / "*" / "result.json")))
+        for f in res[seen["n"]:]:
+            try:
+                r = _summ(Path(f))
+            except ValueError:                        # still being written
+                return None
+            seen["n"] += 1
+            if not r["success"] and r["end_reason"] != "no_result":
+                ctx.log(f"[s8] {e['task_id']}/{e['layout']}: episode {seen['n']} failed ({r['end_reason']}), "
+                        f"skipping the {n_want - seen['n']} after it")
+                return "oracle episode failed"
+        return None
+
+    return watch
+
+
 def oracle_episodes(ctx, e: dict, n_runs: int, probes: set):
     """s8's episodes of layout e in one process: tags, BMKGEN_PHYS_EPISODES values ({episode index: values}), the
     physics-extreme sides and their values (shared with s7's one-process mode, bmkgen/episode_plan.py)"""
@@ -539,7 +572,8 @@ def run(ctx) -> dict:
                 pf.parent.mkdir(parents=True, exist_ok=True)
                 pf.write_text(json.dumps(phys, indent=1))
                 env = {"BMKGEN_PHYS_EPISODES": str(pf)}
-            allr = run_episodes(ctx, e, "oracle", tags, offset=10 * k, extra_env=env)
+            wf = stop_on_fail_watch(ctx, e, len(tags)) if ocfg(ctx).get("stop_on_fail", True) else None
+            allr = run_episodes(ctx, e, "oracle", tags, offset=10 * k, extra_env=env, watch=wf)
             runs, ext_runs = allr[:n_runs], allr[n_runs:]
             if runs[0]["end_reason"] in ("plan_error", "plan_timeout"):
                 runs, ext_runs = runs[:1], []
@@ -547,6 +581,10 @@ def run(ctx) -> dict:
             for r in range(n_runs):
                 runs.append(run_episode(ctx, e, "oracle", tag=f"oracle_r{r + 1}", offset=10 * k + r))
                 if runs[-1]["end_reason"] in ("plan_error", "plan_timeout"):
+                    break
+                if not runs[-1]["success"] and ocfg(ctx).get("stop_on_fail", True):
+                    ctx.log(f"[s8] {e['task_id']}/{e['layout']}: episode {r + 1} failed "
+                            f"({runs[-1]['end_reason']}), skipping the {n_runs - r - 1} after it")
                     break
             if runs and runs[-1]["end_reason"] not in ("plan_error", "plan_timeout"):
                 for i, s_ in enumerate(sides):
@@ -562,7 +600,7 @@ def run(ctx) -> dict:
             plan["executor"] = [{"kind": s["kind"], **({"name": s["name"], "n": len(s["traj"])} if s["kind"] == "jt" else
                                                         {k2: v for k2, v in s.items() if k2 != "kind"})} for s in st]
         _write_shared(d / f"{e['layout']}_plan.json", json.dumps(plan, indent=1))
-        ok = all(r["success"] for r in runs) and len(runs) == n_runs
+        ok = all(r["success"] for r in runs) and len(runs) == n_runs    # a stop_on_fail run is short: never ok
         steps = [r.get("steps_used") or 0 for r in runs]
         agree = ok and len({r["end_reason"] for r in runs}) == 1 and (max(steps) - min(steps) <= 0.1 * max(steps) if steps else True)
         hz = float(e.get("control_hz", 30.0))

@@ -18,6 +18,10 @@ BMKGEN_IDLE_FILE=<path>  (early stop; needs BMK_SPEC + BMK_CARD_END)
   end (timeout / t_hold) - the verdict a full run of the idle remainder gives - and the episode ends through
   BMK_CARD_END. result.json gets "bmkgen_early_stop" {t, step, frames_extended, idle_t}.
   BMKGEN_IDLE_GRACE_S (default 1.0): sim seconds after the idle signal before the scene may count as static.
+  A judge inside a hold window (the goal holds and is being timed) is fast-forwarded only from a static scene: a
+  hold must not be granted while things still move (BMKGEN_HOLD_FASTFORWARD=0 restores the old behaviour). Before
+  12-12 it was never fast-forwarded at all, so a failing
+  carry episode ran its whole t_max (9 such episodes averaged 23.7 min).
   BMKGEN_IDLE_MAX_S (default 15; 0 = off): a scene that is still not static this many sim seconds after the idle signal
   (fluid particles, a human idling, an object rocking) is fast-forwarded the same way from its last frame
   ("forced": true in the note). Until 12-05 such episodes ran to t_max at sim speed: liq3 L5 604 sim-s = 50 min wall,
@@ -141,6 +145,20 @@ def idle_cap(t: float, idle_t, idle_max: float) -> bool:
     return idle_t is not None and idle_max > 0 and t >= idle_t + idle_max
 
 
+def may_stop(held: bool, static: bool, t: float, idle_t, grace: float, idle_max: float, hold_ff: bool = True) -> bool:
+    """may the judge be fast-forwarded from here? (the early-stop decision, free of Isaac so it can be tested)
+
+    held: the judge is inside a hold window (the goal holds and is being timed); static: the scene has settled.
+    A moving scene is cut only idle_max sim seconds after the idle signal (idle_cap), and a hold window is never
+    cut while the scene moves - replaying a static frame is what a settled hold would have seen anyway, a moving
+    one is not. hold_ff False restores the pre-12-12 behaviour: a hold window is never fast-forwarded."""
+    if idle_t is None or t < idle_t + grace:
+        return False
+    if held:
+        return static and hold_ff
+    return static or idle_cap(t, idle_t, idle_max)
+
+
 def patch_early_stop(idle_file: str) -> None:
     sys.path.insert(0, PKG_ROOT)
     from bmkgen import judge_replay as JR
@@ -149,6 +167,7 @@ def patch_early_stop(idle_file: str) -> None:
 
     grace = float(os.environ.get("BMKGEN_IDLE_GRACE_S") or 1.0)
     idle_max = float(os.environ.get("BMKGEN_IDLE_MAX_S") or IDLE_MAX_S)
+    hold_ff = (os.environ.get("BMKGEN_HOLD_FASTFORWARD") or "1") != "0"   # 0 = the pre-12-12 behaviour, for A/B
     H = gh.BmkJudgeHook
     start0, end0 = H.start_callback, H.end_callback
 
@@ -177,11 +196,11 @@ def patch_early_stop(idle_file: str) -> None:
                     st["idle_t"] = s.t
                     log(f"policy idle from t={s.t:.2f} (step {s.step})")
                 return done
-            if s.t < st["idle_t"] + grace or in_hold(j):
+            if s.t < st["idle_t"] + grace:
                 return done
             fl = list(frames)
             forced = not JR.is_static(fl)
-            if forced and not idle_cap(s.t, st["idle_t"], idle_max):
+            if not may_stop(in_hold(j), not forced, s.t, st["idle_t"], grace, idle_max, hold_ff):
                 return done
             rate = JR.steps_per_s(fl, default=float(getattr(j, "control_hz", None) or 30.0))
             t0 = time.time()
