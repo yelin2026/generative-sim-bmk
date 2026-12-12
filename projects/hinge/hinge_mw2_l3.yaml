@@ -6,13 +6,13 @@ path_map:
   - ["{assets_root}", /geniesim_assets]
   - ["{genie_sim}", /workspace]
 scene:
-  usd: "{assets_root}/background/sandbox/store/return_juice_tbl/background.usda"
-  genie_scene_dir: background/sandbox/store/return_juice_tbl
-  genie_scene_usd: background/sandbox/store/return_juice_tbl/background.usda
+  usd: "{assets_root}/background/sandbox/table_only/background.usda"
+  genie_scene_dir: background/sandbox/table_only
+  genie_scene_usd: background/sandbox/table_only/background.usda
   enable_collisions: true
   freeze_props: true
   sim_support: false
-  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_a2_tbl_g2m/artifacts/s2_scene/scene_meta.json"}
+  provided: {scene_meta: "{assets_root}/background/sandbox/table_only/scene_meta.json"}
 assets:
   - {id: mw_hall, path: "{assets_root}/simready/scenes/qiyu/8_office_hallway/objects/8_office_hallway_microwave/asset.usda",
      provided: {annotation: {category: microwave, name_zh: 微波炉, aliases: [microwave, microwave oven]}}}
@@ -41,7 +41,7 @@ tasks:
   capability:
     - id: fr_put_close
       template: art_put_close
-      src: S12
+      src: S01
       bind:
         art: mw_kosmo
         card_variants: [mw_hall, mw_black, mw_kosmo]
