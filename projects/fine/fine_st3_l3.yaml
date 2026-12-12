@@ -1,0 +1,57 @@
+# 精细操作 ST-3 两墩承重搭桥 L3（工装条 keycap_fixture），台球房西墙边橡木边桌 S02，机器人不动（12-12）
+#
+# 三个 layout 的物体位置完全相同，只换承重件的资产。承重件的筛选条件见 L1 文件头的四条，都是量出来的；
+# 这里只记这一个资产的实测数：
+#   benchmark_keycap_swap_fixture_001 原尺寸 28.9 x 8.6 x 8.6 cm，缩 0.66 倍 = 19.1 x 5.4 x 5.7 cm：11 个俯抓点（最宽 54 mm，离 60 mm 上限还有 6 mm，是三条里最紧的）、底面 100% 落在最低 2 mm 内、跨 12 cm 两端各悬 3.55 cm。
+# 墩子（5.6 cm ArUco 方块）三个 layout 共用：换掉它们并不改变任务，只会多一轮验收风险。
+name: fine_st3_l3
+out: "{assets_root}/bmkgen_out/20261210_fine/fine_st3_l3"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/external/robowild/billiards_fine/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/external/robowild/billiards_fine/bmk/genie_g2
+  genie_scene_usd: simready/scenes/external/robowild/billiards_fine/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+  enable_collisions: true
+assets:
+  - {id: bar, path: "{assets_root}/objects/benchmark/keycap_swap_fixture/benchmark_keycap_swap_fixture_001/Aligned.usd", keep_colliders: true, scale: 0.66, provided: {annotation: {mass_kg: 0.22, static_friction: 0.7, dynamic_friction: 0.6}}}
+  - {id: pier_near, path: "{assets_root}/simready/objects/usdcraft/261125/aruco_cube_1x1x1_56/aruco_cube_1x1x1_56.usd", keep_colliders: true, provided: {annotation: {mass_kg: 0.22}}}
+  - {id: pier_far, path: "{assets_root}/simready/objects/usdcraft/261125/aruco_cube_1x1x1_56/aruco_cube_1x1x1_56.usd", keep_colliders: true, provided: {annotation: {mass_kg: 0.22}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    # 固定位姿（站位坐标系：前方 m、左方 m、相对朝向 deg）；同一 BMK 的 3 个 layout 共用这组数，只换资产。
+    # 桌面 S02 实测 0.48 x 0.76 m：站位系前方 0.446-0.926、左方 -0.56..+0.20；两墩沿「左右」排开（桌子宽
+    # 的那一边），横杆长轴在 yaw 0 时就是左右向，不需要在手里转——这台机器人转不了（place 不改物体朝向）。
+    - {id: st3_bridge, template: phy_bridge, src: S02,
+       bind: {plank: bar, piers: [pier_near, pier_far], hold_s: 3.0, release_dz: 0.005,
+              fixed: {stance: [-1.65, 1.82, 180.0],
+                      at: {pier_near: [0.55, -0.26, 0.0], pier_far: [0.55, -0.14, 0.0],
+                           bar: [0.70, -0.20, 90.0]}}},
+       name_zh: "ST-3 两墩承重搭桥",
+       zh: ["把横杆架到两个方块墩子上，让它同时搭在两个墩子上、放平，别把墩子碰倒"],
+       en: ["Lay the bar across the two cube piers so that it rests on both and ends level, without knocking either pier out of place."]}
+layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 30, irm: false}
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 26880}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "精细操作 ST-3 两墩承重搭桥 L3（工装条 keycap_fixture）"}

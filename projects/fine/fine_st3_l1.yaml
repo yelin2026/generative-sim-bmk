@@ -28,7 +28,7 @@ scene:
   flat_supports: true
   enable_collisions: true
 assets:
-  - {id: bar, path: "{assets_root}/objects/benchmark/building_blocks/benchmark_building_blocks_022/Aligned.usd", keep_colliders: true, scale: 3.2, provided: {annotation: {mass_kg: 0.20}}}
+  - {id: bar, path: "{assets_root}/objects/benchmark/building_blocks/benchmark_building_blocks_022/Aligned.usd", keep_colliders: true, scale: 3.2, provided: {annotation: {mass_kg: 0.20, static_friction: 0.7, dynamic_friction: 0.6}}}
   - {id: pier_near, path: "{assets_root}/simready/objects/usdcraft/261125/aruco_cube_1x1x1_56/aruco_cube_1x1x1_56.usd", keep_colliders: true, provided: {annotation: {mass_kg: 0.22}}}
   - {id: pier_far, path: "{assets_root}/simready/objects/usdcraft/261125/aruco_cube_1x1x1_56/aruco_cube_1x1x1_56.usd", keep_colliders: true, provided: {annotation: {mass_kg: 0.22}}}
 robot:
