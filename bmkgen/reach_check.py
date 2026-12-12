@@ -16,8 +16,8 @@ Container side
 from __future__ import annotations
 
 import argparse
-import math
 import json
+import math
 import os
 import subprocess
 import time
@@ -142,6 +142,7 @@ class HostPlanner:
         self._post = {}
         self._post_cfg = None                 # plan["posture"] of the plan being run (project robot.posture)
         self._pk = 0
+        self._pw = {}                         # which criterion killed those rows, and by how much
 
     LINKS = ("link2", "link4", "link6", "end_link")      # + gripper centre: primitives.Arm.link_points
 
@@ -157,16 +158,30 @@ class HostPlanner:
     def _side_of(self, T) -> str:
         return next((s for s, (t, _) in self._trackers.items() if t is T), self.side)
 
-    def posture_ok(self, T, Q, ends_up=None, prev=None):
+    def posture_ok(self, T, Q, ends_up=None, prev=None, good=None):
         """rows: full-chain Q (N, n) hold the posture criteria (and no jump from prev); counts posture-only kills"""
         np = self.np
         pa = self.posture(self._side_of(T))
         if pa is None or not len(Q):
             return np.ones(len(Q), bool)
         A = Q[:, T.arm_idx]
-        ok = pa.ok(A, ends_up)
+        f = pa.margins(A, ends_up)
+        ok = np.all([v <= 0 for v in f.values()], axis=0) if f else np.ones(len(A), bool)
+        # which criterion killed rows the IK was otherwise happy with: a count alone does not say what to change
+        # in the layout, and rows that failed the IK anyway would drown the tally
+        for c, v in f.items():
+            bad = (v > 0) if good is None else ((v > 0) & good)
+            if bad.any():
+                n0, m0 = self._pw.get(c, (0, 0.0))
+                self._pw[c] = (n0 + int(bad.sum()), max(m0, float(np.max(v))))
         if prev is not None:
-            ok &= self.PO.jump_ok(prev[:, T.arm_idx], A, pa.R)
+            j = self.PO.jump_ok(prev[:, T.arm_idx], A, pa.R)
+            if good is not None:
+                j = j | ~good
+            if (ok & ~j).any():
+                n0, m0 = self._pw.get("jump", (0, 0.0))
+                self._pw["jump"] = (n0 + int((ok & ~j).sum()), m0)
+            ok = ok & j
         return ok
 
     def posture_cost(self, *Qs):
@@ -243,7 +258,7 @@ class HostPlanner:
             Qn, conv = T.solve(p, R[idx], Q[idx])
             good = conv & T.ok(Qn, slack=slack)
             if pa is not None:
-                pg = self.posture_ok(T, Qn, up[idx], prev=Q[idx])
+                pg = self.posture_ok(T, Qn, up[idx], prev=Q[idx], good=good)
                 self._pk += int((good & ~pg).sum())
                 good &= pg
             Q[idx[good]] = Qn[good]
@@ -640,11 +655,19 @@ class HostPlanner:
     def block(self, block, stance0, q0) -> dict:
         """grasp .. release block; an IK failure where the posture filter killed branches is reported as kind
         "posture" (without the filter a branch would have gone on: the layout only allows non-human postures)"""
-        self._pk = 0
+        self._pk, self._pw = 0, {}
         r = self._block(block, stance0, q0)
         if not r["ok"] and r.get("kind") in ("ik", "approach") and self._pk:
-            r = dict(r, kind="posture", error=f"posture: {self._pk} IK rows rejected as non-human postures; "
-                                              + r.get("error", ""))
+            top = sorted(self._pw.items(), key=lambda kv: -kv[1][0])[:3]
+            # comfort is a joint angle, the rest are distances in the torso frame
+            def _m(c, m):
+                if not m:
+                    return ""
+                return f" by {math.degrees(m):.0f} deg" if c == "comfort" else f" by {m*100:.1f} cm"
+            why = ", ".join(f"{c} x{n}" + _m(c, m) for c, (n, m) in top)
+            r = dict(r, kind="posture", posture_rules={c: n for c, (n, _) in self._pw.items()},
+                     error=f"posture: {self._pk} IK rows rejected as non-human postures"
+                           + (f" ({why})" if why else "") + "; " + r.get("error", ""))
         return r
 
     def _block(self, block, stance0, q0) -> dict:
@@ -682,7 +705,7 @@ class HostPlanner:
         G, R, PRE = np.concatenate(Gs), np.concatenate(Rs), np.concatenate(Pre)
         Q, conv = T.solve(G, R, T.full(np.concatenate(S)))
         alive = conv & T.ok(Q)
-        pg = self.posture_ok(T, Q)                  # the grasp posture itself (primitives.Arm.branches)
+        pg = self.posture_ok(T, Q, good=alive)      # the grasp posture itself (primitives.Arm.branches)
         self._pk += int((alive & ~pg).sum())
         alive &= pg
         cid = np.asarray(cid)

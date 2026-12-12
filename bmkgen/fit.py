@@ -28,7 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, List, Tuple
+from typing import Any, List, Optional, Tuple
 
 import yaml
 
@@ -120,9 +120,27 @@ def apply(doc: dict, paths, combo) -> dict:
     return d
 
 
-def _s5(path: str, log=print) -> Tuple[bool, str]:
+# A value the pipeline bakes into an artifact is invisible to a later stage unless that artifact is rebuilt:
+# s0_ingest applies the project's asset `scale` to the ingested usd, so a scale probe that only runs s5 measures
+# the geometry of the previous probe. 12-12: five of six probes came back identical before this was spotted.
+FORCE_FOR = [("assets", ["s0_ingest"])]
+
+
+def forced_stages(paths: List[str]) -> List[str]:
+    out: List[str] = []
+    for p in paths:
+        head = split_path(p)[0] if split_path(p) else ""
+        for pref, stages in FORCE_FOR:
+            if head == pref:
+                out += [s for s in stages if s not in out]
+    return out
+
+
+def _s5(path: str, force: Optional[List[str]] = None, log=print) -> Tuple[bool, str]:
     """s5_layout on this project file: the first judge that knows whether the task can be planned"""
     cmd = [sys.executable, "-m", "bmkgen.cli", "run", path, "--only", "s5_layout", "--yes"]
+    if force:
+        cmd += ["--force"] + list(force)
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
     out = r.stdout + r.stderr
     hit = [ln for ln in out.splitlines() if "layouts in" in ln or "plan rejected" in ln]
@@ -165,9 +183,12 @@ def run(project: str, sets: List[str], with_s5: bool = False, keep_notes: bool =
     if not with_s5 or not ok:
         return 0 if ok else 1
     passed = 0
+    force = forced_stages(paths)
+    if force:
+        log(f"s5 probes rebuild {' '.join(force)} first: the pipeline bakes these values into an artifact")
     for combo, f, _ in ok:
         t1 = time.time()
-        good, msg = _s5(f, log)
+        good, msg = _s5(f, force, log)
         tag = " ".join(str(v) for v in combo)
         log(f"  {'ok' if good else ' x'} s5 {tag}: {msg} ({time.time()-t1:.0f} s)")
         passed += good
