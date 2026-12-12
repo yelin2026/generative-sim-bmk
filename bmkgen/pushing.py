@@ -91,18 +91,28 @@ def footprint(usd_path: str, scale=1.0, z_lo: Optional[float] = None, z_hi: Opti
     stage = Usd.Stage.Open(usd_path)
     xc = UsdGeom.XformCache()
     pts: List[np.ndarray] = []
+    tris: List[np.ndarray] = []
     for prim in stage.Traverse():
         if not prim.IsA(UsdGeom.Mesh):
             continue
         if "/collision" in str(prim.GetPath()).lower() and len(pts):
             continue
-        p = UsdGeom.Mesh(prim).GetPointsAttr().Get()
+        mesh = UsdGeom.Mesh(prim)
+        p = mesh.GetPointsAttr().Get()
         if not p:
             continue
         M = np.asarray(xc.GetLocalToWorldTransform(prim), float).T
         v = np.asarray(p, float)
         v = (M[:3, :3] @ v.T).T + M[:3, 3]
         pts.append(v)
+        cnt, idx = mesh.GetFaceVertexCountsAttr().Get(), mesh.GetFaceVertexIndicesAttr().Get()
+        if cnt and idx:
+            idx, k = np.asarray(idx, int), 0
+            for c in np.asarray(cnt, int):
+                f = idx[k:k + c]
+                k += c
+                for j in range(1, c - 1):          # fan triangulation
+                    tris.append(v[[f[0], f[j], f[j + 1]]])
     if not pts:
         raise ValueError(f"no mesh points in {usd_path}")
     V = np.concatenate(pts) * float(scale)
@@ -116,7 +126,38 @@ def footprint(usd_path: str, scale=1.0, z_lo: Optional[float] = None, z_hi: Opti
     hull = hull_xy(sel[:, :2])
     out = polygon_props(hull)
     out.update(hull=hull, z=[lo, hi])
+    T = [t for t in tris if t[:, 2].min() <= zh + 1e-6]       # the real footprint, not its hull: a T block
+    pr = area_props(T, hull) if T else None                   # turns far more than its hull would
+    if pr:
+        out.update(pr)
     return out
+
+
+def area_props(tris, hull, step: float = 0.004) -> Dict:
+    """centre of friction and c^2 of the REAL footprint: a grid over the hull's box, keeping the cells that fall
+    inside any of the projected triangles. The hull of a T block has its centroid 2 cm off the T's own, and the
+    model then under-predicts how far every push turns it (12-12 PSH-2)."""
+    H = np.asarray(hull, float)
+    lo, hi = H.min(0), H.max(0)
+    nx = max(2, int((hi[0] - lo[0]) / step) + 1)
+    ny = max(2, int((hi[1] - lo[1]) / step) + 1)
+    gx, gy = np.meshgrid(np.linspace(lo[0], hi[0], nx), np.linspace(lo[1], hi[1], ny))
+    P = np.column_stack([gx.ravel(), gy.ravel()])
+    inside = np.zeros(len(P), bool)
+    for t in tris:
+        a, b, c = t[0, :2], t[1, :2], t[2, :2]
+        d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1])
+        if abs(d) < 1e-12:
+            continue
+        w0 = ((b[1] - c[1]) * (P[:, 0] - c[0]) + (c[0] - b[0]) * (P[:, 1] - c[1])) / d
+        w1 = ((c[1] - a[1]) * (P[:, 0] - c[0]) + (a[0] - c[0]) * (P[:, 1] - c[1])) / d
+        inside |= (w0 >= -1e-9) & (w1 >= -1e-9) & (w0 + w1 <= 1 + 1e-9)
+    if inside.sum() < 4:
+        return {}
+    Q = P[inside]
+    c = Q.mean(0)
+    r2 = float(((Q - c) ** 2).sum(1).mean())
+    return {"centroid": [float(c[0]), float(c[1])], "c2": 0.72 * r2, "area": float(inside.sum()) * step * step}
 
 
 # ----------------------------------------------------------------------------- model

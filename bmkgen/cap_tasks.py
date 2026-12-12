@@ -2402,8 +2402,8 @@ def push_footprint(S, aid) -> dict:
     a = S.w.asset(aid)
     c = [float(a.lo[0] + a.hi[0]) / 2, float(a.lo[1] + a.hi[1]) / 2]
     hull = [[float(x) - c[0], float(y) - c[1]] for x, y in fp["hull"]]
-    pr = pushing.polygon_props(hull)
-    return {"hull": hull, "centroid": pr["centroid"], "c2": pr["c2"], "center_xy": c, "area": pr["area"]}
+    cen = [float(fp["centroid"][0]) - c[0], float(fp["centroid"][1]) - c[1]]
+    return {"hull": hull, "centroid": cen, "c2": float(fp["c2"]), "center_xy": c, "area": float(fp["area"])}
 
 
 PUSH_REACH_STEP_M = 0.04      # grid of the push reach map (stance frame)
