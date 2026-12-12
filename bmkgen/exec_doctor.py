@@ -250,6 +250,12 @@ def classify(ev: dict) -> dict:
         typ = "plan_joint_limit" if "joints at limit" in pe or "joint limit" in pe else "plan_error"
         return {"type": typ, "phase": "plan", "facts": [pe[:200]]}
     unmet = sorted(t.split(":", 1)[1] for t in tags if t.startswith("goal_unmet:"))
+    # the articulated part never moved: nothing in the grasp knobs opens a door (12-11 BMK-1, nine wasted rounds)
+    if "never_opened" in tags or res.get("first_failed_step") == "opened":
+        return {"type": "joint_never_moved", "phase": phase or "open",
+                "facts": [f"the door never reached the judged angle (tags {sorted(tags)[:4]})"],
+                "target": None, "target_moved_m": None, "failed_kinds": [], "held_kinds": [],
+                "end_reason": res.get("end_reason")}
     first_fail = next((t.split(":", 1)[1] for t in tags if t.startswith("first_fail:")), None)
     all_cps = bool(cps) and all(v is not None for v in cps.values())
     if "spilled" in tags or any(u.startswith("fluid") for u in unmet):
@@ -325,6 +331,10 @@ def classify(ev: dict) -> dict:
 # failure types the plan knobs cannot fix: the doctor reports where the fix belongs instead of trying patches
 NO_KNOB_TYPES = {
     "fluid_container_leak": "asset: the container's fluid colliders leak (regenerate with tools/fluid_prep.py)",
+    "joint_never_moved": "the door never opened, which no grasp knob changes. Check the asset first "
+                         "(`bmkgen door-check <usd>`: grip_d 0 means there is no pull bar to hold, and "
+                         "`bmkgen probe colliders <usd> --link door --named pull` shows what is there), then the "
+                         "layout design at s5 (bmkgen.s5_doctor design knobs: open_deg, push_open, arm)",
 }
 
 

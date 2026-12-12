@@ -100,6 +100,56 @@ def chain(project: str, task: Optional[str] = None) -> dict:
     return out
 
 
+# ----------------------------------------------------------------------------- stats
+def stats(project: str) -> dict:
+    """one row per task: did the first sim round pass, how many rounds, what margin the offline checks had, and
+    which grasp / door strategy was used. Read from the artifacts of a finished run."""
+    import json as _json
+    from .pipeline import Ctx, Project
+    ctx = Ctx(Project.load(project), llm_enabled=False)
+    proj = ctx.p
+    out: dict = {"project": Path(project).stem, "tasks": []}
+    s5 = _read_json(ctx.art / "s5_layout" / "summary.json")
+    cards = {}
+    for f in sorted((ctx.out / "hinge_cards").glob("*.json")) if (ctx.out / "hinge_cards").exists() else []:
+        d = _read_json(f)
+        if not d:
+            continue
+        if f.name.startswith("chain"):
+            cards.setdefault("chain", []).append({"tried": d.get("tried"), "kept": len(d.get("stances") or [])})
+        else:
+            cards.setdefault("card", []).append({"ok": len(d.get("ok") or []), "evaluated": d.get("evaluated")})
+    acc = sorted((ctx.out / "accept").glob("*/summary.txt")) if (ctx.out / "accept").exists() else []
+    rounds, first_pass = None, None
+    for c in getattr(proj, "capability_tasks", None) or ((proj.tasks or {}).get("capability") or []):
+        if not isinstance(c, dict):
+            continue
+        b_ = c.get("bind") or {}
+        t = {"task": c.get("id"), "template": c.get("template"),
+             "side_grasp": b_.get("side_grasp", True), "push_open": b_.get("push_open", True),
+             "open_deg": b_.get("open_deg"), "arm": (proj.robot or {}).get("arm") if hasattr(proj, "robot") else None}
+        st = ((s5 or {}).get("tasks") or {}).get(c.get("id")) or {}
+        t.update(s5_accepted=st.get("accepted"), s5_tries=st.get("tries"),
+                 s5_rejected=dict(list((st.get("rejected") or {}).items())[:3]))
+        lay = _read_json(ctx.art / "s5_layout" / c.get("id", "") / "L0.json") or {}
+        ch = ((lay.get("checks") or {}).get("clearance") or {}).get("detail") or {}
+        t["margin"] = {k: ch.get(k) for k in ("robot_start", "min_object_gap") if ch.get(k) is not None}
+        t.update(cards=cards, accept_runs=len(acc))
+        out["tasks"].append(t)
+    out["note"] = ("margin: robot_start / min_object_gap are the static clearances s5 kept; cards: feasible cells "
+                   "of the hinge card and stance pairs kept. Collect these across BMKs to set the threshold at "
+                   "which the agent is worth calling, instead of judging difficulty up front.")
+    return out
+
+
+def _read_json(f: Path):
+    import json as _json
+    try:
+        return _json.loads(Path(f).read_text())
+    except (OSError, ValueError):
+        return None
+
+
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(prog="bmkgen probe", description="read-only probes used when debugging a layout")
@@ -115,8 +165,10 @@ def main(argv=None):
     r.add_argument("--arm")
     h = sub.add_parser("chain", help="stance search of a capability layout: tried, kept, and what failed")
     h.add_argument("project")
+    t = sub.add_parser("stats", help="per-BMK record: rounds, margins, grasp / door strategy")
+    t.add_argument("project")
     ap.add_argument  # noqa: B018
-    for p in (c, r, h):
+    for p in (c, r, h, t):
         p.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
 
@@ -141,6 +193,17 @@ def main(argv=None):
         print(f"arm {m['arms']}  approach {m['approach']}   columns y = {m['y']} (left +)")
         for zz, rows in m["rows"].items():
             print(f"  z {zz:.2f}: " + "  ".join(f"x{x:.2f}:{s}" for x, s in rows.items()))
+        return 0
+    if a.what == "stats":
+        m = stats(a.project)
+        if a.json:
+            print(json.dumps(m, indent=1))
+            return 0
+        for t0 in m["tasks"]:
+            print(f"{m['project']}/{t0['task']}  {t0['template']}  arm {t0['arm']}  open {t0['open_deg']} "
+                  f"push_open {t0['push_open']} side_grasp {t0['side_grasp']}")
+            print(f"   s5 {t0['s5_accepted']}/{t0['s5_tries']} tries  rejected {t0['s5_rejected']}")
+            print(f"   margin {t0['margin']}  cards {t0['cards']}  accept runs {t0['accept_runs']}")
         return 0
     m = chain(a.project)
     if a.json:

@@ -469,6 +469,7 @@ class Accept:
             return self.sh([sys.executable, "-m", "bmkgen.cli", "run", y, "--only", "s7_physics", "s8_oracle", "s9_judge", "--yes"])
         y = sim_project(self.project, self.out)
         self._apply_keep(y)
+        self._preflight_bg()
         cmd = [sys.executable, REPO / "tools" / "sim_batch.py", "run", y, "--stages", "s7", "s8", "s9",
                "--probe-max", self.a.probe_max, "--probe-continue", self.a.probe_continue,
                "--probe-first" if self.a.probe_first else "--no-probe-first",
@@ -917,6 +918,30 @@ class Accept:
                        f"({rp.get('agreement')}), replica-ok genie-fail {len(rp.get('host_ok_genie_fail') or [])}, "
                        f"replica-fail genie-ok {len(rp.get('host_fail_genie_ok') or [])}\n")
         return ln
+
+    def _preflight_bg(self) -> None:
+        """geometry preflight beside the batch: seconds of work against minutes of simulation, so it is never
+        worth deciding in advance whether to run it (12-11). The doctor reads <out>/preflight.json."""
+        import subprocess
+        import threading
+
+        def work():
+            try:
+                from .pipeline import Project
+                pr = Project.load(self.project)
+                usds = [a_["path"] for a_ in (pr.assets or []) if a_.get("path") and Path(a_["path"]).exists()]
+                if not usds:
+                    return
+                r = subprocess.run([sys.executable, "-m", "bmkgen.cli", "door-check", "--json", *usds],
+                                   capture_output=True, text=True, timeout=600, cwd=str(REPO))
+                out = json.loads(r.stdout) if r.stdout.strip().startswith("[") else {"stderr": r.stderr[-400:]}
+                Path(self.out, "preflight.json").write_text(json.dumps(out, indent=1))
+                bad = [x for x in out if isinstance(x, dict) and x.get("verdict") == "reject"] if isinstance(out, list) else []
+                for x in bad:
+                    self.log(f"[preflight] {Path(x['usd']).parent.name}: REJECT - {(x.get('why') or [''])[0][:160]}")
+            except Exception as e:  # noqa: BLE001 - a preflight must never stop an acceptance
+                self.log(f"[preflight] skipped: {type(e).__name__}: {e}")
+        threading.Thread(target=work, daemon=True).start()
 
     def run(self) -> int:
         (self.dir / "driver.pid").write_text(str(os.getpid()))
