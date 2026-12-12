@@ -15,10 +15,11 @@ scene:
 assets:
   - {id: can, path: "{assets_root}/objects/benchmark/building_blocks/benchmark_building_blocks_073/Aligned.usda",
      provided: {annotation: {category: block, name_zh: 小积木, aliases: [small block, small red cube]}}}
-  # 笔筒外径 7 cm（夹爪开口 8.96 cm，端得住），内腔 6 cm，装得下 4 cm 的积木；杯托外径 8.8 cm 夹不住
-  - {id: bowl, path: "{assets_root}/objects/iros/pen_cup/iros_pen_cup_000/Aligned.usda",
-     provided: {annotation: {category: pen_holder, name_zh: 笔筒, aliases: [pen holder, pen cup],
-                             container_inner: {lo: [-0.030, -0.030, -0.042], hi: [0.030, 0.030, 0.0456]}}}}
+  # 承接件必须比夹爪开口（8.96 cm）窄不少：杯托 8.8 cm、笔筒 8.0 cm 都夹不住（合爪时把它推跑），
+  # 纸杯 6.25 cm 才有余量；内腔 5.4 cm，装得下 4 cm 的积木
+  - {id: bowl, path: "{assets_root}/simready/objects/real2sim/real2sim_31d1e7d1350f4d53a5c8ca807b34ada2/asset.usda",
+     provided: {annotation: {category: cup, name_zh: 纸杯, aliases: [paper cup],
+                             container_inner: {lo: [-0.027, -0.027, -0.034], hi: [0.027, 0.027, 0.0375]}}}}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
@@ -36,9 +37,9 @@ tasks:
     - {id: bim1_hold_insert, template: bim_hold_insert, src: S03,
        bind: {obj: can, container: bowl, release_dz: 0.012, assist_mode: insert, hold_lift_m: 0.04,
               fixed: {stance: [-5.7112, -0.2299, 99.53], at: {can: [0.657, -0.22, 0.0], bowl: [0.657, 0.22, 0.0]}}},
-       name_zh: "BIM-1 持座插入：左手端起笔筒，右手把积木放进去",
-       zh: ["用左手把笔筒从桌面端起来拿稳，再用右手把红色小积木放进笔筒里"],
-       en: ["Lift the pen holder off the table with your left hand and hold it there, then drop the small red block into it with your right hand."]}
+       name_zh: "BIM-1 持座插入：左手端起纸杯，右手把积木放进去",
+       zh: ["用左手把纸杯从桌面端起来拿稳，再用右手把红色小积木放进纸杯里"],
+       en: ["Lift the paper cup off the table with your left hand and hold it there, then drop the small red block into it with your right hand."]}
 layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 30, irm: false}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 25420}}
@@ -49,4 +50,4 @@ external:
   bmk_repo: "{bmk_repo}"
   bmk_mirror: "{bmk_mirror}"
   genie_sim: "{genie_sim}"
-report: {name_zh: "BIM-1 持座插入（替代资产）积木 -> 笔筒"}
+report: {name_zh: "BIM-1 持座插入（替代资产）积木 -> 纸杯"}
