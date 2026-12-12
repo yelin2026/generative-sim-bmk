@@ -136,6 +136,33 @@ class Ctx:
         self.review = Review(self.out / "review.json")
         self.state_path = self.out / "state.json"
         self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}
+        self._ensure_provided_card()
+
+    def _ensure_provided_card(self):
+        """a project whose robot ships a RobotCard (`robot.provided.card`) writes artifacts/s3_robot/robot_card.json
+        only while s3 actually runs: an out dir where s3 was cached, copied or built elsewhere has none, and every
+        reader of the card (s1/s4/s5/s6/s8, accept's posture check, tools/posture_stats.py) then dies with
+        FileNotFoundError. 12-12 liq1/liq2/liq3 ran whole acceptances with the posture check silently erroring out.
+        So: whenever the file is missing and the project provides a card, copy it in."""
+        dst = self.art / "s3_robot" / "robot_card.json"
+        if dst.exists():
+            return
+        try:
+            from . import provided as _pv
+            src = (_pv.robot(self) or {}).get("card")
+            if isinstance(src, dict):
+                data = dict(src)
+            elif src and Path(self.local(src)).is_file():
+                data = json.loads(Path(self.local(src)).read_text())
+            else:
+                return
+            if isinstance(data.get("source"), dict):
+                data["source"]["card"] = "provided"
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(json.dumps(data, indent=1))
+            self.log(f"[ctx] robot card copied from the provided card -> {dst}")
+        except Exception as e:  # noqa: BLE001 - a convenience, never a reason to fail a run
+            self.log(f"[ctx] provided robot card not copied: {type(e).__name__}: {e}")
 
     def log(self, msg: str):
         line = f"{time.strftime('%H:%M:%S')} {msg}"
