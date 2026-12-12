@@ -408,6 +408,11 @@ def step(req):
         st["obj0"] = {k: bp + Rb @ np.array(v, float) for k, v in tg["objects"].items()}
     st["n"] += 1
     info = {}
+    # articulated joints on every waypoint, drives included: which step moved the door. 12-12: logging them only on
+    # arm waypoints put the blame on the fold back to home, when the drive before it had already swept the door
+    arts = {k: v for k, v in (tg.get("joints") or {}).items() if not k.startswith("robot.") and ".joint" not in k}
+    if arts:
+        info["art"] = arts
     if w["kind"] == "drive":
         goal = list(w["goal"])
         fo = w.get("follow")
@@ -591,11 +596,6 @@ def step(req):
                     st["k"], adv = len(traj), True
                     log(event="touchdown", i=st["i"], n=st["n"], rise_mm=round((rel - st["td0"]) * 1000, 1))
         info.update(name=w["name"], k=st["k"], jerr=jerr, hand_b=(tg.get("gripper_center") or {}).get(ARM))
-        # articulated joints at every waypoint: which step moved the door (12-12: the door ended an episode at its
-        # 105 deg stop, where the arm cannot reach it, and the plan had no idea)
-        arts = {k: v for k, v in (tg.get("joints") or {}).items() if not k.startswith("robot.") and ".joint" not in k}
-        if arts:
-            info["art"] = arts
         if len(q) == 14:                      # recorded arm joints: s8 posture check (bmkgen/posture.recorded_segments)
             info["q"] = [round(float(v), 4) for v in q]
     log(event="step", i=st["i"], kind=w["kind"], n=st["n"], **info)

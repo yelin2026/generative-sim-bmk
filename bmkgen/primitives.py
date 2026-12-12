@@ -2354,6 +2354,13 @@ def expand(plan: dict, log=print) -> List[dict]:
     while i < len(steps):
         s = steps[i]
         if s["op"] == "navigate":
+            # art_put_close: fold the arm in BEFORE driving back to the door. 12-12: the arm was carried to the
+            # shut stance still stretched out over the table from the load, and it swept the open door from 41 deg
+            # to its 105 deg stop on the way - the closing step then had nothing left to push
+            nxt = next((x for x in steps[i + 1:] if x["op"] not in ("grip", "release")), None)
+            if nxt is not None and nxt["op"] == "door_push" and np.abs(q - home).max() > 1e-3:
+                out.append(_home_over_door(arm, nxt, stance, q, home, log))
+                q = home.copy()
             out += [_drive(w, 0.03) for w in s["path"]]
             out[-1]["tol"] = 0.015
             stance = list(s["path"][-1])
