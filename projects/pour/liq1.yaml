@@ -1,0 +1,69 @@
+# LIQ-1 饮料杯里的饮料倒进搅拌盆 — 样式 1 从头求解，样式 2、3 按物体参照迁移到同一位置（tools/pour_style.py）
+# The pour family that works on the G2: a round body-graspable source (<= 0.09 m, the gripper limit) whose rim is
+# narrower than the receiver's mouth. Spouted jugs / teapots are out - the G2 cannot pinch a handle (12-05).
+# Sources: soda_cup/gnzegv 0.082 rim r 0.037, soda_cup/vicaqs 0.078 rim r 0.029, paper_cup/guobeq 0.074 rim r 0.032.
+# Receivers (never grasped): mixing bowls, rim r 0.096 / 0.104 / 0.120.
+name: liq1
+out: "{assets_root}/bmkgen_out/20261210_pour/liq1"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/store/return_juice_tbl/background.usda"
+  genie_scene_dir: background/sandbox/store/return_juice_tbl
+  genie_scene_usd: background/sandbox/store/return_juice_tbl/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/bmkgen_out/mk_a2_tbl_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: cup, path: "{assets_root}/objects/behavior1k_dec/soda_cup/gnzegv/usd/gnzegv_fluid.usda", keep_colliders: true,
+     provided: {annotation: {category: cup, name_zh: 高杯饮料杯, aliases: [soda cup, cup]}}}
+  - {id: target, path: "{assets_root}/objects/behavior1k_dec/mixing_bowl/bsgybx/usd/bsgybx_fluid.usda", keep_colliders: true,
+     provided: {annotation: {category: bowl, name_zh: 不锈钢搅拌盆, aliases: [mixing bowl, bowl]}}}
+  - {id: cup_s2, path: "{assets_root}/objects/behavior1k_dec/soda_cup/vicaqs/usd/vicaqs_fluid.usda", keep_colliders: true,
+     provided: {annotation: {category: cup, name_zh: 细口饮料杯, aliases: [soda cup, cup]}}}
+  - {id: target_s2, path: "{assets_root}/objects/behavior1k_dec/mixing_bowl/deudkt/usd/deudkt_fluid.usda", keep_colliders: true,
+     provided: {annotation: {category: bowl, name_zh: 深口搅拌盆, aliases: [mixing bowl, bowl]}}}
+  - {id: cup_s3, path: "{assets_root}/objects/behavior1k_dec/paper_cup/guobeq/usd/guobeq_fluid.usda", keep_colliders: true,
+     provided: {annotation: {category: cup, name_zh: 纸杯, aliases: [paper cup, cup]}}}
+  - {id: target_s3, path: "{assets_root}/objects/behavior1k_dec/mixing_bowl/xifive/usd/xifive_fluid.usda", keep_colliders: true,
+     provided: {annotation: {category: bowl, name_zh: 宽口搅拌盆, aliases: [mixing bowl, bowl]}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  physics_step: 120
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: [pour]
+  require_mobile_share: 0.0
+  max_tasks: 1
+  pour:
+    template: "{assets_root}/objects/behavior1k_dec/soda_cup/gnzegv/usd/gnzegv_fluid_tpl.usda"
+    sources: [cup]
+    receivers: [target]
+    surfaces: [S12]
+    min_in: 0.7
+    max_spill: 0.10
+    grasp: body
+    put_back: false
+    name_zh: "LIQ-1 饮料杯里的饮料倒进搅拌盆"
+    zh: ["把饮料杯里的饮料倒进搅拌盆"]
+    en: ["Pour the drink from the cup into the mixing bowl."]
+style_variants:              # tools/pour_style.py: L2 / L3 = the solved anchor positions with these containers
+  - {obj: cup_s2, container: target_s2, fluid_template: "{assets_root}/objects/behavior1k_dec/soda_cup/vicaqs/usd/vicaqs_fluid_tpl.usda"}
+  - {obj: cup_s3, container: target_s3, fluid_template: "{assets_root}/objects/behavior1k_dec/paper_cup/guobeq/usd/guobeq_fluid_tpl.usda"}
+layout: {host: gpu4, per_task: 3, min_layouts: 1, n_try: 3000}
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 22100}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
