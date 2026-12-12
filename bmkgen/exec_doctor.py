@@ -326,11 +326,13 @@ def fluid_follow(run_dir: Optional[str], layout: Optional[dict] = None,
         geo = (_jl(js[-1].parent / "meta.json") or {}).get("bindings", {}).get("geo", {}).get("fluid")
         src = _pose_of(geo.get("src") if geo else None, layout, world)
         dst = _pose_of(geo.get("dst") if geo else None, layout, world)
-        # self-check: at t = 0 every particle is in the source, so the layout pose that belongs to this run sits
-        # under the water. A stale layout file (style transfer rewrites it; the run kept the older build's prim
-        # names) would otherwise be measured against the wrong object and read as a huge spill.
-        if src is not None and float(np.hypot(m0[0] - src[0], m0[1] - src[1])) > 0.05:
-            r["pose_mismatch_m"] = round(float(np.hypot(m0[0] - src[0], m0[1] - src[1])), 3)
+        src0 = _pose_of(geo.get("src") if geo else None, layout)      # where it STARTED: the t = 0 self-check
+        # self-check against the layout's START pose, never the end one: the source is carried and set back down,
+        # so its end pose is legitimately far from the water at t = 0. What this catches is a layout file that does
+        # not belong to this run at all (style transfer rewrites it; the run kept the older build's prim names),
+        # which would otherwise be measured against the wrong object and read as a huge spill.
+        if src0 is not None and float(np.hypot(m0[0] - src0[0], m0[1] - src0[1])) > 0.05:
+            r["pose_mismatch_m"] = round(float(np.hypot(m0[0] - src0[0], m0[1] - src0[1])), 3)
             r["note"] = ("the layout's source pose is not under the water at t=0: the layout file does not belong to "
                          "this run (rebuild / rerun), fractions not computed")
             src = None
@@ -372,6 +374,7 @@ def _receiver_moved(ev: dict) -> Optional[float]:
 RECEIVER_PUSHED_M = 0.03     # the receiver this far from its layout pose = the stream pushed it, not a bad aim
 UNDER_FLOOR_SHARE = 0.5      # this much of the "spilled" water resting just under the receiver floor = a binding fault
 NOT_EMPTIED_SHARE = 0.08     # this much still in the source at the end = the tilt did not empty it
+NOT_EMPTIED_SPILL = 0.1      # ... as long as no more than this much went anywhere else
 
 
 def classify(ev: dict) -> dict:
@@ -422,9 +425,13 @@ def classify(ev: dict) -> dict:
             facts.append(f"the receiver ended {100 * dmove:.0f} cm from where the layout put it and "
                          f"{100 * ff['spilled']:.0f} % of the water is outside it: the stream shoved it away as it "
                          f"poured, so the water lands where it used to be (pour_lip_back_m / pour_late_drop_m)")
-        elif ff.get("in_src", 0) >= NOT_EMPTIED_SHARE and "too_little" in tags:
+        elif ff.get("in_src", 0) >= NOT_EMPTIED_SHARE and ff.get("spilled", 1.0) <= NOT_EMPTIED_SPILL:
+            # whatever the tag says (too_little when some came out, nothing_poured when none did): the water is in
+            # the source and not on the table, so the tilt is the thing to change. 12-12 LIQ-1 L1: a narrow soda cup
+            # kept 97 % of its water at 105 deg and the episode ended with nothing_poured.
             typ = "fluid_not_emptied"
-            facts.append(f"{100 * ff['in_src']:.0f} % of the water never left the source: the tilt did not empty it "
+            facts.append(f"{100 * ff['in_src']:.0f} % of the water never left the source and only "
+                         f"{100 * ff.get('spilled', 0):.0f} % is outside both containers: the tilt did not empty it "
                          f"(pour_tilt_deg / pour_hold_pts), nothing was spilled on the way")
         return {"type": typ, "phase": "carry" if all_cps else (ev.get("last_segment") or {}).get("name"),
                 "facts": facts, "fluid": ff, "unmet": unmet, "end_reason": res.get("end_reason")}
