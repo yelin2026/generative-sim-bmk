@@ -88,6 +88,8 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 from bmkgen import sitecfg  # noqa: E402
+from bmkgen.rules import NULL_POLICIES  # noqa: E402
+from bmkgen.stages.s9_judge import OFFLINE_NULLS  # noqa: E402
 STAGE = {"s7": "s7_physics", "s8": "s8_oracle", "s9": "s9_judge"}
 PER_LAYOUT = ("s7_physics", "s8_oracle")
 # seconds per oracle episode when no earlier s8 summary exists (no_render; 8-GPU host 2026-11-27: ok ~216 s, failed ~468 s)
@@ -760,19 +762,42 @@ class Batch:
         return cap > 0 and any(x is u for x in queued[:cap])
 
     def n_ready(self, u) -> bool:
-        """null phase of task t: once the task has an oracle success and its s9 target layout's L unit ended"""
+        """null phase of task t: once the task has an oracle success and its s9 target layout's L unit ended - or,
+        on an otherwise idle worker, beside the layout that is running (see n_early)"""
         ls = [x for x in self.units.values() if x["kind"] == "L" and x["task"] == u["task"]]
         fin = [x for x in ls if x["state"] in ("done", "failed")]
         if not any(x.get("verdict", verdict(self.out, x)) == "success" for x in fin):
-            return False
-        if all(x["state"] in ("done", "failed", "skipped") for x in ls):
-            return False               # gate() skips it: T runs the nulls itself
-        tg = self.s9_target(u["task"])
-        if tg is None or tg["state"] not in ("done", "failed"):
-            return False
+            tg = self.n_early(u, ls)
+            if tg is None:
+                return False
+        else:
+            if all(x["state"] in ("done", "failed", "skipped") for x in ls):
+                return False           # gate() skips it: T runs the nulls itself
+            tg = self.s9_target(u["task"])
+            if tg is None or tg["state"] not in ("done", "failed"):
+                return False
+            u.pop("sim_only", None)
         u["pick"] = [tg["pick"][0]]
         u["gtasks"] = [tg.get("gtask")]
         return True
+
+    def n_early(self, u, ls):
+        """the layout a null phase may start on before the task has a success: the one layout that is running, on a
+        worker nothing else wants. Waiting for the success puts the whole null phase after the last layout, and with
+        one layout per task that is a full t_max episode alone on the critical path (12-11 dfm2: 12 of 43 min).
+        Only the policies that need the simulator run then - the offline ones (s9_judge.OFFLINE_NULLS) are judged
+        from the layout's s7 frames, which it is still writing; the final s9 run does those."""
+        if not getattr(self.a, "s9_early_parallel", True) or len(ls) != 1:
+            return None
+        run = [x for x in ls if x["state"] in ("running", "syncing")]
+        if not run or any(x["kind"] == "L" and x["state"] == "queued" and self.ready(x) for x in self.units.values()):
+            return None                # a layout is waiting for a worker: it goes first
+        sim_only = [p for p in (self.p.get("oracle") or {}).get("null_policies", list(NULL_POLICIES))
+                    if p not in OFFLINE_NULLS]
+        if not sim_only:
+            return None
+        u["sim_only"] = sim_only
+        return run[0]
 
     def is_probe(self, u) -> bool:
         return self.probe_first and u["kind"] == "L" and self.task_gate(u["task"])[0] == "probing"
@@ -797,7 +822,10 @@ class Batch:
         """oracle overrides of an s9 unit: the null phase (N) and the token the final run (T) reuses it by"""
         nu = self.units.get(f"N__{u['task']}") if u["kind"] in ("N", "T") else None
         if u["kind"] == "N":
-            return {"s9_phase": "nulls", "s9_nulls_token": u["token"]}
+            o = {"s9_phase": "nulls", "s9_nulls_token": u["token"]}
+            if u.get("sim_only"):      # started beside the layout: only the policies that need the simulator
+                o["null_policies"] = list(u["sim_only"])
+            return o
         if u["kind"] == "T" and nu and nu["state"] == "done":
             return {"s9_nulls_token": nu["token"]}
         return {}
@@ -873,6 +901,31 @@ class Batch:
         except (OSError, ValueError):
             return "?"
 
+    def videos_early(self, u):
+        """render the replay video of a layout that just passed, while the rest of the batch runs. The video needs
+        only that episode, so waiting for the accept run's videos step (after select) leaves it on the tail of the
+        critical path. Only when the task has no other layout left to run, so this is the layout the BMK will pick"""
+        if not getattr(self.a, "videos_early", True) or self.stopping:
+            return
+        t = u["task"]
+        if any(x["kind"] == "L" and x["task"] == t and x is not u and x["state"] not in ("done", "failed", "skipped")
+               for x in self.units.values()):
+            return                     # another layout of the task may yet become the pick
+        d = self.dir / "videos_early"
+        d.mkdir(exist_ok=True)
+        pick = d / f"{t}.pick.json"
+        pick.write_text(json.dumps({t: [u["pick"][0][1]]}, ensure_ascii=False))
+        log = d / f"{t}.log"
+        try:
+            self._vearly = getattr(self, "_vearly", [])
+            self._vearly.append(subprocess.Popen(
+                [sys.executable, "-m", "bmkgen.cli", "videos", self.a.project, "--pick", str(pick),
+                 "--no-failures", "--per-task", "1"], cwd=self.code, env=self.base_env(u.get("host")),
+                stdout=open(log, "w"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True))
+            self.log(f"videos of {u['name']} started in the background, log {log}")
+        except OSError as e:           # noqa: BLE001 - the accept run's videos step renders it instead
+            self.log(f"early videos of {u['name']} did not start: {e}")
+
     def finalize(self, u, rc: int):
         """a unit's run ended (rc) and its results are here: done / retry / failed"""
         u.update(rc=rc, ended=time.time(), wall_s=round(time.time() - u["started"]))
@@ -891,6 +944,8 @@ class Batch:
                     u.update(state="queued", outcome=None, run_id=None, gpu=None, slot=None, gpu_start=None,
                              worker=None, job=None, job_t0=None, attach=False)
                     return
+            if u["kind"] == "L" and u.get("verdict") == "success":
+                self.videos_early(u)
             self.log(f"done  {u['name']}: {u['outcome']} ({u['wall_s']} s{', job ' + str(u['job_s']) + ' s' if u.get('job_s') else ''}, "
                      f"GPU {u.get('gpu')} slot {u.get('slot')}{', probe' if u.get('probe') else ''})")
         elif rc == 3 and u.get("run_id") and u.get("reattach", 0) < 20:
@@ -1548,6 +1603,12 @@ def add_run_args(r):
     r.add_argument("--probe-parallel", action=argparse.BooleanOptionalAction, default=True,
                    help="idle workers start a probing task's next probe layouts while its first probe runs (at most "
                    "--probe-max minus the failures so far in flight; same layouts / skips as one at a time; default on)")
+    r.add_argument("--videos-early", action=argparse.BooleanOptionalAction, default=True,
+                   help="render a layout's replay video in the background as soon as it passes, beside the rest of "
+                        "the batch (the accept run's videos step then finds it rendered)")
+    r.add_argument("--s9-early-parallel", action=argparse.BooleanOptionalAction, default=True,
+                   help="start a task's null phase on an idle worker beside its running layout (simulator policies "
+                        "only; the offline ones are judged from s7 in the final s9 run)")
     r.add_argument("--s9-early", action=argparse.BooleanOptionalAction, default=True,
                    help="s9 null policies of a task start after its first oracle success (unit N), next to the remaining "
                    "layouts' s8; the final s9 run reuses them (default on)")
