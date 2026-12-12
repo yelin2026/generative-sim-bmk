@@ -97,7 +97,7 @@ UPRIGHT_RETREAT_M = 0.10       # upright: back off along the (now level) gripper
 UPRIGHT_IN_RELEASE_DZ_M = 0.01  # place_in_upright: item bottom above the container floor at release
 UPRIGHT_IN_ABOVE_M = 0.06       # ... the standing item comes down from this far above that point, at least
 UPRIGHT_IN_RIM_CLEAR_M = 0.03   # ... this far above the container rim with its bottom
-UPRIGHT_IN_TURN_CLEAR_M = 0.05  # ... and is turned upright with its bottom this far above the table
+UPRIGHT_IN_TURN_CLEAR_M = 0.05  # ... and is turned upright this far clear of the surface it turns over
 UPRIGHT_IN_IK_SEEDS = 120       # ... IK seeds for the level-hand posture
 SHELF_LIFT_M = 0.03            # shelf front grasp: lift just off the layer before pulling out
 SHELF_PULL_OUT_M = 0.15        # ... then pull back this far beyond the front edge (base -x) ...
@@ -1955,6 +1955,26 @@ def push_stop_spec(s, stance) -> dict:
             "tol": PUSH_GOAL_TOL_M}
 
 
+def turn_sweep_r(off, size) -> float:
+    """how far the held item reaches from the grasp point: the radius its far end sweeps when it is turned upright in
+    the air. Rotation free (|off| + half the box diagonal), so it holds whichever way the item lies in the hand.
+    An upright turn lower than this drags the item over the surface (12-11 FINE-1 marker, FINE-2 battery: a fixed
+    5 cm turn clearance knocked the neighbours over or the item out of the gripper)"""
+    import numpy as np
+    return float(np.linalg.norm(np.asarray(off, float)) + 0.5 * np.linalg.norm(np.asarray(size, float)))
+
+
+def turn_heights(sup: float, r_sweep: float, above_z: float, n: int = 4) -> list:
+    """hand heights to try for an in-air upright turn, highest first: the height whose sweep clears the surface by
+    UPRIGHT_IN_TURN_CLEAR_M, then down to the plain approach height. High keeps the item off the surface; low keeps
+    the arm away from its joint limits (12-11 FINE-1: L1 needs the clearing height, L0 only plans near the low one)"""
+    hi = max(above_z, float(sup) + float(r_sweep) + UPRIGHT_IN_TURN_CLEAR_M)
+    lo = max(above_z, float(sup) + UPRIGHT_IN_TURN_CLEAR_M)
+    if hi - lo < 0.01:
+        return [hi]
+    return [hi - (hi - lo) * k / (n - 1) for k in range(n)]
+
+
 def _plan_push(arm, s, stance, q, log=print):
     """fingertip push: close the gripper, joint-space to above the contact start, down, slide, up, open"""
     import numpy as np
@@ -2455,39 +2475,87 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
                 hand_f = origin_f - c2
                 above = hand_f + [0, 0, s["above"]]
                 if s.get("target") is not None:
-                    # place_in_upright: turn in place over the item's spot (its bottom UPRIGHT_IN_TURN_CLEAR_M above
-                    # the table), carry the level hand over the container, lower it in. One combined turn + travel
-                    # ran wrist joint 7 into its limit half way (s5 verify 12-05)
-                    sup0 = float(o_lie[2]) - size[1] / 2.0
+                    # place_in_upright. Two shapes, in order; the first that plans wins:
+                    #   "target": lift the lying item straight up, carry it still lying to over the container, turn it
+                    #             upright there. Only the branch that lowers it in has to serve the turn pose.
+                    #   "spot":   turn it upright over its own spot, then carry the level hand across (the shape up to
+                    #             12-11; one IK branch must serve both places, FINE-2 had 0 of 59 - but carrying level
+                    #             at the turn height runs the elbow into its limit on other layouts, FINE-1 L0/L2).
+                    # Each is tried from the height whose sweep clears the surface down to the plain approach height:
+                    # high keeps the item off the table, low keeps the arm inside its joint limits.
+                    # One combined turn + travel ran wrist joint 7 into its limit half way (s5 verify 12-05)
                     bot = float(gstep.get("bottom_offset", size[2] / 2.0))
-                    hand_t = np.array(hand, float)
-                    hand_t[2] = max(hand_t[2], sup0 + bot + UPRIGHT_IN_TURN_CLEAR_M - c2[2], above[2])
-                    # the turn as a joint-space move to an independently solved level-hand posture (a Cartesian
-                    # march on the grasp's IK branch hit the elbow joint limit, 12-05); joint interpolation stays
-                    # inside the joint limits, interp() checks the elbow
-                    paths = arm.branches(hand_f, Rf, [above, hand_t], q, n=UPRIGHT_IN_IK_SEEDS)
-                    err = "no IK branch reaches the level hand over the container"
-                    for path in paths:
-                        try:
-                            turn = arm.interp(q, path[0])
-                        except PlanError as e:
-                            err = str(e)
-                            continue
-                        k_ab = next((k for k, x in enumerate(path) if np.allclose(arm.fk(x)[0], above, atol=0.003)), None)
-                        k_ab = k_ab if k_ab is not None else len(path) // 2
-                        out += [_jt(turn, "upright_turn", slow=True), _jt(path[1:k_ab + 1], "over_container", slow=True),
-                                _jt(path[k_ab + 1:] or path[-1:], "down", slow=True)]
-                        q, hand, Rc = path[-1], hand_f, Rf
-                        break
-                    else:
-                        raise PlanError(f"upright turn: {err} ({len(paths)} branches)")
+                    r_sw = turn_sweep_r(off, size)
+                    sup0 = float(o_lie[2]) - size[1] / 2.0
+                    err, done = "no IK branch turns the item upright into the container", False
+                    for mode in ("target", "spot"):
+                        if done:
+                            break
+                        lo = (above[2] if mode == "target" else
+                              max(float(hand[2]), sup0 + bot + UPRIGHT_IN_TURN_CLEAR_M - c2[2], above[2]))
+                        for tz in turn_heights(float(sup) if mode == "target" else sup0, r_sw, lo):
+                            if mode == "target":
+                                turn_pt = np.array([above[0], above[1], tz])
+                                up_pt = np.array([hand[0], hand[1], tz])
+                                back = [turn_pt]
+                            else:
+                                turn_pt = np.array([hand[0], hand[1], tz])
+                                back = [above, turn_pt]
+                            # the turn itself as a joint-space move to an independently solved level-hand posture (a
+                            # Cartesian march on the grasp's IK branch hit the elbow joint limit, 12-05); joint
+                            # interpolation stays inside the joint limits, interp() checks the elbow
+                            paths = arm.branches(hand_f, Rf, back, q, n=UPRIGHT_IN_IK_SEEDS)
+                            for path in paths:
+                                # the straight lift first (it keeps the item off the surface), else the plain move:
+                                # on some layouts the vertical leg alone runs the elbow into its limit (FINE-1 L0)
+                                ways = ([[hand, up_pt, turn_pt], [hand, turn_pt]] if mode == "target"
+                                        else [[hand, turn_pt], None])
+                                pre, turn = None, None
+                                for pts in ways:
+                                    try:
+                                        pre = arm.chain(q, pts, Rc) if pts else []
+                                        turn = arm.interp(pre[-1] if pre else q, path[0])
+                                        break
+                                    except PlanError as e:
+                                        err, pre, turn = str(e), None, None
+                                if turn is None:
+                                    continue
+                                log(f"[primitives] upright into {s.get('site') or 'container'}: turn over the "
+                                    f"{mode} at {tz:.3f} m (sweep {r_sw:.3f} m)")
+                                rest = path[1:] or path[-1:]
+                                if mode == "target":
+                                    tail = [_jt(rest, "down", slow=True)]
+                                else:
+                                    k_ab = next((k for k, x in enumerate(rest)
+                                                 if np.allclose(arm.fk(x)[0], above, atol=0.003)), len(rest) // 2)
+                                    tail = [_jt(rest[:k_ab + 1], "over_container", slow=True),
+                                            _jt(rest[k_ab + 1:] or rest[-1:], "down", slow=True)]
+                                out += ([_jt(pre, "lift_before_turn", slow=True)] if len(pre) else []) + \
+                                       [_jt(turn, "upright_turn", slow=True)] + tail
+                                q, hand, Rc, done = path[-1], hand_f, Rf, True
+                                break
+                            if done:
+                                break
+                    if not done:
+                        raise PlanError(f"upright turn: {err}")
                     continue
-                try:
-                    seg = arm.chain(q, [hand, above], Rf, R0=Rc)
-                    down = arm.chain(seg[-1], [above, hand_f], Rf)
-                except PlanError as e:
-                    raise PlanError(f"upright turn: {e}")
-                out += [_jt(seg, "upright_turn", slow=True), _jt(down, "down", slow=True)]
+                # the item's far end sweeps turn_sweep_r about the grasp as it comes upright: start the turning
+                # march high enough that it misses the surface (12-11)
+                last = None
+                for az in turn_heights(float(sup), turn_sweep_r(off, size), above[2]):
+                    lift_pt, ab = np.array([hand[0], hand[1], az]), np.array([above[0], above[1], az])
+                    try:
+                        pre = arm.chain(q, [hand, lift_pt], Rc)          # straight up, still lying
+                        seg = arm.chain(pre[-1], [lift_pt, ab], Rf, R0=Rc)
+                        down = arm.chain(seg[-1], [ab, hand_f], Rf)
+                    except PlanError as e:
+                        last = e
+                        continue
+                    break
+                else:
+                    raise PlanError(f"upright turn: {last}")
+                out += [_jt(pre, "lift_before_turn", slow=True), _jt(seg, "upright_turn", slow=True),
+                        _jt(down, "down", slow=True)]
                 q, hand, Rc = down[-1], hand_f, Rf
             elif op in ("place", "place_in"):
                 t = np.array(_yaw_to_base(stance, s["target"]))
