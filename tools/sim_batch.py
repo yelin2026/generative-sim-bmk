@@ -324,9 +324,11 @@ class Remote:
         lst = _list_file("up")
         lst.write_text("\n".join(rels) + "\n")
         try:
-            r = subprocess.run(["rsync", "-rlt", "-u", "-z", "--timeout=120", *([f"--chown={self.chown}"] if self.chown else []),
+            # --timeout 600 (not 120) + --partial: the link stalls for minutes when several windows sync at once,
+            # and a restart from zero costs more than the wait (tools/sim_host_run.sh says what this was measured on)
+            r = subprocess.run(["rsync", "-rlt", "-u", "-z", "--timeout=600", "--partial", *([f"--chown={self.chown}"] if self.chown else []),
                                 "-e", "ssh " + " ".join(SSH_OPTS), f"--files-from={lst}", f"{src_root}/", f"{self.target}:{dst_root}/"],
-                               capture_output=True, text=True, timeout=600)
+                               capture_output=True, text=True, timeout=1800)
             return r.returncode
         finally:
             lst.unlink(missing_ok=True)
@@ -338,7 +340,7 @@ class Remote:
         lst.write_text("\n".join(rels) + "\n")
         try:
             for k in range(4):
-                r = subprocess.run(["rsync", "-rlt", "-z", "--timeout=120", "--partial", *extra, "-e", "ssh " + " ".join(SSH_OPTS),
+                r = subprocess.run(["rsync", "-rlt", "-z", "--timeout=600", "--partial", *extra, "-e", "ssh " + " ".join(SSH_OPTS),
                                     f"--files-from={lst}", f"{self.target}:{src_root}/", f"{dst_root}/"],
                                    capture_output=True, text=True, timeout=1800)
                 if r.returncode in (0, 23, 24):      # 23: some listed paths do not exist (yet): fine

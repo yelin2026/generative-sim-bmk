@@ -110,9 +110,15 @@ RSH="ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=8 -o 
 ssh -o BatchMode=yes -o "ControlPath=$CM_PATH" -O check "$P" > /dev/null 2>&1 || \
   ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=8 -o ConnectTimeout=20 -o "ControlPath=$CM_PATH" \
     -o ControlMaster=yes -o ControlPersist=600 -fN "$P" < /dev/null > /dev/null 2>&1 || true
-# the link to 8-GPU host is sometimes lossy (2026-11-26: 66 % packet loss for minutes): retry every transfer
-retry() { local n=0; until "$@"; do n=$((n + 1)); [ $n -lt ${BMKGEN_SIM_RETRIES:-6} ] || return 1; echo "[simhost] retry $n: ${*:1:2}..." >&2; sleep 20; done; }
-RSYNC=(retry rsync -z --timeout=120 --partial)
+# the link to 8-GPU host is sometimes lossy (2026-11-26: 66 % packet loss for minutes): retry every transfer, and
+# back off between tries so several windows retrying at once do not keep colliding.
+retry() { local n=0; until "$@"; do n=$((n + 1)); [ $n -lt ${BMKGEN_SIM_RETRIES:-6} ] || return 1; echo "[simhost] retry $n: ${*:1:2}..." >&2; sleep $((20 * n)); done; }
+# --timeout: rsync gives up when no data crosses for this long. It was 120 s, which the link exceeds when several
+# windows sync at once: 12-12 the slowest up-syncs were 23-30 min of nothing but "timeout in data send/receive"
+# (code 30) and restarts, and 393 syncs in 4 days cost 10.5 h in all (p50 33 s, p90 168 s). A stall is not a dead
+# link - ssh's own keepalive (ServerAliveInterval 15 x 8) ends one of those in ~2 min either way - and --partial
+# means a transfer that does time out resumes, so waiting longer costs nothing and saves the restart.
+RSYNC=(retry rsync -z --timeout=${BMKGEN_RSYNC_TIMEOUT:-600} --partial)
 ID=$(date +%Y%m%d_%H%M%S)_$$
 T_START=$(date +%s)
 log() { echo "[simhost $ID] $*" >&2; }
