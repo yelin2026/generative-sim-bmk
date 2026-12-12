@@ -23,7 +23,8 @@ import yaml
 
 MAX_OPEN_M = 0.07
 GRASP_MARGIN_M = 0.01
-MIN_DIM_M = 0.035          # smaller than this and the fingers meet the table before the object
+MIN_DIM_M = 0.025          # ST-1 L3's small bowl is 5.5 x 3.2 cm and is picked up and nested every run, so 3.5
+                           # cm was my guess, not a limit. Calibrated against the four layouts that pass.
 MIN_MASS_KG = 0.02         # lighter and the jaws push it away instead of closing on it
 PUSH_RISK_KG = 0.15        # under this a rim pinch tends to shove the object past PHYS_GRASP_PUSH_MM (10 mm)
 
@@ -87,7 +88,9 @@ def check(path: str) -> List[str]:
             except Exception:  # noqa: BLE001
                 pass
             if wants_body and not body_ok:
-                out.append(f"{aid}: asks for a body grasp but is {dia*100:.1f} cm across; the jaws take "
+                # worth saying, not a verdict: ST-1 L3's small bowl asks for a body grasp at 7.2 cm, falls back to a
+                # 6.6 mm rim pinch, and passes. What kills a layout is the pair below: too wide AND too thin.
+                out.append(f"NOTE {aid}: asks for a body grasp but is {dia*100:.1f} cm across; the jaws take "
                            f"{lim*100:.1f} cm, so s1_annotate will fall back to a {wall*1000:.1f} mm rim pinch")
             if not body_ok and wall < nest.MIN_PINCH_W_M * s:
                 out.append(f"{aid}: {dia*100:.1f} cm across (too wide to take whole) and its rim is "
