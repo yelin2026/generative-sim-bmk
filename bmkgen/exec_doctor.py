@@ -207,6 +207,10 @@ def evidence(out: Path, pmap: list, task_id: str, layout: str) -> dict:
     # early on these: 12-11 the doctor spent four sim rounds raising the lift and the grip force on a bowl that
     # cleared its parent by 1.5 mm, which no parameter it can set would have changed.
     ev["geometry_facts"] = [f for f in geometry_facts(out, task_id, layout) if not f.startswith("(")]
+    for d in (_jl(art / "s4_tasks" / "tasks.json") or {}).get("tasks") or []:
+        if d.get("task_id") == task_id:
+            ev["template"] = d.get("template")
+            break
     return ev
 
 
@@ -419,7 +423,10 @@ def agent_prompt(ev: dict, cls: dict, tried: List[dict], per_round: int) -> str:
                                   "planner", "overrides_now")}
     slim["segments"] = [{k: s.get(k) for k in ("name", "kind", "calls", "max_jerr", "last_jerr", "hand_start",
                                               "hand_end", "done", "stalled", "grip")} for s in ev.get("segments") or []]
-    return (f"Knob catalogue (patch JSON keys; objects.<asset_id>.<knob> for per-object knobs):\n"
+    from . import field_notes
+    notes = field_notes.for_task(ev.get("template") or "")
+    return ((f"Field notes, measured on earlier runs of this generator:\n{notes}\n\n" if notes else "")
+            + f"Knob catalogue (patch JSON keys; objects.<asset_id>.<knob> for per-object knobs):\n"
             f"{json.dumps(RP.KNOBS, ensure_ascii=False)}\n\n"
             f"Failure classification (code): {json.dumps(cls, ensure_ascii=False)}\n\n"
             f"Evidence: {json.dumps(slim, ensure_ascii=False)[:14000]}\n\n"
