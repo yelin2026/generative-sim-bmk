@@ -1989,6 +1989,7 @@ def _grasp_candidates(step, stance):
 PUSH_CLEAR_M = 0.04          # fingertip / tool edge starts this far behind the object's face
 PUSH_STOP_M = 0.012          # ... and stops this far short of the goal (the object keeps sliding a little)
 PUSH_ABOVE_M = 0.10          # pre-push / post-push height above the contact line
+BOUNDS_SLACK_M = 0.012       # how far past spec.bounds a single stroke may still take the object
 TOOL_CLEAR_M = 0.008         # held tool: its bottom runs this high over the support (layout.params.tool_clear_m)
 
 
@@ -2202,7 +2203,8 @@ def _pose_ok(spec, pose=None):
     def viol(p):
         return (max(0.0, bb[0][0] - p[0], p[0] - bb[1][0]) + max(0.0, bb[0][1] - p[1], p[1] - bb[1][1]))
     v0 = viol(pose) if pose is not None else 0.0
-    return lambda p: viol(p) <= v0 + 1e-9
+    slack = float(spec.get("bounds_slack_m") or BOUNDS_SLACK_M)
+    return lambda p: viol(p) <= v0 + slack
 
 
 def stroke_options(spec, pose_b, n=PUSH_POSE_TRIES):
