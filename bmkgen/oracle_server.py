@@ -85,6 +85,7 @@ def log(**kw):
 STEPS = []
 STEPS_BY_EP = None
 ARM_IK = None
+HOME_ARM = None
 if (a.policy == "oracle" or a.check) and PLAN.get("error"):
     log(event="plan_error", error="build_plan: " + PLAN["error"])
     sys.exit(2)
@@ -117,6 +118,7 @@ if a.policy == "oracle" or a.check:
         log(event="plan_error", error=str(e))
         sys.exit(2)
     ARM_IK = PR.Arm(ARM, PLAN["init_state"]["body_state"], PLAN["ik_cfg"], PLAN.get("posture"))
+    HOME_ARM = np.array(PLAN["init_state"]["init_arm"], float)
     log(event="plan", sec=round(time.time() - t0, 1), n=len(STEPS),
         kinds=[s["kind"] + (":" + s["name"] if s["kind"] == "jt" else "") for s in STEPS])
     if a.steps_out:
@@ -469,8 +471,21 @@ def step(req):
             info.update(dp_cm=round(dp * 100, 1), dyaw_deg=round(math.degrees(dth), 1), left=left,
                         pose=[round(v, 3) for v in pose])
             if PR.push_pose_done(sp, pose):
-                log(event="push_pose_done", obj=sp.get("obj"), dp_cm=round(dp * 100, 1),
-                    dyaw_deg=round(math.degrees(dth), 1), strokes=int(w.get("planned") or 0) - left)
+                seat = sp.get("seat") and not w.get("seated")
+                got = None
+                if seat:
+                    try:
+                        got = PR.plan_seat_stroke(ARM_IK, sp, np.asarray(q, float), pose,
+                                                  log=lambda m: log(event="planner", msg=m), home=HOME_ARM)
+                    except PR.PlanError as e:
+                        log(event="push_pose_seat_fail", error=str(e)[:200])
+                if got is not None:
+                    subs, _, stroke = got
+                    STEPS[st["i"] + 1:st["i"] + 1] = list(subs) + [dict(w, left=left, seated=True)]
+                    log(event="push_pose_seat", len_m=round(float(stroke["len"]), 3), dp_cm=round(dp * 100, 1))
+                else:
+                    log(event="push_pose_done", obj=sp.get("obj"), dp_cm=round(dp * 100, 1),
+                        dyaw_deg=round(math.degrees(dth), 1), strokes=int(w.get("planned") or 0) - left)
             elif left <= 0:
                 log(event="push_pose_budget", obj=sp.get("obj"), dp_cm=round(dp * 100, 1),
                     dyaw_deg=round(math.degrees(dth), 1))

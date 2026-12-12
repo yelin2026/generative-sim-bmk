@@ -2509,6 +2509,7 @@ def _s_push_pose(S, tp):
           "tol_m": float(b.get("plan_tol_m") or tol_m), "tol_deg": float(b.get("plan_tol_deg") or tol_deg),
           "max_strokes": int(b.get("max_strokes") or 10),
           "bounds": b.get("bounds") or _surface_bounds(src, st),
+          "seat": b.get("seat"),            # PSH-3: press it into the corner along this direction at the end
           "reach_box": b.get("reach_box") or push_reach_box(S, src, st, float(opl.xyz[2]))}
     z = float(opl.xyz[2])
     tg = [{"kind": "touch", "obj": None, "xyz": [float(opl.xyz[0]), float(opl.xyz[1]), z], "approach": "top"},

@@ -2211,6 +2211,25 @@ def push_pose_done(spec, pose_b) -> bool:
     return dp <= float(spec["tol_m"]) and dth <= math.radians(float(spec["tol_deg"]))
 
 
+SEAT_PUSH_M = 0.08           # the stroke that presses the object into the corner (bind.seat)
+
+
+def plan_seat_stroke(arm, spec, q, pose_b, log=print, home=None):
+    """PSH-3: once the strokes have brought the object near the corner, press it in along bind.seat (a unit
+    direction in the stance frame). The walls do the last centimetres and the alignment; the planner's own
+    tolerance is deliberately looser than the judge's."""
+    import numpy as np
+    d = spec.get("seat")
+    if not d:
+        return None
+    d = np.asarray(d, float)[:2]
+    d = d / max(1e-9, float(np.linalg.norm(d)))
+    goal = [float(pose_b[0]) + d[0] * SEAT_PUSH_M, float(pose_b[1]) + d[1] * SEAT_PUSH_M, float(pose_b[2])]
+    sub = dict(spec, goal=goal, tol_m=0.005, tol_deg=2.0, bounds=None)
+    log(f"[primitives] push_pose {spec.get('obj')}: seating stroke along {d.round(2).tolist()}")
+    return plan_one_stroke(arm, sub, q, pose_b, log=log, home=home)
+
+
 def plan_one_stroke(arm, spec, q, pose_b, log=print, home=None):
     """(executor items, arm joints at the end, the stroke) of the next stroke from pose_b; None at the goal.
 
@@ -2277,6 +2296,11 @@ def _plan_push_pose(arm, s, stance, q, log=print, home=None):
             break
         _, qq, stroke = got
         pose, n = list(stroke["pose_after"]), n + 1
+    if spec.get("seat"):            # the IK of the seating stroke is part of the layout's feasibility
+        got = plan_seat_stroke(arm, spec, qq, pose, log=log, home=home)
+        if got is not None:
+            _, qq, _ = got
+            n += 1
     if n == 0 and not push_pose_done(spec, spec["nominal"]):
         raise PlanError(f"push_pose {s.get('obj')}: no stroke planned")
     dp, dth = push_pose_err(spec, pose)
