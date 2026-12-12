@@ -396,10 +396,12 @@ class Accept:
 
     def workstation(self):
         py = sys.executable
-        rc = self.sh([py, "-m", "bmkgen.cli", "run", self.project, "--until", "s6_build", "--yes"])
+        force = ["--force", *self.a.force] if getattr(self.a, "force", None) else []
+        cmd = [py, "-m", "bmkgen.cli", "run", self.project, "--until", "s6_build", *force, "--yes"]
+        rc = self.sh(cmd)
         if rc != 0 and not state_tools.parses(self.project):       # a broken state.json in the middle: once more
             state_tools.rebuild(self.project, log=self.log)
-            rc = self.sh([py, "-m", "bmkgen.cli", "run", self.project, "--until", "s6_build", "--yes"])
+            rc = self.sh(cmd)
         return rc
 
     def _keep_on(self) -> bool:
@@ -942,6 +944,10 @@ class Accept:
 
 def add_args(ap):
     ap.add_argument("project")
+    ap.add_argument("--force", nargs="*", default=None, metavar="STAGE",
+                    help="rerun these workstation stages even when cached (passed to bmkgen.cli run; 12-12: a grasp "
+                         "mode changed in the project but s1_annotate stayed cached, and the only way to redo it was "
+                         "a separate run before the acceptance)")
     ap.add_argument("--no-videos", action="store_true", help="skip the last step (replay videos, bmkgen.cli videos)")
     ap.add_argument("--videos-detach", action="store_true",
                     help="do not wait for the background videos: the acceptance reports its result as soon as the "
