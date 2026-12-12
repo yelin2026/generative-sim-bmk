@@ -51,6 +51,11 @@ tasks:
     min_in: 0.7
     max_spill: 0.10
     grasp: body
+    # 12-12: at the default 105 deg body tilt the mug kept 251 of 1858 particles (13.5 %), which counts as neither in
+    # the source nor in the receiver and pushed spill to 13.3 % against max_spill 0.10 - while 73.2 % had already
+    # landed in the bowl (min_in 0.7). A mug's cavity is wide and shallow, so it needs more tilt than a jug does.
+    # Raising the target is safe: the tilt loop stops at the last angle the IK solves and keeps min_tilt_deg 100.
+    tilt_deg: 135
     put_back: false
     name_zh: "LIQ-2 马克杯里的饮料倒进大碗"
     zh: ["把马克杯里的饮料倒进大碗"]
