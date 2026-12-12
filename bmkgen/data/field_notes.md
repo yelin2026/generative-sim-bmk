@@ -130,3 +130,29 @@ non_graspable 的资产一路畅通——没有东西可失败。
 不一致（见 `[general] 资产 scale`）。每个 episode 的 `targets.json` 里本来就有仿真实际的 AABB，和
 `s1b_physics/<id>.meta.json` 的 `size_m` 一减就知道。不一致时这一轮的任何其他读数都没有意义——它跑的是另一
 个场景——所以直接 blocking，别去解释失败原因。
+
+[general] 选资产：先问库，再写项目
+方案页上的资产名不是事实。精细操作这批里，计划页点名的 SimReady 件（teal_ribbed_rubber_105mm、
+ribbed_mounting_base、tea_tray_narrow …）有一半在这台机器的资产库里根本不存在——页面是从另一份目录生成的。
+照着页面写项目，第一轮必然白跑。
+
+现在有 `bmkgen.cli scout`：按"角色"问整个库，而不是按名字找资产。
+
+    python -m bmkgen.cli scout ring post          # 能当环 / 能当柱的分别有哪些
+    python -m bmkgen.cli scout --pair ring:post   # 真能套上的配对，按径向间隙排序
+
+它在 1260 个资产上跑一次约一分钟（48 核），按 (路径, mtime, scale) 缓存，之后每次查询是查字典。
+测的东西和流水线用的是同一组常数（GRASP_MARGIN_M / GRASP_FINGER_CLEAR_M / GRASP_SUPPORT_CLEAR_M），
+比流水线松的预检比没有预检更坏。
+
+三个只有 scout 能提前看见的坑：
+
+1. **朝向**。库里 BEHAVIOR 的 benchmark 系有一半是 Y-up。直接读原始文件，一个 11.5 cm 高的瓶子量出来是
+   "6.5 × 11.5 × 6.5"，profile 就横着切。scout 先用 geom.norm_matrix(stage_axes) 归一化到 s0 的坐标系，
+   和流水线看到的是同一个东西。
+2. **碰撞体才算数**。环的洞如果只在渲染网格上、碰撞体是凸包，物理里它就是一块实心饼，什么都套不进去。
+   截图、包围盒、渲染网格三样都看不出来。scout 两个都量，判据只认碰撞体（`hull_collider` 字段）。
+3. **停在哪一层**。"柱子多高、环多大"回答不了"环会落到哪"。底座托住它、锥面卡住它、细颈上方的法兰直接拦死，
+   三种形状同一个包围盒。scout.seat_profiles 从柱顶往下走半径剖面，返回每一格都还能过的最低高度。
+
+什么时候用：拿到一个新 BMK 的任务定义，先跑 scout 把候选列出来，再写项目 yaml。不要反过来。

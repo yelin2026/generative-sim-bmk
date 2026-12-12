@@ -15,6 +15,7 @@
     python -m bmkgen.cli phys-compare P.yaml [--ref <out dir>]       # asset vs direct-LLM vs material-vote physics (s1 audit)
     python -m bmkgen.cli sim-version P.yaml                          # genie_sim / G2 control version (id, commit, dirty files)
     python -m bmkgen.cli replica-check P.yaml [--n 16] [--out f]     # s5 host planner replica vs genie expand agreement
+    python -m bmkgen.cli scout ring / --pair ring:post              # which library assets can play a part, pre-project
     python -m bmkgen.cli preflight P.yaml [P2.yaml ..]               # asset geometry vs the gripper, seconds, before any stage
     python -m bmkgen.cli fit P.yaml --set path=v1,v2 [--s5]          # try combinations against the preflight (and s5)
     python -m bmkgen.cli videos P.yaml [--all] [--tasks ..]          # replay videos of the s8 episodes + videos/index.html
@@ -78,6 +79,9 @@ def main(argv=None):
     if argv[:1] == ["fit"]:                      # search scales / assets / positions against those judges
         from . import fit
         sys.exit(fit.main(argv[1:]))
+    if argv[:1] == ["scout"]:                    # which of the library assets can play a part (bmkgen/scout.py)
+        from . import scout
+        sys.exit(scout.main(argv[1:]))
     if argv[:1] == ["preflight"]:                # asset geometry vs the gripper, before any stage (bmkgen/preflight.py)
         from . import preflight
         sys.exit(preflight.main(argv[1:]))

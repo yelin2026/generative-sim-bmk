@@ -92,6 +92,11 @@ CAP_TEMPLATES: Dict[str, dict] = {
                    "skills": ["grasp(plank)", "lift(plank)", "place_in(plank, bridge)", "release(plank)"],
                    "desc": "lay a bar across two piers so that it rests on both, ends level, and does not knock "
                            "either pier out of place"},
+    "fine_ring_on": {"caps": ["DEX", "SPA", "PHY"], "sampler": "ring", "card": "ring", "t_max": 300,
+                     "null": ["not_ringed"],
+                     "skills": ["navigate(src)", "for o in objs: grasp(o), lift(o), transit(post), place_in(o, ring_on), release(o)"],
+                     "desc": "thread two rings down over an upright post so that each ends on it, below the top, "
+                             "without knocking the post over"},
     "phy_roll_stop": {"caps": ["PHY", "NPH"], "sampler": "push", "card": "push", "t_max": 180, "null": ["not_pushed"],
                       "skills": ["navigate(src)", "push(obj, goal)"], "desc": "push a toy car (rolls) so it stops in a zone"},
     # ---- SAF 安全
@@ -1062,6 +1067,151 @@ def _s_bridge(S, tp):
                              "pier1": pl[piers[0]].prim, "pier2": pl[piers[1]].prim}
     L.params["bridge"] = {"span_m": round(span, 4), "pier_top_z": round(pier_top, 4),
                           "overhang_m": round((plank_len - span) / 2.0, 4)}
+    return L
+
+
+# ---- FINE ring-on-post (12-13 ST-4): rings threaded down over an upright post
+RING_CLEAR_M = 0.008        # least radial play between a ring's bore and the shaft. A nested pair needs 1.0 cm
+                            # (NEST_MIN_GAP_M) because it lands blind in a bowl; a ring is guided by the shaft on
+                            # every side, so it gets away with less - but under 0.8 cm the +-3 mm release jitter of
+                            # `place` starts to hang it on the rim instead of dropping it.
+RING_SEAT_FRAC = 0.6        # the ring must come to rest below this share of the post's height, or it is perched on
+                            # a taper near the tip rather than threaded on
+RING_LIFT_CLEAR_M = 0.03    # carry the ring's bottom this far over the post's top before coming down the axis
+RING_GAP_M = 0.03           # the items stand clear of each other on the table
+RING_TILT_DEG = 20.0        # "lying flat" in the judge
+RING_POST_MOVE_CM = 2.0     # a post that shifts more than this was knocked
+RING_XY_TOL_EXTRA_M = 0.006  # judge box: the play at the seat, plus this for the settle
+
+
+def _ring_prof(S, aid: str):
+    """the radial profile of an INGESTED asset, measured the way scout measures the library (render mesh and
+    collider both, collider wins). A ring whose collider is a convex hull is a solid disc to physics and threads
+    onto nothing, which no bounding box and no screenshot will tell you."""
+    from . import scout
+    return scout.phys(scout.get(_usd(S, aid)))
+
+
+def _s_ring(S, tp):
+    """fixed poses (bind.fixed {stance, at}); targets.ring_on[aid] = where each ring's bottom lands on the post.
+
+    Where a ring stops is not a number you can take off a bounding box: a base plate stops it high, a taper wedges
+    it partway, a flange above a narrow neck stops it dead. scout.seat_profiles walks the post's radial profile
+    from the top down and returns the lowest height every bin above it still clears.
+    """
+    S5 = _S5()
+    np = _np()
+    from . import scout
+    w, b = S.w, S.b
+    src = S.surf("src")
+    post = b["post"]
+    rings = list(b.get("objs") or [])   # `objs` so roles_count / grasp_targets / the skill loop all see them
+    if not 1 <= len(rings) <= 3:
+        raise S5.SampleError("fine_ring_on needs bind.objs: one to three rings")
+    ids = [post] + rings
+    removed = sum((w.scene_prims_of(a) for a in set(ids)), [])
+    fx = b.get("fixed")
+    if not fx:
+        raise S5.SampleError("fine_ring_on needs bind.fixed {stance, at}")
+    st = fixed_stance(S, src, fx)
+    plc = fixed_placements(S, src, st, fx)
+    pl = {p.asset_id: p for p in plc}
+    for aid in ids:
+        if aid not in pl:
+            raise S5.SampleError(f"ring: bind.fixed.at has no pose for {aid}")
+
+    pp = _ring_prof(S, post)
+    if not pp:
+        raise S5.SampleError(f"ring: cannot read a radial profile for the post {post}")
+    clear = float(b.get("clear_m") or RING_CLEAR_M)
+    seat_frac = float(b.get("seat_frac") or RING_SEAT_FRAC)
+
+    # --- on the table and clear of each other (the poses are hand-made, so this is a check, not a search)
+    from shapely import affinity as _aff
+    from shapely.geometry import box as _box
+
+    def foot(q):
+        a = w.asset(q.asset_id)
+        r = _box(-a.size[0] / 2, -a.size[1] / 2, a.size[0] / 2, a.size[1] / 2)
+        return _aff.translate(_aff.rotate(r, q.yaw_deg, origin=(0, 0), use_radians=False), q.xyz[0], q.xyz[1])
+
+    free = w.free_region(src, removed)
+    fps = {q.asset_id: foot(q) for q in plc}
+    for q in plc:
+        if not free.buffer(1e-6).contains(fps[q.asset_id]):
+            raise S5.SampleError(f"ring: {q.asset_id} at {tuple(round(v, 3) for v in q.xyz[:2])} is not fully on "
+                                 f"{src.name} (free {tuple(round(v, 3) for v in free.bounds)})")
+    for i, q in enumerate(plc):
+        for r2 in plc[i + 1:]:
+            d = fps[q.asset_id].distance(fps[r2.asset_id])
+            if d < RING_GAP_M:
+                raise S5.SampleError(f"ring: {q.asset_id} and {r2.asset_id} are {d*100:.1f} cm apart, under the "
+                                     f"{RING_GAP_M*100:.0f} cm their footprints need to stand clear")
+
+    # --- where each ring comes to rest, in order: the first on the post, the next on the one below it
+    post_pl = pl[post]
+    axis = S5._rot(math.radians(post_pl.yaw_deg)) @ np.asarray(pp.get("c") or [0.0, 0.0]) + np.asarray(post_pl.xyz[:2])
+    post_bottom = post_pl.xyz[2] + float(pp["z0"])          # world z of the post's bottom
+    post_top = post_bottom + float(pp["h"])
+    floor_dz, seats, geo_boxes = 0.0, [], []
+    for aid in rings:
+        pr = _ring_prof(S, aid)
+        if not pr:
+            raise S5.SampleError(f"ring: cannot read a radial profile for {aid}")
+        sfit = scout.seat_profiles(pr, pp, clear, floor_dz=floor_dz)
+        if sfit is None:
+            raise S5.SampleError(
+                f"ring: {aid}'s {pr['hole_r']*200:.1f} cm hole never clears the {post}'s "
+                f"{pp['outer_max']*200:.1f} cm shaft (it needs {clear*200:.1f} cm of play all the way down)")
+        if sfit["frac"] > seat_frac:
+            raise S5.SampleError(
+                f"ring: {aid} stops {sfit['z_rest_m']*100:.1f} cm up a {pp['h']*100:.1f} cm post "
+                f"({sfit['frac']*100:.0f} % of the way) - perched on the taper, not threaded on")
+        if sfit["covered_m"] < 0.005:
+            raise S5.SampleError(f"ring: the post reaches only {sfit['covered_m']*100:.1f} cm into {aid}")
+        z_bot = post_bottom + sfit["z_rest_m"]
+        seats.append({"aid": aid, "z_bottom": z_bot, "h": float(pr["h"]), "gap_m": sfit["gap_m"],
+                      "z_rest_m": sfit["z_rest_m"]})
+        # the judge reads the ring's AABB centre in the POST's frame: xy on the axis within the play at the seat,
+        # z at the seat plus half the ring (cap_tasks.nest_chain, same convention)
+        tol = float(sfit["gap_m"]) + RING_XY_TOL_EXTRA_M
+        cz = float(pp["z0"]) + sfit["z_rest_m"] + float(pr["h"]) / 2.0
+        c = pp.get("c") or [0.0, 0.0]
+        geo_boxes.append(([round(c[0] - tol, 4), round(c[1] - tol, 4), round(cz - 0.012, 4)],
+                          [round(c[0] + tol, 4), round(c[1] + tol, 4), round(cz + 0.015, 4)]))
+        floor_dz = sfit["z_rest_m"] + float(pr["h"])        # the next ring lands on this one
+
+    # --- place targets and the carry height: over the post's top, then straight down the axis
+    tgs, lift, nref = {}, {}, {}
+    for sdef in seats:
+        aid = sdef["aid"]
+        tgs[aid] = [round(float(axis[0]), 4), round(float(axis[1]), 4), round(float(sdef["z_bottom"]), 4)]
+        table_z = pl[aid].xyz[2] + float((_ring_prof(S, aid) or {}).get("z0") or 0.0)
+        lift[aid] = {"dz": round(max(0.02, post_top + RING_LIFT_CLEAR_M - table_z), 4)}
+        lift[aid]["carry"] = [0.0, 0.0, lift[aid]["dz"]]
+        # aim at where the post measurably IS, not where the plan put it (ST-1's lesson: 1.5 cm of settle is
+        # enough to hang a ring on the rim when the play is 1.0 cm)
+        nref[aid] = {"obj": post_pl.prim.rsplit("/", 1)[-1], "xy": [round(float(axis[0]), 4), round(float(axis[1]), 4)],
+                     "release_dz": float(b.get("release_dz") or 0.01),
+                     "held": pl[aid].prim.rsplit("/", 1)[-1], "held_xy": [round(v, 4) for v in pl[aid].xyz[:2]]}
+
+    tg = [_grasp_tg(S, pl[a]) for a in rings] + [
+        {"obj": None, "kind": "place", "xyz": [round(float(axis[0]), 4), round(float(axis[1]), 4),
+                                               round(post_top + RING_LIFT_CLEAR_M, 4)]}]
+    geo = _common_geo(S, src, st, post_pl.prim, w.asset(post))
+    for i, (lo, hi) in enumerate(geo_boxes, 1):
+        geo[f"ring_lo_{i}"], geo[f"ring_hi_{i}"] = lo, hi
+    geo["post_top_z"] = round(post_top, 4)
+    L = S._layout(st, plc, [{"stance": S5._st(st), "targets": tg}], geo, removed=removed, primary=pl[rings[0]].xyz[:2])
+    L.params["targets"] = {"ring_on": tgs}
+    L.params["lift_carry"] = lift
+    L.params["nest_ref"] = nref
+    L.params["min_object_gap_m"] = RING_GAP_M
+    L.params["round_footprint"] = [pl[a].prim for a in ids]
+    L.params["transit_obj_center"] = True
+    L.params["card_objs"] = {"post": post_pl.prim, **{f"d{i}": pl[a].prim for i, a in enumerate(rings, 1)}}
+    L.params["ring"] = {"post_top_z": round(post_top, 4), "axis": [round(float(axis[0]), 4), round(float(axis[1]), 4)],
+                        "seats": [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in sd.items()} for sd in seats]}
     return L
 
 
@@ -3140,6 +3290,49 @@ def card(spec, assets, n_roles: dict) -> dict:
                           "when": {"all": [{"step_done": {"id": "on_piers"}}, {"not": bridged}]}},
         }
         c = _hdr(spec, "basic", params, related, instr)
+        c.update(steps=steps, goal=goal, violations=VIOL, failure_tags={**fails, **_common_fail(related)})
+        return c
+    if kind == "ring":            # FINE ring-on-post (12-13 ST-4): each ring threaded down over the post
+        nd = n_roles["d"]
+        hold = float(b.get("hold_s", 2.0))
+        tilt = float(b.get("ring_tilt_deg", RING_TILT_DEG))
+        move_cm = float(b.get("post_move_cm", RING_POST_MOVE_CM))
+        params = {"post": _ref(cat(b["post"])), "geo": {"type": "text"}}
+        steps, ons = [], []
+        for i in range(1, nd + 1):
+            o = f"$d{i}"
+            params[f"d{i}"] = _ref(cat(b["objs"][i - 1]))
+            # "threaded on" is exactly: the ring's centre on the post's axis, low enough to be ON it and not
+            # balanced on the tip, lying flat, and let go of. in_local_box is in the POST's frame, so a post that
+            # leans takes its box with it and the test stays honest.
+            on = {"all": [_inbox(o, "$post", f"$geo.ring_lo_{i}", f"$geo.ring_hi_{i}"),
+                          {"released": {"obj": o}},
+                          {"not": {"tilted": {"obj": o, "min_deg": tilt, "absolute": True}}}]}
+            ons.append(on)
+            steps += [{"id": f"grasp_{i}", "expr": {"holding": {"obj": o}}, "keep_until": f"on_{i}",
+                       "keep": {"holding": {"obj": o}}},
+                      {"id": f"lifted_{i}", "expr": {"all": [{"holding": {"obj": o}},
+                                                             {"lifted": {"obj": o, "min_cm": 3}}]}},
+                      {"id": f"on_{i}", "expr": on, "hold_s": hold, "keep_until": "end"}]
+        movers = [f"$d{i}" for i in range(1, nd + 1)]
+        steady = [{"not": {"displaced": {"obj": "$post", "min_cm": move_cm}}},
+                  {"not": {"tilted": {"obj": "$post", "min_deg": tilt, "absolute": True}}}]
+        goal = {"all": [{"step_ok": {"id": f"on_{i}"}} for i in range(1, nd + 1)] + steady}
+        related = ["$post"] + movers
+        fails = {
+            "item_on_floor": {"desc": "有环掉到地上", "when": {"event": {"type": "drop_outside"}}},
+            "dropped_in_transit": {"desc": "抓起后、套上去前掉了",
+                                   "when": {"any": [{"step_lost": {"id": f"grasp_{i}"}} for i in range(1, nd + 1)]}},
+            "not_ringed": {"desc": f"回合结束时没有 {nd} 个环都套在柱子上（没穿过、卡在柱顶、或躺歪超过 {tilt:.0f} 度）",
+                           "when": {"not": {"all": ons}}},
+            "post_knocked": {"desc": f"柱子被碰动超过 {move_cm:.0f} cm 或倒了",
+                             "when": {"any": [{"displaced": {"obj": "$post", "min_cm": move_cm}},
+                                              {"tilted": {"obj": "$post", "min_deg": tilt, "absolute": True}}]}},
+            "slipped_off": {"desc": "套上去后又掉下来 / 被碰出去",
+                            "when": {"any": [{"all": [{"step_done": {"id": f"on_{i}"}}, {"not": ons[i - 1]}]}
+                                             for i in range(1, nd + 1)]}},
+        }
+        c = _hdr(spec, "long_horizon" if nd > 1 else "basic", params, related, instr)
         c.update(steps=steps, goal=goal, violations=VIOL, failure_tags={**fails, **_common_fail(related)})
         return c
     if kind in ("put", "put_answer", "stack"):
