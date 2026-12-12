@@ -340,6 +340,10 @@ def _bridge_check(p: dict, A: dict, t: dict) -> List[str]:
     return out
 
 
+RING_MAX_DROP_M = 0.030     # measured 12-13; see _ring_check
+RING_MIN_BASE_FRAC = 0.50   # base diameter / post height
+
+
 def _ring_check(p: dict, A: dict, t: dict):
     """a fine_ring_on task: does each ring thread onto the post, and how far down does it stop.
 
@@ -392,7 +396,26 @@ def _ring_check(p: dict, A: dict, t: dict):
         else:
             out.append(f"NOTE {aid}: hole {pr['hole_r']*200:.1f} cm, seats at {st['z_rest_m']*100:.1f} cm with "
                        f"{st['gap_m']*100:.2f} cm of play, {st['covered_m']*100:.1f} cm of shaft through it")
+            # how far the hand has to come down past the top of the post to let go. The ring is held in a
+            # top-down grasp, so the hand sits right above it, 6-7 cm from the axis: a long descent drags the
+            # hand along the shaft. Measured 12-13 on the same ring: a 17.8 cm candle holder (descent 12.4 cm)
+            # gave grasp ok, lift ok, then dropped_in_transit + post_knocked; an 11.8 cm bell (3.5 cm) dropped
+            # the ring in transit; the 8.5 cm paper-towel holder (2.3 cm) passed first try.
+            drop = pp["h"] - top
+            if drop > RING_MAX_DROP_M:
+                out.append(f"{aid}: the hand must come {drop*100:.1f} cm below the top of {post} to release it "
+                           f"(over {RING_MAX_DROP_M*100:.0f} cm). A top-down grasp holds the hand 6-7 cm from the "
+                           f"axis, so it scrapes the shaft on the way down: at 12.4 cm the ring was dropped and "
+                           f"the post knocked over, at 2.3 cm it passed. Use a shorter post, or one whose base "
+                           f"stops the ring higher")
         floor = top
+    # a landing ring is a sideways knock. Measured 12-13: a shampoo bottle, base 4.5 cm under an 11.0 cm body
+    # (0.41), was tipped over; the paper-towel holder, 8.0 cm under 8.5 cm (0.94), was not.
+    slender = pp["base_r"] * 2 / max(pp["h"], 1e-6)
+    if slender < RING_MIN_BASE_FRAC:
+        out.append(f"NOTE {post}: base {pp['base_r']*200:.1f} cm under {pp['h']*100:.1f} cm of post "
+                   f"(ratio {slender:.2f}, under {RING_MIN_BASE_FRAC}) - a ring landing on it may tip it over; "
+                   f"0.41 was knocked down, 0.94 was not")
     return out
 
 
