@@ -31,6 +31,9 @@ each one in seconds, so propose several that differ in kind, not in decimals.
 If last_sim is there, it is how the reference solution failed in simulation on this very design - aim at that
 first. "joint_never_moved" means the door never turned: the handle grasp did not hold, or nothing could pull it.
 
+What working these doors has already taught us (PLAYBOOK below) holds unless this layout contradicts it - say
+so if it does, and say which measurement you are going against.
+
 What the checks already know (do not re-derive it, use it):
  - the arm x opening-angle scan says how many stances can swing the door for each combination. Zero everywhere
    usually means the handle cannot be pulled at all, or the arc is too wide for the wrist.
@@ -163,7 +166,9 @@ def plan(project: str, task: Optional[str], ask: Callable, n: int = 5) -> dict:
     import yaml
     ev = evidence(project, task)
     task = ev["task"]
-    prompt = ("Current design and what the checks say about it:\n"
+    from . import playbook
+    prompt = ("PLAYBOOK (measured on earlier hinge BMKs):\n" + playbook.text() + "\n\n"
+              + "Current design and what the checks say about it:\n"
               + json.dumps(ev, indent=1, ensure_ascii=False, default=str)[:12000]
               + f"\n\nPropose up to {n} candidate designs.")
     ans = ask(SYSTEM, prompt, SCHEMA) or {}
