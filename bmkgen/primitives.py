@@ -720,7 +720,7 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             push = float(P.get("push_deg", 85.0))
             top = float(g0["xyz"][2]) - float(g0["bottom_offset"]) + float(g0["size"][2])
             steps.append({"op": "door_push", "to": to, "obj": g0.get("obj"), "handle": copy.deepcopy(g0["handle"]),
-                          "top_z": top, "from_deg": pull if to == "open" else push,
+                          "top_z": top, "bottom_z": float(g0["xyz"][2]) - float(g0["bottom_offset"]), "from_deg": pull if to == "open" else push,
                           "to_deg": push if to == "open" else 0.0,
                           "on_handle": bool(P.get("close_on_handle", True))})
         elif prim == "hold":
@@ -1285,6 +1285,8 @@ class Arm:
             pe = self.posture_error(q[None], up, prev=qp)
             if pe:
                 raise PlanError(f"{pe} @{k}/{n}")
+            if self.hits_keepout([q]):
+                raise PlanError(f"crosses the open door @{k}/{n}")
             out.append(q.copy())
         return out
 
@@ -1319,11 +1321,37 @@ class Arm:
         out.sort(key=lambda v: v[0])
         return [p for _, p in out]
 
+    def hits_keepout(self, qs) -> bool:
+        """does any arm link cross the keep-out slab (an open door leaf) on this route? The hand alone is not
+        enough: 12-12 a route that carried the hand 6 cm over the door's top edge still swept the leaf from 42 deg
+        to its 105 deg stop with the forearm."""
+        k = getattr(self, "keepout", None)
+        if not k:
+            return False
+        np = self.np
+        h, u, W, z0, z1, m = k["h"], k["u"], k["W"], k["z0"], k["z1"], k["m"]
+        v = np.array([-u[1], u[0]])
+        qs = list(qs)
+        for q in qs[::1 if len(qs) <= 120 else 2]:
+            L = self.link_points(q)
+            for a, b in zip(L[:-1], L[1:]):
+                for t in np.linspace(0.0, 1.0, 7):
+                    pt = a + (b - a) * t
+                    if not (z0 - m <= pt[2] <= z1 + m):
+                        continue
+                    d = pt[:2] - h
+                    r = float(d @ u)
+                    if -m <= r <= W + m and abs(float(d @ v)) <= m:
+                        return True
+        return False
+
     def interp(self, q0, q1, max_dq=0.06):
         np = self.np
         q0, q1 = np.asarray(q0, float), np.asarray(q1, float)
         n = max(1, int(np.ceil(np.abs(q1 - q0).max() / max_dq)))
         out = [q0 + (q1 - q0) * k / n for k in range(1, n + 1)]
+        if self.hits_keepout([q0] + out):
+            raise PlanError("joint interpolation crosses the open door")
         for q in out:
             if self.elbow_out(q) < -0.05:            # 5 cm slack on the way (still outside the torso)
                 raise PlanError(f"joint interpolation: elbow {self.elbow_out(q):.3f}")
@@ -2164,7 +2192,31 @@ def door_push_dirs(pts):
     return [d, -d, np.array([-d[1], d[0]]), np.array([d[1], -d[0]])]
 
 
-DOOR_CLEAR_M = 0.06           # the hand travels this far above the open door's top edge on its way to / from home
+DOOR_CLEAR_M = (0.08, 0.16, 0.24)   # heights above the open leaf's top edge tried for the fold back to home
+
+
+def door_slab(s, stance, deg, margin=0.055):
+    """the open leaf as a keep-out slab in the base frame: hinge, outward direction at `deg`, length, z range"""
+    import numpy as np
+    h = s["handle"]
+    hinge = np.asarray(h["hinge_xy"][:2], float)
+    pos = np.asarray(h["pos"][:2], float)
+    n = -np.asarray(h["approach"][:2], float)
+    n = n / max(1e-9, float(np.linalg.norm(n)))
+    v = pos - hinge
+    u0 = v - float(v @ n) * n
+    W = float(np.linalg.norm(u0))
+    u0 = u0 / max(1e-9, W)
+    a = math.radians(float(h.get("sign", 1.0)) * float(deg))
+    c, sn = math.cos(a), math.sin(a)
+    u = np.array([c * u0[0] - sn * u0[1], sn * u0[0] + c * u0[1]])
+    hb = _yaw_to_base(stance, [float(hinge[0]), float(hinge[1]), 0.0])[:2]
+    yaw = math.radians(float(stance[2]))
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    ub = np.array([cy * u[0] + sy * u[1], -sy * u[0] + cy * u[1]])          # world direction -> base frame
+    z1 = _yaw_to_base(stance, [0.0, 0.0, float(s["top_z"])])[2]
+    z0 = _yaw_to_base(stance, [0.0, 0.0, float(s.get("bottom_z", s["top_z"] - 0.30))])[2]
+    return {"h": np.asarray(hb, float), "u": ub, "W": W, "z0": z0, "z1": z1, "m": float(margin)}
 
 
 def _home_over_door(arm, s, stance, q, home, log=print):
@@ -2174,21 +2226,35 @@ def _home_over_door(arm, s, stance, q, home, log=print):
     can no longer reach it - the whole closing step then had nothing to push. The home hand sits 3 cm (in xy) from
     the open leaf's free edge on this BMK, so any blind route between the two crosses it."""
     import numpy as np
-    zt = _yaw_to_base(stance, [0.0, 0.0, float(s["top_z"])])[2] + DOOR_CLEAR_M
+    z_top = _yaw_to_base(stance, [0.0, 0.0, float(s["top_z"])])[2]
     p0, R0 = arm.fk(q)
     p1, _ = arm.fk(np.asarray(home, float))
-    if min(float(p0[2]), float(p1[2])) >= zt:        # both ends already clear the leaf
-        return _jt(arm.interp(q, home), "arm_home")
-    pts = [np.asarray(p0, float)]
-    if float(p0[2]) < zt:
-        pts.append(np.array([p0[0], p0[1], zt]))
-    pts.append(np.array([p1[0], p1[1], max(zt, float(p1[2]))]))
+    arm.keepout = door_slab(s, stance, float(s["from_deg"]))
+    errs = []
     try:
-        up = arm.chain(q, pts, R0)
-        return _jt(up + arm.interp(up[-1], home), "arm_home")
-    except PlanError as e:                            # no cartesian route: the blind fold is still better than nothing
-        log(f"[primitives] arm_home over the door failed ({e}); plain joint interpolation")
-        return _jt(arm.interp(q, home), "arm_home")
+        for dz in DOOR_CLEAR_M:                       # lift over the leaf, traverse at that height, settle into home
+            zt = z_top + dz
+            pts = [np.asarray(p0, float)]
+            if float(p0[2]) < zt:
+                pts.append(np.array([p0[0], p0[1], zt]))
+            pts.append(np.array([p1[0], p1[1], max(zt, float(p1[2]))]))
+            try:
+                up = arm.chain(q, pts, R0)
+                out = _jt(up + arm.interp(up[-1], home), "arm_home")
+                log(f"[primitives] arm_home over the door: +{dz:.2f} m over the top edge")
+                return out
+            except PlanError as e:
+                errs.append(f"+{dz:.2f}: {e}"[:90])
+        try:
+            out = _jt(arm.interp(q, home), "arm_home")
+            log("[primitives] arm_home: the plain fold clears the open door")
+            return out
+        except PlanError as e:
+            errs.append(f"plain: {e}"[:90])
+    finally:
+        arm.keepout = None
+    log(f"[primitives] arm_home: no route clears the open door ({'; '.join(errs[:3])}); folding anyway")
+    return _jt(arm.interp(q, home), "arm_home")
 
 
 def _plan_door_push(arm, s, stance, q, log=print):
@@ -2263,7 +2329,7 @@ def expand(plan: dict, log=print) -> List[dict]:
                 q = home.copy()
             block, q = _plan_door_push(arm, s, stance, q, log)
             out += block
-            out.append(_home_over_door(arm, s, stance, q, home, log))
+            out.append(_jt(arm.interp(q, home), "arm_home"))     # the door is shut now: nothing to clear
             q = home.copy()
             i += 1
             continue
