@@ -2144,7 +2144,7 @@ def pose_now_b(s, stance):
 def push_pose_spec(s, stance) -> dict:
     """the work item the executor re-plans from (base frame of `stance`, which it carries for the base drift)"""
     z = float(s["support_z"]) - BASE_Z_M + min(0.5 * float(s["size"][2]), 0.03) + FINGER_TIP_M
-    return {"obj": s.get("obj"), "goal": pose_goal_b(s, stance), "hull": s["hull"],
+    return {"obj": s.get("obj"), "goal": pose_goal_b(s, stance), "hull": s["hull"], "poly": s.get("poly") or s["hull"],
             "centroid": s.get("centroid") or [0.0, 0.0], "c2": float(s["c2"]),
             "sym_deg": float(s.get("sym_deg") or 360.0), "tol_m": float(s.get("tol_m") or 0.02),
             "tol_deg": float(s.get("tol_deg") or 8.0), "z": z, "clear": PUSH_CLEAR_M, "above": PUSH_ABOVE_M,
@@ -2193,7 +2193,7 @@ def stroke_points(spec, stroke):
 def plan_strokes(spec, pose_b, n=1):
     """the next n strokes from pose_b (base frame) with the limit-surface model (bmkgen/pushing.py)"""
     from . import pushing
-    return pushing.plan(pose_b, spec["goal"], spec["hull"], spec["c2"], spec["centroid"], sym_deg=spec["sym_deg"],
+    return pushing.plan(pose_b, spec["goal"], spec.get("poly") or spec["hull"], spec["c2"], spec["centroid"], sym_deg=spec["sym_deg"],
                         tol_m=spec["tol_m"], tol_deg=spec["tol_deg"], max_strokes=int(n), ok=_pose_ok(spec))
 
 
@@ -2221,7 +2221,7 @@ def stroke_options(spec, pose_b, n=PUSH_POSE_TRIES):
     lim = pushing.max_useful_len(pose_b, spec["goal"], spec["c2"], spec["sym_deg"])
     if spec.get("max_stroke_m"):
         lim = min(lim, float(spec["max_stroke_m"]))
-    opts = pushing.best_strokes(pose_b, spec["goal"], spec["hull"], spec["c2"], spec["centroid"],
+    opts = pushing.best_strokes(pose_b, spec["goal"], spec.get("poly") or spec["hull"], spec["c2"], spec["centroid"],
                                 sym_deg=spec["sym_deg"], n=int(n) * 3, ok=_pose_ok(spec, pose_b), max_len=lim)
     rb = spec.get("reach_box")
     if rb:

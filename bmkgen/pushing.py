@@ -130,7 +130,29 @@ def footprint(usd_path: str, scale=1.0, z_lo: Optional[float] = None, z_hi: Opti
     pr = area_props(T, hull) if T else None                   # turns far more than its hull would
     if pr:
         out.update(pr)
+    poly = outline(T) if T else None
+    out["poly"] = poly or hull                                # contacts belong on the real outline, not the hull
     return out
+
+
+def outline(tris, simplify: float = 0.002) -> Optional[List[List[float]]]:
+    """the real footprint outline of the projected triangles (shapely, host side only: the executor gets the
+    finished polygon in the plan). A T block's hull bridges its notch, and a contact sampled there hits air."""
+    try:
+        from shapely.geometry import Polygon
+        from shapely.ops import unary_union
+    except ImportError:
+        return None
+    ps = [Polygon([(float(p[0]), float(p[1])) for p in t[:, :2]]) for t in tris]
+    ps = [p for p in ps if p.is_valid and p.area > 1e-9]
+    if not ps:
+        return None
+    u = unary_union(ps).buffer(1e-6).buffer(-1e-6)
+    if u.is_empty:
+        return None
+    g = max(u.geoms, key=lambda q: q.area) if hasattr(u, "geoms") else u
+    ring = list(g.simplify(simplify).exterior.coords)[:-1]
+    return [[float(x), float(y)] for x, y in ring] if len(ring) >= 3 else None
 
 
 def area_props(tris, hull, step: float = 0.004) -> Dict:

@@ -2406,8 +2406,10 @@ def push_footprint(S, aid) -> dict:
     a = S.w.asset(aid)
     c = [float(a.lo[0] + a.hi[0]) / 2, float(a.lo[1] + a.hi[1]) / 2]
     hull = [[float(x) - c[0], float(y) - c[1]] for x, y in fp["hull"]]
+    poly = [[float(x) - c[0], float(y) - c[1]] for x, y in (fp.get("poly") or fp["hull"])]
     cen = [float(fp["centroid"][0]) - c[0], float(fp["centroid"][1]) - c[1]]
-    return {"hull": hull, "centroid": cen, "c2": float(fp["c2"]), "center_xy": c, "area": float(fp["area"])}
+    return {"hull": hull, "poly": poly, "centroid": cen, "c2": float(fp["c2"]), "center_xy": c,
+            "area": float(fp["area"])}
 
 
 PUSH_REACH_STEP_M = 0.04      # grid of the push reach map (stance frame)
@@ -2508,7 +2510,7 @@ def _s_push_pose(S, tp):
     tol_m = float(b.get("tol_m") or 0.02)
     tol_deg = float(b.get("tol_deg") or 8.0)
     sym = float(b.get("sym_deg") or 360.0)
-    pp = {"goal": [round(gxy[0], 4), round(gxy[1], 4)], "goal_yaw": round(gyaw, 2), "hull": fp["hull"],
+    pp = {"goal": [round(gxy[0], 4), round(gxy[1], 4)], "goal_yaw": round(gyaw, 2), "hull": fp["hull"], "poly": fp["poly"],
           "centroid": fp["centroid"], "c2": fp["c2"], "center_xy": fp["center_xy"], "sym_deg": sym,
           "tol_m": float(b.get("plan_tol_m") or tol_m), "tol_deg": float(b.get("plan_tol_deg") or tol_deg),
           "max_strokes": int(b.get("max_strokes") or 10),
