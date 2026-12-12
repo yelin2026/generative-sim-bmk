@@ -53,12 +53,19 @@ def test_receiving_grasps_clear_the_picking_hand():
            if st["grasps"][0].get("kind") == "side" and st["grasps"][0]["approach"][1] == 1.0][0]
     pick_h = bim2.HO_PICK_FRAC * SIZE[2]
     steps = bim2._recv_steps(_step(), [0.42, 0.0, 1.05], [0.0, 0.0, 0.0], SIZE, lev, pick_h)
-    assert [st["grasps"][0]["kind"] for st in steps] == ["side", "top"]
-    assert steps[0]["grasps"][0]["approach"] == [0.0, -1.0, 0.0]
-    # as high as the item allows: the gap to the picking pads, capped just under its top
-    assert steps[0]["grasps"][0]["pos"][2] + SIZE[2] / 2 == min(pick_h + bim2.HO_PAD_GAP_M, SIZE[2] - 0.015)
-    assert steps[1]["grasps"][0]["pos"][2] + SIZE[2] / 2 == min(pick_h + tip_depth_measured(SIZE[0])
-                                                                + bim2.HO_TIP_CLEAR_M, SIZE[2] - 0.01)
+    # first the two crossed grasps at the picking height: across the other pair of faces, approaching along the
+    # axis the picking pads face. A 12 cm can has no band left above a pick at 55 % of its height, so that is all.
+    assert [st["grasps"][0]["kind"] for st in steps] == ["side", "side"]
+    for st, sgn in zip(steps, (1.0, -1.0)):
+        gr = st["grasps"][0]
+        assert gr["approach"] == [sgn, 0.0, 0.0] and gr["closing"] == [0.0, 1.0, 0.0]
+        assert abs(gr["pos"][2] + SIZE[2] / 2 - pick_h) < 1e-9        # same height as the picking pads
+    # ... a lower pick also leaves the stacked grasps: from the other side, then from above
+    mid = bim2._recv_steps(_step(), [0.42, 0.0, 1.05], [0.0, 0.0, 0.0], SIZE, lev, 0.02)
+    assert [st["grasps"][0]["kind"] for st in mid] == ["side", "side", "side", "top"]
+    assert mid[2]["grasps"][0]["approach"] == [0.0, -1.0, 0.0]
+    assert mid[2]["grasps"][0]["pos"][2] + SIZE[2] / 2 >= 0.02 + bim2.HO_PAD_GAP_M - 1e-9
+    assert mid[3]["grasps"][0]["pos"][2] + SIZE[2] / 2 >= 0.02 + tip_depth_measured(SIZE[0]) + bim2.HO_TIP_CLEAR_M - 1e-9
 
 
 def test_template_skills_expand_to_one_block():
@@ -129,6 +136,7 @@ def test_grip_order_matches_the_oracle(monkeypatch):
                         lambda st, stance: [(np.zeros(3), _R(), np.zeros(3))])
     plan = {"arm": "right", "ik_cfg": "x", "init_state": {"init_arm": [0.0] * 14, "body_state": [0] * 5}}
     monkeypatch.setattr(bim2, "_recv_steps", lambda *a, **k: [{"grasps": [{"kind": "side"}]}])
+    monkeypatch.setattr(bim2, "R_z", lambda deg: _R())
     out, stance, q = bim2.plan_handover(plan, _block(), [0.0, 0.0, 0.0], np.zeros(14), np.zeros(14), lambda m: None)
     grips = [(s["grip"], bool(s.get("both"))) for s in out if s["kind"] == "grip"]
     assert grips == [("closed", False), ("closed", False), ("closed", True), ("closed", True),
@@ -139,3 +147,9 @@ def test_grip_order_matches_the_oracle(monkeypatch):
 class _R:
     def as_matrix(self):
         return np.eye(3)
+
+    def __mul__(self, other):
+        return self
+
+    def __rmul__(self, other):
+        return self

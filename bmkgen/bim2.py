@@ -25,7 +25,14 @@ from typing import List
 from .primitives import (Arm, PlanError, RELEASE_DZ_M, _grasp_candidates, _merge_arms, _jt, _grip,
                          _yaw_to_base, _base_to_world)
 
-HO_FWD_M = 0.42          # item centre ahead of the base at the handover
+
+def R_z(deg):
+    from scipy.spatial.transform import Rotation as R
+    return R.from_euler("z", float(deg), degrees=True)
+
+HO_FWD_M = 0.55          # item centre ahead of the base at the handover: close to the body only a
+                         # hand from above fits beside the holding one, and that one lands on its
+                         # fingers (12-11 L0)
 HO_LAT_M = 0.0           # ... and on the midline (both hands reach it)
 HO_UP_M = 0.22           # ... this high above the table top (the card wants >= 10 cm)
 HO_LIFT_M = 0.10         # straight up after a grip closes, and before carrying across
@@ -35,6 +42,10 @@ HO_PICK_FRAC = 0.55      # a level picking grasp: this far up the item's height 
                          # so a tall item does not pivot in the jaws)
 HO_RECV_FRAC = 0.25      # the receiving hand under a top-down pick: this far up the item
 HO_PAD_GAP_M = 0.045     # two level grasps: how far apart their pads stay
+HO_CARRY_YAWS_DEG = (0.0, 30.0, -30.0, 60.0, -60.0, 90.0, -90.0)   # the receiving hand may turn about the vertical
+                         # while it carries the item away (the grip is on the item's own axis, so it stays put): the
+                         # orientation that takes the item in the air between both arms is rarely the one that
+                         # reaches the container (12-12: every carry out of the midline hit a joint limit)
 HO_RIM_CLEAR_M = 0.02    # the receiving hand's fingers clear the container rim by this much at the release
 HO_SEEDS = 240           # IK seeds per candidate (primitives.Arm.branches)
 HO_BRANCHES = 6          # branches tried per candidate and side
@@ -96,11 +107,24 @@ def _recv_steps(g0, ho_w, stance, size, pstep, pick_h, frac=HO_RECV_FRAC):
         if up >= 0.015:                                              # better and clears a container rim sooner)
             out += [step([0.0, -1.0, 0.0], up, "side"), step([0.0, 1.0, 0.0], up, "side")]
         return out
-    if abs(float(app[1])) > 0.5:          # picked from one side: take it level from the other
+    # picked level: take it level too, at the same height but across the other pair of faces. The two grippers
+    # interleave around the item like a cross -- each one's fingers run along the axis the other's pads face, and
+    # the palms sit on different sides -- so neither needs vertical room the item may not have (12-11 L0: a 12 cm
+    # can has no band left over a 5 cm finger, and every stacked variant closed on the other gripper)
+    perp = [1.0, 0.0, 0.0] if abs(float(app[1])) > 0.5 else [0.0, 1.0, 0.0]
+    pclo = [0.0, 1.0, 0.0] if abs(float(app[1])) > 0.5 else [1.0, 0.0, 0.0]
+    for sgn in (1.0, -1.0):
+        st = step([sgn * v for v in perp], max(pick_h, 0.015), "side")
+        st["grasps"][0]["closing"] = pclo
+        st["grasps"][0]["width_m"] = float(size[1] if abs(pclo[1]) > 0.5 else size[0])
+        out.append(st)
+    if abs(float(app[1])) > 0.5:          # ... or from the side opposite the picking hand, over its pads
         up = min(max(0.78 * h, pick_h + HO_PAD_GAP_M), h - 0.015)
-        out.append(step([0.0, -float(app[1]), 0.0], up, "side"))
-    up = min(max(0.78 * h, pick_h + tip_depth_measured(w) + HO_TIP_CLEAR_M), h - 0.01)
-    out.append(step([0.0, 0.0, -1.0], up, "top"))
+        if up >= pick_h + HO_PAD_GAP_M - 1e-9:
+            out.append(step([0.0, -float(app[1]), 0.0], up, "side"))
+    up = max(0.78 * h, pick_h + tip_depth_measured(w) + HO_TIP_CLEAR_M)
+    if up <= h - 0.01:                    # ... and from above only when its fingertips clear those pads: capping
+        out.append(step([0.0, 0.0, -1.0], up, "top"))   # this height to fit the item puts them onto the fingers
     return out
 
 
@@ -134,9 +158,14 @@ def plan_handover(plan: dict, block: List[dict], stance0, q0, home, log):
         raise PlanError("handover: no level grasp of the item on the table")
     for (g, Rc, pre), pstep in pc:
         pick_h = float(g[2]) - (o_b[2] - bo)                   # picking pads over the item's bottom
-        lc = [c for rst in _recv_steps(g0, ho_w, stance0, size, pstep, pick_h) for c in _grasp_candidates(rst, stance0)]
-        if not lc:
-            raise PlanError("handover: no grasp of the item in the air for the receiving hand")
+        lc, rkind = [], {}
+        for rst in _recv_steps(g0, ho_w, stance0, size, pstep, pick_h):
+            for c in _grasp_candidates(rst, stance0):
+                lc.append(c)
+                rkind[tuple(np.round(c[0], 4))] = rst["grasps"][0]["kind"]
+        if not lc:          # this picking grasp leaves the receiving hand nowhere to go: try the next one
+            errs.append(f"pick at {pick_h:.3f} m: no room for the receiving hand")
+            continue
         for rpath in AR.branches(g, Rc, [pre], q0, n=HO_SEEDS)[:HO_BRANCHES]:
             gh = g + d_ho                                                 # right hand at the handover
             try:
@@ -149,9 +178,12 @@ def plan_handover(plan: dict, block: List[dict], stance0, q0, home, log):
                 rwhat = "retreat"
                 zd = np.asarray(Rc.as_matrix()[:, 2], float)      # the hand's own approach axis
                 r_back = r_home = None
-                for pts in ([gh, gh - zd * HO_RETREAT_M, gh - zd * HO_RETREAT_M - [0.0, 0.0, HO_RETREAT_M]],
+                # back off along the hand's own approach axis, then up and away -- a hand that came from above is
+                # already clear once it has risen, one that came in level still has to leave the item's level
+                up = [0.0, 0.0, 0.0] if abs(float(zd[2])) > 0.5 else [0.0, 0.0, HO_RETREAT_M]
+                for pts in ([gh, gh - zd * HO_RETREAT_M, gh - zd * HO_RETREAT_M + up],
                             [gh, gh - zd * HO_RETREAT_M],
-                            [gh, gh - [0.0, HO_RETREAT_M, 0.0], gh - [0.0, HO_RETREAT_M, -HO_RETREAT_M]]):
+                            [gh, gh - [0.0, HO_RETREAT_M, 0.0], gh - [0.0, HO_RETREAT_M, 0.0] + [0.0, 0.0, HO_RETREAT_M]]):
                     try:
                         r_back = AR.chain(r_up[-1], pts, Rc)
                         r_home = AR.interp(r_back[-1], home)
@@ -177,15 +209,25 @@ def plan_handover(plan: dict, block: List[dict], stance0, q0, home, log):
                     try:
                         what = "approach"
                         l_app = AL.interp(q0, lpath[0])
-                        what = "carry"
-                        l_carry = AL.chain(lpath[-1], [gl, gl + [0, 0, HO_LIFT_M],
-                                                       gt + [0, 0, HO_LIFT_M], gt], Rl)
-                        what = "retreat"
-                        l_back = AL.chain(l_carry[-1], [gt, gt + [0.0, 0.0, HO_RETREAT_M]], Rl)
-                        what = "home"
-                        l_home = AL.interp(l_back[-1], home)
                     except PlanError as e:
-                        errs.append(f"left {what}: {e}"[:110])
+                        errs.append(f"left approach: {e}"[:110])
+                        continue
+                    l_carry = None
+                    for yaw in HO_CARRY_YAWS_DEG:
+                        Rt = R_z(yaw) * Rl          # turn about the vertical while lifting away from the handover
+                        try:
+                            what = "carry"
+                            l_carry = AL.chain(lpath[-1], [gl, gl + [0, 0, HO_LIFT_M],
+                                                           gt + [0, 0, HO_LIFT_M], gt], Rt, R0=Rl)
+                            what = "retreat"
+                            l_back = AL.chain(l_carry[-1], [gt, gt + [0.0, 0.0, HO_RETREAT_M]], Rt)
+                            what = "home"
+                            l_home = AL.interp(l_back[-1], home)
+                            break
+                        except PlanError as e:
+                            errs.append(f"left {what} (turn {yaw:+.0f}): {e}"[:110])
+                            l_carry = None
+                    if l_carry is None:
                         continue
                     out, q = [], np.asarray(q0, float)
 
@@ -202,8 +244,10 @@ def plan_handover(plan: dict, block: List[dict], stance0, q0, home, log):
                             _grip("open", 3), seg("ho_give_back", AR, r_back), seg("ho_give_home", AR, r_home),
                             seg("ho_place", AL, l_carry), _both("open", 3),
                             seg("ho_recv_back", AL, l_back), seg("ho_recv_home", AL, l_home, slow=False)]
-                    log(f"[bim2] handover {g0.get('obj')}: right {np.round(g, 3).tolist()} -> midline "
-                        f"{np.round(gh, 3).tolist()}, left release {np.round(gt, 3).tolist()}")
+                    log(f"[bim2] handover {g0.get('obj')}: pick {pstep['grasps'][0]['kind']} "
+                        f"{np.round(g, 3).tolist()} -> midline {np.round(gh, 3).tolist()}, receive "
+                        f"{rkind[tuple(np.round(gl, 4))]} {np.round(gl, 3).tolist()}, release "
+                        f"{np.round(gt, 3).tolist()}")
                     return out, list(stance0), np.asarray(q, float)
     from collections import Counter
     kinds = Counter(x.split(":")[0] for x in errs)
