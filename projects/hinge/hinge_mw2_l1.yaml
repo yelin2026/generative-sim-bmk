@@ -14,7 +14,6 @@ scene:
   enable_collisions: true
   freeze_props: true
   sim_support: false
-  provided: {scene_meta: "{assets_root}/background/sandbox/table_only/scene_meta.json"}
 assets:
   - {id: mw_hall, path: "{assets_root}/simready/scenes/qiyu/8_office_hallway/objects/8_office_hallway_microwave/asset.usda",
      provided: {annotation: {category: microwave, name_zh: 微波炉, aliases: [microwave, microwave oven]}}}
