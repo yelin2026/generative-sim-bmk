@@ -1329,8 +1329,8 @@ class Arm:
         if not k:
             return False
         np = self.np
-        h, u, W, z0, z1, m = k["h"], k["u"], k["W"], k["z0"], k["z1"], k["m"]
-        v = np.array([-u[1], u[0]])
+        h, u0, sg, W, z0, z1, m, amax = k["h"], k["u0"], k["sign"], k["W"], k["z0"], k["z1"], k["m"], k["a_max"]
+        v0 = np.array([-u0[1], u0[0]])
         qs = list(qs)
         for q in qs[::1 if len(qs) <= 120 else 2]:
             L = self.link_points(q)
@@ -1340,8 +1340,13 @@ class Arm:
                     if not (z0 - m <= pt[2] <= z1 + m):
                         continue
                     d = pt[:2] - h
-                    r = float(d @ u)
-                    if -m <= r <= W + m and abs(float(d @ v)) <= m:
+                    r = float(np.linalg.norm(d))
+                    if r > W + m:
+                        continue
+                    # the door is somewhere in [0, a_max]: keep out of the whole wedge it may be in
+                    ang = sg * math.degrees(math.atan2(float(d @ v0), float(d @ u0)))
+                    dd = math.degrees(m / max(r, 0.05))
+                    if -dd <= ang <= amax + dd:
                         return True
         return False
 
@@ -2196,7 +2201,9 @@ DOOR_CLEAR_M = (0.08, 0.16, 0.24)   # heights above the open leaf's top edge tri
 
 
 def door_slab(s, stance, deg, margin=0.055):
-    """the open leaf as a keep-out slab in the base frame: hinge, outward direction at `deg`, length, z range"""
+    """the leaf's swept wedge as a keep-out volume in the base frame. The door is somewhere in [0, deg] - the arc
+    the handle pull actually achieved varies run to run (12-12: 31, 42, 43 deg on the same plan) - so the arm must
+    stay out of the whole wedge, not just the plane at the planned angle."""
     import numpy as np
     h = s["handle"]
     hinge = np.asarray(h["hinge_xy"][:2], float)
@@ -2207,44 +2214,75 @@ def door_slab(s, stance, deg, margin=0.055):
     u0 = v - float(v @ n) * n
     W = float(np.linalg.norm(u0))
     u0 = u0 / max(1e-9, W)
-    a = math.radians(float(h.get("sign", 1.0)) * float(deg))
-    c, sn = math.cos(a), math.sin(a)
-    u = np.array([c * u0[0] - sn * u0[1], sn * u0[0] + c * u0[1]])
     hb = _yaw_to_base(stance, [float(hinge[0]), float(hinge[1]), 0.0])[:2]
     yaw = math.radians(float(stance[2]))
     cy, sy = math.cos(yaw), math.sin(yaw)
-    ub = np.array([cy * u[0] + sy * u[1], -sy * u[0] + cy * u[1]])          # world direction -> base frame
+    ub = np.array([cy * u0[0] + sy * u0[1], -sy * u0[0] + cy * u0[1]])      # closed direction, base frame
     z1 = _yaw_to_base(stance, [0.0, 0.0, float(s["top_z"])])[2]
     z0 = _yaw_to_base(stance, [0.0, 0.0, float(s.get("bottom_z", s["top_z"] - 0.30))])[2]
-    return {"h": np.asarray(hb, float), "u": ub, "W": W, "z0": z0, "z1": z1, "m": float(margin)}
+    return {"h": np.asarray(hb, float), "u0": ub, "sign": float(h.get("sign", 1.0)),
+            "W": W, "z0": z0, "z1": z1, "m": float(margin), "a_max": float(deg)}
+
+
+def _wedge_front_x(slab, n=13):
+    """the keep-out wedge's nearest edge to the robot (smallest base x it occupies)"""
+    import numpy as np
+    h, u0, sg, W = slab["h"], slab["u0"], slab["sign"], slab["W"]
+    xs = [float(h[0])]
+    for k in range(n + 1):
+        a = math.radians(sg * slab["a_max"] * k / n)
+        c, sn = math.cos(a), math.sin(a)
+        u = np.array([c * u0[0] - sn * u0[1], sn * u0[0] + c * u0[1]])
+        xs.append(float(h[0] + W * u[0]))
+    return min(xs)
+
+
+DOOR_FRONT_CLEAR_M = (0.12, 0.20)   # standoff in front of the leaf's nearest edge, tried in order
+DOOR_FRONT_X_MIN = 0.22             # never pull the hand nearer the torso than this
 
 
 def _home_over_door(arm, s, stance, q, home, log=print):
-    """fold the arm back to home WITHOUT crossing the open leaf: lift above the door's top edge, traverse at that
-    height, then settle into home. 12-12: the plain joint interpolation from the cavity to home went from 11 cm
-    BELOW the door's top edge to 12 cm above it and swept the leaf from 42 deg to its 105 deg stop, where the arm
-    can no longer reach it - the whole closing step then had nothing to push. The home hand sits 3 cm (in xy) from
-    the open leaf's free edge on this BMK, so any blind route between the two crosses it."""
+    """fold the arm back to home WITHOUT crossing the open leaf. Two shapes of route, in order: around the FRONT of
+    the door (back off to a standoff plane nearer the robot than the leaf's free edge, traverse there, then in to
+    home) and OVER its top edge. Every candidate is checked link by link against the swept wedge (Arm.hits_keepout),
+    because a route that cleared the hand still swept the leaf with the forearm (12-12)."""
     import numpy as np
-    z_top = _yaw_to_base(stance, [0.0, 0.0, float(s["top_z"])])[2]
     p0, R0 = arm.fk(q)
     p1, _ = arm.fk(np.asarray(home, float))
-    arm.keepout = door_slab(s, stance, float(s["from_deg"]))
+    slab = door_slab(s, stance, float(s["from_deg"]))
+    arm.keepout = slab
     errs = []
     try:
-        for dz in DOOR_CLEAR_M:                       # lift over the leaf, traverse at that height, settle into home
+        if arm.hits_keepout([np.asarray(q, float)]):
+            log("[primitives] arm_home: the arm starts inside the door's wedge (it must back out first)")
+        if arm.hits_keepout([np.asarray(home, float)]):
+            log("[primitives] arm_home: HOME itself is inside the door's wedge - no fold can clear it")
+        xf = _wedge_front_x(slab)
+        for d in DOOR_FRONT_CLEAR_M:                  # around the front of the leaf
+            xs = max(DOOR_FRONT_X_MIN, xf - d)
+            pts = [np.asarray(p0, float), np.array([xs, p0[1], p0[2]]),
+                   np.array([xs, p1[1], p1[2]]), np.asarray(p1, float)]
+            try:
+                route = arm.chain(q, pts, R0)
+                out = _jt(route + arm.interp(route[-1], home), "arm_home")
+                log(f"[primitives] arm_home: around the front of the door at x {xs:.2f} m")
+                return out
+            except PlanError as e:
+                errs.append(f"front {xs:.2f}: {e}"[:90])
+        z_top = _yaw_to_base(stance, [0.0, 0.0, float(s["top_z"])])[2]
+        for dz in DOOR_CLEAR_M:                       # over the top edge
             zt = z_top + dz
             pts = [np.asarray(p0, float)]
             if float(p0[2]) < zt:
                 pts.append(np.array([p0[0], p0[1], zt]))
             pts.append(np.array([p1[0], p1[1], max(zt, float(p1[2]))]))
             try:
-                up = arm.chain(q, pts, R0)
-                out = _jt(up + arm.interp(up[-1], home), "arm_home")
-                log(f"[primitives] arm_home over the door: +{dz:.2f} m over the top edge")
+                route = arm.chain(q, pts, R0)
+                out = _jt(route + arm.interp(route[-1], home), "arm_home")
+                log(f"[primitives] arm_home: over the door, +{dz:.2f} m above its top edge")
                 return out
             except PlanError as e:
-                errs.append(f"+{dz:.2f}: {e}"[:90])
+                errs.append(f"over +{dz:.2f}: {e}"[:90])
         try:
             out = _jt(arm.interp(q, home), "arm_home")
             log("[primitives] arm_home: the plain fold clears the open door")
@@ -2253,7 +2291,7 @@ def _home_over_door(arm, s, stance, q, home, log=print):
             errs.append(f"plain: {e}"[:90])
     finally:
         arm.keepout = None
-    log(f"[primitives] arm_home: no route clears the open door ({'; '.join(errs[:3])}); folding anyway")
+    log(f"[primitives] arm_home: no route clears the open door ({'; '.join(errs[:4])}); folding anyway")
     return _jt(arm.interp(q, home), "arm_home")
 
 
