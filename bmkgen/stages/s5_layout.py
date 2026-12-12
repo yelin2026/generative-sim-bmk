@@ -515,6 +515,13 @@ class World:
         for s in self.meta.surfaces:
             if s.name == name:
                 return s
+        # s2 lets the LLM name surfaces (name_surfaces), so the same table is "S03" with the LLM off and
+        # "conference_table" with it on. A project binds src: S03 and keeps working only until s2 re-runs -- 12-12,
+        # adding two assets to dt_cloth_in re-ran s1b, which re-ran s2, and every draw died on "surface 'S03' not in
+        # scene_meta" with the layout untouched. The code id is the stable key and s2 already stores it.
+        for s in self.meta.surfaces:
+            if str(((self.extra.get("surfaces") or {}).get(s.name) or {}).get("id") or "") == name:
+                return s
         h = (hints or {}).get(name)
         if h:
             from shapely.geometry import Point, Polygon
