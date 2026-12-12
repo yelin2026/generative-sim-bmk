@@ -16,8 +16,8 @@ scene:
   provided: {scene_meta: "{assets_root}/bmkgen_out/mk_a2_tbl_g2m/artifacts/s2_scene/scene_meta.json"}
 assets:
   # RoboDojo T 形块 ×2.5（0.20 × 0.15 × 0.0375 m，0.25 kg）和 T 形目标标记 ×2.5（薄片，嵌平在桌面里）
-  - {id: t_red, path: "{assets_root}/objects/push_sweep/wood_t/asset.usda", keep_colliders: true}
-  - {id: t_mark, path: "{assets_root}/objects/push_sweep/t_mark/asset.usda", keep_colliders: true}
+  - {id: t_red, path: "{assets_root}/objects/push_sweep/wood_t_s/asset.usda", keep_colliders: true}
+  - {id: t_mark, path: "{assets_root}/objects/push_sweep/t_s_mark/asset.usda", keep_colliders: true}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
@@ -39,9 +39,9 @@ tasks:
         fixed:
           # 站位：桌子北沿外 0.45 m，正对桌心（世界系 x 向右、y 向北；-90° = 朝向 -y）
           stance: [-0.81, -2.22, -90.0]
-          at: {t_red: [0.60, -0.35, 90.0], t_mark: [0.64, -0.12, 0.0]}
+          at: {t_red: [0.60, -0.33, 90.0], t_mark: [0.63, -0.14, 0.0]}
           sink: [t_mark]        # 标记是薄片：顶面与桌面齐平，推过去不会被边沿卡住
-        goal: [0.64, -0.12, 0.0]   # 站位系：平移 28 cm + 转 90°
+        goal: [0.63, -0.14, 0.0]   # 站位系：平移 28 cm + 转 90°
         # 实测的推动可达带（tools/probe_contact.py，12-11）：手指只在这块区域里能下压推动
         bounds: [[0.56, -0.48], [0.70, -0.04]]   # T 块中心允许到的范围：别被推到手够不着的深处
         max_stroke_m: 0.03   # 实物比模型滑得远：每笔短一点，多测几次
