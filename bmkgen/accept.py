@@ -53,6 +53,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -724,6 +725,15 @@ class Accept:
         """replay videos of the accepted episodes (bmkgen/videos.py): per task 1 success + every failure, <out>/videos/index.html;
         a failure here does not change the acceptance result (summary is written before)"""
         p = getattr(self, "_vproc", None)
+        if p is not None and getattr(self.a, "videos_detach", False) and p.poll() is None:
+            # leave it running and let it regenerate the report on its own; the acceptance verdict is already decided
+            rep = [sys.executable, "-m", "bmkgen.cli", "bmk-report", self.project]
+            wait = f"while kill -0 {p.pid} 2>/dev/null; do sleep 10; done; exec " + " ".join(shlex.quote(str(c)) for c in rep)
+            subprocess.Popen(["sh", "-c", wait], cwd=REPO, start_new_session=True,
+                             stdout=open(self._vlog, "a"), stderr=subprocess.STDOUT)
+            self.log(f"videos: still rendering (pid {p.pid}, log {self._vlog}); the BMK report is regenerated when "
+                     f"they finish. --videos-detach was given, so the acceptance does not wait.")
+            return 0
         if p is not None:
             rc = p.wait()
             self.log(f"videos: background run ended (exit {rc}); its log:")
@@ -933,6 +943,10 @@ class Accept:
 def add_args(ap):
     ap.add_argument("project")
     ap.add_argument("--no-videos", action="store_true", help="skip the last step (replay videos, bmkgen.cli videos)")
+    ap.add_argument("--videos-detach", action="store_true",
+                    help="do not wait for the background videos: the acceptance reports its result as soon as the "
+                         "report is written, and the BMK report is regenerated when the last video lands "
+                         "(12-11 ST-1 L3: the verdict was in at 16:16, done at 16:26, all of it waiting on videos)")
     ap.add_argument("--videos-serial", action="store_true",
                     help="render the videos in their own step after export (default: in the background from select on)")
     ap.add_argument("--videos-failures", action="store_true",

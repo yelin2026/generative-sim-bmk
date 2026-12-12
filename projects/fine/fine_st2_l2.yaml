@@ -14,8 +14,8 @@ scene:
   enable_collisions: true
 assets:
   - {id: cup_big, path: "{assets_root}/objects/behavior1k_dec/coffee_cup/ckkwmj/usd/ckkwmj.usd", keep_colliders: true, provided: {annotation: {mass_kg: 0.06}}}
-  - {id: cup_mid, path: "{assets_root}/objects/behavior1k_dec/coffee_cup/ckkwmj/usd/ckkwmj.usd", keep_colliders: true, scale: 0.7, rim_grasps: {depth_m: 0.012}, provided: {annotation: {mass_kg: 0.03}}}
-  - {id: cup_small, path: "{assets_root}/objects/behavior1k_dec/coffee_cup/ckkwmj/usd/ckkwmj.usd", keep_colliders: true, scale: 0.49, rim_grasps: {body: true, depth_m: 0.012}, provided: {annotation: {mass_kg: 0.015}}}
+  - {id: cup_mid, path: "{assets_root}/objects/behavior1k_dec/coffee_cup/ckkwmj/usd/ckkwmj.usd", keep_colliders: true, scale: 0.58, rim_grasps: {body: true, depth_m: 0.012}, provided: {annotation: {mass_kg: 0.03}}}
+  - {id: cup_small, path: "{assets_root}/objects/behavior1k_dec/coffee_cup/ckkwmj/usd/ckkwmj.usd", keep_colliders: true, scale: 0.336, rim_grasps: {body: true, depth_m: 0.010}, provided: {annotation: {mass_kg: 0.012}}}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
@@ -30,13 +30,13 @@ tasks:
   capability:
     # 固定位姿（站位坐标系：前方 m、左方 m、相对朝向 deg）；同一 BMK 的 3 个 layout 共用这组数，只换资产
     - {id: st2_nest_stack, template: nest_in, src: S02,
-       bind: {objs: [cup_mid, cup_small], container: cup_big, release_dz: 0.012, hold_s: 2.0,
+       bind: {objs: [cup_mid, cup_small], container: cup_big, release_dz: 0.012, hold_s: 2.0, min_gap_m: 0.006,
               fixed: {stance: [-1.65, 1.82, 180.0], at: {cup_big: [0.72, -0.16, 0.0], cup_mid: [0.555, -0.385, 0.0], cup_small: [0.535, 0.025, 0.0]}}},
        name_zh: "ST-2 三层叠套", zh: ["把三个杯子由大到小叠套成一摞：先把中号放进大号，再把小号放进中号"],
        en: ["Stack the three cups: put the medium one into the big one, then the small one into the medium one."]}
 layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 30, irm: false}
 physics: {host: gpu8b}
-accept: {oracle: {port_base: 26800}}
+accept: {oracle: {port_base: 26800, flail_s: 30}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:
   cmd: tools/run_in_isaac.sh

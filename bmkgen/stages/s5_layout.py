@@ -2288,6 +2288,14 @@ def run(ctx) -> dict:
 def _run(ctx) -> dict:
     for k in [k for k in ctx.review.items if k.startswith("s5.")]:   # stale items of earlier runs
         ctx.review.items.pop(k)
+    from . import nest_gate            # geometry that no layout can fix: screen it before sampling (12-12)
+    bad = nest_gate.screen(ctx)
+    if bad:
+        for j, msg in enumerate(bad):
+            ctx.review.add(f"s5.nest_screen.{j}", "s5_layout", msg, source="code", blocking=True)
+            ctx.log(f"[s5] nest screen: {msg}")
+        ctx.log(f"[s5] nest screen: {len(bad)} problem(s); no layout sampled")
+        return {"ok": False, "nest_screen": bad, "tasks": 0}
     w = World(ctx)
     tasks, src = load_tasks(ctx)
     if os.environ.get("BMKGEN_S5_TASKS"):    # only these tasks (comma list; bmkgen/s5_doctor.py probes)

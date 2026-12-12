@@ -705,7 +705,7 @@ def _s_put(S, tp):
 
 NEST_LIFT_CLEAR_M = 0.025   # lift: item bottom this far over the top of the stack it goes onto ...
 NEST_SAG_MARGIN_M = 0.02
-NEST_MIN_GAP_M = 0.01        # least radial clearance a nested pair must have at rest
+NEST_MIN_GAP_M = 0.01        # least radial clearance a nested pair must have at rest (bind.min_gap_m per task)
 NEST_FINGER_CLEAR_M = 0.012  # the pinched rim is released this far over the parent's rim (finger tips, not the wall)    # ... on top of how far the item hangs below the plan in the pinch (s1b grasp_hold sag)
 NEST_GAP_M = 0.04           # gap between the round items on the desk: a rim pinch puts one finger outside the rim
 NEST_XY_TOL_M = 0.012       # nest judge: the child's axis within the rest gap + this of the parent's axis
@@ -775,10 +775,11 @@ def nest_chain(S, chain, plc):
         r = nest.rest_offset(_usd(S, par), _usd(S, ch))
         if r is None:
             raise S5.SampleError(f"nest: {ch} does not enter {par} (nest.rest_offset)")
-        if r["min_gap_m"] < NEST_MIN_GAP_M:
-            s = nest.fit_scale(_usd(S, par), _usd(S, ch), NEST_MIN_GAP_M)
+        floor = float((getattr(S, "b", None) or {}).get("min_gap_m") or NEST_MIN_GAP_M)
+        if r["min_gap_m"] < floor:
+            s = nest.fit_scale(_usd(S, par), _usd(S, ch), floor)
             raise S5.SampleError(
-                f"nest: {ch} clears {par} by only {r['min_gap_m']*100:.2f} cm, under the {NEST_MIN_GAP_M*100:.1f} cm a "
+                f"nest: {ch} clears {par} by only {r['min_gap_m']*100:.2f} cm, under the {floor*100:.1f} cm a "
                 f"pinch-placed item needs" + (f"; scale {ch} to {s} of its size" if s else f"; {ch} is too wide for {par}"))
         cp = nest.profile(_usd(S, ch))
         pp = nest.profile(_usd(S, par))

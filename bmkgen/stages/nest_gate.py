@@ -135,6 +135,48 @@ def check(ctx, manifest: list) -> List[str]:
     return out
 
 
+def screen(ctx) -> List[str]:
+    """the radial clearance of every nest_in chain, before s5 samples a single layout.
+
+    12-11 ST-1 spent 96 minutes of simulation discovering that a pair with 1.5 mm of radial gap cannot be
+    pinch-placed; the answer was in the colliders all along and takes a few seconds to read. cap_tasks.nest_chain
+    raises the same SampleError, but only inside the sampling loop, after n_try attempts, with the reason buried
+    among the other reasons a sample was dropped."""
+    from .. import nest
+    from ..cap_tasks import NEST_MIN_GAP_M
+    out: List[str] = []
+    raw = getattr(ctx.p, "raw", None) or {}
+    for t in ((raw.get("tasks") or {}).get("capability") or []):
+        if t.get("template") != "nest_in":
+            continue
+        b = t.get("bind") or {}
+        floor = float(b.get("min_gap_m") or NEST_MIN_GAP_M)
+        chain = [b.get("container")] + list(b.get("objs") or [])
+        if not all(chain):
+            continue
+        usd = {a: str(ctx.art / "s0_ingest" / a / "asset.usda") for a in chain}
+        if not all(Path(u).exists() for u in usd.values()):
+            continue                      # s0 has not run yet: nothing to screen
+        for par, ch in zip(chain, chain[1:]):
+            try:
+                r = nest.rest_offset(usd[par], usd[ch])
+            except Exception as ex:  # noqa: BLE001 - an unreadable collider is a problem to report, not to raise
+                out.append(f"{t.get('id')}: {ch} in {par}: {type(ex).__name__}: {ex}")
+                continue
+            if r is None:
+                out.append(f"{t.get('id')}: {ch} does not enter {par} at all (nest.rest_offset)")
+                continue
+            g = float(r["min_gap_m"])
+            if g < floor:
+                s = nest.fit_scale(usd[par], usd[ch], floor)
+                out.append(f"{t.get('id')}: {ch} clears {par} by {g*100:.2f} cm, under the {floor*100:.1f} cm "
+                           f"a pinch-placed item needs"
+                           + (f"; scale {ch} to {s} of its size" if s else f"; {ch} is too wide for {par}"))
+            else:
+                ctx.log(f"[s5] nest screen: {ch} clears {par} by {g*100:.2f} cm")
+    return out
+
+
 def _lift_before(steps: list, place: dict):
     for s in reversed(steps[: steps.index(place)]):
         if s.get("op") == "lift":

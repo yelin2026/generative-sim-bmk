@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import subprocess
 import shlex
 import sys
 import time
@@ -59,6 +61,31 @@ def digest(asset_dirs: Dict[str, str], robot_usd: str) -> dict:
     return {"assets": {k: _tree_sha(Path(p)) for k, p in sorted(asset_dirs.items())}, "robot": _tree_sha(Path(robot_usd))}
 
 
+def _sync_assets(host: str, rc: dict, asset_dirs: Dict[str, str], log=print) -> None:
+    """rsync the asset dirs the tests read to the devbox mirror, so a new asset is shipped instead of refused.
+
+    The remote side compares digests and gives up when they differ ("sync the mirror"). That message cost an hour on
+    12-11 (npuuir) and the first two ST-2 runs on 12-12, each time for a megabyte of USD that nobody had copied yet.
+    An unchanged dir costs rsync a stat per file."""
+    seen = set()
+    for src in sorted(set(asset_dirs.values())):
+        d = os.path.dirname(src.rstrip("/")) if os.path.isfile(src) else src.rstrip("/")
+        if d in seen or not os.path.exists(d):
+            continue
+        seen.add(d)
+        dst = _remap(d, rc["path_map"])
+        if dst == d:                      # not under a mirrored root: nothing to sync
+            continue
+        t0 = time.time()
+        r = subprocess.run(["rsync", "-a", "--timeout=180", d + "/", f"{host}:{dst}/"],
+                           capture_output=True, text=True)
+        if r.returncode:
+            log(f"[s1b] mirror sync {os.path.basename(d)} -> {host} failed ({r.stderr.strip()[:200]}); "
+                f"the remote digest check will decide")
+        elif time.time() - t0 > 2:
+            log(f"[s1b] mirror sync {os.path.basename(d)} -> {host} ({time.time() - t0:.0f} s)")
+
+
 def run(ctx, jobs: List[dict], cfg: dict, log=print) -> List[dict]:
     """jobs: the per-chunk job dicts s1b would hand to physics_tests locally (container paths). Returns their result
     dicts (paths mapped back to the local out dir); raises on any failure (the caller then runs locally)."""
@@ -88,6 +115,7 @@ def run(ctx, jobs: List[dict], cfg: dict, log=print) -> List[dict]:
     asset_dirs = {a["id"]: a["path"] for a in ctx.p.assets if a.get("id") in ids and a.get("path")}
     robot = _remap(jobs[0]["rig"]["usd"], [[ASSETS_CTR, ASSETS_HOST]]) if jobs and jobs[0].get("rig", {}).get("usd") else ""
     want = digest(asset_dirs, str(robot))
+    _sync_assets(host, rc, asset_dirs, log)
     entries.append(("digest_in.json", json.dumps({"want": want, "asset_dirs": {k: _remap(v, rc["path_map"]) for k, v in asset_dirs.items()},
                                                   "robot": _remap(str(robot), rc["path_map"])}).encode()))
     need = int(cfg.get("gpu_free_mb", 14000))
