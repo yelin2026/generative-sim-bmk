@@ -77,6 +77,7 @@ def _sync_assets(host: str, rc: dict, asset_dirs: Dict[str, str], log=print) -> 
         if dst == d:                      # not under a mirrored root: nothing to sync
             continue
         t0 = time.time()
+        subprocess.run(["ssh", host, "mkdir", "-p", dst], capture_output=True, text=True)   # rsync will not make the parents
         r = subprocess.run(["rsync", "-a", "--timeout=180", d + "/", f"{host}:{dst}/"],
                            capture_output=True, text=True)
         if r.returncode:

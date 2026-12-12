@@ -13,8 +13,8 @@ scene:
   flat_supports: true
   enable_collisions: true
 assets:
-  - {id: cup_big, path: "{assets_root}/objects/behavior1k_dec/plant_pot/gtnmis/usd/gtnmis.usd", keep_colliders: true, provided: {annotation: {mass_kg: 0.5}}}
-  - {id: cup_mid, path: "{assets_root}/objects/behavior1k_dec/plant_pot/gtnmis/usd/gtnmis.usd", keep_colliders: true, scale: 0.58, rim_grasps: {depth_m: 0.016}, provided: {annotation: {mass_kg: 0.16}}}
+  - {id: cup_big, path: "{assets_root}/objects/behavior1k_dec/plant_pot/gtnmis/usd/gtnmis.usd", keep_colliders: true, provided: {annotation: {mass_kg: 0.4}}}
+  - {id: cup_mid, path: "{assets_root}/objects/behavior1k_dec/plant_pot/gtnmis/usd/gtnmis.usd", keep_colliders: true, scale: 0.58, rim_grasps: {depth_m: 0.024}, provided: {annotation: {mass_kg: 0.08}}}
   - {id: cup_small, path: "{assets_root}/objects/behavior1k_dec/plant_pot/gtnmis/usd/gtnmis.usd", keep_colliders: true, scale: 0.336, rim_grasps: {body: true, depth_m: 0.012}, provided: {annotation: {mass_kg: 0.06}}}
 robot:
   id: g2_crsb_90d
