@@ -1,92 +1,162 @@
-"""What working a hinged door on this robot has taught us, written down so the next one does not re-learn it.
+"""What building these benchmarks has taught us, written down so the next one does not re-learn it.
 
-Every rule here was measured, and each carries the measurement that produced it. They are used three ways:
-  * as defaults, where the rule has no downside (a hinged container is always pinned; a door is opened by its
-    handle and shut with the fingertips),
-  * as the prior the planning agent is given (bmkgen/hinge_agent.py), so its candidates start from what is known,
-  * as the explanations the checks print (bmkgen/door_card.py, bmkgen/layout_check.py).
+Two layers. "any" rules are about how to find a working design at all, and hold for any task family; "hinge"
+rules are about doors. Every rule carries the run that produced it - add one only with its measurement, because
+a rule nobody measured is a guess that will outlive the person who guessed it.
 
-Add a rule only with the run that showed it. A rule that was never measured belongs in a comment, not here.
+Used three ways: as defaults where a rule has no downside, as the prior the planning agent is given
+(bmkgen/hinge_agent.py), and as the explanations the checks print. `bmkgen playbook [--family hinge]`.
 """
 from __future__ import annotations
 
-from typing import List
+from typing import List, Optional
 
 RULES: List[dict] = [
-    {"id": "pin_the_body",
+    # ---------------------------------------------------------------- method: any task family
+    {"family": "any", "id": "check_before_simulating",
+     "when": "a new asset or a new layout",
+     "do": "answer with geometry first (bmkgen door-check / layout-check / probe), simulate second",
+     "why": "a simulation round is about ten minutes, these are seconds",
+     "seen": "12-10/11 three dead ends - no handle, cavity too low, no feasible stance - each cost sim rounds and "
+             "each is a one-line answer from a check"},
+    {"family": "any", "id": "sweep_what_is_enumerable",
+     "when": "a parameter has few values and a cheap test",
+     "do": "scan them all; never write a rule for it and never ask a model to guess",
+     "why": "a scan is exhaustive and always right",
+     "seen": "12-11 an arm rule written from the microwave was wrong on the fridge; the arm x angle scan takes "
+             "seconds and settled both"},
+    {"family": "any", "id": "escalate_out_of_knobs",
+     "when": "a simulation failure whose cause is outside the knobs at hand",
+     "do": "stop and hand it up with the evidence, do not spend more rounds",
+     "why": "retuning the wrong knob cannot succeed, however many rounds it gets",
+     "seen": "12-11 the repair agent spent nine rounds of ten minutes on grasp knobs while the door was never "
+             "opening at all"},
+    {"family": "any", "id": "discriminating_test",
+     "when": "two hypotheses explain the same failure",
+     "do": "change one judged threshold or one setting so the outcomes differ, and run that",
+     "why": "it ends the argument in one round instead of several",
+     "seen": "12-12 lowering the judged open angle to 5 deg proved the fridge door never moved at all; unpinning "
+             "proved the gripper never held the bar, because a held bar would have dragged the body"},
+    {"family": "any", "id": "measure_each_half",
+     "when": "a compound action (open and shut, pick and place)",
+     "do": "time and test the halves separately - they can want opposite strategies",
+     "why": "one strategy for both is a coincidence, not a design",
+     "seen": "12-12 a handle arc opens in 20 s but fights you shut; a fingertip push shuts cleanly but takes "
+             "308 s to open"},
+    {"family": "any", "id": "read_the_metric",
+     "when": "a diagnosis quotes a number",
+     "do": "check what it measures before acting on it",
+     "why": "a plausible number pointed at the wrong cause costs a day",
+     "seen": "12-11 'the body moved 0.12 m' was the bounding box of the opening door, not the body sliding"},
+    {"family": "any", "id": "ship_the_code_you_ran",
+     "when": "running on a simulation host",
+     "do": "the batch snapshots git HEAD; uncommitted work needs BMKGEN_SNAPSHOT_PATCHES, or commit it",
+     "why": "otherwise the host silently runs the old code",
+     "seen": "12-10 the first accept ran without the new primitive and failed on it"},
+    {"family": "any", "id": "stale_control_sockets",
+     "when": "devbox workers sit in 'starting' and ssh hangs",
+     "do": "move ~/.ssh/cm-dev@<ip>-22 aside (do not kill it - other sessions share it) and retry",
+     "why": "a dead multiplexed master blocks every new session",
+     "seen": "12-10 three acceptances sat an hour with no run dirs on the host"},
+    {"family": "any", "id": "count_do_not_guess_thresholds",
+     "when": "deciding when a tool or an agent is worth running",
+     "do": "log per BMK: first round passed, rounds used, the margins the offline checks gave, which grasp; set "
+           "the threshold from those rows (bmkgen probe stats)",
+     "why": "difficulty guessed up front is wrong in both directions",
+     "seen": "12-11 radial clearance separated successes (1.2-3.8 cm) from failures (0.15-0.34 cm); rim thickness "
+             "had no signal at all"},
+
+    # ---------------------------------------------------------------- hinged doors
+    {"family": "hinge", "id": "pin_the_body",
      "when": "any hinged container",
-     "do": "pin it (bind.fix_art, on by default; bind.fix_kg to raise the root mass, 1200 kg by default)",
+     "do": "pin it (bind.fix_art, on by default; bind.fix_kg raises the root mass, 1200 kg by default)",
      "why": "a door cannot be worked at all if operating it pushes the body away",
-     "seen": "12-10 the door push shoved a 12.9 kg microwave 0.21 m; 12-12 shutting the door still shoved it "
-             "0.15 m at a 200 kg pin"},
-    {"id": "open_by_handle_shut_by_push",
+     "seen": "12-10 the door push shoved a 12.9 kg microwave 0.21 m; 12-12 shutting it still shoved it 0.15 m at "
+             "a 200 kg pin"},
+    {"family": "hinge", "id": "open_by_handle_shut_by_push",
      "when": "the door has a pull bar (door-check: grip_d > 0)",
-     "do": "open with one handle arc, shut with a fingertip push (bind.push_open false + bind.close_push true)",
-     "why": "that is also how a person works a microwave - pull it open, push it shut",
-     "seen": "12-12 one handle arc opened in 20 s and never failed; a fingertip push open took 308 s and left no "
-             "episode for the rest; re-grasping the handle on the OPEN door fought it (tracking error 0.39), "
-             "shoved the body and spent the episode"},
-    {"id": "no_bar_no_task",
+     "do": "open with one handle arc, shut with a fingertip push (push_open false + close_push true, the default)",
+     "why": "that is how a person works a microwave - pull it open, push it shut",
+     "seen": "12-12 the arc opened in 20 s and never failed; a push open took 308 s; re-grasping the handle on "
+             "the OPEN door to shut it fought the door (tracking error 0.39) and spent the episode"},
+    {"family": "hinge", "id": "no_bar_no_task",
      "when": "door-check reports grip_d 0",
      "do": "drop the asset, do not tune anything",
      "why": "a parallel gripper has nothing to hold on a flat panel",
-     "seen": "12-11/12 the mini fridge never moved its door; unpinned, the compact fridge's body was not even "
-             "dragged, so the bar was never held"},
-    {"id": "rigid_arc_limit",
+     "seen": "12-11/12 the mini fridge never moved its door; unpinned, the compact fridge's body was not dragged "
+             "either, so its bar was never held"},
+    {"family": "hinge", "id": "rigid_arc_limit",
      "when": "choosing the opening angle",
-     "do": "scan arms x angles (bmkgen layout-check) and take the largest angle with stances; expect about 60 deg "
-           "to be the ceiling on the G2",
-     "why": "a rigid handle arc past that leaves the wrist no solution, and the scan is seconds",
-     "seen": "12-11/12 85 and 70 deg had an empty card on both fridges and the microwave; 45 deg gave 4-11 stances"},
-    {"id": "measure_the_arm",
+     "do": "scan arms x angles (layout-check) and take the largest angle that has stances; about 60 deg is the "
+           "ceiling on the G2",
+     "why": "a rigid arc past that leaves the wrist no solution",
+     "seen": "12-11/12 85 and 70 deg had an empty card on both fridges and the microwave; 45 deg gave 4-11"},
+    {"family": "hinge", "id": "measure_the_arm",
      "when": "choosing which arm works the door",
-     "do": "scan both (layout-check) - never derive it from which side the hinge is on",
+     "do": "scan both - never derive it from which side the hinge is on",
      "why": "the right answer flips between assets",
-     "seen": "12-11 the microwave wanted the arm opposite the hinge, the fridge the one on the hinge side; a rule "
-             "written from the first was wrong on the second"},
-    {"id": "item_beyond_the_hinge",
+     "seen": "12-11 the microwave wanted the arm opposite the hinge, the fridge the one on the hinge side"},
+    {"family": "hinge", "id": "item_beyond_the_hinge",
      "when": "placing the item on the surface",
-     "do": "put it past the hinge, outside the door's swept circle, and within reach of the loading stance",
-     "why": "the door sweeps the whole quadrant in front of the free edge",
-     "seen": "12-12 on the cupboard 22 stances could open the door and reach the goal and none could reach the "
-             "item until it moved beyond the hinge"},
-    {"id": "goal_near_the_mouth",
+     "do": "past the hinge, outside the door's swept circle, within reach of the loading stance",
+     "why": "the door sweeps the whole quadrant in front of its free edge",
+     "seen": "12-12 on the cupboard 22 stances opened the door and reached the goal, none reached the item until "
+             "it moved beyond the hinge"},
+    {"family": "hinge", "id": "goal_near_the_mouth",
      "when": "choosing where inside the cavity the item goes",
-     "do": "put the goal just inside the mouth, not at the middle of the cavity",
-     "why": "the middle of a 0.4 m deep cavity is outside the arm's reach band",
-     "seen": "12-11 the mini fridge goal sat 0.77 m from the robot against a 0.70 m band"},
-    {"id": "two_stances",
+     "do": "just inside the mouth, not the middle of the cavity",
+     "why": "the middle of a deep cavity is outside the arm's reach band",
+     "seen": "12-11 a goal 0.77 m from the robot against a 0.70 m band"},
+    {"family": "hinge", "id": "two_stances",
      "when": "no single stance both swings the door and reaches the cavity",
-     "do": "let the robot step: the template opens from the door stance and loads from a second one",
+     "do": "let the robot step: open from the door stance, load from a second one",
      "why": "the standoff an arc needs and the reach a cavity needs do not overlap on a 1.0 x 0.6 m table",
-     "seen": "12-11 every single-stance layout failed on one or the other, for the microwave and both fridges"},
-    {"id": "top_grasp_fits",
+     "seen": "12-11 every single-stance layout failed on one or the other, on the microwave and both fridges"},
+    {"family": "hinge", "id": "top_grasp_fits",
      "when": "the cavity is low",
-     "do": "take a short item from above (bind.side_grasp false); a level side grasp only as a last resort",
+     "do": "take a short item from above (side_grasp false); a level side grasp only as a last resort",
      "why": "a level side grasp shoves a free-standing item over before the fingers close",
-     "seen": "12-11 a 13.5 cm bottle moved 0.26 m at the grip in a 0.19 m microwave cavity; the 6.2 cm cup is "
-             "taken from above in the same cavity"},
-    {"id": "long_episode",
+     "seen": "12-11 a 13.5 cm bottle moved 0.26 m at the grip in a 0.19 m cavity; a 6.2 cm cup goes in from above"},
+    {"family": "hinge", "id": "long_episode",
      "when": "two stances plus a closing move",
      "do": "give the task at least 660 s",
      "why": "the robot walks the gap twice and works the door twice",
      "seen": "12-12 the close began at 420 s and the episode ended on top of it, every earlier checkpoint met"},
-    {"id": "check_before_simulating",
-     "when": "a new container or a new layout",
-     "do": "run `bmkgen door-check <usd>` and `bmkgen layout-check <project>` first",
-     "why": "they answer in seconds what a simulation round answers in ten minutes",
-     "seen": "12-10/11 three dead ends (no handle, cavity too low, no feasible stance) each cost sim rounds and "
-             "are each a one-line answer from the checks"},
+    {"family": "hinge", "id": "watch_the_right_joint",
+     "when": "the asset has more than one door",
+     "do": "check that the judged joint ($art.door = the first movable joint in USD order) is the one worked",
+     "why": "the judge will happily watch a door nobody touches",
+     "seen": "12-12 the compact fridge has a fridge and a freezer door; USD order put the right one first, but "
+             "nothing guaranteed it"},
+    {"family": "hinge", "id": "asset_can_be_unstable",
+     "when": "physics fails before the task even starts",
+     "do": "look for NaN joints in s7 and tiny colliders in the asset before blaming the design",
+     "why": "millimetre-scale collision parts blow articulations up",
+     "seen": "12-12 the oak cupboard went NaN pinned and unpinned alike; its colliders include 3-5 mm shelf pins, "
+             "hanger hooks and wall bearings"},
+    {"family": "hinge", "id": "hinge_stiffness_is_calibrated",
+     "when": "tempted to soften a hinge so the door opens more easily",
+     "do": "do not - s1b calibrated it, and 'too light' is one of its tests",
+     "why": "a sealed fridge door that opens at 4 N is wrong, and the grasp is what has to change",
+     "seen": "12-12 lowering the fridge hinge to 1.5 N*m failed the door-force test; it needs 8 N at the handle"},
+    {"family": "hinge", "id": "origin_is_not_the_centre",
+     "when": "placing a container on a surface",
+     "do": "read lo/hi from the asset - the origin can be at its back face - and keep 4-6 cm from the edge plus a "
+           "6 cm gap to the item",
+     "why": "an overhang fails the placement check with no useful message",
+     "seen": "12-12 the cupboard hung over the table edge twice before its origin was read"},
 ]
 
 
-def text(ids: List[str] | None = None) -> str:
-    """the playbook as prose, for an agent prompt or the console"""
+def text(family: Optional[str] = None, ids: Optional[List[str]] = None) -> str:
+    """the playbook as prose, for an agent prompt or the console. family: also includes the 'any' rules."""
     out = []
     for r in RULES:
         if ids and r["id"] not in ids:
             continue
-        out.append(f"- {r['id']}: when {r['when']}, {r['do']}. {r['why']} (seen: {r['seen']})")
+        if family and r["family"] not in (family, "any"):
+            continue
+        out.append(f"- [{r['family']}] {r['id']}: when {r['when']}, {r['do']}. {r['why']} (seen: {r['seen']})")
     return "\n".join(out)
 
 
@@ -94,13 +164,15 @@ def main(argv=None):
     import argparse
     import json
     ap = argparse.ArgumentParser(prog="bmkgen playbook",
-                                 description="what working a hinged door on this robot has taught us")
+                                 description="what building these benchmarks has taught us, with the runs behind it")
+    ap.add_argument("--family", help="hinge, ... ('any' rules are always included)")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     if a.json:
-        print(json.dumps(RULES, indent=1, ensure_ascii=False))
+        rules = [r for r in RULES if not a.family or r["family"] in (a.family, "any")]
+        print(json.dumps(rules, indent=1, ensure_ascii=False))
     else:
-        print(text())
+        print(text(a.family))
     return 0
 
 

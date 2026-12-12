@@ -113,6 +113,7 @@ def main(argv=None):
     x.add_argument("--pick", help="json file {task: [layout, ...]}: only these base layouts (written by accept)")
     x.add_argument("--install", action="store_true", help="install into this machine's evaluate_sim_bmk / genie_sim / assets")
     pb = sub.add_parser("playbook", help="what working a hinged door on this robot has taught us")
+    pb.add_argument("--family", help="hinge, ... (the general rules are always included)")
     pb.add_argument("--json", action="store_true")
     hp = sub.add_parser("hinge-plan", help="agent-proposed designs for an open-put-close task, scored by the cheap checks")
     hp.add_argument("project")
@@ -167,7 +168,7 @@ def main(argv=None):
         sys.exit(export_eval.install_local(a.project, info) if a.install else 0)
     if a.cmd == "playbook":
         from . import playbook
-        sys.exit(playbook.main(["--json"] if a.json else []))
+        sys.exit(playbook.main((["--family", a.family] if a.family else []) + (["--json"] if a.json else [])))
     if a.cmd == "hinge-plan":
         from . import hinge_agent
         argv2 = [a.project] + (["--task", a.task] if a.task else []) + ["-n", str(a.n)] \

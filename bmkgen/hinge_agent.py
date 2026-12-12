@@ -167,7 +167,7 @@ def plan(project: str, task: Optional[str], ask: Callable, n: int = 5) -> dict:
     ev = evidence(project, task)
     task = ev["task"]
     from . import playbook
-    prompt = ("PLAYBOOK (measured on earlier hinge BMKs):\n" + playbook.text() + "\n\n"
+    prompt = ("PLAYBOOK (measured on earlier hinge BMKs):\n" + playbook.text("hinge") + "\n\n"
               + "Current design and what the checks say about it:\n"
               + json.dumps(ev, indent=1, ensure_ascii=False, default=str)[:12000]
               + f"\n\nPropose up to {n} candidate designs.")
