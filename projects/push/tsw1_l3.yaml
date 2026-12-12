@@ -16,7 +16,7 @@ scene:
 assets:
   # RoboDojo 手扫帚 25 cm（抓柄）和塑料簸箕 28 × 18 cm（固定不动，口朝机器人右手一侧）
   # SimReady 白板擦当扫具 + RoboDojo 簸箕 + BEHAVIOR 木骰子 4 cm
-  - {id: broom, path: "{assets_root}/simready/real2sim_7b382cae1a8785d9a982f7faddbcfc19/asset.usdz",
+  - {id: broom, path: "{assets_root}/objects/push_sweep/broom_flat/asset.usda",
      provided: {annotation: {category: tool, name_zh: 白板擦, aliases: [whiteboard eraser, eraser]}}}
   - {id: pan, path: "{assets_root}/objects/robodojo/rigid/broom_shovel/robodojo_broom_shovel_00000/Aligned.usda", keep_colliders: true,
      provided: {annotation: {category: container, name_zh: 簸箕, aliases: [dustpan], mass_kg: 1.0,
@@ -43,14 +43,14 @@ tasks:
         pan: pan
         objs: [chip, chip, chip]
         n_required: 2
-        gap_m: 0.02
+        gap_m: 0.012
         pan_goal: [-0.08, 0.0]     # 目标点：簸箕中心往机器人方向 10 cm（口沿里一点）
         fixed:
           stance: [-0.81, -2.22, -90.0]
           at:
-            broom: [0.58, -0.33, 90.0]     # 长轴横放：抓得到，而且扫帚头的长边正好垂直于往前扫的方向
-            pan: [0.775, -0.10, 90.0]       # 簸箕在桌子远端、口朝机器人：从近往远扫，手一直留在可达带里
-            chip: [[0.55, -0.19, 0.0], [0.56, -0.10, 0.0], [0.55, -0.01, 0.0]]   # 骰子 4 cm，间距拉开   # 同一资产的三份：位姿列表
+            broom: [0.58, -0.33, 90.0]     # 长轴横放：抓得到，扫头朝骰子
+            pan: [0.775, -0.065, 90.0]       # 簸箕在桌子远端、口朝机器人：从近往远扫，手一直留在可达带里
+            chip: [[0.55, -0.13, 0.0], [0.56, -0.065, 0.0], [0.55, 0.0, 0.0]]   # 骰子 4 cm，间距拉开   # 同一资产的三份：位姿列表
       name_zh: "TSW-1 把筹码扫进簸箕"
       zh: ["用白板擦把桌上的骰子扫进簸箕里，不要用手去拿骰子"]
       en: ["Sweep the dice on the table into the dustpan with the eraser. Do not pick the dice up by hand."]

@@ -16,7 +16,7 @@ scene:
 assets:
   # RoboDojo 手扫帚 25 cm（抓柄）和塑料簸箕 28 × 18 cm（固定不动，口朝机器人右手一侧）
   # BEHAVIOR 木柄扫帚 0.27 m / 铁皮簸箕 0.29 m（本来就是躺平的）/ 方糖 2 cm
-  - {id: broom, path: "{assets_root}/objects/behavior1k_dec/broom/tpyvbt/usd/tpyvbt.usd", keep_colliders: true,
+  - {id: broom, path: "{assets_root}/objects/push_sweep/broom_flat/asset.usda", keep_colliders: true,
      provided: {annotation: {category: tool, name_zh: 扫帚, aliases: [broom, brush]}}}
   - {id: pan, path: "{assets_root}/objects/behavior1k_dec/dustpan/espzwv/usd/espzwv.usd", keep_colliders: true,
      provided: {annotation: {category: container, name_zh: 簸箕, aliases: [dustpan], mass_kg: 1.0,
@@ -44,11 +44,11 @@ tasks:
         objs: [chip, chip, chip]
         n_required: 2
         gap_m: 0.02
-        pan_goal: [-0.08, 0.0]     # 目标点：簸箕中心往机器人方向 10 cm（口沿里一点）
+        pan_goal: [-0.03, 0.0]     # 目标点：簸箕中心往机器人方向 10 cm（口沿里一点）
         fixed:
           stance: [-0.81, -2.22, -90.0]
           at:
-            broom: [0.58, -0.30, 90.0]     # 长轴横放：抓得到，而且扫帚头的长边正好垂直于往前扫的方向
+            broom: [0.58, -0.33, 90.0]     # 长轴横放：抓得到，扫头朝筹码
             pan: [0.74, -0.06, 90.0]       # 簸箕在桌子远端、口朝机器人：从近往远扫，手一直留在可达带里
             chip: [[0.55, -0.12, 0.0], [0.56, -0.06, 0.0], [0.55, 0.00, 0.0]]   # 这把扫帚更长，筹码位置左移 3 cm   # 同一资产的三份：位姿列表
       name_zh: "TSW-1 把筹码扫进簸箕"
