@@ -396,10 +396,22 @@ class WorkerPool:
                    f"will queue until another window frees a slot. Add a second host (--host gpu8b,{self.host}).")
 
     def start(self, k: int, wid: str = None):
+        """launch one worker on this host. A launch that fails or hangs costs this worker, never the batch: the other
+        workers keep the units moving (12-12 LIQ-1: one launch hit the 600 s timeout while another batch was syncing
+        to the same host, TimeoutExpired escaped run_workers and ended a batch with 5 queued units and 4 workers that
+        had not been tried yet - 15 min of GPUs for nothing)."""
         n = self.restarts.get(k, 0)
         wid = wid or f"w_{self.bid}_{k}" + (f"r{n}" if n else "")
-        r = subprocess.run([str(self.b.code / "tools" / "sim_host_run.sh"), "--worker", self.bid, wid[len(f"w_{self.bid}_"):]],
-                           cwd=self.b.code, env=self.b.base_env(self.host), capture_output=True, text=True, timeout=600)
+        try:
+            r = subprocess.run([str(self.b.code / "tools" / "sim_host_run.sh"), "--worker", self.bid, wid[len(f"w_{self.bid}_"):]],
+                               cwd=self.b.code, env=self.b.base_env(self.host), capture_output=True, text=True,
+                               timeout=float(os.environ.get("SIM_WORKER_START_TIMEOUT", "1800")))
+        except subprocess.TimeoutExpired:
+            self.b.log(f"worker {wid}: start timed out on {self.host} - skipping this worker, the batch goes on")
+            return None
+        except Exception as e:                      # noqa: BLE001 - ssh / env trouble is this worker's, not the batch's
+            self.b.log(f"worker {wid}: start failed on {self.host}: {e}")
+            return None
         if r.returncode != 0:
             self.b.log(f"worker {wid}: start failed rc {r.returncode}: {(r.stdout + r.stderr)[-300:]}")
             return None
@@ -1270,7 +1282,10 @@ class Batch:
                 if pending and time.time() - last_start >= min(self.a.stagger, 30) and \
                         any(u["state"] == "queued" for u in self.units.values()):
                     k, h = pending.pop(0)
-                    self.pools[h].start(k)
+                    try:
+                        self.pools[h].start(k)
+                    except Exception as e:          # noqa: BLE001 - belt and braces: one host must not end the batch
+                        self.log(f"worker start on {h} raised {e!r}: the batch goes on with the other workers")
                     last_start = time.time()
                 self.poll_workers()
                 self.gate()
