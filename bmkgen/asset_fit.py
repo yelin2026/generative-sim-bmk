@@ -20,6 +20,8 @@ import json
 from pathlib import Path
 from typing import List
 
+from . import rules
+
 DATA = Path(__file__).resolve().parent / "data" / "asset_envelope.json"
 SURFACE_TOL_M = 0.06        # a recorded bound carries to surfaces within this much of the one it was measured on
 
@@ -73,7 +75,13 @@ def check(w, task, surface_z: float, robot: str, variants: dict = None) -> List[
 def report(ctx, w, task, surface_z: float, robot: str, strict: bool = False, variants: dict = None) -> List[dict]:
     """log the breaches and file one blocking review item each; raise when strict"""
     bad = check(w, task, surface_z, robot, variants)
-    for b in bad:
+    for g in grip_check(ctx, w, task, getattr(w, "card", None)):
+        msg = f"{g['asset']} does not fit the jaw as the task's {g['role']}: {g['msg']}."
+        ctx.log(f"[asset_fit] {task.task_id}: {msg}")
+        ctx.review.add(f"s5.{task.task_id}.asset_fit.{g['check']}.{g['asset']}", "s5_layout", msg, source="code",
+                       blocking=True, evidence=g)
+        bad.append(g)
+    for b in [x for x in bad if "check" not in x]:
         as_ = f"the task's {b['role']}" if not b.get("variant_of") else f"a {b['role']} variant of {b['variant_of']}"
         msg = (f"{b['asset']} is {b['height_m']:.3f} m tall as {as_}, over the {b['max_height_m']:.3f} m "
                f"that {robot} was measured to manage on a {b['surface_z']:.2f} m surface ({b['measured']}). "
@@ -88,3 +96,96 @@ def report(ctx, w, task, surface_z: float, robot: str, strict: bool = False, var
         raise RuntimeError(f"asset_fit: {len(bad)} bound asset(s) outside the measured envelope; "
                            "re-measure with tools/asset_envelope.py or choose another asset")
     return bad
+
+
+# --------------------------------------------------------------------------------- gripper geometry
+# The envelope above is measured. These are arithmetic: the jaw opening against the asset's own sides, decided
+# before s5 draws instead of one failed grasp at a time. Every number below cost a day of oracle rounds.
+#
+# A role says what the two hands do with the asset, so the same box can be fine as something to pick up and
+# hopeless as something to hand over. Templates declare it (cap_tasks CAP_TEMPLATES[...]["fit_roles"]) and a
+# project can override it with layout.fit_roles.
+HELD_MARGIN_M = 0.020        # a receiver the other hand works on: 12-12 BIM-1, an 8.8 cm cup holder and an 8.0 cm
+                             # pen cup both closed to -0.909 (empty) and were shoved across the table, while the
+                             # 6.25 cm paper cup held. So a held receiver needs about 2 cm more room than the
+                             # GRASP_MARGIN_M a bare pick needs.
+ROLL_ROUND_TOL_M = 0.006     # |width - height| under this, lying down = a cylinder on its side
+ROLL_LONG_RATIO = 2.0        # ... and this much longer than it is thick
+ROLE_CHECKS = {
+    "grasp": ("jaw_any",),           # one hand picks it up
+    "handover": ("jaw_any", "jaw_both"),  # ... and the other takes it from the first, crossed on the other pair of faces
+    "held": ("jaw_held",),           # one hand holds it while the other works on it
+    "static": (),                    # nothing grips it (every asset is checked for rolling anyway)
+}
+
+
+def _jaw_m(card) -> float:
+    """the widest the jaws open, from the robot card (the G2 90d jaw when the card says nothing)"""
+    for g in (getattr(card, "grippers", None) or {}).values():
+        w = float(getattr(g, "max_width_m", 0.0) or 0.0)
+        if w > 0:
+            return w
+    return 0.0897
+
+
+DEFAULT_ROLES = {"obj": "grasp", "item": "grasp", "mover": "grasp"}   # what a role of that name almost always is
+
+
+def _fit_roles(ctx, task) -> dict:
+    """role -> name in ROLE_CHECKS: the usual meaning of the role name, then the template's own declaration
+    (cap_tasks CAP_TEMPLATES[...]["fit_roles"]), then layout.fit_roles"""
+    out = dict(DEFAULT_ROLES)
+    try:
+        from .cap_tasks import CAP_TEMPLATES
+        out.update((CAP_TEMPLATES.get(getattr(task, "template", "")) or {}).get("fit_roles") or {})
+    except Exception:  # noqa: BLE001 - a project with no capability templates
+        pass
+    try:
+        out.update(((ctx.p.raw.get("layout") or {}).get("fit_roles")) or {})
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def grip_check(ctx, w, task, card) -> List[dict]:
+    """every bound asset the jaw cannot do what the task needs with: [{asset, role, check, msg, ...}]"""
+    jaw = _jaw_m(card)
+    roles = _fit_roles(ctx, task)
+    out = []
+    for role, aid in (task.bindings or {}).items():
+        if not isinstance(aid, str):
+            continue
+        try:
+            sx, sy, sz = (float(v) for v in w.asset(aid).size)
+        except Exception:  # noqa: BLE001 - an asset s5 has no box for is not ours to judge
+            continue
+        lo, hi = min(sx, sy), max(sx, sy)
+        checks = ROLE_CHECKS.get(roles.get(role, ""), ())
+        if "jaw_any" in checks and lo > jaw - rules.GRASP_MARGIN_M:
+            out.append({"asset": aid, "role": role, "check": "jaw_any", "sides_m": [round(lo, 4), round(hi, 4)],
+                        "limit_m": round(jaw - rules.GRASP_MARGIN_M, 4),
+                        "msg": f"its narrowest pair of faces is {lo * 100:.1f} cm, over the "
+                               f"{(jaw - rules.GRASP_MARGIN_M) * 100:.1f} cm the jaw grips: neither hand can hold it"})
+        elif "jaw_both" in checks and hi > jaw - rules.GRASP_MARGIN_M:
+            out.append({"asset": aid, "role": role, "check": "jaw_both", "sides_m": [round(lo, 4), round(hi, 4)],
+                        "limit_m": round(jaw - rules.GRASP_MARGIN_M, 4),
+                        "msg": f"a handover needs BOTH horizontal sides inside the jaw -- one hand holds one pair of "
+                               f"faces and the other crosses it on the other pair -- and this one is "
+                               f"{lo * 100:.1f} x {hi * 100:.1f} cm"})
+        if "jaw_held" in checks and lo > jaw - HELD_MARGIN_M:
+            out.append({"asset": aid, "role": role, "check": "jaw_held", "sides_m": [round(lo, 4), round(hi, 4)],
+                        "limit_m": round(jaw - HELD_MARGIN_M, 4),
+                        "msg": f"it is {lo * 100:.1f} cm across where the holding hand grips, and a receiver held "
+                               f"while the other hand works needs to be under "
+                               f"{(jaw - HELD_MARGIN_M) * 100:.1f} cm: wider than that, the jaw shuts past it and "
+                               f"pushes it away instead"})
+        # rolling needs the round cross-section's axis HORIZONTAL: the height matches one footprint side and the
+        # other side is the long one. A can standing on the table is just as round and does not roll.
+        if abs(sz - lo) < ROLL_ROUND_TOL_M and hi > ROLL_LONG_RATIO * sz:
+            a, b_, c = sorted((sx, sy, sz))
+            out.append({"asset": aid, "role": role, "check": "rolls",
+                        "sides_m": [round(sx, 4), round(sy, 4), round(sz, 4)], "limit_m": None,
+                        "msg": f"it is a {c * 100:.0f} cm cylinder lying on its side ({a * 100:.1f} x "
+                               f"{b_ * 100:.1f} cm across): it rolls while the scene settles, and the grasp, which "
+                               f"aims at where the layout put it, then closes on air"})
+    return out
