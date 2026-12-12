@@ -37,9 +37,9 @@ SCALED = {
     "t_red": (RD / "rigid/t/robodojo_t_00000/Aligned.usda", (2.5, 2.5, 2.5), 0.25, "block", "红色 T 形块", ["red t block", "t block"]),
     "t_blue": (RD / "rigid/t/robodojo_t_00001/Aligned.usda", (2.5, 2.5, 2.5), 0.25, "block", "蓝色 T 形块", ["blue t block", "t block"]),
     # PSH-2 uses a smaller T: a 20 cm one drifts out of the arm's band while it turns (12-12)
-    "t_s_red": (RD / "rigid/t/robodojo_t_00000/Aligned.usda", (1.875, 1.875, 1.875), 0.14, "block", "红色 T 形块",
+    "t_s_red": (RD / "rigid/t/robodojo_t_00000/Aligned.usda", (1.875, 1.875, 3.0), 0.14, "block", "红色 T 形块",
                 ["red t block", "t block"]),
-    "t_s_blue": (RD / "rigid/t/robodojo_t_00001/Aligned.usda", (1.875, 1.875, 1.875), 0.14, "block", "蓝色 T 形块",
+    "t_s_blue": (RD / "rigid/t/robodojo_t_00001/Aligned.usda", (1.875, 1.875, 3.0), 0.14, "block", "蓝色 T 形块",
                  ["blue t block", "t block"]),
     "t_s_mark": (RD / "geometry/t_cushion/robodojo_t_cushion_00000/Aligned.usda", (1.875, 1.875, 1.0), 0.40, "mat",
                  "T 形目标标记", ["t outline", "target mark"]),
@@ -73,7 +73,7 @@ TRI_XS = [(-0.06, -0.035), (0.06, -0.035), (-0.06, 0.035)]              # ... an
 PROC = {
     "wall_bar_l": (BAR_L, 0.025, 0.30, (0.25, 0.25, 0.28), "block", "挡条", ["bar", "rail"]),
     "wall_bar_s": (BAR_S, 0.025, 0.12, (0.25, 0.25, 0.28), "block", "挡条", ["bar", "rail"]),
-    "wood_t_s": (T_POLY_S, 0.028, 0.14, "walnut", "block", "木纹 T 形块", ["wooden t block", "t block"]),
+    "wood_t_s": (T_POLY_S, 0.045, 0.14, "walnut", "block", "木纹 T 形块", ["wooden t block", "t block"]),
     "wood_t": (T_POLY, 0.0375, 0.25, "walnut", "block", "木纹 T 形块", ["wooden t block", "t block"]),
     "tri_green": (TRI_3060, 0.006, 0.12, (0.21, 0.58, 0.33), "block", "绿色三角尺", ["green set square", "set square"]),
     "tri_wood": (TRI_3060, 0.006, 0.12, "walnut", "block", "木纹三角尺", ["wooden set square", "set square"]),
@@ -124,8 +124,14 @@ def _scale_geom(prim, s):
         if ext:
             m.GetExtentAttr().Set([Gf.Vec3f(e[0] * s[0], e[1] * s[1], e[2] * s[2]) for e in ext])
     elif t in ("Cube", "Sphere", "Cylinder", "Capsule", "Cone"):
+        x = UsdGeom.Xformable(prim)
+        op = next((o for o in (x.GetOrderedXformOps() if x else []) if "scale" in o.GetOpName()), None)
+        if op is not None and op.Get() is not None:
+            v = op.Get()                 # the gprim carries its own scale: bake into it (non-uniform is fine here)
+            op.Set(type(v)(v[0] * s[0], v[1] * s[1], v[2] * s[2]))
+            return
         if max(s) - min(s) > 1e-9:
-            raise ValueError(f"{prim.GetPath()}: {t} needs a uniform scale, got {s}")
+            raise ValueError(f"{prim.GetPath()}: {t} without a scale op needs a uniform scale, got {s}")
         for attr in ("size", "radius", "height"):
             a = prim.GetAttribute(attr)
             if a and a.Get() is not None:
