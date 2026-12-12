@@ -36,13 +36,7 @@ assets:
              spec: {size: [0.21, 0.15], color: [0.96, 0.95, 0.92], pattern: dishtowel, stripe_rgb: [0.78, 0.12, 0.12]}},
      provided: {annotation: {category: towel, name_zh: 红白条纹擦碗巾, aliases: [dish towel, cloth, towel]},
                 physics: {params: {mass_kg: 0.02, static_friction: 0.8, dynamic_friction: 0.6}}}}
-  - {id: basket_bow, path: "{assets_root}/objects/bmkgen_dfm/bow_basket_static/bow_basket_static.usda",
-     provided: {annotation: {category: laundry_basket, name_zh: 蝴蝶结图案收纳篮, aliases: [storage basket, basket]},
-                physics: {params: {mass_kg: 0.9, static_friction: 0.6, dynamic_friction: 0.5}}}}
-  - {id: basket_laundry, path: "{assets_root}/objects/bmkgen_dfm/laundry_basket_small/laundry_basket_small.usda",
-     provided: {annotation: {category: laundry_basket, name_zh: 棕色编织收衣篓, aliases: [laundry basket, basket]},
-                physics: {params: {mass_kg: 0.8, static_friction: 0.6, dynamic_friction: 0.5}}}}
-  - {id: basket_woven, path: "{assets_root}/simready/objects/external/robowild/robowild_cc0_woven_storage_basket/asset.usdz",
+  - {id: basket_woven, path: "{assets_root}/objects/bmkgen_dfm/woven_basket_small/woven_basket_small.usda",
      provided: {annotation: {category: laundry_basket, name_zh: 编织收纳篮, aliases: [storage basket, basket]},
                 physics: {params: {mass_kg: 0.5, static_friction: 0.6, dynamic_friction: 0.5}}}}
 robot:
@@ -59,10 +53,10 @@ tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
-    - {id: bmk3_cloth_in, template: dfm_cloth_in, src: S03, bind: {obj: cloth_blue, container: basket_bow}, name_zh: "BMK-3 会议室：布放进篮子",
+    - {id: bmk3_cloth_in, template: dfm_cloth_in, src: S03, bind: {obj: cloth_blue, container: basket_woven}, name_zh: "BMK-3 会议室：布放进篮子",
        zh: ["把桌上的布放进篮子里"], en: ["Put the cloth on the table into the basket."]}
 layout: {host: gpu8b, per_task: 1, min_layouts: 3, n_try: 3000, cloth_fwd_max: 0.68, cloth_lat: [-0.02, 0.10], verify_rounds: 6,
-         asset_variants: {cloth_blue: [cloth_blue, cloth_yellow, cloth_red], basket_bow: [basket_bow, basket_laundry, basket_woven]}}
+         asset_variants: {cloth_blue: [cloth_blue, cloth_yellow, cloth_red], basket_woven: [basket_woven]}}
 physics: {host: gpu8b, local_fallback: false, allow_unverified_grasp: true}
 oracle: {abort_on_miss: false, abort_on_drop: false, physics_extremes: false, reuse_trajectories: false, port_base: 26200}
 accept: {oracle: {port_base: 26200}, bmk_layouts: 3}
