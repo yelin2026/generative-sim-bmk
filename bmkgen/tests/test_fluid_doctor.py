@@ -100,3 +100,30 @@ def test_a_receiver_the_stream_pushed_away_is_its_own_failure(tmp_path):
     c = D.classify(ev)
     assert c["type"] == "fluid_receiver_pushed"
     assert D.rule_patch({"grasps": [{}]}, c, [])["patch"] == {"pour_lip_back_m": 0.03}
+
+
+def test_evidence_that_cannot_reproduce_the_judge_stops_the_doctor(tmp_path):
+    """12-12 LIQ-2 L0: measured against the layout the water read 0.93 inside with no spill, while the judge had
+    failed the episode. A patch proposed on that would be a guess, so the doctor has to stop instead."""
+    ev = {"run_dir": _run(tmp_path, [(0.3, 0.0, 0.76)] * 100), "layout_json": _layout(), "objects": {},
+          "fluid_goal": {"min_in": 0.7, "max_spill": 0.1},
+          "result": {"failure_tags": ["too_little", "spilled", "goal_unmet:fluid_ge"], "checkpoints": {}}}
+    c = D.classify(ev)
+    assert c["type"] == "evidence_disagrees"
+    assert "evidence_disagrees" in D.NO_KNOB_TYPES
+    # the same episode measured against the live poses: a diagnosis again
+    ev["objects_world"] = {"Cup": [0.0, 0.0, 0.76], "Target": [0.42, 0.0, 0.76]}
+    assert D.classify(ev)["type"] != "evidence_disagrees"
+
+
+def test_the_goal_thresholds_come_from_the_card(tmp_path):
+    art = tmp_path / "artifacts" / "s4_tasks" / "cards"
+    art.mkdir(parents=True)
+    (art / "t.yaml").write_text(
+        "goal:\n  all:\n  - fluid_ge: {key: in_dst, min: 0.65}\n  - fluid_le: {key: spilled, max: 0.08}\n")
+    assert D._fluid_goal(tmp_path / "artifacts", "t") == {"min_in": 0.65, "max_spill": 0.08}
+    assert D._fluid_goal(tmp_path / "artifacts", "missing") == {}
+
+
+def test_the_agent_is_told_to_read_end_poses_not_the_layout():
+    assert "end pose" in D.AGENT_SYSTEM and "layout is only where it started" in D.AGENT_SYSTEM

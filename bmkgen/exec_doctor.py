@@ -19,6 +19,13 @@ per round. The doctor runs that loop, after the industry pattern (2026-12-10 sur
      by the plan builder: s6 rebuilds, s8 reruns this task / layout only, `runs` episodes); accepted when the
      success rate reaches `target`. Results feed the next round; at most `rounds` rounds.
 
+Evidence discipline (12-12, the LIQ-2 lesson): a quantity the judge measured is only reproduced here if it is
+measured the way the judge measured it - against the LIVE state of the episode, never against the layout the stage
+planned. Objects move: LIQ-2's bowl was pushed 6 cm across the table by the stream it was catching, so the water read
+93 % inside it by the layout pose and 62 % by the pose the run ended with; the judge said 62 %. Whenever the doctor
+recomputes something the judge also computed, it compares the two and reports `evidence_disagrees` instead of a
+diagnosis: a patch proposed on evidence that cannot reproduce the verdict is a guess.
+
 Output <out>/artifacts/exec_doctor/<task>/<layout>/{evidence.json, history.json, report.md}; the accepted patch stays
 as the layout's override (reproducible: every later s6 / s8 / export reads it), a rejected one is removed again.
 
@@ -211,11 +218,35 @@ def evidence(out: Path, pmap: list, task_id: str, layout: str) -> dict:
                                       **{k: r.get(k) for k in ("pass", "dropped", "slip_mm", "rot_deg", "close_push_mm")}}
                                      for i, r in enumerate(res)]}
     ev["physics"] = phys
+    ev["fluid_goal"] = _fluid_goal(art, task_id)
     ev["overrides_now"] = (_jl(art / "repair" / "oracle_overrides" / task_id / f"{layout}.json") or {}).get("overrides")
     return ev
 
 
 # ----------------------------------------------------------------------------------------------------- 2. classify
+def _fluid_goal(art: Path, task_id: str) -> dict:
+    """the card's fluid thresholds ({min_in, max_spill}), so a recomputation can be held against the judge's verdict"""
+    out: dict = {}
+    try:
+        card = yaml.safe_load((art / "s4_tasks" / "cards" / f"{task_id}.yaml").read_text()) or {}
+    except (OSError, yaml.YAMLError):
+        return out
+
+    def walk(o):
+        if isinstance(o, dict):
+            if "fluid_ge" in o and (o["fluid_ge"] or {}).get("key") == "in_dst":
+                out["min_in"] = float(o["fluid_ge"]["min"])
+            if "fluid_le" in o and (o["fluid_le"] or {}).get("key") == "spilled":
+                out["max_spill"] = float(o["fluid_le"]["max"])
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+    walk(card.get("goal"))
+    return out
+
+
 def _pose_of(name: Optional[str], layout: Optional[dict], world: Optional[dict] = None):
     """world pose of the binding's object: where it ENDED if the run says (`world`, from targets.json), else where
     the layout put it. The judge measures the water against the live pose, so a receiver the pour nudged - or one
@@ -366,6 +397,16 @@ def classify(ev: dict) -> dict:
         facts.append(f"judge: fluid goal unmet {unmet}; container moved {cmove:.2f} m; particles {ff}")
         leak = bool(ff.get("water_moved_m") is not None and cmove > 0.2 and ff["water_moved_m"] < 0.05)
         under = ff.get("under_floor")
+        g = ev.get("fluid_goal") or {}
+        if ff.get("in_dst") is not None and g:
+            mine_ok = (ff["in_dst"] >= g.get("min_in", 1.1) and ff.get("spilled", 1.0) <= g.get("max_spill", -1.0))
+            if mine_ok:                       # the judge failed this episode, the recomputation passes it
+                facts.append(f"this evidence does not reproduce the judge: measured here in_dst {ff['in_dst']} and "
+                             f"spilled {ff.get('spilled')} against the goal {g}, while the judge tagged {sorted(tags)}. "
+                             f"Something was measured against the wrong state (container poses, a layout that does "
+                             f"not belong to this run, a binding rebuilt since) - do not patch on it")
+                return {"type": "evidence_disagrees", "phase": None, "facts": facts, "fluid": ff, "unmet": unmet,
+                        "end_reason": res.get("end_reason")}
         typ = "fluid_spill"
         if leak:
             typ = "fluid_container_leak"
@@ -447,6 +488,9 @@ def classify(ev: dict) -> dict:
 # ----------------------------------------------------------------------------------------------------- 3. rules
 # failure types the plan knobs cannot fix: the doctor reports where the fix belongs instead of trying patches
 NO_KNOB_TYPES = {
+    "evidence_disagrees": "the evidence cannot reproduce the judge's verdict, so no patch would be more than a guess: "
+                          "check what it measured against (the live object poses from targets.json, not the layout; "
+                          "a layout file rewritten since the run; a binding changed by a rebuild)",
     "fluid_container_leak": "asset: the container's fluid colliders leak (regenerate with tools/fluid_prep.py)",
     "fluid_judge_floor": "judging, not the plan: the water is in the receiver, below the floor fluid.cavity measures. "
                          "Raise bmkgen.fluid.CAVITY_FLOOR_PAD_M (2 cm since 12-12) or fix the receiver's cavity "
@@ -494,7 +538,12 @@ AGENT_SYSTEM = (
     "You repair scripted reference solutions of a mobile manipulation benchmark (AgiBot G2, 90-degree parallel "
     "gripper, Isaac Sim). You read the evidence of a failed episode, diagnose the physical cause and propose small "
     "changes of the plan knobs listed in the catalogue. You never change the task, the success rules or the code. "
-    "If the knobs cannot fix it, say so (give_up) and name what code would need to change.")
+    "If the knobs cannot fix it, say so (give_up) and name what code would need to change.\n"
+    "Read the evidence as a record of what the episode actually did, not of what the stage planned. Every pose in "
+    "it that is marked as an end pose is where the object really was; the layout is only where it started, and "
+    "objects move - one benchmark's receiver was shoved 6 cm across the table by the water it was catching, which "
+    "is why the episode failed. When a number in the evidence contradicts the judge's verdict, the number was "
+    "measured against the wrong state: say so instead of proposing a patch for it.")
 AGENT_SCHEMA = {"type": "object", "properties": {
     "diagnosis": {"type": "string"},
     "code_suspect": {"type": "string"},
