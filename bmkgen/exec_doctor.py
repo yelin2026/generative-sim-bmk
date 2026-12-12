@@ -207,6 +207,28 @@ def evidence(out: Path, pmap: list, task_id: str, layout: str) -> dict:
 
 
 # ----------------------------------------------------------------------------------------------------- 2. classify
+def fetch_recording(hook: Path, stem: str) -> Optional[Path]:
+    """<stem>.bin of a hook dir, fetched from the sim host when it is not here.
+
+    A unit's sync back leaves the recordings on the sim host (they are large and only wanted when something asks
+    for them) and writes the run dir's SIM_LOCATION note. Returns None when there is no note or the copy fails."""
+    f = hook / f"{stem}.bin"
+    if f.exists():
+        return f
+    note = hook.parent.parent / "SIM_LOCATION"
+    if not note.exists():
+        return None
+    where = note.read_text().rsplit(": ", 1)[-1].strip()
+    if not where:
+        return None
+    try:
+        subprocess.run(["rsync", "-t", "--timeout=120", "-e", "ssh -o BatchMode=yes -o ConnectTimeout=20",
+                        f"{where}/hook/{hook.name}/{stem}.bin", str(f)], check=True, capture_output=True, timeout=600)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    return f if f.exists() else None
+
+
 def fluid_follow(run_dir: Optional[str]) -> Optional[dict]:
     """water vs container from the judge hook's particle record (hook/*/fluid_particles.{json,bin}, 5 Hz): how far
     the median particle moved and the share of particles that ended > 6 cm from it. None without a record."""
@@ -219,7 +241,10 @@ def fluid_follow(run_dir: Optional[str]) -> Optional[dict]:
         import numpy as np
         meta = json.loads(js[-1].read_text())
         n, o = int(meta["n"]), np.asarray(meta["origin"], float)
-        raw = (js[-1].parent / "fluid_particles.bin").read_bytes()
+        bin_f = fetch_recording(js[-1].parent, "fluid_particles")
+        if bin_f is None:
+            return None
+        raw = bin_f.read_bytes()
         rec = 4 + n * 6
         k = len(raw) // rec
         if k < 2:

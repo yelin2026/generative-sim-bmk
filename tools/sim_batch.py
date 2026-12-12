@@ -124,7 +124,11 @@ def infra_run(r: dict) -> bool:
 CM_PATH = "/tmp/bmkgen_cm_%u_%r@%h:%p"
 SSH_BASE = ["-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=8", "-o", "ConnectTimeout=20"]
 SSH_OPTS = [*SSH_BASE, "-o", "ControlMaster=no", "-o", f"ControlPath={CM_PATH}"]
-HEAVY = ["--exclude=states.jsonl", "--exclude=snapshots.jsonl"]
+# the recordings a unit writes stay on the sim host with states.jsonl: the deformable one is read there (the
+# replay renders on the sim host), the fluid one by exec_doctor, which fetches it when it needs it. 12-12: of a
+# dfm2 batch's 44 MB of run dirs these were 27 MB, and the final judge unit spent 622 s of its 625 s syncing.
+HEAVY = ["--exclude=states.jsonl", "--exclude=snapshots.jsonl", "--exclude=cloth_nodes.bin",
+         "--exclude=fluid_particles.bin"]
 # sim hosts and their GPUs from the site (bmkgen/sitecfg.py hosts.<name>.gpus; defaults 8-GPU host "0 2 3 6 7", its 1/4/5
 # are other people's = forbidden_gpus; 4-GPU devbox "0 1 2 3")
 DEFAULT_GPUS = sitecfg.batch_gpus()
@@ -1029,7 +1033,9 @@ class Batch:
             if rel.startswith("runs/") and d.is_dir():
                 for x in d.iterdir():
                     if x.is_dir() and not (x / "SIM_LOCATION").exists() and (x.stat().st_mtime >= (u.get("job_t0") or 0) - 5):
-                        (x / "SIM_LOCATION").write_text(f"full run dir (states.jsonl, snapshots.jsonl): {pool.r.target}:{pool.p_out}/{rel}/{x.name}\n")
+                        (x / "SIM_LOCATION").write_text(f"full run dir (states.jsonl, snapshots.jsonl, "
+                                                        f"cloth_nodes.bin, fluid_particles.bin): "
+                                                        f"{pool.r.target}:{pool.p_out}/{rel}/{x.name}\n")
         pool.fetch_log(wid, job, Path(u["log"]))
         if u["kind"] == "N" and len(self.pools) > 1:   # the null phase result serves the T unit on any host
             nf = f"artifacts/s9_judge/nulls/{u['task']}.json"
