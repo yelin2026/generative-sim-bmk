@@ -2484,6 +2484,7 @@ def _s_push_onto(S, tp):
     L = S._layout(st, plc, [{"stance": S5._st(st), "targets": tg}], geo, removed=removed, primary=opl.xyz[:2])
     L.params["targets"] = {"goal": [round(g[0], 4), round(g[1], 4), round(src.top_z, 4)]}
     L.params["card_objs"] = {"obj": opl.prim, "mat": mprim}
+    L.params["flush_prims"] = [q.prim for q in plc if q.asset_id in set(fx.get("sink") or ())]
     if b.get("pin_mat", True):
         L.params["pinned"] = [mprim]        # the pad stays put (a 3 mm pad shoved along by the object is no goal)
     L.params["oriented_place"] = True

@@ -39,9 +39,9 @@ tasks:
         mat: desk_mat
         fixed:
           stance: [-0.81, -2.22, -90.0]
-          at: {t_red: [0.66, -0.26, 0.0], desk_mat: [0.66, 0.12, 90.0]}
+          at: {t_red: [0.66, -0.17, 0.0], desk_mat: [0.66, 0.06, 90.0]}
           sink: [desk_mat]
-        goal_offset: [0.0, -0.12]   # 文件夹比桌垫窄
+        goal_offset: [0.0, -0.06]  # 推到垫子中线附近：手与块之间会打滑
         mat_margin: 0.02
       name_zh: "PSH-1 把 T 形块推到桌垫上"
       zh: ["把玩具路块推到文件夹上，不要把它拿起来"]
