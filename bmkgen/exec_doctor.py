@@ -611,6 +611,10 @@ FLUID_NOTES = (
     "- water that ended far off the receiver's axis with the container still: a real spill. The source rim must be "
     "narrower than the receiver's mouth (tools/pour_check.py); if it is not, no knob helps, give_up and say so.\n"
     "- pose_mismatch_m present: the layout and the run disagree, the fractions are missing; do not guess from them.\n"
+    "- the receiver moved: ask WHO moved it before blaming the stream. pour_standoff in the evidence is the clear air "
+    "the plan leaves between the two bodies at the pre-pour pose; at or below zero the arm parks the source on the "
+    "receiver and shoves it there before a drop is poured, and every pour knob only changes what happens after that "
+    "contact (12-12 LIQ-2 L0 burnt six candidates on it). Say give_up and name the standoff.\n"
     "A pour is planned as pre-pour lip -> tilt in steps -> hold -> back; the source is held around its body, so a "
     "grasp wider than 0.088 m misses. Never propose changes to the water volume, the goal or the judge."
 )

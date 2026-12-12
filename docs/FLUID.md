@@ -37,9 +37,13 @@ tools/pour_check.py mug/ppdqbj bowl/hynhgz       # 单独一对
 * `POUR_TILT_DEG` 默认 105°。宽浅的马克杯在 105° 还剩 13.5 % 的水（12-12 LIQ-2），135° 才倒得干净。
   项目里写 `tasks.pour.tilt_deg`，doctor 用 `pour_tilt_deg` 旋钮。
 * 水还在流就超时 → `hold_pts`（默认 50，body grasp 100）加大；doctor 旋钮 `pour_hold_pts`。
-* `fluid.cavity()` 返回的 `r_out` **是到包围盒角点的距离**，不是半径：圆容器会被放大 √2
-  （12-12：9.1×7.2 cm 的咖啡杯读成 6.76 cm，预倒位点被推远 3 cm）。`primitives._r_out` 已改成取
-  `min(cavity.r_out, 外廓半宽)`，自己写新逻辑时别再直接用 `r_out`。
+* `fluid.cavity()` 返回的 `r_out` **是到包围盒角点的距离，而且量的是内腔**，两头都不对：圆容器被放大 √2
+  （12-12：9.1×7.2 cm 的咖啡杯读成 6.76 cm），厚壁碗又被缩小（LIQ-2 L0：21.6 cm 的碗读成 9.6 cm，实际 10.8）。
+  容器的内腔跟它的外廓没有关系，**预倒站位只能用外廓半宽**（`primitives._r_out`，不再读 cavity）。
+* **预倒站位要让两个物体真的分开，而且源容器要按最宽处算。** 落点是杯口的 lip，但把手比 lip 伸得更远：
+  LIQ-2 的马克杯外廓 14.0×10.4 cm（半宽 7.0），lip 只到 4.5 cm，差的 2.5 cm 正好压在碗沿上。
+  `pour_step` 现在按 `pre_back = 接收外廓半径 + POUR_RIM_CLEAR_M + (源最宽半径 − lip 半径)` 站位，
+  两个半径都从资产原点量（s0 把原点放在外廓包围盒中心，内腔中心是另一个原点，混用会少 1 cm）。
 
 ## 4. 判定：先确认"洒出"是真的洒了
 
@@ -63,13 +67,21 @@ doctor 的 `fluid_follow` 会按绑定的圆柱重算末帧的 `in_src / in_dst 
 | `fluid_judge_floor` | ≥ 50 % 的"洒出"水贴着接收容器底 | 判定/绑定问题，调 `CAVITY_FLOOR_PAD_M` 或修容器内腔测量，重建 s6 —— 任何 plan 旋钮都没用 |
 | `fluid_not_emptied` | 末帧 ≥ 8 % 的水还在源容器 | 倾角 / 保持时长：`pour_tilt_deg`、`pour_hold_pts` |
 | `fluid_container_leak` | 容器动了但水没跟着 | 资产：重跑 `tools/fluid_prep.py` |
-| `fluid_receiver_pushed` | 接收容器末态离布局位置 ≥ 3 cm 且洒出 > 10 % | 水流把碗推走了，后面的水落在原位置：`pour_lip_back_m`（把落点拉向碗口中心）、`pour_late_drop_m`（倒得更低）|
+| `fluid_standoff_short` | 接收容器动了 ≥ 3 cm，**而且规划的预倒站位本来就压在它身上**（margin < 0.5 cm） | 几何问题，不是旋钮：修 `pour_clearance` / `_r_out` / 源容器外廓，重建 s6。推走它的是机械臂不是水流 |
+| `fluid_receiver_pushed` | 接收容器末态离布局位置 ≥ 3 cm、洒出 > 10 %，且站位是够的 | 水流把碗推走了，后面的水落在原位置：`pour_lip_back_m`（把落点拉向碗口中心）、`pour_late_drop_m`（倒得更低）|
 | `fluid_spill` | 其余 | 真洒了：减速 `slow`、改预倒位点、换资产对 |
 
 **比例一定要按容器的实时位姿算，不能用布局位姿。** 判定器用的是回合里容器当前的位置，碗被水流推走 5 cm，
 它的内腔也跟着走；拿布局位姿去量会得出完全不同的结论（12-12 LIQ-2 L0：布局位姿 0.93 在碗里，实时位姿 0.62，
 判定器给的就是 0.62）。`fluid_follow` 读 `targets.json` 的末态位姿（经 `_base_to_world` 转回世界系）优先，
 取不到才退回布局位姿。
+
+**"容器被推走"先问是谁推的。** 12-12 LIQ-2 L0 的证据长得就像水流推碗：碗末态离布局 6 cm，31 % 的水落在
+它原来的位置。doctor 照着这个方向连试 6 个旋钮候选（lip_back / late_drop / tilt / slow 的各种组合），全是 0/2。
+真因在 `states.jsonl` 里：`contacts ["Cup","Target"]` 从 t=27.8 s 就出现，接触力最高 98 N，而那时水一滴没出杯——
+是预倒站位把杯子停在碗沿上，机械臂推的。**末态证据分不出"谁推的"，要么看接触/时间序列，要么回头量规划的站位。**
+doctor 现在自己量这个站位（`_pour_standoff`：`pre_back + lip 半径 − 源半径 − 接收半径`），负数就判
+`fluid_standoff_short` 并停手，不再浪费回合试旋钮。
 
 `fluid_follow` 还有一道自检：t=0 时所有水都在源容器里，如果布局文件里的源位置离水 > 5 cm，说明布局文件
 和这次运行的构建对不上（样式迁移会重写布局），此时不给比例，只报 `pose_mismatch_m`——别拿它下结论，重建重跑。
