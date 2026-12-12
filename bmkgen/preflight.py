@@ -8,6 +8,10 @@ takes about a second each.
 
     python -m bmkgen.cli preflight projects/fine/fine_st2_l1.yaml [more.yaml ...]
 
+Cloth BMKs (dfm_cloth_in / _fold / _cover) are checked the same way, and the reach band is the expensive one:
+sr33's DFM-2 drew 1500 layouts and kept none because the far corners of a fold on a tall table are out of
+top-down reach, which tools/cloth_reachmap.py prints in a second and nobody ran. It is computed here now.
+
 What it cannot answer, and does not pretend to: whether a pinch holds. Rim walls of 4.0, 7.4 and 11.4 mm have
 slipped while 5.7 and 8.0 mm held, so a rim pinch is always reported as a risk with its measured numbers, never as a
 verdict. s1b decides that, and since 12-12 it tries several sectors rather than the one that happened to score best.
@@ -29,6 +33,146 @@ MIN_MASS_KG = 0.02         # lighter and the jaws push it away instead of closin
 PUSH_RISK_KG = 0.15        # under this a rim pinch tends to shove the object past PHYS_GRASP_PUSH_MM (10 mm)
 
 
+CLOTH_MODE = {"dfm_cloth_in": "in", "dfm_cloth_fold": "fold", "dfm_cloth_cover": "cover"}
+CLOTH_RES_MAX = 0.02       # genie pins the nodes inside a 3 cm sphere; coarser and a corner grasp holds a node or two
+CLOTH_NODES_WARN = 4000    # FEM surface cost: 825 nodes is the accepted towel, and it is not the slow part
+COVER_RATIO = 1.3          # cover: towel short side over the opening. The two accepted BMKs sit at 1.50 and 1.57,
+                           # and the judge wants 70 % of the disc under cloth after the drape pulls the edges in.
+IN_SHORT_RATIO = 0.5       # in: opening over the towel's short side. DFM-1 is 17.0 cm over 24 cm = 0.71.
+IN_LONG_RATIO = 0.4        # ... and over the long side: 17.0 over 32 = 0.53. Under these the towel drapes over
+                           # the rim instead of going in, and the judge counts nodes.
+FOLD_FWD = (0.48, 0.70)    # cap_tasks._s_cloth_flat draws the towel centre here (m ahead of the stance)
+
+
+def reach_band(body, z: float, lat: float = 0.0, ik_cfg: str = "G2_crsB_90d", side: str = "right"):
+    """how far ahead the arm reaches top-down at table height z, from bmkgen/data/reach_topdown.json.
+
+    The table is swept by tools/mkreach.py on a host that has the geniesim IK sdk (the workstation has no
+    ik_solver), so nothing here runs IK and the check costs a lookup. Returns (near, far) in metres, or None.
+    """
+    import json
+    f = os.path.join(os.path.dirname(__file__), "data", "reach_topdown.json")
+    if not os.path.exists(f) or not body:
+        return None
+    rows = [r for r in json.load(open(f))["rows"]
+            if r["ik_cfg"] == ik_cfg and r["side"] == side and abs(float(r["body"][2]) - float(body[2])) < 0.03]
+    if not rows:
+        return None
+    key = f"{lat:+.2f}"
+    pts = sorted((r["z"], r["lat"].get(key)) for r in rows)
+    lo = max([q for q in pts if q[0] <= z] or [pts[0]])
+    hi = min([q for q in pts if q[0] >= z] or [pts[-1]])
+    if lo[1] is None or hi[1] is None:
+        return None
+    if hi[0] == lo[0]:
+        return tuple(lo[1])
+    w = (z - lo[0]) / (hi[0] - lo[0])
+    return tuple(a + w * (b - a) for a, b in zip(lo[1], hi[1]))
+
+
+def _surface_z(p: dict, name: str):
+    import json
+    root = os.path.expanduser("~/codes/genie_sim_assets")
+    sm = (((p.get("scene") or {}).get("provided") or {}).get("scene_meta") or "").replace("{assets_root}", root)
+    if not sm or not os.path.exists(sm):
+        return None
+    try:
+        for s in json.load(open(sm)).get("surfaces") or []:
+            if s.get("name") == name:
+                return float(s["top_z"])
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def _cloth_check(p: dict, A: dict, t: dict, mode: str) -> List[str]:
+    """a dfm_cloth_* task: the towel's own numbers, the container opening, and the reach band at this table"""
+    from . import cloth as C
+    out: List[str] = []
+    b = t.get("bind") or {}
+    ta = (A.get(b.get("obj")) or {}).get("cfg") or {}
+    spec = C.spec(((ta.get("cloth") or {}).get("spec")))
+    sx, sy = (float(v) for v in spec["size"])
+    res = float(spec["res"])
+    short, long_ = min(sx, sy), max(sx, sy)
+    nodes = (int(sx / res) + 1) * (int(sy / res) + 1)
+    if res > CLOTH_RES_MAX:
+        out.append(f"towel: {res*100:.1f} cm between nodes - over {CLOTH_RES_MAX*100:.0f} cm, the 3 cm pin sphere "
+                   f"catches too few nodes to hold a corner")
+    if nodes > CLOTH_NODES_WARN:
+        out.append(f"NOTE towel: {nodes} nodes ({sx*100:.0f} x {sy*100:.0f} cm at {res*100:.1f} cm) - the accepted "
+                   f"towel has 825, so expect the FEM step to cost more")
+
+    cid = b.get("container")
+    if mode in ("in", "cover") and cid and cid in A:
+        from . import nest
+        try:
+            pr = nest.profile(A[cid]["path"])
+        except Exception as ex:  # noqa: BLE001
+            return out + [f"{cid}: cannot read the colliders ({type(ex).__name__}: {ex})"]
+        s = A[cid]["scale"]
+        bore = pr.get("bore")
+        bore = [float(x) * s for x in (bore if bore is not None else []) if float(x) > 0 and float(x) < 1e3]
+        opening = 2 * max(bore) if bore else 2 * pr["rim_r"] * s
+        depth = (pr["z1"] - pr["z0"]) * s
+        if mode == "cover":
+            r = opening / max(short, 1e-9)
+            if short < COVER_RATIO * opening:
+                out.append(f"{cid}: {opening*100:.1f} cm across and the towel is {short*100:.0f} cm on its short "
+                           f"side - under {COVER_RATIO:.1f}x, the drape will not keep 70 % of the opening covered")
+            else:
+                out.append(f"NOTE towel covers {cid}: {short*100:.0f} cm over {opening*100:.1f} cm "
+                           f"({short/max(opening,1e-9):.2f}x, accepted BMKs sit at 1.50 and 1.57)")
+        else:
+            bad = []
+            if opening < IN_SHORT_RATIO * short:
+                bad.append(f"{IN_SHORT_RATIO:.1f}x its short side ({short*100:.0f} cm)")
+            if opening < IN_LONG_RATIO * long_:
+                bad.append(f"{IN_LONG_RATIO:.1f}x its long side ({long_*100:.0f} cm)")
+            if bad:
+                out.append(f"{cid}: the opening is {opening*100:.1f} cm across, under " + " and under ".join(bad) +
+                           " - the towel will drape over the rim rather than go in")
+            else:
+                out.append(f"NOTE towel into {cid}: opening {opening*100:.1f} cm, {depth*100:.1f} cm deep, towel "
+                           f"{sx*100:.0f} x {sy*100:.0f} cm")
+
+    z = _surface_z(p, t.get("src") or "")
+    if z is None:
+        out.append(f"NOTE no scene_meta on this machine, so the reach band at {t.get('src')} was not checked")
+        return out
+    body = ((p.get("robot") or {}).get("init_state") or {}).get("body_state")
+    if not body:
+        return out
+    band = reach_band(body, z)
+    if band is None:
+        out.append(f"NOTE no reach row for waist {float(body[2]):+.2f} in bmkgen/data/reach_topdown.json; "
+                   f"add it with tools/mkreach.py on a host that has the IK sdk")
+        return out
+    fmax = band[1]
+    if mode == "fold":
+        # the towel lies with its long side across, so the far pinches sit half its short side beyond the centre
+        need = FOLD_FWD[1] + sy / 2
+        cap = float((p.get("layout") or {}).get("cloth_fwd_max") or 0.0)
+        if fmax < need:
+            room = int((fmax - sy / 2) * 100) / 100.0      # whole centimetres: a cap of 0.66 should pass a 0.6599 band
+            if room < FOLD_FWD[0]:
+                out.append(f"fold on {t.get('src')} ({z:.2f} m): the arm reaches {fmax:.2f} m ahead top-down and the "
+                           f"far pinches need {need:.2f} m - no towel centre in {FOLD_FWD[0]:.2f}-{FOLD_FWD[1]:.2f} m "
+                           f"works, this table is too tall for a fold")
+            elif not cap or cap > room + 0.005:
+                out.append(f"fold on {t.get('src')} ({z:.2f} m): the arm reaches {fmax:.2f} m ahead top-down, so the "
+                           f"towel centre has to stay under {room:.2f} m - set layout.cloth_fwd_max: {room:.2f} "
+                           f"(now {cap or FOLD_FWD[1]:.2f}) or s5 will draw layouts it cannot plan")
+            else:
+                out.append(f"NOTE fold reach: arm to {fmax:.2f} m, far pinch needs centre under {room:.2f} m, "
+                           f"cloth_fwd_max is {cap:.2f}")
+        else:
+            out.append(f"NOTE fold reach: arm to {fmax:.2f} m ahead at {z:.2f} m, far pinch needs {need:.2f} m")
+    else:
+        out.append(f"NOTE reach: arm to {fmax:.2f} m ahead top-down at {z:.2f} m ({t.get('src')})")
+    return out
+
+
 def _assets(p: dict) -> dict:
     out = {}
     root = os.path.expanduser("~/codes/genie_sim_assets")
@@ -48,6 +192,8 @@ def check(path: str) -> List[str]:
     lim = MAX_OPEN_M - GRASP_MARGIN_M
     prof = {}
     for aid, a in A.items():
+        if (a["cfg"] or {}).get("cloth"):
+            continue
         if not os.path.exists(a["path"]):
             out.append(f"{aid}: {a['path']} is not on this machine")
             continue
@@ -59,6 +205,10 @@ def check(path: str) -> List[str]:
         prof[aid] = (pr, a)
 
     for t in ((p.get("tasks") or {}).get("capability") or []):
+        mode = CLOTH_MODE.get(t.get("template"))
+        if mode:
+            out += _cloth_check(p, A, t, mode)
+            continue
         if t.get("template") != "nest_in":
             continue
         b = t.get("bind") or {}
@@ -130,7 +280,7 @@ def main(argv=None) -> int:
             print("   " + ln)
             bad += not ln.startswith("NOTE")
         if not lines:
-            print("   nothing to check (no nest_in task)")
+            print("   nothing to check (no nest_in or dfm_cloth task)")
     print(f"\n{bad} problem(s)")
     return 1 if bad else 0
 

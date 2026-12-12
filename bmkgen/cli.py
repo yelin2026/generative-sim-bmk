@@ -16,6 +16,7 @@
     python -m bmkgen.cli sim-version P.yaml                          # genie_sim / G2 control version (id, commit, dirty files)
     python -m bmkgen.cli replica-check P.yaml [--n 16] [--out f]     # s5 host planner replica vs genie expand agreement
     python -m bmkgen.cli preflight P.yaml [P2.yaml ..]               # asset geometry vs the gripper, seconds, before any stage
+    python -m bmkgen.cli fit P.yaml --set path=v1,v2 [--s5]          # try combinations against the preflight (and s5)
     python -m bmkgen.cli videos P.yaml [--all] [--tasks ..]          # replay videos of the s8 episodes + videos/index.html
     python -m bmkgen.cli bmk-report P.yaml [P2.yaml ..] [--dest DIR]   # what each BMK is: instruction, rules, videos, commands
     python -m bmkgen.cli export P.yaml [--select all] [--variants] [--install]   # evaluation package for evaluate_sim_bmk (bmkgen/export_eval.py)
@@ -74,6 +75,9 @@ def main(argv=None):
     if argv[:1] == ["bmk-report"]:               # BMK report (bmkgen/bmk_report.py)
         from . import bmk_report
         sys.exit(bmk_report.main(argv[1:]))
+    if argv[:1] == ["fit"]:                      # search scales / assets / positions against those judges
+        from . import fit
+        sys.exit(fit.main(argv[1:]))
     if argv[:1] == ["preflight"]:                # asset geometry vs the gripper, before any stage (bmkgen/preflight.py)
         from . import preflight
         sys.exit(preflight.main(argv[1:]))
