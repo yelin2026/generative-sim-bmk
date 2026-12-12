@@ -15,8 +15,8 @@ scene:
   provided: {scene_meta: "{assets_root}/bmkgen_out/mk_a2_tbl_g2m/artifacts/s2_scene/scene_meta.json"}
 assets:
   # RoboDojo 手扫帚 25 cm（抓柄）和塑料簸箕 28 × 18 cm（固定不动，口朝机器人右手一侧）
-  - {id: broom, path: "{assets_root}/objects/robodojo/rigid/broom/robodojo_broom_00000/Aligned.usda", keep_colliders: true,
-     provided: {annotation: {category: tool, name_zh: 扫帚, aliases: [broom, hand brush]}}}
+  # 扫帚原始资产是立着的（长轴 25 cm 在 z 上），tools/push_assets.py 把它躺平烘成 broom_flat
+  - {id: broom, path: "{assets_root}/objects/push_sweep/broom_flat/asset.usda", keep_colliders: true}
   - {id: pan, path: "{assets_root}/objects/robodojo/rigid/broom_shovel/robodojo_broom_shovel_00000/Aligned.usda", keep_colliders: true,
      provided: {annotation: {category: container, name_zh: 簸箕, aliases: [dustpan], mass_kg: 1.0,
                              container_inner: {lo: [-0.08, -0.07, 0.0], hi: [0.08, 0.07, 0.07]}}}}
@@ -47,7 +47,7 @@ tasks:
         fixed:
           stance: [-0.81, -2.22, -90.0]
           at:
-            broom: [0.57, 0.10, 90.0]      # 长轴横放，不然扫帚一头伸出桌沿
+            broom: [0.58, 0.16, 90.0]      # 长轴横放（不然伸出桌沿），放在筹码左边 3.5 cm 外
             pan: [0.66, -0.34, 90.0]
             chip: [[0.60, -0.12, 0.0], [0.56, -0.05, 0.0], [0.64, -0.02, 0.0]]   # 同一资产的三份：位姿列表
       name_zh: "TSW-1 把筹码扫进簸箕"

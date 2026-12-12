@@ -32,7 +32,7 @@ ASSETS = Path("/geniesim_assets") if Path("/geniesim_assets").exists() else Path
 RD = ASSETS / "objects/robodojo"
 BH = ASSETS / "objects/behavior1k_dec"
 
-# id -> (source usd, scale (x, y, z), mass kg, category, zh name, aliases)
+# id -> (source usd, scale (x, y, z), mass kg, category, zh name, aliases[, rotation xyz deg])
 SCALED = {
     "t_red": (RD / "rigid/t/robodojo_t_00000/Aligned.usda", (2.5, 2.5, 2.5), 0.25, "block", "红色 T 形块", ["red t block", "t block"]),
     "t_blue": (RD / "rigid/t/robodojo_t_00001/Aligned.usda", (2.5, 2.5, 2.5), 0.25, "block", "蓝色 T 形块", ["blue t block", "t block"]),
@@ -40,6 +40,9 @@ SCALED = {
     "tri_be": (BH / "set_triangle/swlgkg/usd/swlgkg.usd", (1.7, 1.7, 3.0), 0.12, "block", "三角尺", ["set triangle", "set square"]),
     "ruler_long": (BH / "ruler/rutqab/usd/rutqab.usd", (1.0, 1.0, 1.0), 0.30, "block", "三棱尺", ["triangular ruler", "ruler"]),
     "ruler_short": (BH / "ruler/gajhql/usd/gajhql.usd", (1.0, 1.0, 1.0), 0.25, "block", "三棱尺", ["triangular ruler", "ruler"]),
+    # the hand broom and the dustpan are modelled standing up; lay them down on the table
+    "broom_flat": (RD / "rigid/broom/robodojo_broom_00000/Aligned.usda", (1.0, 1.0, 1.0), 0.25, "tool", "扫帚",
+                   ["broom", "hand brush", "brush"], (0, 90, 0)),
 }
 
 WALNUT = ASSETS / "simready/rw_scene16_wooden_plate/x/1/f42abfecb0d6_walnut_basecolor.png"
@@ -105,7 +108,26 @@ def _scale_geom(prim, s):
             ext.Set([Gf.Vec3f(e[0] * s[0], e[1] * s[1], e[2] * s[2]) for e in ext.Get()])
 
 
-def scaled_wrapper(dest: Path, aid: str, src: Path, scale, mass, category, zh, aliases):
+def _apply_rot(st, rot):
+    """rotate the whole asset once: the rotation is composed into the transforms of the default prim's children
+    (deeper prims follow their parent, so it must not be applied again down the tree)"""
+    R = Gf.Rotation(Gf.Vec3d(1, 0, 0), float(rot[0])) * Gf.Rotation(Gf.Vec3d(0, 1, 0), float(rot[1])) \
+        * Gf.Rotation(Gf.Vec3d(0, 0, 1), float(rot[2]))
+    M = Gf.Matrix4d().SetRotate(R)
+    for prim in st.GetDefaultPrim().GetChildren():
+        x = UsdGeom.Xformable(prim)
+        if not x:
+            continue
+        ops = x.GetOrderedXformOps()
+        if not ops:
+            x.AddTransformOp().Set(M)
+            continue
+        local = x.GetLocalTransformation(Usd.TimeCode.Default())
+        x.ClearXformOpOrder()
+        UsdGeom.Xformable(prim).AddTransformOp().Set(local * M)
+
+
+def scaled_wrapper(dest: Path, aid: str, src: Path, scale, mass, category, zh, aliases, rot=None):
     """a flattened copy of the source with the scale baked into every point / size / translation"""
     d = dest / aid
     d.mkdir(parents=True, exist_ok=True)
@@ -115,16 +137,19 @@ def scaled_wrapper(dest: Path, aid: str, src: Path, scale, mass, category, zh, a
         out.unlink()
     flat = Usd.Stage.Open(str(src)).Flatten()         # one layer: no references to the library entry left
     st = Usd.Stage.Open(flat)
-    rot = False
+    has_rot = False            # (not the `rot` argument: a rotated prim plus a non-uniform scale would shear)
     for prim in st.Traverse():
         x = UsdGeom.Xformable(prim)
         if x and max(s) - min(s) > 1e-9:
-            rot = rot or any("orient" in o.GetOpName() or "rotate" in o.GetOpName() for o in x.GetOrderedXformOps()
-                             if o.Get() is not None and str(o.Get()) not in ("(1, 0, 0, 0)", "(0, 0, 0)"))
+            has_rot = has_rot or any("orient" in o.GetOpName() or "rotate" in o.GetOpName()
+                                     for o in x.GetOrderedXformOps()
+                                     if o.Get() is not None and str(o.Get()) not in ("(1, 0, 0, 0)", "(0, 0, 0)"))
         _scale_xform(prim, s)
         _scale_geom(prim, s)
-    if rot:
+    if has_rot:
         raise ValueError(f"{aid}: a non-uniform scale under a rotated prim would shear the asset")
+    if rot:
+        _apply_rot(st, rot)
     st.GetRootLayer().Export(str(out))
     # Flatten() resolves texture / mdl paths to absolute HOST paths; the container and the devboxes mount the asset
     # library elsewhere, so rewrite everything under the library as a path relative to this file
@@ -240,13 +265,15 @@ def main():
     a = ap.parse_args()
     dest = Path(a.dest)
     only = {x for x in a.only.split(",") if x}
-    for aid, (src, scale, mass, cat, zh, al) in SCALED.items():
+    for aid, entry in SCALED.items():
+        src, scale, mass, cat, zh, al = entry[:6]
+        rot = entry[6] if len(entry) > 6 else None
         if only and aid not in only:
             continue
         if not Path(src).exists():
             print(f"!! {aid}: no source {src}")
             continue
-        print("scaled ", scaled_wrapper(dest, aid, Path(src), scale, mass, cat, zh, al))
+        print("scaled ", scaled_wrapper(dest, aid, Path(src), scale, mass, cat, zh, al, rot=rot))
     for aid, (poly, h, mass, col, cat, zh, al) in PROC.items():
         if only and aid not in only:
             continue

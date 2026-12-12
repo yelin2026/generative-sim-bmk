@@ -2379,7 +2379,7 @@ def _fixed_check(S, src, plc, removed, gap=PUSH_FIXED_GAP_M):
                 raise S5.SampleError(f"fixed: {p.asset_id} and {q.asset_id} are closer than {gap * 100:.0f} cm")
 
 
-def _surface_bounds(src, st, margin=0.06):
+def _surface_bounds(src, st, margin=0.03):
     """[[xlo, ylo], [xhi, yhi]] of the surface in the STANCE frame, shrunk by margin: the pushing model works in
     that frame (as the executor does, from the hook's base-frame poses) and must not push it off the table"""
     c, s_ = math.cos(st[2]), math.sin(st[2])

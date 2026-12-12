@@ -225,6 +225,7 @@ def plan(pose: Sequence[float], goal: Sequence[float], hull, c2: float, centroid
     the search runs again from the predicted pose (the oracle does the same from the measured pose). `ok(pose)`
     may reject a predicted pose (off the table, out of reach)."""
     cands = cands if cands is not None else candidates(hull, centroid)
+    ok = _ok_here(ok, pose)
     cur = [float(pose[0]), float(pose[1]), float(pose[2])]
     out: List[Dict] = []
     for _ in range(int(max_strokes)):
@@ -250,9 +251,13 @@ def best_strokes(pose, goal, hull, c2, centroid=(0.0, 0.0), *, sym_deg: float = 
     The IK of a stroke is not this module's business, so the caller walks the list and takes the first stroke its
     arm can actually run (a contact point behind the object may be out of reach while the one beside it is not)."""
     cands = cands if cands is not None else candidates(hull, centroid)
+    ok = _ok_here(ok, pose)
     out: List[Dict] = []
     seen = set()
-    for st, nxt, sc in _ranked(pose, goal, cands, c2, centroid, sym_deg, depth, beam, ok):
+    ranked = _ranked(pose, goal, cands, c2, centroid, sym_deg, depth, beam, ok)
+    if not ranked:          # nothing improves the weighted error: close the distance and let the yaw follow
+        ranked = _ranked(pose, goal, cands, c2, centroid, sym_deg, 1, beam, ok, pos_only=True)
+    for st, nxt, sc in ranked:
         key = (round(st["contact"][0], 4), round(st["contact"][1], 4), round(st["dir"][0], 3), round(st["dir"][1], 3),
                round(st["len"], 4))
         if key in seen:
@@ -298,9 +303,18 @@ def _beam(pose, goal, cands, c2, centroid, sym_deg, depth, beam, ok):
     return (first, nxt) if nxt is not None else None
 
 
-def _ranked(pose, goal, cands, c2, centroid, sym_deg, depth, beam, ok):
+def _ok_here(ok, pose):
+    """the region test is there to keep the object on the table; once it is already outside (the real object
+    drifts off the model's prediction) it would reject every candidate and strand the push, so drop it"""
+    if ok is None or ok(pose):
+        return ok
+    return None
+
+
+def _ranked(pose, goal, cands, c2, centroid, sym_deg, depth, beam, ok, pos_only: bool = False):
     """(stroke, pose after it, score of its best sequence) for every first stroke that gets closer, best first"""
-    base = score(pose, goal, sym_deg)
+    sc_of = (lambda p: err(p, goal, sym_deg)[0]) if pos_only else (lambda p: score(p, goal, sym_deg))
+    base = sc_of(pose)
     first_pose: Dict[int, List[float]] = {}
     paths: List[Tuple[float, int, List[float]]] = []
     for i, st in enumerate(cands):
@@ -308,7 +322,7 @@ def _ranked(pose, goal, cands, c2, centroid, sym_deg, depth, beam, ok):
         if nxt is None or (ok is not None and not ok(nxt)):
             continue
         first_pose[i] = nxt
-        paths.append((score(nxt, goal, sym_deg), i, nxt))
+        paths.append((sc_of(nxt), i, nxt))
     if not paths:
         return []
     paths.sort(key=lambda t: t[0])
@@ -320,7 +334,7 @@ def _ranked(pose, goal, cands, c2, centroid, sym_deg, depth, beam, ok):
                 n2 = step_result(p, st, c2, centroid)
                 if n2 is None or (ok is not None and not ok(n2)):
                     continue
-                nxt_paths.append((score(n2, goal, sym_deg), i, n2))
+                nxt_paths.append((sc_of(n2), i, n2))
         nxt_paths.sort(key=lambda t: t[0])
         head = nxt_paths[:max(int(beam), 1)]
     best: Dict[int, float] = {}
