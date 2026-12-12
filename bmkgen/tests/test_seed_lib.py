@@ -71,3 +71,21 @@ def test_branch_rows_are_k_per_candidate_whatever_the_caller_asks(card):
     pl.seed_rand = 5                                             # layout.ik_seed_rand: library seeds + random ones
     _, _, _, cid, G, _ = pl.branches(T, cands, T.full(np.zeros((1, 7)))[0], 120)
     assert len(cid) == 4 * (6 + 5) == len(G)
+
+
+def test_ik_seed_lib_default_is_the_g2_only(monkeypatch):
+    """unset: the library seeds are on for a G2 card and off for every other robot, where they only cost time"""
+    from types import SimpleNamespace
+
+    from bmkgen.stages import s5_layout as S5
+    monkeypatch.delenv("BMKGEN_IK_SEED_LIB", raising=False)
+    g2 = SimpleNamespace(cfg=dict(S5.PLAN_DEFAULTS), card=SimpleNamespace(root_prim="/genie"))
+    other = SimpleNamespace(cfg=dict(S5.PLAN_DEFAULTS), card=SimpleNamespace(root_prim="/World/G1"))
+    assert S5.World.ik_seed_lib(g2) == S5.IK_SEED_LIB_G2 == 96
+    assert S5.World.ik_seed_lib(other) == 0
+    other.cfg["ik_seed_lib"] = 64                      # a project turns it on for its own robot
+    assert S5.World.ik_seed_lib(other) == 64
+    g2.cfg["ik_seed_lib"] = 0                          # ... or off for a G2
+    assert S5.World.ik_seed_lib(g2) == 0
+    monkeypatch.setenv("BMKGEN_IK_SEED_LIB", "32")     # env wins over both
+    assert S5.World.ik_seed_lib(g2) == 32 and S5.World.ik_seed_lib(other) == 32

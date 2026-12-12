@@ -141,7 +141,14 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #                     coverage, not a looser test - the check only ever accepts a branch that passes every geometric
 #                     test - so a flip to accept removes a false rejection and a flip to reject costs one redraw.
 #                     The plan check itself is deterministic (581/581 over two runs of the same code), so the churn is
-#                     the seed set, not noise. At 48 and 24 seeds 2 / 3 of 41 verdicts flip, so 96 is the default
+#                     the seed set, not noise. At 48 and 24 seeds 2 / 3 of 41 verdicts flip, so 96 is the value used.
+#                     Unset (the default) means IK_SEED_LIB_G2 on a G2 card and 0 on every other robot: over 13
+#                     projects / ~2600 plan checks with their rejected draws (12-12) the saving is a G2 one (x1.2
+#                     nine_slot, x1.6 feas5, x1.8 kosmo / hri1, x1.9 liq1 / cap_teahouse_bim, x2.0 nine_fine), while
+#                     G1 (x1.0 grs, x0.8 cart_plc1) and R1 Pro (x1.0 grs2, x0.9 plc2) only ever lost time, at
+#                     identical verdicts. Set it per project to override either way
+#   ik_seed_rand      uniform random seeds kept alongside the library ones (0 = none; see reach_check.SEED_RAND for
+#                     what they buy back)
 #   ik_seed_gate_m    optional unreachable-candidate gate on that query (0 = off, see reach_check.SEED_GATE_M)
 #   ik_backend        IK backend of the s5 plan checks (bmkgen/kin_fast.py: cpu = fused C++ build, numpy, cuda, auto);
 #                     env BMKGEN_IK wins; restored after s5 so later stages keep theirs (12-08 combined A/B with
@@ -177,8 +184,12 @@ PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported"
                  "feas_min_n": 100, "feas_refit": 25, "feas_l2": 1.0, "feas_loo": 0.8,
                  "plan_precheck": True, "cand_prefilter": True, "fit_retries": 8,
                  "constraint_gen": True, "constraint_raw_share": 0.15, "ik_backend": "cpu",
-                 "ik_seed_lib": 96,
-    "ik_seed_rand": 0, "ik_seed_gate_m": 0.0}
+                 "ik_seed_lib": None, "ik_seed_rand": 0, "ik_seed_gate_m": 0.0}
+IK_SEED_LIB_G2 = 96              # layout.ik_seed_lib None = this on a G2 card, 0 on any other robot. 12-12, 13 projects
+                                 # / ~2600 plan checks incl. rejected draws: the FK library seeds pay off on the G2
+                                 # (x1.2 nine_slot .. x2.0 nine_fine) and not elsewhere - G1 x1.0 / x0.8, R1 Pro x1.0 /
+                                 # x0.9, same verdicts throughout. Their nearest library configurations seem to crowd
+                                 # into one branch, so the replans cost more than the IK rows save.
 IRM_TEMPLATES = ("pick_place", "fetch_from_shelf")
 IRM_TOP = 3                      # the sampler picks one of the best IRM_TOP stances at random (layout diversity)
 IRM_SCENE_TOP = 12               # stances ranked by the IRM that get the scene-clearance test per query
@@ -415,14 +426,22 @@ class World:
                     pass
         return self._metas
 
+    def ik_seed_lib(self) -> int:
+        """layout.ik_seed_lib: FK-library IK seeds per grasp candidate, 0 = the planner's 240 uniform random seeds.
+        Unset (None) means IK_SEED_LIB_G2 on a G2 card and 0 on every other robot, where it was measured not to pay."""
+        v = os.environ.get("BMKGEN_IK_SEED_LIB")
+        v = int(v) if v not in (None, "") else self.cfg.get("ik_seed_lib")
+        if v is None:
+            v = IK_SEED_LIB_G2 if getattr(self.card, "root_prim", "") == "/genie" else 0
+        return int(v)
+
     def planner(self):
         if self._planner is None:
             from .. import reach_check
             st = self.rc["init_state"]
             self._planner = reach_check.HostPlanner(self.card, self.rc["arm"], st["body_state"], st["init_arm"],
                                                     scene=self.scene(), precheck=bool(self.cfg.get("plan_precheck")),
-                                                    seed_lib=int(os.environ.get("BMKGEN_IK_SEED_LIB")
-                                                                 or self.cfg.get("ik_seed_lib") or 0),
+                                                    seed_lib=self.ik_seed_lib(),
                                                     seed_gate_m=float(os.environ.get("BMKGEN_IK_SEED_GATE")
                                                                       or self.cfg.get("ik_seed_gate_m")
                                                                       or reach_check.SEED_GATE_M),
@@ -2600,7 +2619,7 @@ def _warm_ik(w: "World"):
         kin_fast.warm(str(w.cfg.get("ik_backend") or PLAN_DEFAULTS["ik_backend"]))
     except Exception as e:  # noqa: BLE001
         w.ctx.log(f"[s5] IK kernel warm-up skipped: {type(e).__name__}: {e}")
-    if w.cfg.get("plan_check") and (w.cfg.get("ik_seed_lib") or os.environ.get("BMKGEN_IK_SEED_LIB")):
+    if w.cfg.get("plan_check") and w.ik_seed_lib():
         try:
             pl = w.planner()
             if pl is not None:
