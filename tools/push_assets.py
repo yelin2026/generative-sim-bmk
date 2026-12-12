@@ -40,6 +40,7 @@ SCALED = {
     "tri_be": (BH / "set_triangle/swlgkg/usd/swlgkg.usd", (1.7, 1.7, 3.0), 0.12, "block", "三角尺", ["set triangle", "set square"]),
     "ruler_long": (BH / "ruler/rutqab/usd/rutqab.usd", (1.0, 1.0, 1.0), 0.30, "block", "三棱尺", ["triangular ruler", "ruler"]),
     "ruler_short": (BH / "ruler/gajhql/usd/gajhql.usd", (1.0, 1.0, 1.0), 0.25, "block", "三棱尺", ["triangular ruler", "ruler"]),
+    "ruler_tiny": (BH / "ruler/gajhql/usd/gajhql.usd", (1.0, 0.65, 1.0), 0.18, "block", "三棱尺", ["triangular ruler", "ruler"]),
     # the hand broom and the dustpan are modelled standing up; lay them down on the table
     "broom_flat": (RD / "rigid/broom/robodojo_broom_00000/Aligned.usda", (1.0, 1.0, 1.0), 0.25, "tool", "扫帚",
                    ["broom", "hand brush", "brush"], (0, 90, 0)),
@@ -49,11 +50,17 @@ WALNUT = ASSETS / "simready/rw_scene16_wooden_plate/x/1/f42abfecb0d6_walnut_base
 T_POLY = [(-0.10, 0.05), (-0.0375, 0.05), (-0.0375, -0.05), (0.0375, -0.05), (0.0375, 0.05), (0.10, 0.05),
           (0.10, 0.10), (-0.10, 0.10)]          # T block footprint, 0.20 x 0.15 m, origin at the bbox centre
 TRI_3060 = [(-0.1125, -0.065), (0.1125, -0.065), (-0.1125, 0.065)]      # 30-60-90 set square, 0.225 x 0.13 m
+TRI_SMALL = [(-0.08, -0.0465), (0.08, -0.0465), (-0.08, 0.0465)]        # ... and a 0.16 x 0.093 m one
+TRI_XS = [(-0.06, -0.035), (0.06, -0.035), (-0.06, 0.035)]              # ... and the 0.12 x 0.07 m one (PSH-3)
 # id -> (polygon, height, mass, rgb or texture, category, zh, aliases)
 PROC = {
     "wood_t": (T_POLY, 0.0375, 0.25, "walnut", "block", "木纹 T 形块", ["wooden t block", "t block"]),
     "tri_green": (TRI_3060, 0.006, 0.12, (0.21, 0.58, 0.33), "block", "绿色三角尺", ["green set square", "set square"]),
     "tri_wood": (TRI_3060, 0.006, 0.12, "walnut", "block", "木纹三角尺", ["wooden set square", "set square"]),
+    "tri_xs_green": (TRI_XS, 0.006, 0.05, (0.21, 0.58, 0.33), "block", "绿色三角尺", ["green set square", "set square"]),
+    "tri_xs_wood": (TRI_XS, 0.006, 0.05, "walnut", "block", "木纹三角尺", ["wooden set square", "set square"]),
+    "tri_s_green": (TRI_SMALL, 0.006, 0.08, (0.21, 0.58, 0.33), "block", "绿色三角尺", ["green set square", "set square"]),
+    "tri_s_wood": (TRI_SMALL, 0.006, 0.08, "walnut", "block", "木纹三角尺", ["wooden set square", "set square"]),
 }
 
 

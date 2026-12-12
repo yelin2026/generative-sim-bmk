@@ -2506,8 +2506,9 @@ def _s_push_pose(S, tp):
     sym = float(b.get("sym_deg") or 360.0)
     pp = {"goal": [round(gxy[0], 4), round(gxy[1], 4)], "goal_yaw": round(gyaw, 2), "hull": fp["hull"],
           "centroid": fp["centroid"], "c2": fp["c2"], "center_xy": fp["center_xy"], "sym_deg": sym,
-          "tol_m": tol_m, "tol_deg": tol_deg, "max_strokes": int(b.get("max_strokes") or 10),
-          "bounds": _surface_bounds(src, st),
+          "tol_m": float(b.get("plan_tol_m") or tol_m), "tol_deg": float(b.get("plan_tol_deg") or tol_deg),
+          "max_strokes": int(b.get("max_strokes") or 10),
+          "bounds": b.get("bounds") or _surface_bounds(src, st),
           "reach_box": b.get("reach_box") or push_reach_box(S, src, st, float(opl.xyz[2]))}
     z = float(opl.xyz[2])
     tg = [{"kind": "touch", "obj": None, "xyz": [float(opl.xyz[0]), float(opl.xyz[1]), z], "approach": "top"},
@@ -2524,6 +2525,8 @@ def _s_push_pose(S, tp):
     L = S._layout(st, plc, [{"stance": S5._st(st), "targets": tg}], geo, removed=removed, primary=opl.xyz[:2])
     L.params["push_pose"] = {"goal": pp}
     L.params["pinned"] = [p.prim for p in plc if p.asset_id != aid]     # marker / frame: kinematic, they never move
+    if b.get("gap_m"):          # PSH-3: the two walls of the corner stand against each other
+        L.params["min_object_gap_m"] = float(b["gap_m"])
     L.params["targets"] = {"goal": [round(gxy[0], 4), round(gxy[1], 4), round(src.top_z, 4)]}
     L.params["card_objs"] = {"obj": opl.prim}
     for p in plc:                                    # the marker / frame keeps its own role name for the judge
