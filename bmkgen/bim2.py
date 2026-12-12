@@ -46,7 +46,9 @@ HO_CARRY_YAWS_DEG = (0.0, 30.0, -30.0, 60.0, -60.0, 90.0, -90.0)   # the receivi
                          # while it carries the item away (the grip is on the item's own axis, so it stays put): the
                          # orientation that takes the item in the air between both arms is rarely the one that
                          # reaches the container (12-12: every carry out of the midline hit a joint limit)
-HO_RIM_CLEAR_M = 0.02    # the receiving hand's fingers clear the container rim by this much at the release
+HO_RIM_CLEAR_M = 0.05    # the receiving hand clears the container rim by this much at the release. 2 cm was
+                         # not enough: a level gripper is a couple of centimetres deep, so its fingers wedged
+                         # into the bowl and lifted it away with the can (12-12 BIM-4 L0)
 HO_SEEDS = 240           # IK seeds per candidate (primitives.Arm.branches)
 HO_BRANCHES = 6          # branches tried per candidate and side
 
