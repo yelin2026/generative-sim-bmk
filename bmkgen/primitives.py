@@ -887,11 +887,16 @@ POUR_RIM_CLEAR_M = 0.015      # body grasp: pre-pour lip this far outside the re
 
 
 def _r_out(ra, hid, assets) -> float:
+    """the receiver's outer radius in the pour direction. fluid.cavity's r_out is the distance to the *corner* of the
+    bounding box, so it overstates a round container by sqrt(2) (12-12 LIQ-2: a 9.1 x 7.2 cm coffee cup read 6.76 cm
+    instead of 3.7 cm, pushing the pre-pour lip 3 cm too far back; a 24 x 21 cm mixing bowl would read 16 cm). The
+    footprint's half-width is exact for a round body and right for a handled one too (the handle is one axis)."""
+    bb = max(ra.size_m[0], ra.size_m[1]) / 2 if ra else 0.06
     try:
         from .genie_task import fluid_cavity
-        return float(fluid_cavity(ra.usd)["r_out"])
+        return min(float(fluid_cavity(ra.usd)["r_out"]), bb)
     except Exception:  # noqa: BLE001
-        return max(ra.size_m[0], ra.size_m[1]) / 2 if ra else 0.06
+        return bb
 
 
 def pour_clearance(H: float, mouth_h: float, r_out: float):

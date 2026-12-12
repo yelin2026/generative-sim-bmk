@@ -1,6 +1,9 @@
-# LIQ-2 马克杯里的饮料倒进咖啡杯 — 样式 1 从头求解，样式 2、3 按物体参照迁移到同一位置（tools/pour_style.py）
-# Sources picked under the G2 gripper limit (0.10 m minus GRASP_MARGIN 0.01): mug/ppdqbj 0.088,
-# mug/dhnxww 0.093, teacup/cpozxi 0.087. Receivers are never grasped, so their width is free.
+# LIQ-2 马克杯里的饮料倒进大碗 — 样式 1 从头求解，样式 2、3 按物体参照迁移到同一位置（tools/pour_style.py）
+# 12-12: the first design poured a mug into a coffee cup and failed 0/3 (fluid_spill). The mug's inner rim is 3.54 cm
+# and the coffee cup's mouth only 3.22 cm: a rimmed container with no spout pours a sheet along its whole rim, so a
+# receiver narrower than the source's rim cannot catch it (30 % landed in, min_in 0.7). Receivers are now wide bowls.
+# Sources stay under the G2 gripper limit (0.10 m minus GRASP_MARGIN 0.01) on the handle-free axis: mug/ppdqbj 0.088,
+# mug/lgxhsc 0.077, teacup/cpozxi 0.087 (mug/dhnxww 0.093 would not fit, as nfoydb did not in LIQ-3).
 name: liq2
 out: "{assets_root}/bmkgen_out/20261210_pour/liq2"
 path_map:
@@ -17,16 +20,16 @@ scene:
 assets:
   - {id: cup, path: "{assets_root}/objects/behavior1k_dec/mug/ppdqbj/usd/ppdqbj_fluid.usda", keep_colliders: true,
      provided: {annotation: {category: mug, name_zh: 白色马克杯, aliases: [mug, cup]}}}
-  - {id: target, path: "{assets_root}/objects/behavior1k_dec/coffee_cup/ckkwmj/usd/ckkwmj_fluid.usda", keep_colliders: true,
-     provided: {annotation: {category: cup, name_zh: 条纹咖啡杯, aliases: [coffee cup, cup]}}}
-  - {id: cup_s2, path: "{assets_root}/objects/behavior1k_dec/mug/dhnxww/usd/dhnxww_fluid.usda", keep_colliders: true,
-     provided: {annotation: {category: mug, name_zh: 矮胖马克杯, aliases: [mug, cup]}}}
-  - {id: target_s2, path: "{assets_root}/objects/behavior1k_dec/coffee_cup/nhzrei/usd/nhzrei_fluid.usda", keep_colliders: true,
-     provided: {annotation: {category: cup, name_zh: 素色咖啡杯, aliases: [coffee cup, cup]}}}
+  - {id: target, path: "{assets_root}/objects/behavior1k_dec/bowl/hynhgz/usd/hynhgz_fluid.usda", keep_colliders: true,
+     provided: {annotation: {category: bowl, name_zh: 白瓷大碗, aliases: [bowl, large bowl]}}}
+  - {id: cup_s2, path: "{assets_root}/objects/behavior1k_dec/mug/lgxhsc/usd/lgxhsc_fluid.usda", keep_colliders: true,
+     provided: {annotation: {category: mug, name_zh: 小号马克杯, aliases: [mug, cup]}}}
+  - {id: target_s2, path: "{assets_root}/objects/behavior1k_dec/bowl/kdkrov/usd/kdkrov_fluid.usda", keep_colliders: true,
+     provided: {annotation: {category: bowl, name_zh: 深口汤碗, aliases: [bowl, soup bowl]}}}
   - {id: cup_s3, path: "{assets_root}/objects/behavior1k_dec/teacup/cpozxi/usd/cpozxi_fluid.usda", keep_colliders: true,
      provided: {annotation: {category: cup, name_zh: 青瓷茶杯, aliases: [teacup, cup]}}}
-  - {id: target_s3, path: "{assets_root}/objects/behavior1k_dec/coffee_cup/rypdvd/usd/rypdvd_fluid.usda", keep_colliders: true,
-     provided: {annotation: {category: cup, name_zh: 窄口咖啡杯, aliases: [coffee cup, cup]}}}
+  - {id: target_s3, path: "{assets_root}/objects/behavior1k_dec/bowl/xplzbo/usd/xplzbo_fluid.usda", keep_colliders: true,
+     provided: {annotation: {category: bowl, name_zh: 花纹陶碗, aliases: [bowl, ceramic bowl]}}}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
@@ -49,11 +52,11 @@ tasks:
     max_spill: 0.10
     grasp: body
     put_back: false
-    name_zh: "LIQ-2 马克杯里的饮料倒进咖啡杯"
-    zh: ["把马克杯里的饮料倒进咖啡杯"]
-    en: ["Pour the drink from the mug into the coffee cup."]
+    name_zh: "LIQ-2 马克杯里的饮料倒进大碗"
+    zh: ["把马克杯里的饮料倒进大碗"]
+    en: ["Pour the drink from the mug into the large bowl."]
 style_variants:              # tools/pour_style.py: L2 / L3 = the solved anchor positions with these containers
-  - {obj: cup_s2, container: target_s2, fluid_template: "{assets_root}/objects/behavior1k_dec/mug/dhnxww/usd/dhnxww_fluid_tpl.usda"}
+  - {obj: cup_s2, container: target_s2, fluid_template: "{assets_root}/objects/behavior1k_dec/mug/lgxhsc/usd/lgxhsc_fluid_tpl.usda"}
   - {obj: cup_s3, container: target_s3, fluid_template: "{assets_root}/objects/behavior1k_dec/teacup/cpozxi/usd/cpozxi_fluid_tpl.usda"}
 layout: {host: gpu4, per_task: 3, min_layouts: 1, n_try: 3000}
 physics: {host: gpu8b}
