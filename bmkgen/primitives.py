@@ -721,7 +721,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             top = float(g0["xyz"][2]) - float(g0["bottom_offset"]) + float(g0["size"][2])
             steps.append({"op": "door_push", "to": to, "obj": g0.get("obj"), "handle": copy.deepcopy(g0["handle"]),
                           "top_z": top, "from_deg": pull if to == "open" else push,
-                          "to_deg": push if to == "open" else 0.0})
+                          "to_deg": push if to == "open" else 0.0,
+                          "on_handle": bool(P.get("close_on_handle", True))})
         elif prim == "hold":
             aid = b.get(args[0], args[0])
             s = obj_step(aid, 0)
@@ -2087,11 +2088,13 @@ DOOR_PUSH_R = (0.85, 0.65)    # contact radius along the leaf, fraction of hinge
 DOOR_PUSH_TOP_M = 0.05        # fingertips this far below the door top (the hand stays above the door / cabinet)
 DOOR_PUSH_FACE_M = 0.012      # fingertip half thickness: contact line this far off the face
 DOOR_PUSH_OVER_DEG = 3.0      # close: sweep this far past closed (the door seats against its stop)
-DOOR_PUSH_STEP_DEG = 5.0
+DOOR_PUSH_STEP_DEG = 15.0     # the sweep is a push against a pinned body: coarse steps are enough, and at
+                              # 5 deg with slow pacing a 45 deg sweep cost ~300 s of episode (12-12)
 DOOR_PUSH_UP_M = 0.12
 DOOR_PUSH_BACK_M = 0.03
 
 
+DOOR_CLOSE_TOL_DEG = 3.0      # close: the sweep stops once the door is this near shut (judge: joint_le 5 deg)
 DOOR_PUSH_DZ = (0.0, -0.10, -0.20)    # push heights tried below the handle: a tall door (fridge handle 1.25 m) is
                                       # easier to sweep lower down, and the arm may not reach the handle height at all
 
@@ -2120,12 +2123,14 @@ def door_push_points(s, stance, dz: float = 0.0):
     if float(t @ n) < 0:
         raise PlanError("door push: hinge sign does not open the door outwards")
     t_out = max(0.015, bn - 0.02)
+    on_handle = False
     if s["to"] == "open":
         off = -DOOR_PUSH_FACE_M
         a0, a1 = float(s["from_deg"]) - DOOR_PUSH_GAP_DEG, float(s["to_deg"])
     else:
         off = t_out + DOOR_PUSH_FACE_M
         a0, a1 = float(s["from_deg"]) + DOOR_PUSH_GAP_DEG, float(s["to_deg"]) - DOOR_PUSH_OVER_DEG
+        on_handle = bool(s.get("on_handle"))
     # push at the handle height (where a person pushes), never nearer the top of the door than DOOR_PUSH_TOP_M:
     # a fixed offset below the top is fine on a 0.24 m microwave door but out of reach on a 0.5 m fridge door
     zc = min(float(h["pos"][2]) + dz, float(s["top_z"]) - DOOR_PUSH_TOP_M) + FINGER_TIP_M
@@ -2137,7 +2142,9 @@ def door_push_points(s, stance, dz: float = 0.0):
         f = i / k
         ang = math.radians(sign * (a0 + (a1 - a0) * f))
         c_, s_ = math.cos(ang), math.sin(ang)
-        r = W * (DOOR_PUSH_R[0] + (DOOR_PUSH_R[1] - DOOR_PUSH_R[0]) * f)
+        # closing on the handle: stay out at the handle radius, which is the part of the outer side that sticks
+        # out and can be reached without going around the door (12-12)
+        r = W if on_handle else W * (DOOR_PUSH_R[0] + (DOOR_PUSH_R[1] - DOOR_PUSH_R[0]) * f)
         q = r * u + off * n
         w = hinge + np.array([c_ * q[0] - s_ * q[1], s_ * q[0] + c_ * q[1]])
         pts.append(np.array(_yaw_to_base(stance, [float(w[0]), float(w[1]), zc])))
@@ -2184,8 +2191,15 @@ def _plan_door_push(arm, s, stance, q, log=print):
                           errs.append(f"twist {tw:+.0f}: {e}"[:90])
                           continue
                       log(f"[primitives] door push {s['to']} {dz:+.2f} m: {s['from_deg']:.0f} -> {s['to_deg']:.0f} deg, twist {tw:+.0f}")
+                      dpj = _jt(mv, "door_push")
+                      if s["to"] != "open" and s.get("obj"):
+                          # closed loop (oracle_server joint_track): the sweep is paced against the door's own angle
+                          # and stops when it is shut. Open loop, the arc either overshot into the leaf or stopped
+                          # short of the judged 5 deg, because the door does not follow the planned angle (12-12)
+                          dpj["joint_track"] = {"joint": f"{s['obj']}.door", "alt": f"{s['obj']}.joint0",
+                                                "to": float(s["to_deg"]), "tol": DOOR_CLOSE_TOL_DEG}
                       return ([_grip("closed", 4, no_grasp=True), _jt(approach, "approach"), _jt(path, "push_down", slow=True),
-                               _jt(mv, "door_push", slow=True), _jt(up, "push_up", slow=True), _grip("open", 2)], up[-1])
+                               dpj, _jt(up, "push_up"), _grip("open", 2)], up[-1])
     raise PlanError(f"door push {s['to']}: no IK branch for the door sweep: " + "; ".join(errs[:3]))
 
 

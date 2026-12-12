@@ -269,6 +269,9 @@ def null_step(q):
 
 
 TOUCHDOWN_DZ_M = 0.003     # place 'down' with touchdown: the held item rose this much relative to the hand -> stop
+JOINT_TRACK_LEAD = 0.12        # the hand may lead the door by this fraction of the sweep (door_push gap is 8 deg)
+JOINT_TRACK_MOVE_DEG = 0.5     # door movement that counts as progress
+JOINT_TRACK_STALL = 60         # calls without door movement before the sweep gives up
 
 
 def obj_hand_dist(tg, obj):
@@ -513,7 +516,24 @@ def step(req):
                     info["lift_skip"] = skip
         traj = st["traj"]
         per = a.slow_pts if w["slow"] else a.pts_per_call
-        nxt = traj[st["k"]:st["k"] + per]
+        # joint_track (primitives door_push close): the sweep is paced against the door's own angle - the hand may run
+        # JOINT_TRACK_LEAD of the sweep ahead of the leaf and no further, so a coarse, fast arc cannot drive the
+        # fingertips into the door (12-12: a 15 deg open-loop sweep shoved the 1200 kg pinned microwave 9 cm)
+        jtk, kcap = w.get("joint_track"), len(traj)
+        if jtk:
+            jvals = tg.get("joints") or {}
+            cur = jvals.get(jtk["joint"])
+            if cur is None and jtk.get("alt") in jvals:     # contract declared no "door" part: DOF 0, in radians
+                cur = math.degrees(float(jvals[jtk["alt"]]))
+            if cur is not None:
+                cur = float(cur)
+                if st.get("jt_from") is None:
+                    st["jt_from"], st["jt_ref"], st["jt_n0"] = cur, cur, st["n"]
+                span = float(jtk["to"]) - st["jt_from"]
+                f = (cur - st["jt_from"]) / span if abs(span) > 1e-6 else 1.0
+                kcap = int(round(min(1.0, max(0.0, f) + float(jtk.get("lead", JOINT_TRACK_LEAD))) * len(traj)))
+                st["jt_cur"] = cur
+        nxt = traj[st["k"]:min(st["k"] + per, max(st["k"], kcap))]
         st["k"] += len(nxt)
         if nxt:
             st["jhold"] = np.array(nxt[-1], float)
@@ -531,6 +551,18 @@ def step(req):
             st["traj"], st["k"], st["n"], st["alt_used"] = done + w["alt"], 0, 1, True
             log(event="approach_stall", i=st["i"], jerr=jerr, back=len(done), alt=len(w["alt"]))
             adv = False
+        if jtk:
+            cur, tol = st.get("jt_cur"), float(jtk.get("tol", 3.0))
+            to_, frm = float(jtk["to"]), (st.get("jt_from") if st.get("jt_from") is not None else 1e9)
+            reached = cur is not None and ((cur <= to_ + tol) if to_ < frm else (cur >= to_ - tol))
+            if cur is not None and abs(cur - float(st.get("jt_ref", cur))) > JOINT_TRACK_MOVE_DEG:
+                st["jt_ref"], st["jt_n0"] = cur, st["n"]
+            stalled = st["n"] - int(st.get("jt_n0", 0)) > JOINT_TRACK_STALL
+            adv = bool(reached) or stalled or (st["k"] >= len(traj) and jerr < float(w.get("tol") or 0.03))
+            if adv:
+                st["jhold"] = np.array(q, float) if len(q) == 14 else st["jhold"]
+                st["k"] = len(traj)
+                log(event="joint_track", i=st["i"], n=st["n"], deg=cur, reached=bool(reached), stalled=bool(stalled))
         ps = w.get("push_stop")
         if ps and not adv:
             o = (tg.get("objects") or {}).get(ps.get("obj"))
