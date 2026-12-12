@@ -37,6 +37,25 @@ RULES: List[dict] = [
      "why": "it ends the argument in one round instead of several",
      "seen": "12-12 lowering the judged open angle to 5 deg proved the fridge door never moved at all; unpinning "
              "proved the gripper never held the bar, because a held bar would have dragged the body"},
+    {"family": "any", "id": "log_the_state_you_blame",
+     "when": "you are about to blame a step for changing the world",
+     "do": "log the quantity on EVERY waypoint, drives included, before you draw the conclusion",
+     "why": "a quantity logged only on the steps you suspect will always incriminate one of them",
+     "seen": "12-12 the door's angle was recorded on arm waypoints only, so three rounds blamed the fold back to "
+             "home; logging it on drives too showed the door was already at its stop when that fold began - the "
+             "drive before it, carried out with the arm still stretched over the table, had swept it"},
+    {"family": "any", "id": "a_position_lead_is_the_force",
+     "when": "a closed loop paces a position-controlled arm against something it must move",
+     "do": "size the lead by the force needed, not by what looks safe; it is the only force knob there is",
+     "why": "the controller pushes in proportion to the tracking error you allow it",
+     "seen": "12-12 a 3 deg lead (1.8 cm at the handle radius) left the fingertips resting on the door: a whole "
+             "sweep moved it 0.4 deg, against a hinge that needs 1.5 N.m to break away"},
+    {"family": "any", "id": "offsets_are_angles_too",
+     "when": "pacing along an arc whose points are offset off the surface they push",
+     "do": "convert the offset into an angle about the pivot and subtract it before measuring the lead",
+     "why": "the offset already spends part of the lead",
+     "seen": "12-12 the fingertips ride 4.95 cm clear of the leaf, which is 8.3 deg at the handle radius; an 8 deg "
+             "lead added to the arc angle cancelled against it and the hand stopped 0.3 deg off the door"},
     {"family": "any", "id": "measure_each_half",
      "when": "a compound action (open and shut, pick and place)",
      "do": "time and test the halves separately - they can want opposite strategies",
@@ -107,6 +126,25 @@ RULES: List[dict] = [
      "do": "just inside the mouth, not the middle of the cavity",
      "why": "the middle of a deep cavity is outside the arm's reach band",
      "seen": "12-11 a goal 0.77 m from the robot against a 0.70 m band"},
+    {"family": "hinge", "id": "tuck_before_you_drive",
+     "when": "the robot drives anywhere while a door it opened is still open",
+     "do": "fold the arm in first, and check that fold against the leaf",
+     "why": "an arm carried out over the work surface sweeps a far bigger volume than the base does",
+     "seen": "12-12 driving from the load stance back to the door with the arm still stretched out swept the "
+             "microwave door from 41 deg to its 105 deg stop; folding first left it at 35.6 deg and the close "
+             "then worked"},
+    {"family": "hinge", "id": "a_door_at_its_stop_is_out_of_reach",
+     "when": "anything may knock the open leaf further open",
+     "do": "treat the leaf as a keep-out wedge over [0, planned angle] for every arm route while it is open",
+     "why": "the arm can reach the door over a narrow band of angles; past it the task is simply unfinishable",
+     "seen": "12-12 this microwave's reach scan had 4 stances at 45 deg and none at 60, 70 or 85; once the door "
+             "reached its 105 deg stop the closing step had nothing it could touch, five rounds running"},
+    {"family": "hinge", "id": "the_door_is_not_where_you_planned",
+     "when": "any step after the open that depends on the door's angle",
+     "do": "read the joint at run time; plan the arc from the limit side and pace it against the reading",
+     "why": "a rigid handle arc slips, and by a different amount every run",
+     "seen": "12-12 the same plan opened this door to 30.8, 35.6, 37.9, 39.6, 40.9, 42.2 and 43.6 deg; the judged "
+             "open angle has to sit under the lowest of those, and the closing sweep has to find the leaf itself"},
     {"family": "hinge", "id": "two_stances",
      "when": "no single stance both swings the door and reaches the cavity",
      "do": "let the robot step: open from the door stance, load from a second one",
