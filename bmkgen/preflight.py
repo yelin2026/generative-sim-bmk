@@ -216,6 +216,51 @@ def pickable(path: str, scale: float = 1.0, max_w: float = MAX_OPEN_M):
     return len(tops), (max([g["width_m"] for g in tops]) * 1000 if tops else 0.0)
 
 
+BRIDGE_MIN_FLAT_MM = 8.0      # L1 rests on a 46 mm flat strip and ends at 0.0 deg; the tissue bar touched on a
+                              # line (0.0-0.7 mm) and settled 7.6 deg over, failing the 5 deg card (12-12 ST-3 L2)
+
+
+def underside_flat(path: str, scale: float, span_m: float):
+    """(flat contact strip in mm, crown in mm) under the two pier lines of a bar laid across a span.
+
+    Whether a laid bar ends level is decided by what its underside offers the piers, and an AABB cannot see it:
+    both ST-3 L2 candidates looked like bars by their bounding box. Cast rays up at the two pier lines, take the
+    profile across the width, and measure how wide the strip within 0.5 mm of the lowest point is. A crowned
+    underside gives a line contact, and a line contact rocks.
+    """
+    from . import geom
+    import numpy as np
+    m = geom.prim_mesh(geom.open_stage(path))
+    if m is None or not len(m.faces):
+        return None
+    if scale and abs(scale - 1.0) > 1e-9:
+        m = m.copy()
+        m.apply_scale(float(scale))
+    v = np.asarray(m.vertices)
+    lo, hi = v.min(0), v.max(0)
+    ax = int(np.argmax(hi - lo))
+    wide = [i for i in range(3) if i not in (ax, 2)][0]
+    mid = (lo[ax] + hi[ax]) / 2
+    flat, crown = [], []
+    for sgn in (-0.5, 0.5):
+        ys = np.linspace(lo[wide] + 0.001, hi[wide] - 0.001, 41)
+        orig = np.zeros((len(ys), 3))
+        orig[:, ax], orig[:, wide], orig[:, 2] = mid + sgn * span_m, ys, lo[2] - 0.05
+        d = np.zeros_like(orig)
+        d[:, 2] = 1.0
+        loc, _, _ = m.ray.intersects_location(orig, d, multiple_hits=False)
+        if len(loc) < 3:
+            continue                      # ribbed or hollow right there; the other line still speaks
+        o = np.argsort(loc[:, wide])
+        y, z = loc[o, wide], loc[o, 2]
+        near = y[z < z.min() + 0.0005]
+        flat.append(float(np.ptp(near)) if len(near) > 1 else 0.0)
+        crown.append(float((np.interp(y, [y[0], y[-1]], [z[0], z[-1]]) - z).max()))
+    if not flat:
+        return None
+    return min(flat) * 1000, max(crown) * 1000
+
+
 def _bridge_check(p: dict, A: dict, t: dict) -> List[str]:
     """phy_bridge: can the jaws take the plank at all, does it span the piers, is it square to them"""
     import math
@@ -255,6 +300,18 @@ def _bridge_check(p: dict, A: dict, t: dict) -> List[str]:
         lo, hi = geom.bbox(m)
         sz[aid] = (np.asarray(hi) - np.asarray(lo)) * A[aid]["scale"]
         zt[aid] = float(hi[2] - lo[2]) * A[aid]["scale"]
+    try:
+        span_now = float(np.hypot(at[piers[0]][0] - at[piers[1]][0], at[piers[0]][1] - at[piers[1]][1]))
+        fc = underside_flat(A[plank]["path"], A[plank]["scale"], span_now)
+    except Exception:  # noqa: BLE001
+        fc = None
+    if fc is not None:
+        flat_mm, crown_mm = fc
+        if flat_mm < BRIDGE_MIN_FLAT_MM:
+            out.append(f"{plank}: under the pier lines it touches on a {flat_mm:.1f} mm strip (crown {crown_mm:.1f} mm) "
+                       f"- a line contact rocks; a bar that ends level needs >= {BRIDGE_MIN_FLAT_MM:.0f} mm of flat")
+        else:
+            out.append(f"NOTE {plank}: {flat_mm:.0f} mm flat under each pier line, crown {crown_mm:.2f} mm")
     if abs(zt[piers[0]] - zt[piers[1]]) > BRIDGE_PIER_DZ_M:
         out.append(f"the piers are {zt[piers[0]]*100:.1f} and {zt[piers[1]]*100:.1f} cm tall: the plank cannot "
                    f"end level on tops that differ by more than {BRIDGE_PIER_DZ_M*100:.1f} cm")
