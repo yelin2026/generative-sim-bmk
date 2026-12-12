@@ -2164,6 +2164,33 @@ def door_push_dirs(pts):
     return [d, -d, np.array([-d[1], d[0]]), np.array([d[1], -d[0]])]
 
 
+DOOR_CLEAR_M = 0.06           # the hand travels this far above the open door's top edge on its way to / from home
+
+
+def _home_over_door(arm, s, stance, q, home, log=print):
+    """fold the arm back to home WITHOUT crossing the open leaf: lift above the door's top edge, traverse at that
+    height, then settle into home. 12-12: the plain joint interpolation from the cavity to home went from 11 cm
+    BELOW the door's top edge to 12 cm above it and swept the leaf from 42 deg to its 105 deg stop, where the arm
+    can no longer reach it - the whole closing step then had nothing to push. The home hand sits 3 cm (in xy) from
+    the open leaf's free edge on this BMK, so any blind route between the two crosses it."""
+    import numpy as np
+    zt = _yaw_to_base(stance, [0.0, 0.0, float(s["top_z"])])[2] + DOOR_CLEAR_M
+    p0, R0 = arm.fk(q)
+    p1, _ = arm.fk(np.asarray(home, float))
+    if min(float(p0[2]), float(p1[2])) >= zt:        # both ends already clear the leaf
+        return _jt(arm.interp(q, home), "arm_home")
+    pts = [np.asarray(p0, float)]
+    if float(p0[2]) < zt:
+        pts.append(np.array([p0[0], p0[1], zt]))
+    pts.append(np.array([p1[0], p1[1], max(zt, float(p1[2]))]))
+    try:
+        up = arm.chain(q, pts, R0)
+        return _jt(up + arm.interp(up[-1], home), "arm_home")
+    except PlanError as e:                            # no cartesian route: the blind fold is still better than nothing
+        log(f"[primitives] arm_home over the door failed ({e}); plain joint interpolation")
+        return _jt(arm.interp(q, home), "arm_home")
+
+
 def _plan_door_push(arm, s, stance, q, log=print):
     """closed fingertips down beside the door, swept along the door arc, backed off and lifted"""
     from scipy.spatial.transform import Rotation as R
@@ -2232,11 +2259,11 @@ def expand(plan: dict, log=print) -> List[dict]:
             # arm home before and after: the joint move from the door / cavity posture straight to the next target
             # swept the arm through the open door and knocked the microwave off (12-10 BMK-1 L2 sim, L1 stalled)
             if np.abs(q - home).max() > 1e-3:
-                out.append(_jt(arm.interp(q, home), "arm_home"))
+                out.append(_home_over_door(arm, s, stance, q, home, log))
                 q = home.copy()
             block, q = _plan_door_push(arm, s, stance, q, log)
             out += block
-            out.append(_jt(arm.interp(q, home), "arm_home"))
+            out.append(_home_over_door(arm, s, stance, q, home, log))
             q = home.copy()
             i += 1
             continue
