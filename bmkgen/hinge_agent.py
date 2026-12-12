@@ -28,6 +28,9 @@ SYSTEM = """You design layouts for a robot benchmark: a mobile two-arm robot ope
 table, puts an item inside, and closes it again. A design is a small set of knobs; cheap geometric checks score
 each one in seconds, so propose several that differ in kind, not in decimals.
 
+If last_sim is there, it is how the reference solution failed in simulation on this very design - aim at that
+first. "joint_never_moved" means the door never turned: the handle grasp did not hold, or nothing could pull it.
+
 What the checks already know (do not re-derive it, use it):
  - the arm x opening-angle scan says how many stances can swing the door for each combination. Zero everywhere
    usually means the handle cannot be pulled at all, or the arc is too wide for the wrist.
@@ -85,7 +88,45 @@ def evidence(project: str, task: Optional[str] = None) -> dict:
     except Exception as e:  # noqa: BLE001
         ev["layout_check"] = {"error": f"{type(e).__name__}: {e}"}
     ev["catalogue"] = s5_doctor.knob_catalogue(proj, cap.get("id"), allow_quality=False).get("design", {})
+    ev["last_sim"] = _last_sim(project, cap.get("id"))
     return ev
+
+
+def _last_sim(project: str, task: str) -> dict:
+    """how the last reference-solution run failed: the doctor's classification and the segments it executed"""
+    from .pipeline import Project
+    try:
+        out = Path(Project.load(project).out)
+    except Exception:  # noqa: BLE001
+        return {}
+    d = out / "artifacts" / "exec_doctor" / task
+    if not d.exists():
+        return {}
+    best = {}
+    for lay in sorted(d.iterdir()):
+        f = lay / "evidence.json"
+        if not f.is_dir() and f.exists():
+            try:
+                ev = json.loads(f.read_text())
+            except ValueError:
+                continue
+            segs = None
+
+            def find(o):
+                nonlocal segs
+                if isinstance(o, dict):
+                    if "segments" in o:
+                        segs = o["segments"]
+                    for v in o.values():
+                        find(v)
+                elif isinstance(o, list):
+                    for v in o:
+                        find(v)
+            find(ev.get("evidence") or {})
+            best = {"layout": lay.name, "classification": ev.get("classification"),
+                    "segments": [{k: sg.get(k) for k in ("name", "kind", "calls", "stalled", "last_jerr")}
+                                 for sg in (segs or [])][:24]}
+    return best
 
 
 def score(project: str, task: str, patch: dict) -> dict:
