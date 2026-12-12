@@ -40,6 +40,12 @@ SCALED = {
     "tri_be": (BH / "set_triangle/swlgkg/usd/swlgkg.usd", (1.7, 1.7, 3.0), 0.12, "block", "三角尺", ["set triangle", "set square"]),
     "ruler_long": (BH / "ruler/rutqab/usd/rutqab.usd", (1.0, 1.0, 1.0), 0.30, "block", "三棱尺", ["triangular ruler", "ruler"]),
     "ruler_short": (BH / "ruler/gajhql/usd/gajhql.usd", (1.0, 1.0, 1.0), 0.25, "block", "三棱尺", ["triangular ruler", "ruler"]),
+    # SimReady 玩具路 T 形块：1.3 cm 太薄，z 方向拉高一倍
+    "toy_t": (Path("/home/yelin/codes/genie_sim_assets/simready/robowild_toy_rd_t_junction/asset.usdz"), (1.0, 1.0, 2.0), 0.15, "block",
+              "玩具路 T 形块", ["toy road t junction", "road piece"]),
+    # BEHAVIOR 三角尺缩到和程序化小三角尺差不多大，并加厚
+    "tri_be_xs": (BH / "set_triangle/swlgkg/usd/swlgkg.usd", (1.03, 1.03, 3.0), 0.05, "block", "三角尺",
+                  ["set triangle", "set square"]),
     "ruler_tiny": (BH / "ruler/gajhql/usd/gajhql.usd", (1.0, 0.65, 1.0), 0.18, "block", "三棱尺", ["triangular ruler", "ruler"]),
     # the hand broom and the dustpan are modelled standing up; lay them down on the table
     "broom_flat": (RD / "rigid/broom/robodojo_broom_00000/Aligned.usda", (1.0, 1.0, 1.0), 0.25, "tool", "扫帚",
