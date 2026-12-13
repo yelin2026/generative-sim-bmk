@@ -2616,7 +2616,10 @@ def _draw(w: World, t: TaskSpec, seed: int, skip, acc_keys=None, prior=None, fea
             S.cg_on = not s5_constraints.raw_draw(w, seed)
         L = S.sample()
     except SampleError as e:
-        return {"kind": "sample", "key": "sample: " + str(e).split(" on ")[0].split(" for ")[0]}
+        # the key groups identical rejections; it used to be cut at the first " on ", which silently
+        # threw away the rest of every placement message ("... is not fully on S03: its footprint ...",
+        # "... yaw there to 128") - exactly the part that tells the author what to change (12-13)
+        return {"kind": "sample", "key": "sample: " + str(e).split(" for ")[0][:240]}
     except KeyError as e:
         return {"kind": "binding", "key": f"binding: {e}"}
     L.seed = seed

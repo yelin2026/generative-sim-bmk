@@ -1168,8 +1168,14 @@ def _s_hang(S, tp):
     fps = {q.asset_id: foot(q) for q in plc}
     for q in plc:
         if not free.buffer(1e-6).contains(fps[q.asset_id]):
+            # say how much room there IS: the live free region is what is left after the scene's own clutter,
+            # and it can be far smaller than the surface. Without this the author re-tries positions blind
+            # (12-13: eight HK-4 layouts spent on a table whose free strip was 11 cm wide)
+            b = tuple(round(v, 2) for v in free.bounds)
+            fb = tuple(round(v, 2) for v in fps[q.asset_id].bounds)
             raise S5.SampleError(f"hang: {q.asset_id} at {tuple(round(v, 3) for v in q.xyz[:2])} is not fully "
-                                 f"on {src.name}")
+                                 f"on {src.name}: its footprint {fb} does not fit the free region "
+                                 f"{b} (area {free.area:.3f} m2, in {getattr(free, 'geom_type', '?')})")
     d0 = fps[hook].distance(fps[mug])
     if d0 < 0.03:
         raise S5.SampleError(f"hang: {hook} and {mug} are {d0*100:.1f} cm apart, under the 3 cm their "

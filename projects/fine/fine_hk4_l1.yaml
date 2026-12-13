@@ -28,7 +28,7 @@ scene:
 assets:
   # 立柱：烛台缩 0.5。底座 4.7 cm 撑 17.8 cm 的杆，质量给足，否则放环时一碰就倒（判据 post_knocked）
   - {id: hook, path: "{assets_root}/objects/behavior1k_dec/drying_rack/rygebd/usd/rygebd.usd", keep_colliders: true,
-     scale: 0.24, provided: {annotation: {mass_kg: 1.40, static_friction: 0.7, dynamic_friction: 0.6}}}
+     scale: 0.18, provided: {annotation: {mass_kg: 0.60, static_friction: 0.7, dynamic_friction: 0.6}}}
   - {id: mug, path: "{assets_root}/objects/behavior1k_dec/sandal/dfkzbd/usd/dfkzbd.usd", keep_colliders: true,
      scale: 1.0, provided: {annotation: {mass_kg: 0.25, static_friction: 0.9, dynamic_friction: 0.8}}}
 robot:
@@ -46,10 +46,10 @@ tasks:
     # 固定位姿（站位坐标系：前方 m、左方 m、相对朝向 deg）。沿用 ST-4 验收过的那组位置：
     # 挂架靠近机器人正前、杯子在左侧。挂架 yaw 270 让钩臂指向杯子那一侧（世界 +y），
     # 杯子的 yaw 由采样器算出来——俯抓保持朝向，把手起始就得对着钩臂，对不上会直接报出该填的角度。
-    - {id: hk4_sandal_on_rail, template: fine_hang_on, src: S02,
+    - {id: hk4_sandal_on_rail, template: fine_hang_on, src: S03,
        bind: {hook: hook, objs: [mug], hold_s: 3.0, release_dz: 0.01,
-              fixed: {stance: [-1.65, 1.82, 180.0],
-                      at: {hook: [0.6, -0.05, 180.0], mug: [0.58, -0.42, 128.0]}}},
+              fixed: {stance: [-0.21, 1.25, 90.0],
+                      at: {hook: [0.80, 0.0, 90.0], mug: [0.80, -0.35, 157.0]}}},
        name_zh: "HK-4 拖鞋挂上晾衣架", zh: ["把桌上的凉鞋用鞋带环挂到晾衣架的横杆上"],
        en: ["Hang the sandal on the rail by its strap."]}
 layout: {host: gpu4, per_task: 1, min_layouts: 1, n_try: 30, irm: false}
