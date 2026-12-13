@@ -299,3 +299,80 @@ HK-1 最后一版在整个可达区域扫了 16 组位姿，全部被 clearance 
 一个静态几何就能否掉的计划上跑满仿真。一个失败 episode 会跑满 `t_max`（14400 步，350–520 s），一个
 layout 大约 6 个 episode。所以：计划改完先用静态几何判一遍（倒液分支的 `bmkgen.plan_check` 在 s6 之后自动跑，
 accept 不会派已经被判死的 layout），它一秒钟回答的问题，仿真要用小时。
+
+## [dfm_cloth] 折叠：成败在松手那一刻，不在回弹（12-13 实测，无机器人 FEM）
+
+`tools/cloth_fold_check.py`：理想搬运（直接按速度伺服两个角点，没有手臂运动学），把远侧两角越过折线
+`over` 米后松手，settle 4 秒，量 `cloth.corner_pairs` 距离，目标 0.05 m。
+
+- **同一组参数，结果本身是分布的。** 裤子 0.38×0.21，超送 0.03，五次：0.047 / **0.107** / 0.031 / 0.030 / 0.042
+  —— 4/5 通过，离散度 3.5 倍。真正的回弹只出现一次（0.058 → 0.107 翻倍），其余四次松手后距离反而变小：
+  布片塌下去贴住，不是弹开。
+- **多片拓扑不预示失败。** 同条件对照，同尺寸级别的矩形毛巾 0.36×0.20 五次：0.042 / 0.056 / 0.044 / 0.040 / 0.061
+  —— 3/5 通过。裤子的**离散度更大**（0.030–0.107 对 0.040–0.061），但通过率并不更低。
+  所以"裤裆自由片让角回弹"这条推测**没有被证实**，它只是把分布拉宽。`mechanism.cloth_topology` 因此只告警，不否决。
+- **真正分开裤子和毛巾的在机器人一侧，不在布料。** dt_pants 的 s5 产出率 3/3000，毛巾 3/6；
+  裤子的主拒因是 `plan:ik` 1360（`cloth fold: left hand cannot reach [x, y, 1.02] top-down`）。
+  0.766 m 桌面上，0.38 m 布片的远侧角超出远侧手臂的顶抓包络，落点因此不准——而成败恰恰由松手时的落点决定。
+- **参考解的单次成功率决定能不能通过验收。** 理想条件 ~80 %/次，accept 跑 3 次重复，单 layout 约 51 %，
+  三个 layout 全过约 13 %。dt_pants 实测 L0 过、L1/L2 挂，与此一致。要通过，得把松手做确定
+  （压一下再松、或保持更久），而不是加大超送：0.01/0.03/0.05/0.07/0.10 五个值的成败是非单调的，那是噪声的形状。
+- **这个 harness 不是 BMK 判据的标定。** 毛巾在真实 BMK 里 3/3，在这里 3/5：释放高度、settle 时间、目标值都不同。
+  它能做的是在**完全相同的条件下比较两种形状**，不要拿它的绝对通过率当 BMK 的预测。
+
+教训：之前"裤脚回弹到 0.091 m"是 n=1 的一次抽样，被我当成了通则，花了两天。分布要用重复去量。
+
+## [general] 看抽样次数，别只看接受数（12-13 实测）
+
+同一场景、同一机器人、三个 BMK：毛巾 3/6 draws、布块入筐 3/4、裤子 3/3000。三份摘要都写着 "accepted 3"。
+产出率低于 2 % 意味着区域规则没有描述这个任务在哪可行，扫描随后找到的是一个角落不是一片区域，
+第一个没见过的 layout 就会掉到外面。`bmkgen.mechanism.audit` 把这条做成了触发器。
+
+参考解在所有失败 layout 上同因，说明是原语不是 layout：dt_pants 12-13，L0 通过，L1/L2 都以
+`timeout | first_fail:done, goal_never_met, not_folded` 失败，再抽样没有用。反过来，
+layout 和自己的重复跑不一致是另一回事（flaky，12-12 dfm2 单 layout 1/3），那要加重复次数。
+
+## [general] 旋钮：问模型选哪个，问仿真器取什么值（12-13 实测）
+
+裤子这轮，doctor 点名的 `cloth_fold_over_m` 和 `cloth_fold_fwd` 正是对的两个旋钮，但它给的值在 400 次抽样里
+0 可行；13 个点的确定性扫描 67 秒找到 4 组可行。扫描只优化 s5 可行性，不优化完成质量，
+所以不能直接把扫描的最优行发出去，还要过这一族自己的质量门禁。
+
+网格抽稀不要用均匀步长：144 组按整步长抽到 12 组，会把四个轴里的两个冻在单一值上（乘积的快轴周期整除任何整步长）。
+用 `random.Random(0).sample`，确定且每个轴都变。
+
+## [general] 空策略限时：实测省 31 %（12-13 A/B）
+
+`flail` 必须进仿真，`stand_still` / `declare_done` 从 s7 保持帧离线判。空策略按 s4 猜的 t_max 跑是纯浪费：
+dt_cloth_in 的 `flail` 跑满 7201 步（240 秒卡片），而这个 BMK 标定出来的 t_max 只有 50 秒。
+同机同日 A/B：限时后 flail 1501 步，空策略相位 366 → 242.5 秒，N 单元 415 → 287 秒（−31 %）。
+墙钟降幅小于步数降幅，因为场景加载占了固定开销。`oracle.null_tmax_from_oracle` 默认开。
+
+## [general] 验收流程里几个会静默吃掉实验的地方（12-13）
+
+- `--keep-passed` 可能整体跳过 s9：当每个 BMK layout 之前都过了且仿真版本没变，select 会打
+  `no s9 rerun`。一次只改 s9 行为的 A/B 因此第二轮 36 秒跑完、什么都没测。做 s9 实验必须 `--no-keep-passed`。
+- 同一 out 目录上并发两次验收，会对同一个 layout 给出互相矛盾的判定。启动脚本的 `|| exit 1` 拦不住，
+  因为远程 s5 失败会回落本地并仍然 exit 0。
+- 远程阶段前先同步资产镜像：改过的场景会让 s5 以 `inputs differ from the workstation` 中止，
+  但中止前已经传了 4.9 MB，在工作站到 devbox 的链路上花掉 233 秒。
+- `tools/sim_host_run.sh` 靠参数里的 `run <project>` 对决定同步什么，没有就拒绝。要在仿真机上跑别的脚本，
+  参数末尾补 `run <out>/project.used.json`，脚本自己忽略这一对。
+- 4 卡 devbox（gpu4）是宿主模式，没有容器，不收一次性运行，只收 `sim_batch --mode worker` 的批次单元；
+  一次性脚本要么发 8 卡机，要么把工作树 rsync 过去用 `tools/devbox_isaac.sh` 直接跑。
+- Isaac 6.2 里没有 `deformableUtils.add_physx_deformable_surface`。建面变形体的正确写法见 `tools/cloth_probe.py`：
+  `set_physics_surface_deformable_body` 再手工 `ApplyAPI("PhysxSurfaceDeformableBodyAPI")`，设自碰撞、迭代次数、
+  CCD 和碰撞偏移。
+
+## [general] 桌面渲染出放射状条纹 = 细分格式（12-13）
+
+USD 默认 `catmullClark`，作用在 206 边形的桌面上就是放射条纹。在每个 `physics:approximation` 旁边加
+`uniform token subdivisionScheme = "none"`，几何完全不变。
+
+## [general] 等待脚本的 pgrep 会匹配到它自己（12-13）
+
+`until ! pgrep -f "<pattern>"` 所在的 shell，自己的命令行里就含这个 pattern，于是永远等下去。
+12-13 这样堵了一个排队的运行两个小时。把字面量拆开（`W="pants_go""8.sh"`）或者按 pid 等。
+
+`pkill -f <pattern>` 更危险：同一次 ssh 命令行里只要出现过这个模式，pkill 会杀掉自己所在的 shell，
+后面的命令一条都不执行（12-13 实测，sed 没跑到）。停自己起的进程按 pid 停。

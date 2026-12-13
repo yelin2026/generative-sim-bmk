@@ -108,7 +108,8 @@ FAMILY_META: Dict[str, dict] = {
     },
     "cloth_fold": {
         "physics": {"deformable"}, "gates": ["cloth_fold_check", "cloth_topology"],
-        "assumptions": [("released_corner_stays", "a corner released over the fold line stays there", "cloth_fold_check"),
+        "assumptions": [("fold_holds_repeatably", "the released layer settles inside the goal distance, most tries",
+                         "cloth_fold_check"),
                         ("single_sheet", "one rectangular sheet, no panels joined by a free span", "cloth_topology")],
     },
     "cloth_in": {
@@ -313,9 +314,14 @@ def classify(card: str, physics: str = "rigid", shape: str = "", assets: Optiona
             if not ok:
                 unchecked.append(dict(a, reason=f"violated: {note}", source=src))
                 missing.append("motion")
-                sure.append("assumption %s violated (%s)" % (a["id"], src))
-                why.append(f"assumption '{a['id']}' is violated by this asset ({note}): the family's primitive "
-                           f"does not cover it -- treat as a new mechanism, not a third layout")
+                # not a veto: under an identical ideal carry a multi-panel sheet folded as often as a
+                # rectangular one (pants 4/5, towel 3/5 at the same goal, 12-13). Topology widens the
+                # spread of the result; it does not predict that the task cannot be done.
+                pass
+                why.append(f"assumption '{a['id']}' is violated by this asset ({note}): the fold primitive was "
+                           f"written for one sheet. Measured 12-13, this widens the spread of the result "
+                           f"(0.030-0.107 m against a towel's 0.040-0.061 m) without lowering the pass rate, "
+                           f"so it is a warning: run the gate, do not assume the task is impossible")
     verdict = ("new_mechanism" if {"motion", "predicate", "zone"} & set(missing)
                else "immature_family" if missing
                else "unchecked" if unchecked else "covered")

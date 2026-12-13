@@ -56,9 +56,10 @@ def test_towel_is_covered_pants_is_not():
     # springback assumption has no verdict for this asset. Either way it is not a new mechanism.
     assert M.classify("cloth_fold", "deformable", "towel")["verdict"] in ("covered", "unchecked")
     r = M.classify("cloth_fold", "deformable", "pants")
-    assert r["verdict"] == "new_mechanism" and r["confident"], \
-        "pants breaks the fold family's single_sheet assumption, and cloth.pants_grid proves it"
-    assert "motion" in r["missing"]
+    assert r["verdict"] == "new_mechanism" and "motion" in r["missing"]
+    # a warning, not a veto: measured 12-13, 5 trials each under an identical ideal carry, pants held
+    # 4/5 and a towel of the same size 3/5. Topology widens the spread, it does not predict failure.
+    assert not r["confident"]
 
 
 def test_the_topology_check_says_where_its_answer_came_from():
@@ -84,8 +85,11 @@ def test_physics_comes_from_the_capability_tags():
 def test_the_gate_passes_the_two_that_worked_and_stops_the_one_that_did_not():
     assert M.gate(REAL / "dt_towel")["veto"] == []
     assert M.gate(REAL / "dt_cloth_in")["veto"] == []
+    # pants warns by default and is stopped only under strict, by the signal that actually separates it
+    # from the two that worked: 3 layouts out of 3000 draws, against 6 and 4.
     g = M.gate(REAL / "dt_pants")
-    assert g["veto"] == ["bmk2_fold_pants"]
+    assert g["veto"] == [] and g["warn"] == ["bmk2_fold_pants"]
+    assert M.gate(REAL / "dt_pants", strict=True)["veto"] == ["bmk2_fold_pants"]
 
 
 @real_only
