@@ -1106,6 +1106,12 @@ HANG_TILT_DEG = 55.0        # a mug hanging by its handle swings; past this it h
 HANG_STAND_MOVE_CM = 2.0
 
 
+def _stance_yaw(b):
+    """the yaw bind.fixed.at is measured against, so a hint can be given in the frame the author writes in"""
+    st = (b.get("fixed") or {}).get("stance") or [0.0, 0.0, 0.0]
+    return float(st[2]) if len(st) > 2 else 0.0
+
+
 def _hang_rec(S, aid):
     """the holes and arms of an INGESTED asset, measured the way scout measures the library"""
     from . import scout
@@ -1221,9 +1227,10 @@ def _s_hang(S, tp):
     dy = abs((want - have + 180.0) % 360.0 - 180.0)
     if dy > float(b.get("yaw_tol_deg") or 12.0):
         raise S5.SampleError(
-            f"hang: {mug} starts at yaw {have:.0f} deg, so its handle faces {dy:.0f} deg away from the arm; "
-            f"a top-down grasp keeps that yaw all the way to the hook. Set bind.fixed.at.{mug} yaw to "
-            f"{want:.0f}")
+            f"hang: {mug} starts at yaw {have:.0f} deg (world), so its handle faces {dy:.0f} deg away from "
+            f"the arm; a top-down grasp keeps that yaw all the way to the hook. bind.fixed.at is in the "
+            f"stance frame, so set {mug}'s yaw there to "
+            f"{(want - _stance_yaw(b)) % 360.0:.0f}")
     L.params["lift_carry"] = {mug: {"dz": round(max(0.03, arm_z + 0.03 - mp.xyz[2]), 4),
                                     "carry": [0.0, 0.0, round(max(0.03, arm_z + 0.03 - mp.xyz[2]), 4)]}}
     # come in along the arm, not down onto it (place_waypoints front_in)

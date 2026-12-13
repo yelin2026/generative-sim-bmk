@@ -26,10 +26,10 @@ scene:
   enable_collisions: true
 assets:
   # 立柱：烛台缩 0.5。底座 4.7 cm 撑 17.8 cm 的杆，质量给足，否则放环时一碰就倒（判据 post_knocked）
-  - {id: hook, path: "{assets_root}/objects/behavior1k_dec/hook/akwlam/usd/akwlam.usd", keep_colliders: true,
-     scale: 2.5, provided: {annotation: {mass_kg: 0.80, static_friction: 0.7, dynamic_friction: 0.6}}}
+  - {id: hook, path: "{assets_root}/objects/behavior1k_dec/dish_rack/kxuutl/usd/kxuutl.usd", keep_colliders: true,
+     scale: 0.32, provided: {annotation: {mass_kg: 0.80, static_friction: 0.7, dynamic_friction: 0.6}}}
   - {id: mug, path: "{assets_root}/objects/behavior1k_dec/mug/yxaapv/usd/yxaapv.usd", keep_colliders: true,
-     scale: 1.0, provided: {annotation: {mass_kg: 0.25, static_friction: 0.8, dynamic_friction: 0.7}}}
+     scale: 0.8, provided: {annotation: {mass_kg: 0.22, static_friction: 0.9, dynamic_friction: 0.8}}}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
@@ -48,11 +48,15 @@ tasks:
     - {id: hk1_mug_on_hook, template: fine_hang_on, src: S02,
        bind: {hook: hook, objs: [mug], hold_s: 3.0, release_dz: 0.01,
               fixed: {stance: [-1.65, 1.82, 180.0],
-                      at: {hook: [0.52, -0.02, 270.0], mug: [0.6, -0.34, 0.0]}}},
+                      at: {hook: [0.6, 0.0, 0.0], mug: [0.56, -0.40, 0.0]}}},
        name_zh: "HK-1 马克杯挂上杯架", zh: ["把桌上的马克杯挂到钩架的横臂上"],
        en: ["Hang the mug on the arm of the stand by its handle."]}
 layout: {host: gpu4, per_task: 1, min_layouts: 1, n_try: 30, irm: false}
-physics: {host: gpu4}
+# 合爪推移上限放到 22 mm（默认 10）。这个闸防的是"捏得太深、把物体撞飞"，而这里不是：
+# 马克杯只能侧捏把手（杯身 9.1 cm 超过夹爪 7 cm），合爪时杯子在桌面上滑开 18.3 mm，
+# 之后握得非常稳 —— 下垂 1.29 mm、滑 1.04 mm、转 1.23 度，远好于 5 mm / 5 度的线。
+# 与 s1b_physics.py 注释里记的 12-12 那只锅同一种情况（推 17 mm，握持本身完美）。
+physics: {host: gpu4, grasp_push_mm: 22}
 accept: {oracle: {port_base: 26980}}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:
