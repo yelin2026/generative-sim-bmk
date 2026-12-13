@@ -1814,7 +1814,7 @@ def plan_check(w: World, task: TaskSpec, L: Layout, prior: Optional[dict] = None
         if ok and task.requires_mobile and (nd["first_leg_m"] or 0.0) < rules.MIN_NAV_DISTANCE_M:
             ok, kind = False, "drive"
     return {"ok": bool(ok), "detail": {"model": "host_expand", "plannable": bool(r["ok"]), "kind": kind,
-                                       "unsupported": unsupported, "error": r.get("error", "")[:300],
+                                       "unsupported": unsupported, "error": r.get("error", "")[:1600],
                                        "drives": r.get("drives") or [], "replans": replans, "secs": secs,
                                        "prior": bool(prior)}}
 
@@ -3028,11 +3028,11 @@ def _verify_rounds(ctx, w: World, states: Dict[str, dict]) -> List[dict]:
         n_bad = 0
         for key, (tid, L) in where.items():
             r = res.get(key) or {"ok": False, "error": "no result"}
-            L.checks["verify"] = {"ok": bool(r["ok"]), "detail": {"model": "genie_expand", "error": r.get("error", "")[:300],
+            L.checks["verify"] = {"ok": bool(r["ok"]), "detail": {"model": "genie_expand", "error": r.get("error", "")[:1600],
                                                                   "sec": r.get("sec"), "kind": r.get("kind", "")}}
             if not r["ok"]:
                 n_bad += 1
-                err = str(r.get("error") or "")[:400]
+                err = str(r.get("error") or "")[:1600]
                 ctx.log(f"[s5] verify {tid} {L.name}: {err}")
                 st = states[tid]
                 st["acc"].remove(L)
