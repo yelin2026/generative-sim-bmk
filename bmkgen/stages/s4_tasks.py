@@ -745,6 +745,50 @@ def grasp_unverified(ctx, skills: list, b: dict) -> list:
     return bad
 
 
+def start_height_m(tp: dict, b: dict, m) -> float:
+    """how high the item stands where the task starts it: a template with `lie` lays it on its side (so its smaller
+    cross-section is its height), a `stand` binding holds it upright, anything else rests on its own base"""
+    sz = [float(x) for x in m.size_m]
+    return min(sz[0], sz[1]) if (tp.get("lie") and not b.get("stand")) else sz[2]
+
+
+def grasp_too_low(tp: dict, b: dict, assets: dict) -> list:
+    """(asset, height) of each grasped asset the jaw cannot take off a surface in the pose this task starts it in.
+    The floor is rules.TOP_GRASP_MIN_HEIGHT_M; an asset with a level (side) grasp is left alone, as the planner
+    falls back to it. 12-13 sr33: FINE-1 / FINE-2 / FINE-3 all laid a pen-shaped item flat (1.2-1.6 cm) and
+    PLC-9 bound a 1.27 cm dongle, and every one of them reached the simulator and timed out there."""
+    out = []
+    for aid in grasp_targets(list(tp["skills"]), b):
+        m = assets.get(aid)
+        if m is None:
+            continue
+        h = start_height_m(tp, b, m)
+        if h >= rules.TOP_GRASP_MIN_HEIGHT_M:
+            continue
+        # a level (side) grasp saves it only when the item keeps its own grasps: a template with `lie` replaces
+        # them with one synthetic top grasp on the lying box (primitives._grasp_candidates), so there is nothing
+        # to fall back to - the real FINE-1 marker carries 24 grasps, half of them level, and still dropped
+        if not tp.get("lie") and any(abs(float(g.approach[2])) < 0.3 for g in (m.grasps or [])):
+            continue
+        out.append((aid, round(h, 4)))
+    return out
+
+
+def container_not_hollow(tp: dict, b: dict, assets: dict) -> list:
+    """containers of an insert task that s1 found no cavity in. place_in then aims at the top of the bounding box
+    and the judge box is the whole asset plus 10 cm of slack, so the item resting on the lid passes and the BMK
+    never tests the insertion it is named after (12-13 sr33 FINE-1 / FINE-2 / FINE-3)."""
+    if "place_in" not in " ".join(tp.get("skills") or []):
+        return []
+    out = []
+    for k in ("container", "c1", "c2"):
+        aid = b.get(k)
+        m = assets.get(aid) if isinstance(aid, str) else None
+        if m is not None and not m.container_inner:
+            out.append(aid)
+    return out
+
+
 def run_capability(ctx, assets, scene, card, cfg) -> dict:
     """capability templates (bmkgen/cap_tasks.py): the project lists the tasks explicitly (tasks.capability)"""
     from .. import cap_tasks as C
@@ -781,6 +825,24 @@ def run_capability(ctx, assets, scene, card, cfg) -> dict:
                            "physics.allow_unverified_grasp: true to keep it", source="code", blocking=True,
                            evidence={aid: _grasp_evidence(ctx, aid) for aid in bad})
             continue
+        low = grasp_too_low(tp, b, assets)
+        rid_l = f"s4.cap.{ci}.grasp_too_low"
+        if low and not ctx.review.decided(rid_l):
+            problems.append(f"{t}: {[a for a, _ in low]} too low to grasp where this task starts them")
+            ctx.review.add(rid_l, "s4_tasks", f"{t}: " + "; ".join(
+                f"{a} is {h * 100:.1f} cm high where this task starts it" for a, h in low)
+                + f" - under the {rules.TOP_GRASP_MIN_HEIGHT_M * 100:.1f} cm the jaw needs to take anything off a "
+                  "surface, so the lift drops it. Start it standing instead: bind a stand (bind.stand, as "
+                  "projects/nine_fine.yaml does for its pen) and use place_in, or pick a taller object",
+                source="code", blocking=True, evidence={a: {"start_height_m": h} for a, h in low})
+            continue
+        flat = container_not_hollow(tp, b, assets)
+        rid_c = f"s4.cap.{ci}.container_not_hollow"
+        if flat and not ctx.review.decided(rid_c):
+            ctx.review.add(rid_c, "s4_tasks", f"{t}: s1 found no cavity in {flat}, so the place aims at the top of "
+                           "the bounding box and the judge box is the whole asset plus 10 cm: the item resting on "
+                           "top passes and the insertion is never tested. Give the asset container_inner in the "
+                           "project, or bind a container that has one", source="code", blocking=False)
         if tp["sampler"] == "cart":
             src = e.get("src") if e.get("src") not in (None, "auto") else max([s for s in usable if s.kind == "table"] or usable,
                                                                                 key=lambda s: _area(s.free_polygon or s.polygon)).name

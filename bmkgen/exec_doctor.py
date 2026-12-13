@@ -384,7 +384,10 @@ AGENT_SYSTEM = (
     "You repair scripted reference solutions of a mobile manipulation benchmark (AgiBot G2, 90-degree parallel "
     "gripper, Isaac Sim). You read the evidence of a failed episode, diagnose the physical cause and propose small "
     "changes of the plan knobs listed in the catalogue. You never change the task, the success rules or the code. "
-    "If the knobs cannot fix it, say so (give_up) and name what code would need to change.")
+    "If the knobs cannot fix it, say so (give_up) and name what code would need to change.\n"
+    "Known from earlier batches, so do not spend patches on it: grasp reached, then lost:grasp and "
+    "dropped_in_transit on an item under 1.9 cm high where it starts is geometry, not grip force or friction - the "
+    "closed pads cover at most (height - 4 mm) and need 15 mm. Give up and name the item's height.")
 AGENT_SCHEMA = {"type": "object", "properties": {
     "diagnosis": {"type": "string"},
     "code_suspect": {"type": "string"},

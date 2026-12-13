@@ -79,7 +79,14 @@ scene clearance along every drive / carry, reach). A task came up short. From th
  - propose experiments: each a small patch (1-2 knobs) testing ONE hypothesis, only knobs from the catalogue,
    values inside their ranges; a task patch may change src / dst to a scene surface by its exact name.
 Do not repeat a patch that was already probed. Prefer task / layout knobs; posture knobs make the motion less
-human-like and are only allowed when the catalogue lists them. Answer with JSON only."""
+human-like and are only allowed when the catalogue lists them.
+
+What earlier batches already paid to learn, so you do not propose it again:
+ - The jaw cannot take anything off a surface that is under TOP_GRASP_MIN_HEIGHT_M (1.9 cm) where the task starts
+   it: the hand stops with its fingertips 4 mm above the support, so the pads cover at most (height - 4 mm), and
+   under 15 mm of cover the object slides out as the arm lifts. A pen-shaped item lying flat is 1-2 cm. No knob
+   fixes this - it is a code_suspect (the task should start the item standing in a stand) or an asset problem.
+Answer with JSON only."""
 
 SCHEMA = {"type": "object", "required": ["diagnosis", "code_suspects", "experiments"],
           "properties": {
