@@ -66,11 +66,23 @@ def check(project: str, task: Optional[str] = None) -> dict:
     h = np.asarray(a.handle if a.handle is not None else [0.4 * a.hi[0], a.lo[1], 0.0], float)
     h_w = center + R @ h[:2]
     src = C._S5() and None                                    # keep the import used; surface comes from the sampler
+    why: List[str] = []
+    # by name, then by bind.surface_hints as s5 does: s2 names this surface S01 when the LLM is down and
+    # center_table when it answers, and a name miss used to fall back to top_z 0.0 - the asset on the floor, every
+    # angle 0 stances, and the message blamed the handle (12-13: half a day on L2/L3 of the microwave BMK)
     surf = next((s for s in (w.meta.surfaces or []) if s.name == cap.get("src")), None)
+    if surf is None:
+        try:
+            surf = w.surface(cap.get("src"), b.get("surface_hints"))
+        except Exception:                                      # noqa: BLE001
+            surf = None
+    if surf is None:
+        why.append(f"surface {cap.get('src')!r} is not in the scene: s2 has "
+                   f"{[s.name for s in (w.meta.surfaces or [])][:6]}. Fix task.src or add bind.surface_hints - "
+                   f"every check below placed the asset on the floor and means nothing.")
     top_z = float(surf.top_z) if surf is not None else 0.0
     z = top_z - a.lo[2] + 0.002
     open_deg = float(b.get("open_deg", 60.0))
-    why: List[str] = []
     out = {"task": cap.get("id"), "art": b["art"], "obj": b["obj"], "open_deg": open_deg}
 
     arm = (w.ctx.p.robot or {}).get("arm") if hasattr(w.ctx.p, "robot") else None
