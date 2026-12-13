@@ -2121,7 +2121,7 @@ def _art_chain_stance(S, b, cands, make, load_geo=None):
                                                b.get("pull_deg"), b.get("open_deg"), w.rc.get("arm")],
                                               sort_keys=True, default=str).encode()).hexdigest()[:16]
 
-    def search():
+    def search(spread=False):
         kinds, pl, found = {}, w.hinge_cards().planner(), []
         # why: a bucket name and a count ("[('clearance', 80)]") says a stance failed but not by how much, so
         # every diagnosis was a guess-rerun loop (12-13: four open_deg probes and a push_open probe, hours, all
@@ -2130,11 +2130,12 @@ def _art_chain_stance(S, b, cands, make, load_geo=None):
         best_c, best_at, kinds_at, box = None, None, {}, None
         S5 = _S5()
         loads = _art_load_cands(S, load_geo[1], load_geo[2], load_geo[3], load_geo[4]) if load_geo else [None]
-        # layout.door_stance_spread: off by default. Spreading the door stances over the distance bands changed
-        # which stance the microwave BMK picked and its close push then shoved the robot's own base
-        # (12-13 L1: closed at 282 s before, not_closed + body_moved after). It was added for the mini fridge,
-        # which is geometrically infeasible on this table anyway, so the default stays "the n nearest".
-        door_c = (_spread_by_range(cands, b, DOOR_STANCES) if w.cfg.get("door_stance_spread")
+        # the n nearest stances first, and only if none of them plans the whole chain, the same count spread over
+        # the distance bands. One global order could not serve both: the nearest-first order is what the 12-12
+        # microwave passed with (spreading it picked a stance whose close push shoved the robot's own base), while
+        # the wider BMKs find nothing in the near band at all. Trying them in order costs a second pass only when
+        # the first finds nothing, which is a layout that was going to be rejected anyway (12-13).
+        door_c = (_spread_by_range(cands, b, DOOR_STANCES) if (spread or w.cfg.get("door_stance_spread"))
                   else cands[:DOOR_STANCES])
         pairs = [(d_, l_) for d_ in door_c for l_ in loads[:LOAD_STANCES]]
         for i, (st_, stl_) in enumerate(pairs):
@@ -2174,8 +2175,18 @@ def _art_chain_stance(S, b, cands, make, load_geo=None):
                 "best_clear": best_c, "best_clear_at": best_at, "kinds_at": kinds_at, "stance_box": box}
     res = w.hinge_cards().get(key, search)
     sts = res.get("stances") or []
+    if not sts and not w.cfg.get("door_stance_spread"):
+        # nothing in the near band plans the chain: try the same count spread over the distance bands before
+        # giving up (the wider BMKs have no workable near stance at all). Cached under its own key.
+        res2 = w.hinge_cards().get(key + "_spread", lambda: search(spread=True))
+        if res2.get("stances"):
+            res, sts = res2, res2["stances"]
+        else:
+            res.setdefault("kinds", {})
+            res["spread_tried"] = _chain_why(res2)
     if not sts:
-        raise _S5().SampleError("hinge card: no stance pair plans the whole chain (" + _chain_why(res) + ")")
+        raise _S5().SampleError("hinge card: no stance pair plans the whole chain (" + _chain_why(res)
+                                + ("; spread band: " + res["spread_tried"] if res.get("spread_tried") else "") + ")")
     d_, l_ = sts[int(S.rng.integers(len(sts)))]
     return tuple(d_), (None if l_ is None else tuple(l_))
 

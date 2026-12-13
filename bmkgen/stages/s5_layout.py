@@ -1883,6 +1883,86 @@ def _obstacle_grid(w: World, L: Layout):
     return w.grid.with_obstacles(rects) if rects else w.grid
 
 
+_LEAF_WARNED = set()
+
+
+def _leaf_none(why: str):
+    """the open leaf could not be built: say so once. A silent [] here is a nav grid that thinks the door is shut,
+    which is exactly the bug this function exists to fix (12-13)."""
+    if why not in _LEAF_WARNED:
+        _LEAF_WARNED.add(why)
+        print(f"[s5] open leaf NOT added to the nav grid: {why}")
+    return []
+
+
+OPEN_LEAF_MARGIN_M = 0.04      # padding on the swept leaf before the base is allowed near it
+
+
+def _open_leaf_quads(w: World, L: Layout, n: int = 8):
+    """The floor wedge the leaf sweeps while the door is open, as quads for NavGrid.with_obstacles.
+
+    why: the nav grid carries the appliance's CLOSED footprint, so the drive from the loading stance to the
+    shutting stance was planned straight through the open door. 12-13 L2: arm_home took the leaf from 44 to 76
+    deg and this drive took it from 76 to its 106 deg stop, after which the close sweep had nothing to push.
+    """
+    P = L.params
+    d = P.get("door") or {}
+    if not d.get("full"):
+        return _leaf_none("params.door.full is not set")
+    tgh = next((t for s in (P.get("sites") or []) for t in (s.get("targets") or []) if t.get("kind") == "handle"), None)
+    if not tgh or not tgh.get("obj") or not tgh.get("approach"):
+        return _leaf_none(f"no handle target with obj+approach ({tgh})")
+    pl = next((q for q in L.placements if q.prim == tgh["obj"]), None)
+    if pl is None:
+        return _leaf_none(f"no placement for {tgh['obj']} ({[q.prim for q in L.placements]})")
+    a = None
+    for get in (lambda: w.assets[pl.asset_id], lambda: w.asset(pl.asset_id)):
+        try:
+            a = get()
+            break
+        except Exception:  # noqa: BLE001
+            continue
+    if a is None or getattr(a, "handle", None) is None:
+        return _leaf_none(f"asset {pl.asset_id} has no handle in the s5 world")
+    # the hinge from the bbox and the handle, not from the USD joint: s5's AssetInfo carries no usd path, so
+    # reading the revolute anchor there always came back None and the leaf was silently never added (12-13).
+    # The hinge is the door's other lateral edge, in the same front plane as the handle.
+    f = np.asarray(a.front, float)[:2]
+    f = f / max(1e-9, float(np.linalg.norm(f)))
+    lat = np.array([-f[1], f[0]])
+    ctr_l = (np.asarray(a.lo, float)[:2] + np.asarray(a.hi, float)[:2]) / 2
+    hv = np.asarray(a.handle, float)[:2] - ctr_l
+    half_lat = abs(lat[0]) * (a.hi[0] - a.lo[0]) / 2 + abs(lat[1]) * (a.hi[1] - a.lo[1]) / 2
+    v_lat = float(hv @ lat)
+    hinge_l = ctr_l + float(hv @ f) * f + (-1.0 if v_lat >= 0 else 1.0) * half_lat * lat
+    yaw = math.radians(float(pl.yaw_deg))
+    R = _rot(yaw)
+    ctr = np.asarray(pl.xyz[:2], float)
+    hinge = ctr + R @ (hinge_l - ctr_l)
+    hand = ctr + R @ hv
+    v = hand - hinge
+    W = float(np.linalg.norm(v))
+    if W < 0.05:
+        return _leaf_none(f"hinge and handle are {W:.3f} m apart")
+    u0 = v / W
+    # which way the leaf swings: the one that carries it OUT along the door's outward normal (approach points at
+    # the door from the robot), derived instead of taken from hinge_side so a mirrored asset cannot block the
+    # free side of the appliance and make every drive unplannable
+    n_out = -np.asarray(tgh["approach"], float)[:2]
+    sign = 1.0 if float(np.array([-u0[1], u0[0]]) @ n_out) > 0 else -1.0
+    deg = float(P.get("push_deg") or P.get("open_deg") or 60.0)
+    W += OPEN_LEAF_MARGIN_M
+    quads, prev = [], hinge + W * u0
+    for k in range(1, n + 1):
+        ang = math.radians(sign * deg * k / n)
+        c_, s_ = math.cos(ang), math.sin(ang)
+        u = np.array([c_ * u0[0] - s_ * u0[1], s_ * u0[0] + c_ * u0[1]])
+        q = hinge + W * u
+        quads.append(np.array([hinge, prev, q, hinge]))
+        prev = q
+    return quads
+
+
 def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
     P = L.params
     plc = {p.prim: p for p in L.placements}
@@ -1915,6 +1995,8 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
 
     # ---------------- nav
     legs, ok = [], True
+    leaf = _open_leaf_quads(w, L)          # art_put_close: every leg after the door site drives past an open leaf
+    g_open = g_obs.with_obstacles(leaf) if leaf else g_obs
     pts = [(L.robot_xy[0], L.robot_xy[1], math.radians(L.robot_yaw_deg))] + \
           [(s["stance"][0], s["stance"][1], math.radians(s["stance"][2])) for s in sites]
     held = next((f for f in floor.values() if f.get("held")), None)
@@ -1923,8 +2005,10 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
         if math.hypot(a[0] - b[0], a[1] - b[1]) < 0.05:
             legs.append({"from": k, "to": k + 1, "length": 0.0, "ok": True})
             continue
-        path, length = nav.astar(g_obs, a[:2], b[:2], w.nav_radius)
-        leg = {"from": k, "to": k + 1, "length": round(length, 3) if path else None, "ok": path is not None}
+        g_leg = g_open if (leaf and k >= 1) else g_obs     # the door is open from the moment the robot leaves it
+        path, length = nav.astar(g_leg, a[:2], b[:2], w.nav_radius)
+        leg = {"from": k, "to": k + 1, "length": round(length, 3) if path else None, "ok": path is not None,
+               **({"past_open_door": True} if g_leg is g_open and leaf else {})}
         if path is not None and held is not None and sites[k].get("push"):
             cfp, _ = rect_fp(held["lo"], held["hi"])
             comb = nav.cart_push_footprint(fp, cfp.front + cfp.back, cfp.half_width, CART_GAP_M)
