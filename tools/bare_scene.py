@@ -16,11 +16,36 @@ from pathlib import Path
 SLAB_T = 0.03          # table top thickness
 PEDESTAL = 0.40        # central pedestal side -- not corner legs: the bounding box of a scanned table reaches
                        # further than the table does, and a leg out there stands where the robot does (12-13)
+# measured off a billiards-room replay frame (the scene these tabletops are cut out of), so the bare
+# scene reads like the room it replaces instead of a white box: oak floor, darker wood slab, and a
+# pedestal held neutral and dark so it separates from both (12-13)
+OAK = (0.663, 0.483, 0.244)
+WOOD = (0.420, 0.300, 0.190)
+STONE = (0.300, 0.300, 0.320)
+
+
+def _mat(name, rgb, rough):
+    return f"""
+        def Material "{name}"
+        {{
+            token outputs:surface.connect = </World/Looks/{name}/Shader.outputs:surface>
+
+            def Shader "Shader"
+            {{
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = ({rgb[0]}, {rgb[1]}, {rgb[2]})
+                float inputs:roughness = {rough}
+                float inputs:metallic = 0
+                token outputs:surface
+            }}
+        }}"""
+
+
 FLOOR = 12.0           # floor plate side
 FLOOR_T = 0.02
 
 
-def _prism(name, poly, z0, z1, colour="(0.72, 0.68, 0.62)"):
+def _prism(name, poly, z0, z1, colour=WOOD, look="Wood"):
     """the outline itself, extruded: top and bottom n-gons plus a quad per edge (collision = its convex hull)"""
     n = len(poly)
     pts = [(x, y, z0) for x, y in poly] + [(x, y, z1) for x, y in poly]
@@ -31,18 +56,21 @@ def _prism(name, poly, z0, z1, colour="(0.72, 0.68, 0.62)"):
         idx += [i, j, n + j, n + i]
     return f"""
         def Mesh "{name}" (
-            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI", "MaterialBindingAPI"]
         )
         {{
             uniform token physics:approximation = "convexHull"
             int[] faceVertexCounts = [{", ".join(str(c) for c in counts)}]
             int[] faceVertexIndices = [{", ".join(str(i) for i in idx)}]
             point3f[] points = [{", ".join("(%.4f, %.4f, %.4f)" % q for q in pts)}]
-            color3f[] primvars:displayColor = [{colour}]
+            color3f[] primvars:displayColor = [({colour[0]}, {colour[1]}, {colour[2]})]
+            rel material:binding = </World/Looks/{look}>
         }}"""
 
 
 def _box(name, cx, cy, z0, z1, sx, sy, mat="Table"):
+    look = {"Table": "Wood", "Floor": "Oak"}.get(mat, "Stone")
+    rgb = {"Table": WOOD, "Floor": OAK}.get(mat, STONE)
     hx, hy, hz = sx / 2.0, sy / 2.0, (z1 - z0) / 2.0
     cz = (z0 + z1) / 2.0
     pts = [(-hx, -hy, -hz), (hx, -hy, -hz), (hx, hy, -hz), (-hx, hy, -hz),
@@ -51,14 +79,15 @@ def _box(name, cx, cy, z0, z1, sx, sy, mat="Table"):
     idx = [i for f in faces for i in f]
     return f'''
         def Mesh "{name}" (
-            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI", "MaterialBindingAPI"]
         )
         {{
             uniform token physics:approximation = "convexHull"
             int[] faceVertexCounts = [{", ".join(["4"] * 6)}]
             int[] faceVertexIndices = [{", ".join(str(i) for i in idx)}]
             point3f[] points = [{", ".join("(%.4f, %.4f, %.4f)" % p for p in pts)}]
-            color3f[] primvars:displayColor = [{"(0.72, 0.68, 0.62)" if mat == "Table" else "(0.55, 0.55, 0.57)"}]
+            color3f[] primvars:displayColor = [({rgb[0]}, {rgb[1]}, {rgb[2]})]
+            rel material:binding = </World/Looks/{look}>
             double3 xformOp:translate = ({cx:.4f}, {cy:.4f}, {cz:.4f})
             uniform token[] xformOpOrder = ["xformOp:translate"]
         }}'''
@@ -83,7 +112,7 @@ def main():
     if a.margin:
         poly = [(cx + (x - cx) * (1.0 + a.margin), cy + (y - cy) * (1.0 + a.margin)) for x, y in poly]
     body = [_prism("Top", poly, top - SLAB_T, top),
-            _box("Pedestal", cx, cy, floor_z, top - SLAB_T, PEDESTAL, PEDESTAL)]
+            _box("Pedestal", cx, cy, floor_z, top - SLAB_T, PEDESTAL, PEDESTAL, mat="Pedestal")]
     out = Path(a.out); (out / "genie_g2").mkdir(parents=True, exist_ok=True)
     (out / "scene.usda").write_text(f'''#usda 1.0
 (
@@ -102,11 +131,15 @@ def Xform "World"
         float physics:gravityMagnitude = 9.81
     }}
 
+    def Scope "Looks"
+    {{{_mat("Oak", OAK, 0.55)}{_mat("Wood", WOOD, 0.45)}{_mat("Stone", STONE, 0.7)}
+    }}
+
     def Scope "Light"
     {{
         def DomeLight "DomeLight"
         {{
-            float inputs:intensity = 1000
+            float inputs:intensity = 600
         }}
     }}
 
