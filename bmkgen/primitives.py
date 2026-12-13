@@ -2135,7 +2135,12 @@ DOOR_PUSH_OVER_DEG = 3.0      # close: sweep this far past closed (the door seat
 # door had swung to 53.0 - the close spent 2500 s of episode time and never moved it.
 # tried largest first: the lead-in is free when the arm can reach it, and 0 is the old behaviour, so a door the
 # arm can only just reach still plans (12-13: a flat 15 deg made every one of 118 draws fail plan:ik)
-DOOR_CLOSE_START_MARGIN_DEG = (15.0, 10.0, 5.0, 0.0)
+# off by default again. It was added on 12-13 to reach a door that had been knocked to its 106 deg stop, which
+# was the robot's own arm and base hitting the leaf - that is fixed at the source now (s5 nav leaf, arm_home
+# raises), and with the door where the plan put it the lead-in only made the close sweep stall: L3 closed to
+# -0.0 deg before it and stalled at 49 deg after. bind.close_margin_deg still sets one for a door that really
+# does swing past its planned angle.
+DOOR_CLOSE_START_MARGIN_DEG = (0.0,)
 DOOR_PUSH_STEP_DEG = 15.0     # the sweep is a push against a pinned body: coarse steps are enough, and at
                               # 5 deg with slow pacing a 45 deg sweep cost ~300 s of episode (12-12)
 DOOR_PUSH_UP_M = 0.12
