@@ -183,6 +183,72 @@ RULES: List[dict] = [
            "6 cm gap to the item",
      "why": "an overhang fails the placement check with no useful message",
      "seen": "12-12 the cupboard hung over the table edge twice before its origin was read"},
+
+    # ---------------------------------------------------------------- 12-13: a day lost to silent failures
+    {"family": "any", "id": "failure_carries_numbers",
+     "when": "a check rejects a layout, a stance or a placement",
+     "do": "report the value it reached, the threshold it needed and where, not the name of the bucket",
+     "why": "a bucket name cannot tell 'two centimetres short' from 'standing inside the table', and those "
+            "need opposite fixes, so every diagnosis becomes a guess-and-rerun loop",
+     "seen": "12-13 [('clearance', 80)] cost four open_deg probes and a push_open probe, hours, all negative; "
+             "printing 'best -0.237 m at (-0.77,-3.54,+90 deg)' settled it in a minute, and the cupboard then "
+             "went 0/60 to 1/1 in four one-shot steps"},
+    {"family": "any", "id": "never_default_a_lookup_miss",
+     "when": "a name lookup fails (a surface, an asset, a joint)",
+     "do": "say so loudly and stop; never fall back to a neutral-looking number",
+     "why": "a plausible default turns a configuration error into a physics mystery somewhere else",
+     "seen": "12-13 the accept preflight fell back to top_z 0.0 on a surface-name miss - the asset on the floor - "
+             "and then reported 0 stances at every arm and angle while blaming the handle"},
+    {"family": "any", "id": "bind_surfaces_by_hint",
+     "when": "a task names a surface",
+     "do": "carry bind.surface_hints (top_z + xy) as well as the name",
+     "why": "s2 names surfaces with the LLM, so the same scene is S01 when it is down and center_table when it "
+            "answers: a cached project and a fresh one then disagree",
+     "seen": "12-13 two microwave layouts died on it, one of them only after its s2 cache was cleared"},
+    {"family": "any", "id": "own_your_scene_meta",
+     "when": "a new scene, or a scene stripped down to one surface",
+     "do": "let s2 compute scene_meta; never point provided.scene_meta at another project's file",
+     "why": "the nav grid is built from it, so a borrowed walkable region rejects stances that the geometry allows",
+     "seen": "12-13 a bare tabletop with a borrowed meta rejected 58 of 60 stances as clearance while the surface "
+             "polygon and the scene cloud were identical to the passing project's; deleting the line passed"},
+    {"family": "any", "id": "read_the_joints_at_t0",
+     "when": "s7 fails, or an articulated asset is used for the first time",
+     "do": "read joints_deg in the s7 json; NaN at t=0 means the articulation is broken - drop the asset",
+     "why": "door-check validates geometry only, so a dead articulation passes every cheap check",
+     "seen": "12-13 the oak cupboard read NaN on door/j1/joint0/joint1 and flung the cup 531 m; the same asset's "
+             "door had refused to turn on 12-12 and was being debugged as a planning problem"},
+    {"family": "any", "id": "instruction_text_is_input",
+     "when": "a BMK is about to be delivered",
+     "do": "read the zh and en instruction strings against the asset actually used",
+     "why": "the instruction is what the model is given: a wrong noun is a different task",
+     "seen": "12-13 three microwave layouts carried 'Open the fridge', copied from the fridge template"},
+    {"family": "any", "id": "do_not_reorder_what_passes",
+     "when": "changing how candidates are enumerated or ordered",
+     "do": "gate it off by default and re-run every BMK that already passes",
+     "why": "the stance search keeps several winners and the sampler draws one, so a passing BMK is not pinned to "
+            "the stance it passed with and any reordering can silently move it",
+     "seen": "12-13 spreading the door stances over the distance bands flipped the microwave L1 from closed at "
+             "282 s to not_closed + body_moved"},
+    {"family": "hinge", "id": "one_sided_stance_box_is_orientation",
+     "when": "every candidate stance shares a coordinate or sits on one side of the surface",
+     "do": "fix the asset yaw (its front normal), do not touch any task knob",
+     "why": "the stances are generated from the door normal, so a reversed asset puts them all where nobody can "
+            "stand, and no angle or push setting can move them",
+     "seen": "12-13 the mini fridge at yaw 180 put all 80 stances at y -3.54, the far side of the table, best "
+             "clearance -0.177 m; at yaw 0 they moved to the robot's side and -0.042 m"},
+    {"family": "hinge", "id": "thin_bar_cannot_be_swung",
+     "when": "the handle bar is thinner than about 0.02 m",
+     "do": "set push_open true (short handle pull, fingertips the rest), not a full handle arc",
+     "why": "the fingers hold a thin bar by friction alone and a full arc needs more than they can carry",
+     "seen": "12-13 the two 0.016 m bars gave the preflight 0 stances at every arm and angle with push_open "
+             "false; with it true both reached 1/1 in s5"},
+    {"family": "hinge", "id": "tabletop_depth_budget",
+     "when": "an appliance is to stand on a table",
+     "do": "require table depth >= asset depth + the robot standoff (0.56 m band) before authoring the task, and "
+            "asset height + table top within the robot's working height",
+     "why": "otherwise the only stances that reach the handle are inside the table footprint",
+     "seen": "12-13 a 0.394 m mini fridge on a 0.6 m table left the robot 4 cm inside the table whatever the "
+             "yaw; a 0.86 m fridge on a 0.766 m table puts its top at 1.63 m, over the G2's shoulder"},
 ]
 
 
