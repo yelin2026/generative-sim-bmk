@@ -25,6 +25,10 @@ Output: artifacts/s9_judge/tasks/<task_id>.json (per task) and report.json (merg
   token oracle.s9_nulls_token, results). The final s9 run (all layouts done) reuses those results when every key matches
   and its oracle.s9_nulls_token is the same, otherwise it runs the null policies itself; validate / compile / oracle /
   t_max are always computed there. Without a token (plain pipeline runs) nothing is reused.
+  A simulated null episode runs for the CALIBRATED t_max, not the card's s4 guess (oracle.null_tmax_from_oracle,
+  default on, null_stepout_scale(): BMK_STEPOUT_SCALE = oracle t_max / card t_max). By the time any null runs
+  there is at least one oracle success, so the number apply_t_max will write is already known. 12-13 dt_cloth_in:
+  flail ran 7201 steps against a 240 s guess while the card calibrated to 50 s -- 759 s of a 1200 s batch.
 """
 from __future__ import annotations
 
@@ -206,10 +210,42 @@ def _nulls_key(ctx, tid: str, target: dict, nulls: list, cfg: dict, card: str) -
         sha = None
     return {"task_id": tid, "target": target["layout"], "policies": list(nulls), "offline_nulls": bool(cfg.get("offline_nulls", True)),
             "card_sha256": sha, "sim_version": sim_version.short(sim_version.describe(ctx.p.raw, ctx.local)),
-            "token": cfg.get("s9_nulls_token")}
+            "token": cfg.get("s9_nulls_token"), "null_tmax_from_oracle": bool(cfg.get("null_tmax_from_oracle", True))}
 
 
-def _null_results(ctx, e0: dict, target: dict, nulls: list, cfg: dict) -> dict:
+def null_stepout_scale(ctx, e0: dict, summaries: list, cfg: dict):
+    """StepOut scale for the null episodes, so they run for the t_max this BMK will ship with instead of the s4 guess
+    (oracle.null_tmax_from_oracle, default on).
+
+    The null phase already waits for one oracle success (s9_phase = "nulls"), and the final s9 run has every summary,
+    so the calibrated t_max -- oracle duration x T_MAX_FACTOR, the same number apply_t_max writes into the card -- is
+    known before a null episode starts. It was simply not used: 12-13 dt_cloth_in ran flail for 7201 steps (240 s, the
+    s4 guess) and the card calibrated to 50 s, which made that one unit 759 s of a 1200 s batch. The nulls' verdict
+    does not depend on the length (null_ok wants a failure tag, not a timeout), so the shorter episode is the honest
+    one: a null policy that cannot finish inside the BMK's own limit is what we are checking for."""
+    if not cfg.get("null_tmax_from_oracle", True) or not summaries:
+        return None
+    hz = float(e0.get("control_hz", 30.0))
+    t_card = float(e0.get("t_max_steps") or 0) / hz
+    prop, _omax = oracle_t_max(summaries, hz)
+    if not prop or not t_card or prop >= t_card * 0.95:
+        return None
+    return round(prop / t_card, 4)
+
+
+def _task_summaries(ctx, tid: str) -> list:
+    """every s8 layout summary of the task that exists on this host (the null phase has at least one)"""
+    d = ctx.art / "s8_oracle" / tid
+    out = []
+    for f in sorted(d.glob("*_summary.json")) if d.exists() else []:
+        try:
+            out.append(json.loads(f.read_text()))
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+def _null_results(ctx, e0: dict, target: dict, nulls: list, cfg: dict, scale=None) -> dict:
     nres = {}
     for k, pol in enumerate(nulls):
         r = None
@@ -219,7 +255,13 @@ def _null_results(ctx, e0: dict, target: dict, nulls: list, cfg: dict) -> dict:
             except Exception as ex:  # noqa: BLE001 - fall back to the simulator
                 ctx.log(f"[s9] offline {pol} failed ({type(ex).__name__}: {ex}), running the episode")
         if r is None:
-            r = {**run_episode(ctx, target, pol, tag=f"null_{pol}", offset=50 + k), "source": "sim"}
+            env = {"BMK_STEPOUT_SCALE": str(scale)} if scale else None
+            if scale:
+                hz = float(e0.get("control_hz", 30.0))
+                ctx.log(f"[s9] null {pol}: episode capped at the calibrated t_max "
+                        f"({round(float(e0.get('t_max_steps') or 0) / hz * scale, 1)} s of "
+                        f"{round(float(e0.get('t_max_steps') or 0) / hz, 1)} s, scale {scale})")
+            r = {**run_episode(ctx, target, pol, tag=f"null_{pol}", offset=50 + k, extra_env=env), "source": "sim"}
         nres[pol] = {"ok": null_ok(e0["template"], r, pol), "expected_any": EXPECTED.get(e0["template"]),
                      **{x: r.get(x) for x in ("success", "end_reason", "failure_tags", "steps_used", "run_dir", "source")}}
     return nres
@@ -300,7 +342,8 @@ def run(ctx) -> dict:
                 if rest:
                     nres.update(_null_results(ctx, e0, target, rest, cfg))
             else:
-                nres = _null_results(ctx, e0, target, nulls, cfg)
+                nres = _null_results(ctx, e0, target, nulls, cfg,
+                                     null_stepout_scale(ctx, e0, list(orc.values()), cfg))
         rep["null_policies"] = nres
         hz = float(e0.get("control_hz", 30.0))
         t_card = round(e0["t_max_steps"] / hz, 1)
@@ -366,7 +409,8 @@ def run_nulls(ctx, by_task: dict, sel: list, nulls: list, cfg: dict) -> dict:
             continue
         t0 = time.time()
         key = _nulls_key(ctx, tid, target, nulls, cfg, ctx.local(es[0]["spec"]))
-        nres = _null_results(ctx, es[0], target, nulls, cfg)
+        nres = _null_results(ctx, es[0], target, nulls, cfg,
+                             null_stepout_scale(ctx, es[0], _task_summaries(ctx, tid), cfg))
         d = {"key": key, "results": nres, "wall_s": round(time.time() - t0, 1), "finished": time.strftime("%Y-%m-%d %H:%M:%S")}
         _write_shared(ctx.path("s9_judge", "nulls", f"{tid}.json"), json.dumps(d, indent=1, ensure_ascii=False))
         out[tid] = bool(nres) and all(v["ok"] for v in nres.values())
