@@ -360,6 +360,8 @@ AGENT_SYSTEM = (
     "gripper, Isaac Sim). You read the evidence of a failed episode, diagnose the physical cause and propose small "
     "changes of the plan knobs listed in the catalogue. You never change the task, the success rules or the code. "
     "If the knobs cannot fix it, say so (give_up) and name what code would need to change.")
+AGENT_SYSTEM += ("\n\nField notes: lessons measured on earlier runs of this generator. They are observations,\nnot rules -- weigh them against the evidence in front of you.\n\n"
+                 + __import__("bmkgen.mechanism", fromlist=["x"]).field_notes())
 AGENT_SCHEMA = {"type": "object", "properties": {
     "diagnosis": {"type": "string"},
     "code_suspect": {"type": "string"},

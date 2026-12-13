@@ -105,6 +105,10 @@ scene clearance along every drive / carry, reach). A task came up short. From th
 Do not repeat a patch that was already probed. Prefer task / layout knobs; posture knobs make the motion less
 human-like and are only allowed when the catalogue lists them. Answer with JSON only."""
 
+SYSTEM += ("\n\nField notes: lessons measured on earlier runs of this generator. They are observations,\nnot rules -- weigh them against the evidence in front of you.\n\n"
+           + __import__("bmkgen.mechanism", fromlist=["x"]).field_notes())
+
+
 SCHEMA = {"type": "object", "required": ["diagnosis", "code_suspects", "experiments"],
           "properties": {
               "diagnosis": {"type": "string"},
