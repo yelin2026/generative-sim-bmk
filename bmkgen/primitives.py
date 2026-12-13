@@ -2127,7 +2127,8 @@ DOOR_PUSH_GAP_DEG = 8.0       # the fingertips start this far (about the hinge) 
 DOOR_PUSH_R = (0.85, 0.65)    # contact radius along the leaf, fraction of hinge->handle: start -> end of the sweep
 DOOR_PUSH_TOP_M = 0.05        # fingertips this far below the door top (the hand stays above the door / cabinet)
 DOOR_PUSH_FACE_M = 0.012      # fingertip half thickness: contact line this far off the face
-DOOR_PUSH_OVER_DEG = 3.0      # close: sweep this far past closed (the door seats against its stop)
+DOOR_PUSH_OVER_DEG = 3.0      # close: least sweep past closed (the door seats against its stop); see door_push_points
+JOINT_TRACK_LEAD_SLACK_DEG = 5.0   # mirrors oracle_server.JOINT_TRACK_GAP_DEG: how far the hand may lead the leaf
 # Close: start the arc this far OUTSIDE where the door was planned to be. The executor paces the sweep against the
 # door's measured angle (oracle_server joint_track) and stops on contact, so a lead-in costs nothing when the door
 # is where it was planned - but without it the arc starts exactly at the planned angle, and a door that opened any
@@ -2184,8 +2185,16 @@ def door_push_points(s, stance, dz: float = 0.0):
     else:
         off = t_out + face
         margin = float(s.get("close_margin_deg", 0.0))
-        a0, a1 = float(s["from_deg"]) + DOOR_PUSH_GAP_DEG + margin, float(s["to_deg"]) - DOOR_PUSH_OVER_DEG
         on_handle = bool(s.get("on_handle"))
+        # how far past shut the sweep has to end. The executor paces the hand so it never runs more than
+        # JOINT_TRACK_GAP_DEG past the door's MEASURED angle, and the hand leads the leaf by phi, so a hand that
+        # stops at a1 leaves the door at about a1 + phi + gap: with a fixed 3 deg overshoot that floor was 10.5
+        # deg and the arc could not shut the door however long it ran (12-13 L1: door_push 38.6 -> 10.5, not
+        # stalled, and the judge needs 5). Derive it from phi instead of writing one number for every door.
+        r_end_ = W if on_handle else W * DOOR_PUSH_R[1]
+        phi_ = math.degrees(math.atan2(abs(off), max(0.05, r_end_)))
+        over = float(s.get("close_over_deg") or max(DOOR_PUSH_OVER_DEG, phi_ + JOINT_TRACK_LEAD_SLACK_DEG))
+        a0, a1 = float(s["from_deg"]) + DOOR_PUSH_GAP_DEG + margin, float(s["to_deg"]) - over
     # push at the handle height (where a person pushes), never nearer the top of the door than DOOR_PUSH_TOP_M:
     # a fixed offset below the top is fine on a 0.24 m microwave door but out of reach on a 0.5 m fridge door
     zc = min(float(h["pos"][2]) + dz, float(s["top_z"]) - DOOR_PUSH_TOP_M) + FINGER_TIP_M
@@ -2331,9 +2340,12 @@ def _plan_door_push(arm, s, stance, q, log=print):
     errs = []
     # the close lead-in, widest first: starting the arc outside where the door was planned to be is free when
     # the arm can reach it, and the executor's angle pacing then closes in on wherever the door actually is
-    _margins = list(s.get("close_margins") or [0.0]) if s["to"] != "open" else [0.0]
-    for _m in _margins:
-     s_ = dict(s, close_margin_deg=float(_m))
+    # (lead-in, overshoot): the derived overshoot first, the old fixed one as a fallback so a door whose longer
+    # sweep has no IK still plans (it just cannot be shut as far)
+    _tries = ([(float(m), None) for m in (s.get("close_margins") or [0.0])] + [(0.0, DOOR_PUSH_OVER_DEG)]
+              if s["to"] != "open" else [(0.0, None)])
+    for _m, _ov in _tries:
+     s_ = dict(s, close_margin_deg=float(_m), **({} if _ov is None else {"close_over_deg": float(_ov)}))
      for dz in DOOR_PUSH_DZ:
        try:
          pre, pts, back, post, (_a0, _a1, _phi) = door_push_points(s_, stance, dz)
