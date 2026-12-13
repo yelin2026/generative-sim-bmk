@@ -37,6 +37,11 @@ REPO = Path(__file__).resolve().parents[1]
 VIDEO = "bmkgen_video.mp4"
 
 
+def _t(base: int) -> int:
+    """ssh / scp budget, stretched by BMKGEN_LINK_SLOW when the workstation's WAN link is crawling (12-13)"""
+    return int(base * float(os.environ.get('BMKGEN_LINK_SLOW') or 1))
+
+
 def _runs(summary: dict) -> list:
     r = summary.get("runs") or []
     if isinstance(r, str):
@@ -134,14 +139,14 @@ def _hostenv_cmd(ctx, jf: Path, stamp: str, log=print):
     tag = re.sub(r"[^A-Za-z0-9_-]", "_", str(ctx.p.name))
     code = f"{h['tmp_root']}/bmkgen_videos_{stamp}_{tag}_{os.getpid()}"
     rj = f"{code}/{jf.name}"
-    subprocess.run(["ssh", h["ssh"], f"mkdir -p {code}"], check=True, timeout=120)
+    subprocess.run(["ssh", h["ssh"], f"mkdir -p {code}"], check=True, timeout=_t(120))
     subprocess.run(["rsync", "-a", "--exclude", "__pycache__", "--exclude", ".git", str(REPO / "bmkgen"), str(REPO / "tools")]
                    + ([str(REPO / "robots")] if (REPO / "robots").is_dir() else []) + [f"{h['ssh']}:{code}/"],
-                   check=True, timeout=600)    # robots/: robot plugin submodules (bmkgen/robot_api.py)
-    subprocess.run(["scp", "-q", str(jf), f"{h['ssh']}:{rj}"], check=True, timeout=120)
+                   check=True, timeout=_t(600))    # robots/: robot plugin submodules (bmkgen/robot_api.py)
+    subprocess.run(["scp", "-q", str(jf), f"{h['ssh']}:{rj}"], check=True, timeout=_t(120))
     gpus = [str(g) for g in h.get("gpus") or [0] if str(g) not in {str(x) for x in h.get("forbidden_gpus") or []}]
     q = subprocess.run(["ssh", h["ssh"], "nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits"],
-                       capture_output=True, text=True, timeout=120)
+                       capture_output=True, text=True, timeout=_t(120))
     used = {ln.split(",")[0].strip(): float(ln.split(",")[1]) for ln in q.stdout.splitlines() if "," in ln}
     gpu = min(gpus, key=lambda g: used.get(g, 1e9)) if gpus else "0"
     genie = f"{h['genie_versions']}/{vid}"
@@ -161,7 +166,8 @@ def _fetch_back(h: dict, rows: List[dict], log=print) -> int:
         for suf in (".mp4", ".json"):
             src, dst = remote[: -len(".mp4")] + suf, ws[: -len(".mp4")] + suf
             Path(dst).parent.mkdir(parents=True, exist_ok=True)
-            rc = subprocess.run(["rsync", "-a", f"{h['ssh']}:{src}", dst], capture_output=True, text=True, timeout=600).returncode
+            rc = subprocess.run(["rsync", "-a", f"{h['ssh']}:{src}", dst], capture_output=True, text=True,
+                                timeout=int(os.environ.get("BMKGEN_PULL_TIMEOUT") or 600)).returncode
             n += int(rc == 0 and suf == ".mp4")
     log(f"videos: fetched {n}/{len(rows)} video(s) back from {h.get('ssh')}")
     return n
