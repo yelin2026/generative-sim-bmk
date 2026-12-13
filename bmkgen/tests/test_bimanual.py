@@ -159,6 +159,27 @@ def test_host_planner_bimanual_reach():
     assert hp.run(plan)["ok"]
 
 
+@needs_g2
+def test_host_planner_bimanual_reach_with_the_seed_library():
+    """layout.ik_seed_lib: the block's companion arrays (place point, pre-grasp) have one row per branch row, and a
+    branch row is one library seed, not one of BIM_BRANCH_SEEDS - building them by seed count crashed the block"""
+    from bmkgen import genie_task, kin, reach_check
+    from bmkgen.schema import ArmChain, RobotCard
+    from bmkgen.stages import s3_robot
+    prof = s3_robot._g2_profile(None, kin.URDF(G2_URDF))
+    card = RobotCard(robot_id="g2", usd="", urdf=str(G2_URDF))
+    for a in prof["arms"]:
+        card.arms.append(ArmChain(a["name"], a["base_link"], a["joints"], a["ee_link"], a["ee_offset"], a["tuck"]))
+        card.reach[a["name"]] = {"ik": a["ik"]}
+    card = RobotCard.from_dict(card.to_dict())
+    st = genie_task.G2_DEFAULTS["init_state"]
+    hp = reach_check.HostPlanner(card, "right", st["body_state"], st["init_arm"], seed_lib=96)
+    ok = hp.bimanual(_block(x=0.62), [0.0, 0.0, 0.0], hp.home.copy())
+    assert ok["ok"], ok
+    far = hp.bimanual(_block(x=1.10), [0.0, 0.0, 0.0], hp.home.copy())
+    assert not far["ok"] and far["kind"] == "ik"
+
+
 def test_side_violation_flags_crossing_hands():
     # 12-01 cart s8: the joint-space approaches swung the right gripper to y +0.19 and the left to -0.12 (arms locked)
     class _Arm:
