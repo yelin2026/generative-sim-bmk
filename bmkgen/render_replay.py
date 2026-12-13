@@ -715,6 +715,9 @@ class Replay:
         self.joint_names = list(self.robot.dof_names)
         self.t_phys = self.world.current_time
         w, h = size
+        # BMKGEN_VIDEO_VIEWS: which views the tile shows (default all of them); 12-13 the push / sweep report
+        # only wants "follow,head"
+        want = [v.strip() for v in (os.environ.get("BMKGEN_VIDEO_VIEWS") or "").split(",") if v.strip()]
         self.views = {"follow": "/bmkgen_follow_cam"}
         head = f"{rp}/{HEAD_CAM}"
         if stage.GetPrimAtPath(head).IsValid():
@@ -723,6 +726,8 @@ class Replay:
             _cam = f"{rp}/{_rel}"
             if stage.GetPrimAtPath(_cam).IsValid():
                 self.views[_vn] = _cam
+        if want:
+            self.views = {k: v for k, v in self.views.items() if k in want} or {"follow": "/bmkgen_follow_cam"}
         self.ann = {}
         for k, cam in self.views.items():
             prod = rep.create.render_product(cam, (w, h))

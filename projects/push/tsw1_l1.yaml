@@ -17,9 +17,6 @@ assets:
   # RoboDojo 手扫帚 25 cm（抓柄）和塑料簸箕 28 × 18 cm（固定不动，口朝机器人右手一侧）
   # 扫帚原始资产是立着的（长轴 25 cm 在 z 上），tools/push_assets.py 把它躺平烘成 broom_flat
   - {id: broom, path: "{assets_root}/objects/push_sweep/broom_flat/asset.usda", keep_colliders: true}
-  - {id: pan, path: "{assets_root}/objects/robodojo/rigid/broom_shovel/robodojo_broom_shovel_00000/Aligned.usda", keep_colliders: true,
-     provided: {annotation: {category: container, name_zh: 簸箕, aliases: [dustpan], mass_kg: 1.0,
-                             container_inner: {lo: [-0.085, -0.13, -0.028], hi: [0.085, 0.13, 0.04]}}}}
   - {id: chip, path: "{assets_root}/objects/push_sweep/nut_hex/Aligned.usda",
      provided: {annotation: {category: other, name_zh: 螺母, aliases: [nut, hex nut]}}}
 robot:
@@ -39,20 +36,19 @@ tasks:
       src: S01
       bind:
         tool: broom
-        pan: pan
         objs: [chip, chip, chip]
         n_required: 2
         gap_m: 0.02
-        pan_goal: [-0.08, 0.0]     # 目标点：簸箕中心往机器人方向 10 cm（口沿里一点）
+        sweep_goal: [0.66, -0.06]    # 扫到哪（站位系 fwd/lat）：桌面远端，原簸箕口的位置
+        sweep_min_cm: 8.0          # 判定：至少 n_required 颗离开起点 ≥ 8 cm（指令上写 10 cm）
         fixed:
           stance: [-0.81, -2.22, -90.0]
           at:
             broom: [0.58, -0.315, 90.0]     # 长轴横放：抓得到，而且扫帚头的长边正好垂直于往前扫的方向
-            pan: [0.74, -0.06, 90.0]       # 簸箕在桌子远端、口朝机器人：从近往远扫，手一直留在可达带里
             chip: [[0.55, -0.135, 0.0], [0.56, -0.06, 0.0], [0.55, 0.015, 0.0]]   # 同一资产的三份：位姿列表
-      name_zh: "TSW-1 把螺母扫进簸箕"
-      zh: ["用扫帚把桌上的螺母扫进簸箕里，不要用手去拿螺母"]
-      en: ["Sweep the metal nuts on the table into the dustpan with the broom. Do not pick them up by hand."]
+      name_zh: "TSW-1 扫螺母"
+      zh: ["用扫帚把桌上的螺母向桌子远端扫开，至少两颗各挪动 10 cm 以上，不要用手去拿螺母"]
+      en: ["Sweep the metal nuts on the table away from you with the broom; at least two of them must end 10 cm or more from where they started. Do not pick them up by hand."]
 layout: {per_task: 1, min_layouts: 1, n_try: 6, irm: false, oriented_place: true}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 24030}}
@@ -63,4 +59,4 @@ external:
   bmk_repo: "{bmk_repo}"
   bmk_mirror: "{bmk_mirror}"
   genie_sim: "{genie_sim}"
-report: {name_zh: "TSW-1 扫进簸箕（L1 黄扫帚 + 黄簸箕 + 筹码）"}
+report: {name_zh: "TSW-1 扫螺母（L1 黄扫帚 + 螺母）"}

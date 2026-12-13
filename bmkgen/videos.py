@@ -151,7 +151,9 @@ def _hostenv_cmd(ctx, jf: Path, stamp: str, log=print):
     gpu = min(gpus, key=lambda g: used.get(g, 1e9)) if gpus else "0"
     genie = f"{h['genie_versions']}/{vid}"
     log(f"videos: {name} (hostenv) GPU {gpu}, genie {genie}")
-    return ["ssh", h["ssh"], f"cd {code} && BMKGEN_GENIE_ROOT={genie} CUDA_VISIBLE_DEVICES={gpu} "
+    views = os.environ.get("BMKGEN_VIDEO_VIEWS") or ""
+    vpre = f"BMKGEN_VIDEO_VIEWS={views} " if views else ""      # forwarded to the host job (12-13)
+    return ["ssh", h["ssh"], f"cd {code} && BMKGEN_GENIE_ROOT={genie} CUDA_VISIBLE_DEVICES={gpu} {vpre}"
                              f"{h['isaac_python']} -m bmkgen.render_replay {rj}"], h
 
 

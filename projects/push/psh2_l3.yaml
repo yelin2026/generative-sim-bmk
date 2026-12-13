@@ -55,8 +55,8 @@ tasks:
         max_strokes: 24
       t_max: 1200          # 闭环推动：每一笔都要重新规划，默认 420 s 不够
       name_zh: "PSH-2 把 T 形块推转到标记上"
-      zh: ["把木纹 T 形块推到桌上的 T 形标记上，并且让它的方向和标记一致，不要把它拿起来"]
-      en: ["Push the wooden T block onto the T-shaped mark on the table and line it up with the mark. Do not pick it up."]
+      zh: ["把木纹 T 形块推到桌上的 T 形标记上，并且让它的方向和标记一致，不要把它拿起来（不要求 T 形块与标记完全重叠，大致对上即可）"]
+      en: ["Push the wooden T block onto the T-shaped mark on the table and line it up with the mark. Do not pick it up. The block does not have to overlap the mark exactly."]
 layout: {per_task: 1, min_layouts: 1, n_try: 6, irm: false, oriented_place: true}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 24070}}
