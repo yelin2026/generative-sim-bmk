@@ -152,6 +152,14 @@ KNOB_PREFIX = {
 }
 
 
+CAP_PHYSICS_MAP = {"DFM": "deformable", "LIQ": "fluid", "FLU": "fluid", "ART": "articulated"}
+
+
+def _caps_physics(cap: str) -> str:
+    """the physics one capability tag implies, or "" when it implies nothing (DEX, SPA, PLN, MOB...)"""
+    return CAP_PHYSICS_MAP.get(cap, "")
+
+
 class Family(dict):
     """one mechanism: its cards, samplers, primitives, knobs, gates and assumptions, with the empty slots named"""
 
@@ -200,7 +208,12 @@ def families() -> Dict[str, Family]:
     for card, f in out.items():
         meta = FAMILY_META.get(card, {})
         f["samplers"] = sorted(set(f["samplers"]))
-        f["physics"] = set(meta.get("physics") or ())
+        # the physics a family runs on is declared AND observed: several cards carry templates of more
+        # than one kind (card "put" holds dfm_soft_in_bowl and dfm_towel_in_basket next to the rigid
+        # ones), and declaring only "rigid" there would make the gate veto templates that work.
+        seen = {_caps_physics(c) for c in f["caps"]}
+        f["physics"] = (set(meta.get("physics") or ())) | {x for x in seen if x}
+        f["physics_declared"] = set(meta.get("physics") or ())
         f["gates"] = [g for g in (meta.get("gates") or []) if _gate_present(g)]
         f["gates_declared"] = list(meta.get("gates") or [])
         f["assumptions"] = [{"id": a, "text": t, "check": c} for a, t, c in (meta.get("assumptions") or [])]
