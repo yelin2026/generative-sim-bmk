@@ -19,6 +19,9 @@ gripper by a velocity servo; opening releases them. The gripper colliders are sw
                cloth.out        share of nodes outside the container's inner box (mode in;  goal <= 0.2)
                cloth.corner_d   larger of the two corner distances across the fold line, m (mode fold; goal <= 0.05)
                cloth.area       occupied 2 cm cells now / at the start (mode fold; goal <= 0.6)
+               cloth.diag       convex-hull diagonal of the XY projection now / at the start (mode fold; <= 0.85)
+               cloth.rough      share of faces more than 45 deg off flat (mode fold; goal <= 0.5) - area and
+                                diagonal shrink for a neat fold AND for a ball, so this is what tells them apart
                cloth.uncover    share of the target disc (container opening) with no cloth above it (mode cover; <= 0.3)
                cloth.pinned     grippers holding cloth nodes now (0 = released)
                cloth.lift       highest node above its start height, m (diagnostic: grasped and lifted)
@@ -49,6 +52,15 @@ DEFAULTS = {"shape": "rect", "legs": {}, "size": [0.32, 0.24], "res": 0.01, "den
 OUT_MAX = 0.2          # cloth in a container: at most this share of the nodes outside (>= 80 % inside)
 CORNER_MAX_M = 0.05    # fold: corresponding corners closer than this
 AREA_MAX = 0.6         # fold: projected area at most this share of the flat area ("about half")
+# fold, ported from BEHAVIOR-1K (OmniGibson object_states/folded.py, FoldedLevel): it judges a fold on three
+# signals, not one - projected area (FOLDED_AREA_THRESHOLD 0.75), the projection's diagonal
+# (FOLDED_DIAGONAL_THRESHOLD 0.85) and smoothness (NORMAL_Z_PERCENTAGE 0.5 of faces within NORMAL_Z_ANGLE_DIFF
+# 45 deg of flat). Our AREA_MAX is already stricter than theirs; what we had no signal for is smoothness, and a
+# towel crumpled into a ball passes an area-and-corners test. Kept as cloth.rough (1 - smoothness) so every
+# cloth signal stays a "goal <=" one, which is what makes a missing key fail safe.
+DIAG_MAX = 0.85        # fold: hull diagonal at most this share of the flat one
+ROUGH_MAX = 0.5        # fold: at most this share of the faces more than SMOOTH_ANGLE_DEG off flat
+SMOOTH_ANGLE_DEG = 45.0
 UNCOVER_MAX = 0.3      # cover: at least 70 % of the opening under cloth
 CELL_M = 0.02          # area cells
 COVER_STEP_M = 0.01    # cover: disc sample spacing
@@ -186,6 +198,48 @@ def corner_pairs(P0, center, yaw_deg, axis: str = "x"):
     return [[corner(1, 1), corner(-1, 1)], [corner(1, -1), corner(-1, -1)]]
 
 
+def grid_dims(n: int, half) -> Optional[tuple]:
+    """(nx, ny) of the node grid from the node count and the cloth's aspect. grid() lays the nodes out row by row,
+    so the faces can be read back without the mesh topology. None when the count does not factor that way (a cloth
+    that did not come from grid()) - the caller then leaves the face signal out."""
+    sx, sy = 2.0 * float(half[0]), 2.0 * float(half[1])
+    if n < 4 or sx <= 0 or sy <= 0:
+        return None
+    ny0 = int(round(math.sqrt(n * sy / sx)))
+    for ny in (ny0, ny0 - 1, ny0 + 1):
+        if ny > 1 and n % ny == 0 and n // ny > 1:
+            return n // ny, ny
+    return None
+
+
+def rough_frac(P, nx: int, ny: int, angle_deg: float = SMOOTH_ANGLE_DEG) -> float:
+    """share of the cloth's faces whose normal is MORE than angle_deg off vertical (1 - OmniGibson's smoothness)"""
+    import numpy as np
+    G = np.asarray(P, float).reshape(ny, nx, 3)
+    nrm = np.cross(G[1:, 1:] - G[:-1, :-1], G[1:, :-1] - G[:-1, 1:])     # quad normal from its diagonals
+    ln = np.linalg.norm(nrm, axis=-1)
+    ok = ln > 1e-12
+    if not ok.any():
+        return 1.0
+    cosz = np.abs(nrm[..., 2][ok]) / ln[ok]
+    return float((cosz <= math.cos(math.radians(angle_deg))).mean())
+
+
+def hull_diag(P) -> float:
+    """longest distance across the convex hull of the XY projection (OmniGibson folded.py's diagonal)"""
+    import numpy as np
+    Q = np.asarray(P, float)[:, :2]
+    if len(Q) < 2:
+        return 0.0
+    try:
+        from scipy.spatial import ConvexHull
+        Q = Q[ConvexHull(Q).vertices]
+    except Exception:  # noqa: BLE001 - no scipy, or every point on a line: the pairwise max below still holds
+        if len(Q) > 1500:
+            Q = Q[:: max(1, len(Q) // 1500)]
+    return float(np.linalg.norm(Q[:, None, :] - Q[None, :, :], axis=-1).max())
+
+
 def cells(P, cell=CELL_M) -> int:
     import numpy as np
     P = np.asarray(P, float)
@@ -223,6 +277,8 @@ class Signals:
         self.P0 = None
         self.pairs = None
         self.area0 = None
+        self.diag0 = None
+        self.dims = None
 
     def compute(self, P, objects: Dict[str, object], pinned: int = 0) -> Dict[str, float]:
         import numpy as np
@@ -231,6 +287,8 @@ class Signals:
         if self.P0 is None:
             self.P0 = P.copy()
             self.area0 = max(1, cells(P))
+            self.diag0 = hull_diag(P) or None
+            self.dims = grid_dims(len(P), c.get("half") or [0.0, 0.0])
             if c.get("mode") == "fold":
                 self.pairs = corner_pairs(P, c["center"], float(c.get("yaw_deg", 0.0)), c.get("fold_axis", "x"))
         out = {"cloth.n": float(len(P)), "cloth.pinned": float(pinned),
@@ -244,6 +302,10 @@ class Signals:
             out["cloth.corner_d"] = max(ds)
             out["cloth.corner_d0"], out["cloth.corner_d1"] = ds[0], ds[1]
             out["cloth.area"] = cells(P) / self.area0
+            if self.diag0:
+                out["cloth.diag"] = hull_diag(P) / self.diag0
+            if self.dims:
+                out["cloth.rough"] = rough_frac(P, *self.dims)
         elif mode == "cover" and cont is not None:
             R = quat_mat(cont.quat)
             loc = c["disc"]["local"]
