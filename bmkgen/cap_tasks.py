@@ -2113,12 +2113,17 @@ def _art_chain_stance(S, b, cands, make, load_geo=None):
     import json as _json
     from . import reach_check
     w = S.w
-    key = "chain2_" + hashlib.sha1(_json.dumps([3, cands, b.get("pose"), b.get("inner"), b.get("obj"), b.get("art"),
+    key = "chain2_" + hashlib.sha1(_json.dumps([4, cands, b.get("pose"), b.get("inner"), b.get("obj"), b.get("art"),
                                                b.get("pull_deg"), b.get("open_deg"), w.rc.get("arm")],
                                               sort_keys=True, default=str).encode()).hexdigest()[:16]
 
     def search():
         kinds, pl, found = {}, w.hinge_cards().planner(), []
+        # why: a bucket name and a count ("[('clearance', 80)]") says a stance failed but not by how much, so
+        # every diagnosis was a guess-rerun loop (12-13: four open_deg probes and a push_open probe, hours, all
+        # negative; the real cause was visible in one number, clearance -0.237 m, the moment it was printed).
+        # keep the best value of each bucket and where it happened: the first line of the failure is the evidence.
+        best_c, best_at, kinds_at, box = None, None, {}, None
         S5 = _S5()
         loads = _art_load_cands(S, load_geo[1], load_geo[2], load_geo[3], load_geo[4]) if load_geo else [None]
         pairs = [(d_, l_) for d_ in cands[:DOOR_STANCES] for l_ in loads[:LOAD_STANCES]]
@@ -2127,6 +2132,10 @@ def _art_chain_stance(S, b, cands, make, load_geo=None):
             grid = S5._obstacle_grid(w, L)
             c = min(grid.rect_clearance((st_[0], st_[1]), st_[2], w.fp),
                     grid.rect_clearance(((stl_ or st_)[0], (stl_ or st_)[1]), (stl_ or st_)[2], w.fp))
+            box = ([st_[0], st_[0], st_[1], st_[1]] if box is None else
+                   [min(box[0], st_[0]), max(box[1], st_[0]), min(box[2], st_[1]), max(box[3], st_[1])])
+            if best_c is None or c > best_c:
+                best_c, best_at = float(c), [float(v) for v in st_[:3]]
             if c < S5.rules.ROBOT_START_CLEARANCE_M:      # robot body against the table / scene: never a stance
                 kinds["clearance"] = kinds.get("clearance", 0) + 1
                 continue
@@ -2150,14 +2159,41 @@ def _art_chain_stance(S, b, cands, make, load_geo=None):
                 continue
             k = f"{r.get('kind')}: {str(r.get('error'))[:200]}"
             kinds[k] = kinds.get(k, 0) + 1
-        return {"stance": (found[0][0] if found else None), "stances": found, "tried": i + 1, "kinds": kinds}
+            kinds_at.setdefault(k, [float(v) for v in st_[:3]])
+        return {"stance": (found[0][0] if found else None), "stances": found, "tried": i + 1, "kinds": kinds,
+                "best_clear": best_c, "best_clear_at": best_at, "kinds_at": kinds_at, "stance_box": box}
     res = w.hinge_cards().get(key, search)
     sts = res.get("stances") or []
     if not sts:
-        top = sorted(res["kinds"].items(), key=lambda kv: -kv[1])[:3]
-        raise _S5().SampleError(f"hinge card: no stance pair plans the whole chain ({res['tried']} tried; {top})")
+        raise _S5().SampleError("hinge card: no stance pair plans the whole chain (" + _chain_why(res) + ")")
     d_, l_ = sts[int(S.rng.integers(len(sts)))]
     return tuple(d_), (None if l_ is None else tuple(l_))
+
+
+def _chain_why(res: dict) -> str:
+    """the chain-stance failure as evidence: how many of each bucket, the best value reached, and where
+
+    A bucket name alone ("clearance x80") cannot tell "the stance is 2 cm too close" from "the robot is standing
+    inside the table", and those need opposite fixes. The clearance line carries the best (largest) value and the
+    stance that reached it; every other bucket carries the first stance that hit it, so it can be re-run by hand.
+    The stance box is the last line of defence: when every stance sits on one side of the surface, the asset is
+    facing the wrong way and no knob in the task will fix it.
+    """
+    need = _S5().rules.ROBOT_START_CLEARANCE_M
+    parts = [f"{res['tried']} tried"]
+    box = res.get("stance_box")
+    if box:
+        parts.append("stances x[%.2f,%.2f] y[%.2f,%.2f]" % tuple(box))
+    for k, n_ in sorted(res.get("kinds", {}).items(), key=lambda kv: -kv[1])[:3]:
+        if k == "clearance" and res.get("best_clear") is not None:
+            a = res.get("best_clear_at") or [0.0, 0.0, 0.0]
+            parts.append("clearance x%d: best %+.3f m (need %+.3f) at (%.2f, %.2f, %+.0f deg)"
+                         % (n_, res["best_clear"], need, a[0], a[1], math.degrees(a[2])))
+            continue
+        a = (res.get("kinds_at") or {}).get(k)
+        parts.append("%s x%d" % (k, n_) + ("" if not a else " at (%.2f, %.2f, %+.0f deg)"
+                                           % (a[0], a[1], math.degrees(a[2]))))
+    return "; ".join(parts)
 
 
 def _art_card_stance(S, b, pl_a, tg_h, center, hw, n, hs, z, src):
