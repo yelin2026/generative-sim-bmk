@@ -19,7 +19,7 @@ CAV_MUG = {"r_in": 0.035, "r_ring": 0.044, "r_out": 0.0676, "floor": -0.04, "mou
 
 def _step(**kw) -> dict:
     s = {"op": "pour", "obj": "cup", "container": "target", "lip_local": [0.0442, -0.0089, 0.0561],
-         "pre_back": 0.1486, "clear": 0.02, "pre_up": 0.0, "src_h": 0.1061, "tilt_deg": 135.0, "mode": "body"}
+         "pre_back": 0.1486, "clear": 0.07, "pre_up": 0.0, "src_h": 0.1061, "tilt_deg": 135.0, "mode": "body"}
     s.update(kw)
     return s
 
@@ -102,3 +102,13 @@ def test_accept_reads_back_the_layouts_it_must_not_dispatch(tmp_path):
         {"t__a/L0": {"level": "fail", "issues": []}, "t__a/L1": {"level": "warn", "issues": []}}))
     assert P.failed(tmp_path) == {("t__a", "L0")}
     assert P.failed(tmp_path / "nowhere") == set()
+
+
+def test_a_wide_source_pouring_from_a_low_lip_rides_the_rim():
+    """12-12 LIQ-2 L0, the one the first three checks did NOT catch: standoff sound, approach sound, and the mug
+    still rode the bowl's rim from t=21.5 s through the whole pour because its body overhangs the shell once the
+    lip is over the mouth. Pure arithmetic: 7.0 + 4.5 > 9.1, and 2 cm of lip clearance against 6.1 cm of tilted mug."""
+    bowl = AssetMeta("target", "x", "/assets/target.usda", size_m=(0.182, 0.182, 0.10))
+    out = P.check_entry(_entry(), {"steps": [_step(clear=0.02)]}, {"cup": MUG, "target": bowl})
+    assert "pour.body_rides_rim" in _keys(out, "fail")
+    assert P.check_entry(_entry(), {"steps": [_step(clear=0.07)]}, {"cup": MUG, "target": bowl}) == []

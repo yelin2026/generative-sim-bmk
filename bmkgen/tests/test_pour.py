@@ -270,5 +270,20 @@ def test_the_pre_pour_pose_is_reached_from_above_the_rim():
                              Placement("/World/Objects/bowl", "bowl", (1.0, 0.3, 0.76), 0.0, "t"),
                              {"mug": mug, "bowl": bowl}, mode="body")
     assert s["src_h"] == pytest.approx(0.10, abs=1e-3)
-    lift = s["src_h"] + primitives.POUR_RIM_V_CLEAR_M - s["clear"] - s["pre_up"]
-    assert lift > 0.05          # a 10 cm mug whose lip hovers 2 cm over the mouth has to rise most of its height
+    lift = max(0.0, s["src_h"] + primitives.POUR_RIM_V_CLEAR_M - s["clear"] - s["pre_up"])
+    over = s["clear"] + s["pre_up"] + lift - s["src_h"]
+    assert over >= primitives.POUR_RIM_V_CLEAR_M - 1e-9     # the source's bottom clears the rim on the way in
+
+
+def test_a_wide_source_pours_from_above_the_receivers_rim():
+    """12-12 LIQ-2 L0: a 14 cm mug over an 18 cm bowl, lip 4.5 cm out, so when the lip reaches the mouth centre its
+    body reaches 11.0 cm against the bowl's 8.45 cm opening: at a 2 cm lip clearance it rode the rim from t=21.5 s
+    (874 contact rows, up to 172 N) and shoved the bowl 4.4 cm. LIQ-3's narrower glass just fits that same opening
+    and touches nothing until it is put back down, so it must keep its low pour."""
+    desc = primitives.POUR_BODY_DESCEND_DEG
+    wide = primitives.pour_clearance(0.1015, 0.07, r_out=0.0961, r_src=0.0646, r_lip=0.0451, r_in=0.0845)
+    assert wide[0] >= 0.1015 * math.cos(math.radians(desc)) + primitives.POUR_RIM_V_CLEAR_M - 1e-9
+    assert wide[0] > 0.05
+    slim = primitives.pour_clearance(0.1011, 0.07, r_out=0.0939, r_src=0.0399, r_lip=0.0451, r_in=0.0845)
+    assert slim[0] == primitives.POUR_LIP_CLEAR_M     # unchanged: 8.5 cm of body in an 8.45 cm opening is a graze
+    assert slim[1] < 0.05                             # and no towering pre_up either

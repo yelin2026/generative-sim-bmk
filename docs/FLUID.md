@@ -50,6 +50,12 @@ tools/pour_check.py mug/ppdqbj bowl/hynhgz       # 单独一对
   12-12 LIQ-2 L0 就是这样：站位已经修对了，杯子仍在 t=27.8 s（倒水前 7 秒）撞上碗。
   `_pour` 现在先抬到 `src_h + POUR_RIM_V_CLEAR_M − clear − pre_up` 的高度横移，再垂直降到预倒位，
   倒完也原路抬出去；抬高解不出 IK 时退回旧路径。plan 里因此多了 `src_h` 字段。
+* **源容器比碗口宽，就必须从更高处倒。** 倾倒末态（lip 到碗口中心）时源容器的身子仍然摊在 `lip 半径 + 源半径` 上，
+  这个值超过碗的**内径**就塞不进碗口，身子只能压在碗沿上。12-12 LIQ-2 L0：马克杯 6.5 + lip 4.5 = 11.0 cm，
+  碗内径 8.45 cm，2 cm 的倒水高度让它从 t=21.5 s 起骑在碗沿上（874 帧接触、最大 172 N），把碗推走 4.4 cm。
+  `pour_clearance` 现在在这种情况下把 `clear` 抬到 `源高 × cos(descend) + 1 cm`（LIQ-2 = 6.1 cm），
+  相当于手端着宽口杯倒水的高度。**只judge末态**：中间角度源容器正在倾斜、重心外让，用"最宽点配最低点"去卡
+  会误杀 LIQ-1/LIQ-3（它们的杯子直到放回桌面前都没碰过碗）。
 
 ## 3b. 派仿真之前先做静态体检
 
@@ -61,6 +67,7 @@ tools/pour_check.py mug/ppdqbj bowl/hynhgz       # 单独一对
 |---|---|---|
 | `pour.standoff` | 预倒位两个外廓之间还剩多少空气 | 杯子停在碗沿上，98 N 推走碗 |
 | `pour.approach` | plan 有没有 `src_h`，抬高后是否真的越过碗沿 | 横移进场刮碗 |
+| `pour.body_rides_rim` | 末态源容器身子塞不塞得进碗口、倒水高度够不够 | 杯身骑在碗沿上倒水，碗被推走 |
 | `fluid.judge_floor` / `judge_rim` / `judge_radius` | 判定圆柱和实测内腔对不对得上 | 碗里的水被判洒出 |
 | `fluid.capacity` | 源容器的水比接收容器的容积还多吗 | —（预防） |
 | `pour.landing` | `lip_back` 拉过头、落点掉到碗口外 | —（预防） |

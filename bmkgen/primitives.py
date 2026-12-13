@@ -907,19 +907,41 @@ def _r_out(ra, hid, assets) -> float:
     return max(ra.size_m[0], ra.size_m[1]) / 2 if ra else 0.06
 
 
-def pour_clearance(H: float, mouth_h: float, r_out: float):
-    """(clear, pre_up, pre_back, descend) for a source H tall (rim = lip) pouring into a receiver whose mouth is mouth_h
-    above the table: tilting about the lip by th the source's lowest point is H cos(th) below it, so the lip keeps
-    T = mouth + clear >= H cos(descend) + table clearance at the end of the descend and pre_up more before it
-    (12-04: a 19 cm carafe over a 7 cm cup would have pushed its bottom through the table)"""
+def pour_clearance(H: float, mouth_h: float, r_out: float, r_src: float = 0.0, r_lip: float = 0.0,
+                   r_in: float = 0.0):
+    """(clear, pre_up, pre_back, descend) for a source H tall (rim = lip) pouring into a receiver of outer radius
+    r_out whose mouth is mouth_h above the table.
+
+    Tilting about the lip by th puts the source's lowest point H cos(th) below it, and the descend walks the lip in
+    from pre_back to the mouth centre, so two floors have to be kept, both measured from the lip at mouth + clear
+    + pre_up * f:
+      * the table, always (12-04: a 19 cm carafe over a 7 cm cup would have pushed its bottom through it);
+      * the receiver's own RIM, wherever the source's footprint still overhangs its shell. A source wider than the
+        standoff it ends at cannot be tilted over the mouth at lip height: its body sweeps into the rim. 12-12
+        LIQ-2 L0 is the case -- a 14 cm mug over an 18 cm bowl, lip 4.5 cm out, so at the end of the descend its
+        body reached 11.5 cm from the mouth centre against the bowl's 9.1 cm shell. It rode the rim from t=21.5 s
+        (states.jsonl: contacts ['Cup','Target'] unbroken through the pour) and shoved the bowl 4.4 cm. Pouring
+        from 6 cm over the rim instead of 2 cm is what a hand does with a wide cup, and it is the only way up.
+    """
     desc = POUR_BODY_DESCEND_DEG
-    clear = max(POUR_LIP_CLEAR_M, H * math.cos(math.radians(desc)) + POUR_TABLE_CLEAR_M - mouth_h)
+    pre_back = max(POUR_PRE_BACK_M, r_out + POUR_RIM_CLEAR_M + max(0.0, r_src - r_lip))
+
+    # Only the END of the descend is judged against the rim, where the model is sound: the lip is over the mouth
+    # centre, so the source's body is centred r_lip out and reaches r_lip + r_src. If that is past the mouth's inner
+    # radius the body cannot go down beside the lip without landing on the wall. In between, the source is tilting
+    # and leaning away, and the crude "widest point, lowest point" pair is far too pessimistic to use: at 30 deg
+    # it would forbid the pours of LIQ-1 and LIQ-3, which touch nothing (LIQ-3 L0's glass first touches its bowl at
+    # t=151 s, long after the pour, at 47 N).
+    on_ring = bool(r_in and r_lip + r_src > r_in + POUR_RIM_V_CLEAR_M and r_lip - r_src < r_out)
+    drop = H * math.cos(math.radians(desc))
+    clear = max(POUR_LIP_CLEAR_M, drop + POUR_TABLE_CLEAR_M - mouth_h,
+                drop + POUR_RIM_V_CLEAR_M if on_ring else 0.0)
     pre_up = 0.0
     for k in range(0, int(desc) + 1, 5):
         f = 1.0 - k / desc
-        if f > 1e-6:
+        if f > 1e-6:                                # the table, all the way down
             pre_up = max(pre_up, (H * math.cos(math.radians(k)) + POUR_TABLE_CLEAR_M - mouth_h - clear) / f)
-    return round(clear, 4), round(max(0.0, pre_up), 4), round(max(POUR_PRE_BACK_M, r_out + POUR_RIM_CLEAR_M), 4), desc
+    return round(clear, 4), round(max(0.0, pre_up), 4), round(pre_back, 4), desc
 
 
 def pour_step(aid, hid, src_pl, dst_pl, assets, mode: str = "side") -> dict:
@@ -927,6 +949,7 @@ def pour_step(aid, hid, src_pl, dst_pl, assets, mode: str = "side") -> dict:
     farthest from its grasp, at its top), source yaw. Cavities from the assets' Wall_* colliders (bmkgen/fluid.py),
     the bounding box when there are none."""
     sa, ra = assets.get(aid), assets.get(hid)
+    rc_ = None
     try:
         from .genie_task import fluid_cavity
         rc_ = fluid_cavity(ra.usd)
@@ -966,21 +989,22 @@ def pour_step(aid, hid, src_pl, dst_pl, assets, mode: str = "side") -> dict:
     c = [dst_pl.xyz[0] + math.cos(yw) * cxy[0] - math.sin(yw) * cxy[1], dst_pl.xyz[1] + math.sin(yw) * cxy[0] + math.cos(yw) * cxy[1]]
     clear, pre_up, pre_back, desc = POUR_LIP_CLEAR_M, POUR_PRE_UP_M, POUR_PRE_BACK_M, POUR_DESCEND_DEG
     if mode == "body":
-        clear, pre_up, pre_back, desc = pour_clearance(hi[2] - lo[2], dst_pl.xyz[2] + mouth - (src_pl.xyz[2] + lo[2]),
-                                                       _r_out(ra, hid, assets))
-        # the lip is the source's rim point, but a handle / spout reaches further: the standoff is measured from the
-        # source's widest point, or the part sticking out past the lip rests on the receiver (12-12 LIQ-2 L0: the mug's
-        # footprint is 14.0 x 10.4 cm, lip 4.4 cm out, so 3.2 cm of it hung over the bowl's rim at the pre-pour pose)
-        # both radii are measured from the asset origin, which s0 puts at the footprint's bbox centre (schema
-        # AssetMeta.usd): the cavity centre is a different origin, and mixing the two costs a centimetre of standoff
+        # the lip is the source's rim point, but a handle / spout reaches further: both the standoff and the two
+        # floors are measured from the source's widest point, or the part sticking out past the lip rests on the
+        # receiver (12-12 LIQ-2 L0: the mug's footprint is 14.0 x 10.4 cm, lip 4.4 cm out). Both radii come from the
+        # asset origin, which s0 puts at the footprint's bbox centre (schema AssetMeta.usd): the cavity centre is a
+        # different origin, and mixing the two costs a centimetre of standoff.
         r_src = max(sa.size_m[0], sa.size_m[1]) / 2 if sa else 0.05
-        pre_back = round(pre_back + max(0.0, r_src - math.hypot(lip[0], lip[1])), 4)
+        clear, pre_up, pre_back, desc = pour_clearance(hi[2] - lo[2], dst_pl.xyz[2] + mouth - (src_pl.xyz[2] + lo[2]),
+                                                       _r_out(ra, hid, assets), r_src, math.hypot(lip[0], lip[1]),
+                                                       float((rc_ or {}).get("r_in") or 0.0))
     return {"op": "pour", "obj": aid, "container": hid, "mouth": [c[0], c[1], dst_pl.xyz[2] + mouth],
             "lip_local": [round(v, 4) for v in lip], "spout_local": [round(d[0], 4), round(d[1], 4)],
             "obj_yaw": src_pl.yaw_deg, "obj_xyz": list(src_pl.xyz), "tilt_deg": POUR_TILT_DEG,
             "min_tilt_deg": POUR_BODY_MIN_TILT_DEG if mode == "body" else POUR_MIN_TILT_DEG, "descend_deg": desc, "clear": clear,
             "pre_up": pre_up, "pre_back": pre_back, "hold_pts": POUR_BODY_HOLD_PTS if mode == "body" else POUR_HOLD_PTS,
             "body": body, "mode": mode, "src_h": round(hi[2] - lo[2], 4),
+            "src_r": round(max(sa.size_m[0], sa.size_m[1]) / 2 if sa else 0.05, 4), "dst_r": round(_r_out(ra, hid, assets), 4),
             "aabb_c": [round((lo[0] + hi[0]) / 2, 4), round((lo[1] + hi[1]) / 2, 4)]}
 
 
@@ -2523,7 +2547,7 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
                     out[-1]["touchdown"] = True
                 q, hand = down[-1], gd
             elif op == "pour":
-                segs, q, hand = _pour(arm, q, hand, Rc, s, gstep, stance, np.asarray(g, float))
+                segs, q, hand = _pour(arm, q, hand, Rc, s, gstep, stance, np.asarray(g, float), log=log)
                 pf = {"obj": gstep.get("obj"), "o_nom": list(map(float, o_nom)), "g": list(map(float, g)), "R": Rc.as_quat().tolist()}
                 for x in segs:                     # oracle_server: measured in-hand offset -> primitives.pour_shift
                     if x.get("kind") == "jt":
@@ -2663,6 +2687,33 @@ def _slide(arm, q, hand, Rc, s, gstep, stance):
     return out, p
 
 
+def _seg_hits(p0, p1, c, r: float) -> bool:
+    """does the segment p0 -> p1 pass within r of the vertical axis through c (base frame xy)?"""
+    import numpy as np
+    a, b, cc = np.asarray(p0, float)[:2], np.asarray(p1, float)[:2], np.asarray(c, float)[:2]
+    d = b - a
+    t = 0.0 if float(d @ d) < 1e-12 else min(1.0, max(0.0, float((cc - a) @ d) / float(d @ d)))
+    return bool(np.linalg.norm(a + t * d - cc) < r)
+
+
+def _pour_clear_way(way, s, lip_off, T, mouth_z: float) -> bool:
+    """is every leg of this approach clear of the receiver? The source is dragged along with the hand: it is clear
+    when the leg stays outside both bodies' radii, or high enough that the source's bottom passes over the rim.
+    The planner's own sweeps only know the static scene (the carry checks CARRY_SCENE_CLEAR_M against SceneCloud),
+    so a placed receiver is invisible to them -- which is how 12-12 LIQ-2 L0 carried the mug through the bowl at
+    t=21.4 s, 6 s before the pour, with the standoff and the over-rim lift both in the plan."""
+    r = float(s.get("src_r") or 0.0) + float(s.get("dst_r") or 0.0)
+    if r <= 0:
+        return True
+    for p0, p1 in zip(way, way[1:]):
+        bot = min(p0[2], p1[2]) + float(lip_off[2]) - float(s.get("src_h") or 0.0)
+        if bot > mouth_z + POUR_RIM_V_CLEAR_M / 2:
+            continue                                   # over the rim for the whole leg
+        if _seg_hits(p0, p1, T, r):
+            return False
+    return True
+
+
 def _pour_geom(s, gstep, stance, g):
     """base-frame (lip offset from the hand, spout direction d, tilt axis a, lip target T) of a pour step; g = the
     grasp point (base frame, grasp stance = this stance: pour never drives)"""
@@ -2691,7 +2742,7 @@ def pour_lip(s, T, d, th: float):
     return np.asarray(T, float) + np.array([0.0, 0.0, s.get("pre_up", 0.0) * f - g]) - np.asarray(d, float) * (s.get("pre_back", 0.0) * f)
 
 
-def _pour(arm, q, hand, Rc, s, gstep, stance, g):
+def _pour(arm, q, hand, Rc, s, gstep, stance, g, log=print):
     """carry -> pre-pour (lip above the mouth, untilted) -> tilt about the lip -> hold -> back; returns (executor
     steps, q, hand at the pre-pour pose with Rc)"""
     import numpy as np
@@ -2705,18 +2756,39 @@ def _pour(arm, q, hand, Rc, s, gstep, stance, g):
     # the plan's own standoff intact)
     lift = max(0.0, float(s.get("src_h", 0.0)) + POUR_RIM_V_CLEAR_M - float(s["clear"]) - float(s.get("pre_up", 0.0)))
     over = pre + np.array([0.0, 0.0, lift])
-    seg = None
-    for way in ([hand, np.array([hand[0], hand[1], max(hand[2], over[2])]), over, pre] if lift > 1e-4 else [],
-                [hand, np.array([hand[0], hand[1], max(hand[2], pre[2])]), pre]):
-        if not way:
-            continue
+    # the receiver is an obstacle the planner's scene sweeps cannot see, and the pre-pour pose hangs the source
+    # beside it with most of its body below the rim: both ways in have to be checked against it, not just solved.
+    # over the rim first (shortest), then radially in from outside it, which needs no extra height.
+    mouth_z = float(T[2]) - float(s.get("clear", 0.0))
+    u = np.array([pre[0] - T[0], pre[1] - T[1], 0.0])
+    u = u / (np.linalg.norm(u) or 1.0)
+    out_pt = pre + u * (float(s.get("dst_r") or 0.0) + float(s.get("src_r") or 0.0))
+    ways = ([("over the rim", [hand, np.array([hand[0], hand[1], max(hand[2], over[2])]), over, pre])] if lift > 1e-4 else []) \
+        + [("radially in", [hand, np.array([hand[0], hand[1], max(hand[2], out_pt[2])]), out_pt, pre]),
+           ("straight in", [hand, np.array([hand[0], hand[1], max(hand[2], pre[2])]), pre])]
+    seg, err, how, clear = None, None, "", False
+    for how, way in ways:
+        ok = _pour_clear_way(way, s, lip_off, T, mouth_z)
+        if not ok and seg is not None:
+            continue                                   # a solved clear way already won
         try:
-            seg = arm.chain(q, way, Rc)
-            break
+            cand = arm.chain(q, way, Rc)
         except PlanError as e:
             err = e
+            continue
+        if ok:
+            seg, clear = cand, True
+            break
+        if seg is None:
+            seg, clear = cand, False                   # keep it only as the last resort
     if seg is None:
         raise PlanError(f"pour: pre-pour pose: {err}"[:160])
+    if not clear:
+        # every way in drags the source through the receiver: say so, because a silent fallback looks exactly like
+        # the fix working (12-12 LIQ-2 L0 clipped the bowl 6 s before the pour with both fixes in the plan)
+        log(f"[primitives] pour: no approach clears the receiver ({how}): the source passes through it below the rim")
+    elif how != "over the rim":
+        log(f"[primitives] pour: approaching the pre-pour pose {how} (no IK over the rim)")
     qq = seg[-1]
     tilt, n_ok = [], 0.0
     th_max, th_d = float(s["tilt_deg"]), float(s["descend_deg"])

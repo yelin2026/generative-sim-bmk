@@ -78,6 +78,19 @@ def _pour(step: dict, assets: dict) -> list:
             out.append(Issue("pour.standoff", "warn", f"only {m * 100:.1f} cm of air between the two bodies at the "
                              f"pre-pour pose", f))
 
+    if r_src is not None and r_dst is not None and step.get("src_h") is not None:
+        # when the lip reaches the mouth centre the source's body is still r_lip + r_src out: if that overhangs the
+        # receiver's shell, the lip has to hover a tilted source's height over the rim or the body rides it
+        # (12-12 LIQ-2 L0: mug 7.0 + lip 4.5 vs a 9.1 cm bowl shell, poured from 2 cm, contact from t=21.5 s on)
+        desc = float(step.get("descend_deg") or 60.0)
+        need = float(step["src_h"]) * math.cos(math.radians(desc)) + POUR_RIM_V_CLEAR_M
+        f = {"clear_m": step.get("clear"), "need_m": round(need, 4), "r_lip_m": round(r_lip, 4),
+             "r_source_m": round(r_src, 4), "r_receiver_m": round(r_dst, 4), "descend_deg": desc}
+        if r_lip + r_src > r_dst and float(step.get("clear") or 0.0) < need - 1e-6:
+            out.append(Issue("pour.body_rides_rim", "fail", f"the source's body still overhangs the receiver's shell "
+                             f"when the lip is over the mouth, and it pours from {float(step.get('clear') or 0) * 100:.1f} "
+                             f"cm: tilted {desc:.0f} deg its bottom is {need * 100:.1f} cm down, so it rides the rim", f))
+
     if step.get("src_h") is None:
         out.append(Issue("pour.approach", "warn", "the plan carries no src_h, so the executor cannot tell how far to "
                          "rise over the receiver's rim and will move in at the pre-pour height", {}))
