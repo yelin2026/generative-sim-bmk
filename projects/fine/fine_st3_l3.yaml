@@ -1,9 +1,23 @@
-# 精细操作 ST-3 两墩承重搭桥 L3（工装条 keycap_fixture），台球房西墙边橡木边桌 S02，机器人不动（12-12）
+# 精细操作 ST-3 两墩承重搭桥 L3（剃须刀盒 benchmark_box_003），台球房西墙边橡木边桌 S02，机器人不动
 #
-# 三个 layout 的物体位置完全相同，只换承重件的资产。承重件的筛选条件见 L1 文件头的四条，都是量出来的；
-# 这里只记这一个资产的实测数：
-#   benchmark_keycap_swap_fixture_001 原尺寸 28.9 x 8.6 x 8.6 cm，缩 0.66 倍 = 19.1 x 5.4 x 5.7 cm：11 个俯抓点（最宽 54 mm，离 60 mm 上限还有 6 mm，是三条里最紧的）、底面 100% 落在最低 2 mm 内、跨 12 cm 两端各悬 3.55 cm。
-# 墩子（5.6 cm ArUco 方块）三个 layout 共用：换掉它们并不改变任务，只会多一轮验收风险。
+# 12-13 重做：原来的 keycap_swap_fixture 作废。它是个开口托架，keep_colliders 走 convexHull，凸包体积是外接盒的
+# 48.5%，把开口填平成一根贯穿 19 cm 的实心条——判据的 touching 对两个墩子都成立、预言机 1/1、验收通过，而回放
+# 最后一帧里它整个坐在右墩上，和左墩之间一道肉眼可见的缝。实测两墩接触处（中心 ±7.35 cm）的可见材料：近墩
+# 12.7%，远墩 0.0%。智能体看到的和判据算的不是同一个物体。
+#
+# 选型实测记录（都是这次量的，别再重查）：
+#   凸包/外接盒、两墩接触处可见材料、截面填充率（圆柱约 78.5% 会滚）、侧翻角、墩线下平带宽度，五项全过的候选
+#   在 1262 个资产里只有个位数。库里的 shape 标签不可信：sft_pen_001 标 cylindrical 确是圆筒，
+#   benchmark_snack_246 标 cylindrical 其实是方火腿块，只能自己量。
+#   tissue_00001（雀巢六连包）底面拱起 2.6 mm，墩线下平带 0.0 mm，纯线接触会摇 —— preflight 直接毙掉。
+#   chocolate_bar_00004（19.00 x 2.11 x 4.05）preflight 0 problem，但预言机跑出来
+#     tags=['lost:grasp_1','dropped_in_transit']：2.11 cm 太窄，抓起来在搬运途中脱手。
+#     能成功的 L1 方条是 4.74 cm 宽，旧 keycap 是 5.41 cm —— 宽度是这个任务的硬门槛。
+# 本资产（scale 0.956 后）19.00 x 4.00 x 8.99 cm，长轴 y（所以 at 的 yaw 是 0，不是 90；
+#   长轴必须水平：竖着的资产模板按 max(size_x,size_y) 只看到一根几厘米的"横杆"）。
+#   截面填充率 91.0%（方正），墩线下平带 29 mm，跨 12 cm 两端各悬 3.5 cm，0 deg 离正。
+# 备选 benchmark_cigarette_001（5.06 cm 宽、平带 41 mm，也是 0 problem），但高 12 cm，看着不像横杆。
+# 墩子（5.6 cm ArUco 方块）与两个 layout 的物体位置完全相同，只换承重件。
 name: fine_st3_l3
 out: "{assets_root}/bmkgen_out/20261210_fine/fine_st3_l3"
 path_map:
@@ -18,7 +32,7 @@ scene:
   flat_supports: true
   enable_collisions: true
 assets:
-  - {id: bar, path: "{assets_root}/objects/benchmark/keycap_swap_fixture/benchmark_keycap_swap_fixture_001/Aligned.usd", keep_colliders: true, scale: 0.66, provided: {annotation: {mass_kg: 0.22, static_friction: 0.7, dynamic_friction: 0.6}}}
+  - {id: bar, path: "{assets_root}/objects/benchmark/box/benchmark_box_003/Aligned.usd", keep_colliders: true, scale: 0.956, provided: {annotation: {mass_kg: 0.20, static_friction: 0.7, dynamic_friction: 0.6}}}
   - {id: pier_near, path: "{assets_root}/simready/objects/usdcraft/261125/aruco_cube_1x1x1_56/aruco_cube_1x1x1_56.usd", keep_colliders: true, provided: {annotation: {mass_kg: 0.22}}}
   - {id: pier_far, path: "{assets_root}/simready/objects/usdcraft/261125/aruco_cube_1x1x1_56/aruco_cube_1x1x1_56.usd", keep_colliders: true, provided: {annotation: {mass_kg: 0.22}}}
 robot:
@@ -40,7 +54,7 @@ tasks:
        bind: {plank: bar, piers: [pier_near, pier_far], hold_s: 3.0, release_dz: 0.005,
               fixed: {stance: [-1.65, 1.82, 180.0],
                       at: {pier_near: [0.55, -0.26, 0.0], pier_far: [0.55, -0.14, 0.0],
-                           bar: [0.70, -0.20, 90.0]}}},
+                           bar: [0.70, -0.20, 0.0]}}},
        name_zh: "ST-3 两墩承重搭桥",
        zh: ["把横杆架到两个方块墩子上，让它同时搭在两个墩子上、放平，别把墩子碰倒"],
        en: ["Lay the bar across the two cube piers so that it rests on both and ends level, without knocking either pier out of place."]}
@@ -54,4 +68,4 @@ external:
   bmk_repo: "{bmk_repo}"
   bmk_mirror: "{bmk_mirror}"
   genie_sim: "{genie_sim}"
-report: {name_zh: "精细操作 ST-3 两墩承重搭桥 L3（工装条 keycap_fixture）"}
+report: {name_zh: "精细操作 ST-3 两墩承重搭桥 L3（剃须刀盒 benchmark_box_003）"}
