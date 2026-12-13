@@ -107,7 +107,11 @@ def run(ctx) -> dict:
         if res is not None:
             return res
     man = genie_task.build_all(ctx, tasks, keep, scene, assets, card)
-    if mark_hold_provided(ctx, man):
+    hold = mark_hold_provided(ctx, man)
+    # geometry the plan can be wrong about, decided here rather than after a 40 min episode (bmkgen/plan_check.py)
+    from .. import plan_check
+    bad = plan_check.run(ctx, man, assets)
+    if hold or bad:
         (ctx.out / "manifest_g2m.json").write_text(json.dumps(man, indent=1, ensure_ascii=False))
     # which genie_sim / G2 control version these tasks are built for (and s7..s9 must run with: sim_batch exports it)
     sv = sim_version.short(sim_version.describe(ctx.p.raw, ctx.local, fresh=True))
@@ -123,6 +127,6 @@ def run(ctx) -> dict:
     for k, v in errors.items():
         ctx.review.add(f"s6.{k}", "s6_build", f"layout not built: {v}", source="code")
     ctx.log(f"[s6] {len(man)} genie tasks for {sum(1 for t in tasks if keep[t.task_id])} specs; {len(errors)} layouts failed")
-    return {"ok": bool(man), "genie_tasks": len(man), "failed": errors,
+    return {"ok": bool(man), "genie_tasks": len(man), "failed": errors, "plan_check": {k: len(v) for k, v in bad.items()},
             "tasks": [m["task"] for m in man], "sim_version": sv}
 

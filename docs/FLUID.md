@@ -51,6 +51,25 @@ tools/pour_check.py mug/ppdqbj bowl/hynhgz       # 单独一对
   `_pour` 现在先抬到 `src_h + POUR_RIM_V_CLEAR_M − clear − pre_up` 的高度横移，再垂直降到预倒位，
   倒完也原路抬出去；抬高解不出 IK 时退回旧路径。plan 里因此多了 `src_h` 字段。
 
+## 3b. 派仿真之前先做静态体检
+
+12-12 这批 BMK 花了 37 小时，其中约 30 小时是返工：4 个 bug 各自要跑完一轮 30–60 分钟的验收才暴露，
+而 4 个全是 s6 手上已有的数字之间的几何矛盾，毫秒级就能判。所以 `bmkgen/plan_check.py` 在 s6 建完 plan、
+派去 GPU 之前跑一遍纯算术检查：
+
+| 检查 | 问什么 | 对应踩过的坑 |
+|---|---|---|
+| `pour.standoff` | 预倒位两个外廓之间还剩多少空气 | 杯子停在碗沿上，98 N 推走碗 |
+| `pour.approach` | plan 有没有 `src_h`，抬高后是否真的越过碗沿 | 横移进场刮碗 |
+| `fluid.judge_floor` / `judge_rim` / `judge_radius` | 判定圆柱和实测内腔对不对得上 | 碗里的水被判洒出 |
+| `fluid.capacity` | 源容器的水比接收容器的容积还多吗 | —（预防） |
+| `pour.landing` | `lip_back` 拉过头、落点掉到碗口外 | —（预防） |
+| `pour.pair` | 口径比、G2 抓握宽度（`fluid.pour_feasible`） | 已有 |
+
+`fail` = 这个布局按计划不可能成，accept 的 keep 阶段直接不派；`warn` 只记进 review。
+**宁可漏报不可误报**：误杀一个好布局比漏掉一个 bug 贵。
+不重建也能复查：`python -m bmkgen.plan_check <run 目录> [task/layout ...]`。
+
 ## 4. 判定：先确认"洒出"是真的洒了
 
 判定绑定（s6 写进 manifest 的 `geo.fluid`）是两个竖直圆柱：`src_env`（还在源容器里）、`dst_cav`（倒进去了），

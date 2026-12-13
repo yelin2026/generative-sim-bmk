@@ -426,6 +426,13 @@ class Accept:
                 continue
             enough[t] = n - have
             todo += [[t, e["layout"]] for e in man if e["task_id"] == t and e["layout"] not in kept.get(t, [])]
+        from . import plan_check
+        bad = plan_check.failed(self.out)
+        drop = [x for x in todo if tuple(x) in bad] if bad else []
+        if drop:
+            todo = [x for x in todo if tuple(x) not in bad]
+            self.log("keep: not dispatched, the static geometry checks reject them (plan_check.json): "
+                     + ", ".join(f"{t}/{l}" for t, l in drop))
         self.status.update(kept_passed=kept, keep_todo=todo, keep_enough=enough)
         self.save()
         self.log(f"keep: {sum(len(v) for v in kept.values())} layouts passed before and are unchanged ("
