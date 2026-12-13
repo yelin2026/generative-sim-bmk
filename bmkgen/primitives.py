@@ -715,13 +715,15 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             s = obj_step(aid, k)
             am = assets.get(aid)
             hold = (P.get("pan_hold") or {})
-            if not hold:
-                raise ValueError(f"layout {layout.name}: no pan_hold pose (params.pan_hold)")
             s.update(op="hold_pan", inner=dict((am.container_inner if am else None) or {}),
-                     handle=[float(v) for v in hold["handle"]], hold=[float(v) for v in hold["xyz"]],
-                     hold_yaw=float(hold["yaw"]))
-            steps.append(s)
-            moved[(aid, k)] = {"xyz": [float(v) for v in hold["xyz"]], "yaw": float(s["yaw"])}
+                     handle=[float(v) for v in (hold.get("handle") or P.get("pan_handle") or [0.0, 0.09, 0.018])])
+            if hold:                 # carried to a hold pose of its own (held out past the table edge)
+                s.update(hold=[float(v) for v in hold["xyz"]], hold_yaw=float(hold["yaw"]))
+                steps.append(s)
+                moved[(aid, k)] = {"xyz": [float(v) for v in hold["xyz"]], "yaw": float(s["yaw"])}
+            else:                    # held flat where it stands: the grip itself is the job (12-13), nothing moves
+                s.update(flat=True, hold=[float(v) for v in s["xyz"]], hold_yaw=float(s["yaw"]))
+                steps.append(s)
         elif prim == "hold_steady":         # BIM-1 / BIM-3: the left hand holds the receiver (bim2.plan_assist)
             aid, k = obj_ref(args[0])
             s = obj_step(aid, k)

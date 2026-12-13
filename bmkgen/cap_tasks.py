@@ -2816,13 +2816,16 @@ def _s_sweep(S, tp):
 
 
 def _s_bim_sweep(S, tp):
-    """BIM-2: the dustpan, the tool and the bits at fixed poses on the table; the pan is then held (bind.hold) in
-    the air outside the table edge, low enough for the tool to run over the edge above it, and every bit is swept
-    to bind.sweep_goal -- a point past the edge, over the pan's mouth -- so it drops in.
+    """BIM-2: the dustpan, the tool and the bits at fixed poses on the table, and the LEFT hand holds the pan
+    while the right sweeps the bits into it with the tool. Nothing pins the pan: let go and the strokes shove it
+    along, which is what makes this a two-arm task.
 
-    bind.hold = [forward, left, drop] of the pan's ORIGIN in the stance frame: drop is how far its lowest point
-    sits BELOW the table top. bind.hold_yaw turns it; since a held grip keeps the pan's orientation, the pose on
-    the table has to start at that yaw too (plan_hold_pan refuses otherwise)."""
+    Default (12-13): the pan is held flat where it stands and bind.pan_goal is the stroke goal inside its mouth,
+    as in tool_sweep. With bind.hold = [forward, left, drop] the pan is instead carried to a pose of its own out
+    past the table edge (drop = how far its lowest point sits below the table top) and bind.sweep_goal is a point
+    past the edge over its mouth; bind.hold_yaw turns it, and since a held grip keeps the pan's orientation the
+    pose on the table has to start at that yaw too. G2 cannot reach that one on a 0.76 m table (see the note in
+    projects/bim/README.md): the edge, the bits, the tool and the end of the stroke do not fit in its band."""
     S5 = _S5()
     w, b = S.w, S.b
     src = S.surf("src")
@@ -2842,20 +2845,25 @@ def _s_bim_sweep(S, tp):
         by_id.setdefault(p_.asset_id, []).append(p_)
     tpl_, ppl = by_id[tid][0], by_id[pid][0]
     pa = w.asset(pid)
-    # where the pan is held: forward / left of the stance, its lowest point `drop` below the table top
-    hv = b.get("hold") or [0.48, 0.07, 0.07]
-    hxy = fixed_xy(st, hv)
-    hz = float(src.top_z) - abs(float(hv[2])) - float(pa.lo[2])
-    hold_xyz = [round(hxy[0], 4), round(hxy[1], 4), round(hz, 4)]
-    hold_yaw = float(b.get("hold_yaw") or 0.0)
-    rim = float(src.top_z) - (hz + float(pa.hi[2]))      # pan rim this far below the table top
-    if rim < BIM_PAN_RIM_M:
-        raise S5.SampleError(f"held pan rim only {rim * 100:.1f} cm below the table top "
-                             f"(the sweeping tool runs over the edge: >= {BIM_PAN_RIM_M * 100:.0f} cm)")
-    # the goal of every stroke: a point past the table edge, over the pan's mouth
-    g = fixed_xy(st, b["sweep_goal"])
+    hv = b.get("hold")
+    rim = None
+    if hv is None:                                       # held flat where it stands (the default)
+        hold_xyz, hold_yaw = None, float(ppl.yaw_deg) - math.degrees(st[2])
+        off = b.get("pan_goal") or [0.0, 0.0]            # stroke goal, offset from the pan's origin (tool_sweep)
+        cg, sg = math.cos(st[2]), math.sin(st[2])
+        g = (ppl.xyz[0] + cg * float(off[0]) - sg * float(off[1]), ppl.xyz[1] + sg * float(off[0]) + cg * float(off[1]))
+    else:                                                # carried out past the table edge, low enough for the
+        hxy = fixed_xy(st, hv)                           # tool to run over the edge above its rim
+        hz = float(src.top_z) - abs(float(hv[2])) - float(pa.lo[2])
+        hold_xyz = [round(hxy[0], 4), round(hxy[1], 4), round(hz, 4)]
+        hold_yaw = float(b.get("hold_yaw") or 0.0)
+        rim = float(src.top_z) - (hz + float(pa.hi[2]))  # pan rim this far below the table top
+        if rim < BIM_PAN_RIM_M:
+            raise S5.SampleError(f"held pan rim only {rim * 100:.1f} cm below the table top "
+                                 f"(the sweeping tool runs over the edge: >= {BIM_PAN_RIM_M * 100:.0f} cm)")
+        g = fixed_xy(st, b["sweep_goal"])
     inner = dict(pa.container_inner or {})
-    if inner.get("lo") is not None:
+    if hold_xyz is not None and inner.get("lo") is not None:
         lo, hi = inner["lo"], inner["hi"]
         cw, sw = math.cos(math.radians(math.degrees(st[2]) + hold_yaw)), math.sin(math.radians(math.degrees(st[2]) + hold_yaw))
         mx, my = (float(lo[0]) + float(hi[0])) / 2, (float(lo[1]) + float(hi[1])) / 2
@@ -2873,14 +2881,17 @@ def _s_bim_sweep(S, tp):
     geo = _common_geo(S, src, st, pprim, pa)
     geo["goal_xy"] = [round(g[0], 4), round(g[1], 4)]
     geo["n_required"] = int(b.get("n_required") or max(1, len(objs) - 1))
-    geo["pan_rim_cm"] = round(rim * 100, 1)
+    if rim is not None:
+        geo["pan_rim_cm"] = round(rim * 100, 1)
     L = S._layout(st, plc, [{"stance": S5._st(st), "targets": tg}], geo, removed=removed, primary=tpl_.xyz[:2])
     L.params["targets"] = {"pan": [round(g[0], 4), round(g[1], 4), round(src.top_z, 4)],
                            "src": [float(tpl_.xyz[0]), float(tpl_.xyz[1]), round(src.top_z, 4)]}
     if b.get("place_edge_margin_m") is not None:
         L.params["place_edge_margin_m"] = float(b["place_edge_margin_m"])
-    L.params["pan_hold"] = {"xyz": hold_xyz, "yaw": hold_yaw,
-                            "handle": [float(v) for v in (b.get("handle") or [0.0, 0.0, 0.0])]}
+    handle = [float(v) for v in (b.get("handle") or [0.0, 0.0, 0.0])]
+    L.params["pan_handle"] = handle
+    if hold_xyz is not None:
+        L.params["pan_hold"] = {"xyz": hold_xyz, "yaw": hold_yaw, "handle": handle}
     roles = {"tool": tprim, "pan": pprim}
     k = 0
     for aid in objs:
@@ -3686,26 +3697,35 @@ def card(spec, assets, n_roles: dict) -> dict:
             movers.append(f"$d{i}")
         need = int(b.get("n_required") or max(1, nd - 1))
         up = float(b.get("pan_up_cm") or BIM_PAN_UP_CM)
+        carried = b.get("hold") is not None      # carried out past the edge, or held flat where it stands
         in_pan = {"local_box_count_ge": {"objs": movers, "frame": "$pan", "lo": "$geo.box_lo", "hi": "$geo.box_hi",
                                          "n": need}}
-        # "in the hand, off the table": the pan is HELD and has been carried away from where it stood. It cannot
-        # be judged by `lifted` -- it ends up lower than it started, hanging below the table top past the edge.
-        held = {"all": [{"holding": {"obj": "$pan"}}, {"displaced": {"obj": "$pan", "min_cm": up}}]}
+        # Held: the pan is in the hand. When it is carried off the edge it must also have left where it stood --
+        # not `lifted`, which cannot see it: held past the edge it ends up LOWER than it started.
+        held = {"holding": {"obj": "$pan"}}
+        if carried:
+            held = {"all": [held, {"displaced": {"obj": "$pan", "min_cm": up}}]}
         hand_item = {"ever": {"any": [{"lifted": {"obj": o, "min_cm": 4}} for o in movers]}}
-        # the pan has to be in the hand, in the air, while the bits go in -- that is what makes this a two-arm
-        # task: one hand cannot sweep and hold at once
+        # the pan has to be in the hand while the bits go in -- that is what makes this a two-arm task: nothing
+        # pins the pan, so a single arm that lets go to sweep shoves it along (pan_moved) instead of filling it
         steps = [{"id": "pan_held", "expr": held},
                  {"id": "tool_grasped", "expr": {"holding": {"obj": "$tool"}}},
                  {"id": "swept", "expr": {"all": [in_pan, held]}, "hold_s": 1.0, "keep_until": "end"}]
         goal = {"all": [{"step_ok": {"id": "swept"}}, {"not": hand_item}]}
-        fails = {"no_pan": {"desc": f"没把簸箕端到桌沿外（离开原位 {up:.0f} cm 以上）",
+        fails = {"no_pan": {"desc": (f"没把簸箕端到桌沿外（离开原位 {up:.0f} cm 以上）" if carried
+                                     else "全程没有一只手握住簸箕"),
                             "when": {"not": {"step_done": {"id": "pan_held"}}}},
                  "no_tool": {"desc": "没拿扫帚 / 刷子", "when": {"not": {"step_done": {"id": "tool_grasped"}}}},
                  "not_swept": {"desc": f"回合结束时簸箕里不足 {need} 个", "when": {"not": in_pan}},
-                 "pan_put_down": {"desc": "簸箕中途被放下了（要求一直端在手里）",
+                 "pan_put_down": {"desc": "簸箕中途被放下了（要求一直握在手里）",
                                   "when": {"all": [{"step_done": {"id": "pan_held"}}, {"not": held}]}},
+                 "pan_moved": {"desc": "簸箕被扫跑了 ≥ 5 cm（没握住）",
+                               "when": {"ever": {"moved_from_start": {"obj": "$pan", "min_cm": 5.0}}}} if not carried else
+                              {"desc": "", "when": {"never": True}},
                  "hand_on_item": {"desc": "直接用手拿了碎屑（要求用工具扫）", "when": hand_item},
                  "item_on_floor": {"desc": "碎屑掉到地上", "when": {"event": {"type": "drop_outside"}}}}
+        if carried:
+            fails.pop("pan_moved")
         c = _hdr(spec, "basic", params, ["$tool", "$pan"] + movers, instr)
         c.update(steps=steps, goal=goal, violations=["knock_over", "fallen"],
                  failure_tags={**fails, **_common_fail(["$tool", "$pan"] + movers, cm=5.0)})

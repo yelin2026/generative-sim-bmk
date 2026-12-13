@@ -38,7 +38,7 @@ tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
-    - id: bim2_sweep_over_edge
+    - id: bim2_hold_sweep
       template: bim_hold_sweep
       src: S03
       bind:
@@ -47,24 +47,21 @@ tasks:
         objs: [nut, nut, nut]
         n_required: 2
         gap_m: 0.02
-        place_edge_margin_m: 0.02   # 本任务的东西本来就是要扫过桌沿的，默认 4 cm 让扫帚够不着
-        handle: [0.0, 0.09, 0.018]     # 手柄中心（簸箕自身坐标系）：顶抓，指面夹住 3 cm 宽的柄
-        # 桌面实测（站位坐标系）：近侧桌沿在中线 0.598 m，桌板厚 5.4 cm（下表面 z=0.708），桌沿下方 30 cm 内无裙板无桌腿。
-        # 所以簸箕端在桌沿「里面」——斗伸到桌板下 6 cm 接住扫过来的东西，手柄朝机器人、手在桌沿外 16 cm 抓握。
-        hold: [0.605, -0.02, 0.12]      # 身前 0.528 m、中线上；簸箕最低点低于桌面 12 cm → 斗沿低 7.2 cm、簸箕顶低于桌板下表面 1.8 cm
-        hold_yaw: 90.0                 # 手柄朝机器人（局部 +y 指向后方）；桌上初始朝向必须相同（端起来不改朝向）
-        sweep_goal: [0.586, -0.03]       # 每个螺母推到这里：越过桌沿 5 cm，正落在簸箕口上方（斗口前后 0.398–0.658）
+        place_edge_margin_m: 0.02      # 碎屑本来就要摆在靠桌沿、够得着的地方，默认 4 cm 余量放不下
+        # 握点（簸箕自身坐标系）：手柄中心。簸箕横过来放，斗口朝机器人右侧、手柄朝左，
+        # 左手握住手柄，右手把螺母从右往左横扫进斗里 —— 横扫的好处是整条行程前后距离不变，
+        # 一直停在手臂最舒服的 0.62 m 上（往回扫会扫到自己胸前，往外扫够不着，12-13 实测）。
+        handle: [0.0, 0.09, 0.018]
+        pan_goal: [0.0, -0.10]         # 每个螺母推到这里：簸箕原点往右 10 cm，落在斗腔里
         fixed:
-          stance: [-5.6958, -0.3216, 110.0]
+          stance: [-5.7111, -0.2299, 110.0]        # BIM-4 的站位转 10.5°，近侧桌沿因此拉平（0.49–0.505 m）
           at:
-            pan: [0.76, 0.28, 90.0]                 # 簸箕初始放在左前方桌面上，朝向与端持时一致
-            broom: [0.67, -0.30, 90.0]              # 扫帚横放，长边垂直于往回扫的方向
-            nut: [[0.635, -0.095, 0.0], [0.635, -0.03, 0.0], [0.635, 0.035, 0.0]]   # 间距 6.5 cm（螺母 3.5 × 4.1 cm，净距 2.4 cm），三个都落在簸箕口 0.0–0.16 的横向范围内
-      name_zh: "BIM-2 端着簸箕把螺母扫下桌"
-      zh: ["左手把簸箕端到桌沿外、略低于桌面，右手用扫帚把桌上的螺母扫过桌沿、扫进簸箕里，全程不要用手去拿螺母，也不要把簸箕放下"]
-      en: ["Hold the dustpan in your left hand just past the table edge and a little below the top, then sweep the
-            nuts off the edge into it with the broom in your right hand. Never pick the nuts up by hand and never
-            put the dustpan down."]
+            pan: [0.62, 0.10, 0.0]                 # 斗口朝右、手柄朝左；左手握柄
+            broom: [0.68, -0.32, 0.0]              # 扫帚长轴前后放，正好垂直于从右往左的推向
+            nut: [[0.62, -0.10, 0.0], [0.62, -0.165, 0.0], [0.62, -0.23, 0.0]]   # 间距 6.5 cm，和簸箕同一前后距离
+      name_zh: "BIM-2 按住簸箕把螺母扫进去"
+      zh: ["左手一直按住桌上的簸箕，右手用扫帚把桌面上的螺母扫进簸箕里；全程不要用手直接拿螺母，也不要松开簸箕"]
+      en: ["Keep the dustpan steady with your left hand while you sweep the nuts on the table into it with the broom in your right. Do not pick the nuts up by hand, and do not let go of the dustpan."]
 layout: {per_task: 1, min_layouts: 1, n_try: 6, irm: false, oriented_place: true}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 24060}}
@@ -75,4 +72,4 @@ external:
   bmk_repo: "{bmk_repo}"
   bmk_mirror: "{bmk_mirror}"
   genie_sim: "{genie_sim}"
-report: {name_zh: "BIM-2 端容器扫入（L1 手扫帚 + 塑料簸箕 + 螺母）"}
+report: {name_zh: "BIM-2 按住簸箕扫入（L1 手扫帚 + 塑料簸箕 + 螺母）"}

@@ -455,8 +455,14 @@ PAN_SEEDS = 240
 PAN_BRANCHES = 8
 
 
+class _Flat(Exception):
+    """a flat hold has no carry leg: jump straight to emitting the steps"""
+
+
 def plan_hold_pan(plan: dict, s: dict, stance0, q0, home, log=print):
-    """BIM-2: the LEFT hand takes the dustpan by its handle and holds it at a fixed pose outside the table edge.
+    """BIM-2: the LEFT hand takes the dustpan by its handle and holds it -- either at a pose of its own out past
+    the table edge, or (step flat, 12-13) exactly where it stands, which is what keeps a light pan from being
+    shoved along when the other hand sweeps into it.
     It stays there for the rest of the plan -- every later step is a right-arm step, and _merge_arms keeps the
     left joints -- so this returns (executor steps, q) and the main expand loop simply goes on.
 
@@ -476,7 +482,8 @@ def plan_hold_pan(plan: dict, s: dict, stance0, q0, home, log=print):
         c, sn = math.cos(yaw), math.sin(yaw)
         return np.array([c * h[0] - sn * h[1], sn * h[0] + c * h[1], h[2]])
     g0, tgt = c_b + _off(yaw0), hold_b + _off(yaw1)
-    if abs((yaw1 - yaw0 + math.pi) % (2 * math.pi) - math.pi) > math.radians(3.0):
+    flat = bool(s.get("flat"))
+    if not flat and abs((yaw1 - yaw0 + math.pi) % (2 * math.pi) - math.pi) > math.radians(3.0):
         raise PlanError(f"hold_pan: the pan turns {math.degrees(yaw1 - yaw0):.0f} deg between its start pose and "
                         f"the hold pose -- a held grip keeps its orientation, so give it the hold yaw to start with")
     # top-down on the handle, pads across its 3 cm width (the pan's own x axis): form closed, so a 28 cm pan
@@ -494,6 +501,9 @@ def plan_hold_pan(plan: dict, s: dict, stance0, q0, home, log=print):
         try:
             app = AL.interp(q0, path[0])
             what = "carry"
+            if flat:
+                up = [np.asarray(path[-1], float)]        # nothing to carry: the hand closes and stays
+                raise _Flat
             out_xy = tgt - np.array([PAN_OUT_M, 0.0, 0.0])          # same pose, pulled back clear of the table
             w2 = np.array([out_xy[0], out_xy[1], float(g0[2]) + PAN_LIFT_M])
             w3 = np.array([out_xy[0], out_xy[1], float(tgt[2])])
@@ -501,6 +511,8 @@ def plan_hold_pan(plan: dict, s: dict, stance0, q0, home, log=print):
             # the pan may not descend where the table is: out over the edge at carry height, down outside it,
             # then straight in under the lip
             up = AL.chain(path[-1], [g0, g0 + [0.0, 0.0, PAN_LIFT_M], w2, w3, tgt], Rg)
+        except _Flat:
+            pass
         except PlanError as e:
             errs.append(f"{what}: {e}"[:110])
             continue
@@ -515,6 +527,7 @@ def plan_hold_pan(plan: dict, s: dict, stance0, q0, home, log=print):
         out += [seg("bim2_pan_approach", app, slow=False), seg("bim2_pan_take", path),
                 _both("closed", 4), _both("closed", 2), _grip("open", 2),
                 seg("bim2_pan_hold", up)]
-        log(f"[bim2] pan held at {[round(float(v), 3) for v in tgt]} (base frame)")
+        log(f"[bim2] pan {'held where it stands' if flat else 'held'} at "
+            f"{[round(float(v), 3) for v in tgt]} (base frame)")
         return out, q
     raise PlanError("hold_pan: " + "; ".join(errs[:3] or ["no grasp branch"]))
