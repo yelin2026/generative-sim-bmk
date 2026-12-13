@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 CATEGORIES = {"NAV": "导航", "GRS": "抓取", "PLC": "放置", "ART": "铰链", "HRI": "人机交互", "DFM": "柔性",
-              "FINE": "精细操作", "LIQ": "液体", "FRC": "力反馈"}
+              "FINE": "精细操作", "LIQ": "液体", "GRN": "颗粒", "FRC": "力反馈"}
 ORDER = list(CATEGORIES)
 CAP_ZH = {"MOB": "移动", "DEX": "灵巧操作", "SPA": "空间关系", "PHY": "物理", "TOOL": "工具", "SAF": "安全", "LNG": "语言",
           "HRI": "人机交互", "ART": "铰链", "DFM": "柔性", "MEM": "记忆", "POSTURE": "姿态"}

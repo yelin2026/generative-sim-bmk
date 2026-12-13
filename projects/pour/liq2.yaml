@@ -63,7 +63,7 @@ tasks:
 style_variants:              # tools/pour_style.py: L2 / L3 = the solved anchor positions with these containers
   - {obj: cup_s2, container: target_s2, fluid_template: "{assets_root}/objects/behavior1k_dec/mug/lgxhsc/usd/lgxhsc_fluid_tpl.usda"}
   - {obj: cup_s3, container: target_s3, fluid_template: "{assets_root}/objects/behavior1k_dec/teacup/cpozxi/usd/cpozxi_fluid_tpl.usda"}
-layout: {host: gpu4, per_task: 3, min_layouts: 1, n_try: 3000}
+layout: {host: gpu4, per_task: 5, min_layouts: 1, n_try: 3000}   # 12-13: L1 spilled 11.2 % against max_spill 0.10; two more candidates so the BMK can still find 3
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 22000}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
