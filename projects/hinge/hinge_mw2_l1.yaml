@@ -59,7 +59,10 @@ tasks:
         # leaves the door around 10 deg open however long the sweep runs - measured 10.53, judge needs 5. The reason
         # the re-grasp was dropped (the door does not stop where the plan assumed) was the robot knocking the leaf
         # to its stop, fixed 12-13.
-        close_push: false
+        # 12-13: tried false (re-grasp the handle) because the fingertip push leaves this deep handle's door at
+        # 10.5 deg - the chain then does not plan at all (s5: verify_expand on the only distinct layout). Both
+        # ways measured, both fail: this microwave cannot be shut by this robot with these primitives.
+        close_push: true
         pull_deg: 35
         open_deg: 45
         judge_open_deg: 30
