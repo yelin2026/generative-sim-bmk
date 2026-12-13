@@ -377,6 +377,210 @@ def _fmt(r: dict) -> str:
             f"  grasp {str(r.get('grasp_n')):>4s}@{r.get('grasp_w_mm') or 0:.0f}mm  stand {r.get('stand_prob')}")
 
 
+
+# ---------------------------------------------------------------- hanging
+# A mug hangs by a hole that is nowhere near its own axis, so the radial profile above never sees it, and
+# the arm it hangs on is a spur off a stand rather than the stand's silhouette. Both are voxel work on the
+# collider, far dearer than measure(), and only a handful of assets are ever asked - so they cache apart.
+HANG_SCHEMA = 1
+HANG_PITCH_M = 0.0025         # the shadow's cell; a 5 mm arm must still read as material
+HANG_YAWS = 12                # horizontal tunnel directions tried, over 180 deg
+HANG_MIN_HOLE_R_M = 0.005
+ARM_PITCH_M = 0.0018
+ARM_MIN_PAST_M = 0.012        # how far a spur must stand out past the trunk to count as an arm
+ARM_MAX_D_M = 0.040
+
+
+def _shadow(pts, u, v, pitch):
+    """the material's silhouette along one direction, as a binary image, plus the image's origin.
+
+    The points are a surface, so at this cell size the silhouette is speckled and a hole leaks out to the
+    border through a one-cell gap - it then no longer looks enclosed. Closing seals those gaps; a real hole
+    is many cells across and survives it.
+    """
+    import numpy as np
+    from scipy import ndimage
+    a = np.column_stack([pts @ u, pts @ v])
+    lo = a.min(0) - pitch
+    idx = np.floor((a - lo) / pitch).astype(int)
+    h = idx.max(0) + 2
+    img = np.zeros((h[0] + 1, h[1] + 1), bool)
+    img[idx[:, 0], idx[:, 1]] = True
+    return ndimage.binary_closing(img, np.ones((3, 3), bool)), lo
+
+
+def _enclosed(img):
+    from scipy import ndimage
+    lab, n = ndimage.label(~img)
+    if not n:
+        return []
+    edge = set(lab[0].tolist()) | set(lab[-1].tolist()) | set(lab[:, 0].tolist()) | set(lab[:, -1].tolist())
+    return [lab == i for i in range(1, n + 1) if i not in edge]
+
+
+def through_holes(pts, pitch=HANG_PITCH_M, yaws=HANG_YAWS, min_r=HANG_MIN_HOLE_R_M):
+    """Through-holes of a shape, biggest first: a mug's handle, a tool's eye, anything a rod can pass.
+
+    For each horizontal direction, a hole is an empty region of the silhouette that material encloses; the
+    biggest circle that fits in it is the thickest rod that can pass. Same question role_ring asks, asked of
+    the whole collider instead of a radial profile - which only ever sees a hole on the object's own axis.
+    """
+    import numpy as np
+    from scipy import ndimage
+    pts = np.asarray(pts, float)
+    if len(pts) < 256:
+        return []
+    found = []
+    for k in range(yaws):
+        th = np.pi * k / yaws
+        d = np.array([np.cos(th), np.sin(th), 0.0])
+        u = np.array([-np.sin(th), np.cos(th), 0.0])
+        v = np.array([0.0, 0.0, 1.0])
+        img, lo = _shadow(pts, u, v, pitch)
+        pu, pv, pd = pts @ u, pts @ v, pts @ d
+        for m in _enclosed(img):
+            dt = ndimage.distance_transform_edt(m)
+            i, j = np.unravel_index(dt.argmax(), dt.shape)
+            r = float(dt[i, j]) * pitch
+            if r < min_r:
+                continue
+            cu, cv = lo[0] + (i + 0.5) * pitch, lo[1] + (j + 0.5) * pitch
+            # the tunnel's midpoint along d: the material that rings the hole
+            near = (np.abs(pu - cu) < r * 2.5) & (np.abs(pv - cv) < r * 2.5)
+            cd = float(pd[near].mean()) if near.sum() >= 8 else 0.0
+            c = u * cu + v * cv + d * cd
+            found.append({"r": round(r, 4), "yaw_deg": round(float(np.degrees(th)), 1),
+                          "c": [round(float(x), 4) for x in c], "z": round(float(cv), 4),
+                          "area_cm2": round(float(m.sum()) * pitch * pitch * 1e4, 2)})
+    found.sort(key=lambda h: -h["r"])
+    keep = []                                  # one physical hole is seen from several yaws
+    for h in found:
+        if all(abs(h["z"] - k["z"]) > 0.02 or
+               float(np.hypot(h["c"][0] - k["c"][0], h["c"][1] - k["c"][1])) > 0.03 for k in keep):
+            keep.append(h)
+    return keep
+
+
+def arms(pts, pitch=ARM_PITCH_M, min_past=ARM_MIN_PAST_M, max_d=ARM_MAX_D_M):
+    """Spurs a hole could be hung on: for each, the tip, which way the spur runs, and how thick it is there.
+
+    Thickness comes off the collider's own points, not the voxels: a voxel grid of a thin rod has no interior,
+    so its distance transform reads one cell whatever the rod really is (12-13: every arm in the library came
+    back at exactly 2 x pitch until this was measured properly).
+    """
+    import numpy as np
+    p = np.asarray(pts, float)
+    if len(p) < 256:
+        return []
+    z = p[:, 2]
+    bot, top = float(z.min()), float(z.max())
+    base = p[z < bot + 0.02]
+    cx, cy = (float(base[:, 0].mean()), float(base[:, 1].mean())) if len(base) else (0.0, 0.0)
+    rad = np.hypot(p[:, 0] - cx, p[:, 1] - cy)
+    trunk = float(np.percentile(rad, 35))
+    out = []
+    for zz in np.arange(bot, top, 0.015):
+        m = (z >= zz) & (z < zz + 0.015)
+        if m.sum() < 20:
+            continue
+        rm, pm = rad[m], p[m]
+        i = int(np.argmax(rm))
+        if rm[i] - trunk < min_past:
+            continue
+        tip = pm[i]
+        near = p[np.linalg.norm(p - tip, axis=1) < 0.018]
+        if len(near) < 12:
+            continue
+        c = near.mean(0)
+        _, _, vt = np.linalg.svd(near - c, full_matrices=False)
+        ax = vt[0]
+        perp = (near - c) - np.outer((near - c) @ ax, ax)
+        d = 2 * float(np.percentile(np.linalg.norm(perp, axis=1), 90))
+        if d > max_d:
+            continue
+        out.append({"tip": [round(float(x), 4) for x in tip], "z": round(float(zz), 4),
+                    "axis": [round(float(x), 4) for x in ax], "d": round(d, 4),
+                    "reach": round(float(rm[i]), 4), "past": round(float(rm[i] - trunk), 4),
+                    "horizontal": bool(abs(ax[2]) < 0.5)})
+    out.sort(key=lambda a: -a["z"])
+    return out
+
+
+def hang_measure(path, scale=1.0):
+    """the holes and the arms of one asset, in the frame s0_ingest puts it in"""
+    p = Path(path)
+    from . import geom
+    rec = {"path": str(p), "scale": float(scale), "schema": HANG_SCHEMA, "error": None,
+           "holes": [], "arms": [], "z0": None, "z1": None, "source": None}
+    try:
+        st = geom.open_stage(str(p))
+        up, mpu = geom.stage_axes(st)
+        N = geom.norm_matrix(up, mpu)
+        cp = _collider_points(p, N, scale)
+        if cp is None or len(cp) < 256:
+            import trimesh
+            m = geom.prim_mesh(st).copy()
+            m.vertices = geom.xf(m.vertices, N)
+            if abs(scale - 1.0) > 1e-9:
+                m.apply_scale(float(scale))
+            if len(m.faces) > FACE_MAX:
+                rec["error"] = f"too heavy to measure: {len(m.faces)} faces"
+                return rec
+            cp = np.vstack([m.vertices, trimesh.sample.sample_surface(m, 200000)[0]])
+            rec["source"] = "render"
+        else:
+            rec["source"] = "collider"
+        rec["holes"] = through_holes(cp)
+        rec["arms"] = arms(cp)
+        rec["z0"] = round(float(cp[:, 2].min()), 4)
+        rec["z1"] = round(float(cp[:, 2].max()), 4)
+    except Exception as ex:  # noqa: BLE001
+        rec["error"] = f"{type(ex).__name__}: {ex}"
+    return rec
+
+
+def get_hang(path, scale=1.0, rebuild=False):
+    p = Path(path)
+    f = CACHE / f"{_rec_key(p, scale)}.hang{HANG_SCHEMA}.json"
+    if f.exists() and not rebuild:
+        try:
+            return json.loads(f.read_text())
+        except Exception:  # noqa: BLE001
+            pass
+    rec = hang_measure(p, scale)
+    CACHE.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(rec))
+    return rec
+
+
+def hang_fit(mug_rec, stand_rec, clear=0.004):
+    """Can this mug hang on this stand: the widest hole against the thinnest arm that still stands out.
+
+    Returns the pairing (hole, arm, play) or a one-line reason it cannot.
+    """
+    for who, r in (("mug", mug_rec), ("stand", stand_rec)):
+        if r.get("error"):
+            return None, f"{who}: {r['error']}"
+    hs = list(mug_rec.get("holes") or [])
+    ar = [a for a in (stand_rec.get("arms") or []) if a["past"] >= ARM_MIN_PAST_M]
+    if not hs:
+        return None, "the mug has no through-hole the physics can see (the handle may be render-only)"
+    if not ar:
+        return None, "the stand has no arm standing out from its trunk"
+    best = None
+    for h in hs:
+        for a in ar:
+            play = h["r"] * 2 - a["d"]
+            if play < 2 * clear:
+                continue
+            if best is None or a["z"] > best[1]["z"]:
+                best = (h, a, play)
+    if best is None:
+        wh, na = max(h["r"] * 2 for h in hs), min(a["d"] for a in ar)
+        return None, (f"the widest hole is {wh*100:.1f} cm and the thinnest arm {na*100:.1f} cm: "
+                      f"under the {clear*200:.1f} cm of play it needs to go on")
+    return {"hole": best[0], "arm": best[1], "play_m": round(best[2], 4)}, None
+
 def main(argv=None) -> int:
     import argparse
     ap = argparse.ArgumentParser(prog="bmkgen.cli scout", description=__doc__.split("\n")[0])

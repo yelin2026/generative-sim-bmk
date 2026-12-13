@@ -340,6 +340,55 @@ def _bridge_check(p: dict, A: dict, t: dict) -> List[str]:
     return out
 
 
+HANG_MIN_AIR_M = 0.025      # a hung mug's bottom must clear the table by this much
+
+
+def _hang_check(p: dict, A: dict, t: dict):
+    """a fine_hang_on task: does the arm go through the handle, and does the mug then hang clear of the table.
+
+    Both numbers come off the collider, never the render mesh: a mug's handle hole is render-only about as
+    often as a ring's is (12-13: the plan page's own mug, ppdqbj, is one of those - its collider is a hull).
+    """
+    from . import scout
+    out = []
+    b = t.get("bind") or {}
+    hook, mugs = b.get("hook"), list(b.get("objs") or [])
+    if not hook or len(mugs) != 1:
+        return ["fine_hang_on: bind needs hook and exactly one objs"]
+    mug = mugs[0]
+    try:
+        M = scout.get_hang(A[mug]["path"], A[mug]["scale"])
+        H = scout.get_hang(A[hook]["path"], A[hook]["scale"])
+    except Exception as ex:  # noqa: BLE001
+        return [f"{type(ex).__name__}: {ex}"]
+    clear = float(b.get("clear_m") or 0.004)
+    fit, why = scout.hang_fit(M, H, clear)
+    if fit is None:
+        return [f"{mug} on {hook}: {why}"]
+    hole, arm = fit["hole"], fit["arm"]
+    out.append(f"NOTE {hook}: arm {arm['d']*100:.1f} cm thick, {arm['z']*100:.1f} cm up, standing "
+               f"{arm['past']*100:.1f} cm out from the trunk")
+    out.append(f"NOTE {mug}: handle hole {hole['r']*200:.1f} cm across, {hole['r']*200 - arm['d']*100:.2f} cm "
+               f"of play on the arm")
+    hole_above = float(hole["z"]) - float(M["z0"])
+    mug_h = float(M["z1"]) - float(M["z0"])
+    air = float(arm["z"]) - float(H["z0"]) - hole_above
+    if air < HANG_MIN_AIR_M:
+        out.append(f"{mug}: hung on that arm it would still be {air*100:.1f} cm off the table "
+                   f"(needs {HANG_MIN_AIR_M*100:.0f}) - its handle sits {hole_above*100:.1f} cm up a "
+                   f"{mug_h*100:.1f} cm mug and the arm is only {(float(arm['z'])-float(H['z0']))*100:.1f} cm "
+                   f"up the stand. Use a taller stand or a shorter mug")
+    else:
+        out.append(f"NOTE {mug}: hangs with {air*100:.1f} cm of air under it")
+    if arm["past"] < hole["r"] + 0.008:
+        out.append(f"{hook}: the arm stands {arm['past']*100:.1f} cm out, under the {hole['r']*100:.1f} cm "
+                   f"radius of the handle - the mug fouls the trunk before it is on")
+    # the ST-4 rule, same physics: a load arriving on a slender stand tips it over
+    sh = float(H["z1"]) - float(H["z0"])
+    out.append(f"NOTE {hook}: {sh*100:.1f} cm tall")
+    return out
+
+
 RING_MAX_DROP_M = 0.030     # measured 12-13; see _ring_check
 RING_MIN_BASE_FRAC = 0.50   # base diameter / post height
 
@@ -458,6 +507,9 @@ def check(path: str) -> List[str]:
         if t.get("template") == "phy_bridge":
             out += _bridge_check(p, A, t)
             continue
+        if t.get("template") == "fine_hang_on":
+            out += _hang_check(p, A, t)
+            continue
         if t.get("template") == "fine_ring_on":
             out += _ring_check(p, A, t)
             continue
@@ -532,7 +584,7 @@ def main(argv=None) -> int:
             print("   " + ln)
             bad += not ln.startswith("NOTE")
         if not lines:
-            print("   nothing to check (no nest_in, phy_bridge, fine_ring_on or dfm_cloth task)")
+            print("   nothing to check (no nest_in, phy_bridge, fine_ring_on, fine_hang_on or dfm_cloth task)")
     print(f"\n{bad} problem(s)")
     return 1 if bad else 0
 

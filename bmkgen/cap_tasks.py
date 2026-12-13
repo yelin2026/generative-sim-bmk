@@ -92,6 +92,12 @@ CAP_TEMPLATES: Dict[str, dict] = {
                    "skills": ["grasp(plank)", "lift(plank)", "place_in(plank, bridge)", "release(plank)"],
                    "desc": "lay a bar across two piers so that it rests on both, ends level, and does not knock "
                            "either pier out of place"},
+    "fine_hang_on": {"caps": ["DEX", "SPA", "PHY"], "sampler": "hang", "card": "hang", "t_max": 300,
+                     "null": ["not_hung"],
+                     "skills": ["navigate(src)", "for o in objs: grasp(o), lift(o), transit(hook), "
+                                "place_in(o, hang_on), release(o)"],
+                     "desc": "hang a mug on the arm of a stand by its handle, so that the arm passes through "
+                             "the handle and the mug hangs clear of the table"},
     "fine_ring_on": {"caps": ["DEX", "SPA", "PHY"], "sampler": "ring", "card": "ring", "t_max": 300,
                      "null": ["not_ringed"],
                      "skills": ["navigate(src)", "for o in objs: grasp(o), lift(o), transit(post), place_in(o, ring_on), release(o)"],
@@ -1091,6 +1097,158 @@ def _ring_prof(S, aid: str):
     from . import scout
     return scout.phys(scout.get(_usd(S, aid)))
 
+
+HANG_CLEAR_M = 0.004        # play the handle needs around the arm, each side
+HANG_SEAT_IN_M = 0.018      # how far inboard of the arm's tip the handle is aimed
+HANG_APPROACH_M = 0.075     # how far out along the arm the hand lines up before sliding in
+HANG_MIN_AIR_M = 0.025      # the hung mug's bottom must clear the table by this much
+HANG_TILT_DEG = 55.0        # a mug hanging by its handle swings; past this it has come off
+HANG_STAND_MOVE_CM = 2.0
+
+
+def _hang_rec(S, aid):
+    """the holes and arms of an INGESTED asset, measured the way scout measures the library"""
+    from . import scout
+    return scout.get_hang(_usd(S, aid))
+
+
+def _s_hang(S, tp):
+    """fixed poses (bind.fixed {stance, at}); the mug slides along the stand's arm until its handle is on it.
+
+    Threading a handle onto a hook is not a drop: the hand comes in along the arm, because a mug lowered
+    from above lands its handle on top of the arm instead of around it. scout.through_holes gives the
+    handle's clear opening from the collider - the render mesh lies about this as often as it does for a
+    ring - and scout.arms gives the arm's tip, direction and thickness.
+    """
+    S5 = _S5()
+    np = _np()
+    from . import scout
+    w, b = S.w, S.b
+    src = S.surf("src")
+    hook = b.get("hook")
+    mugs = list(b.get("objs") or [])
+    if not hook or len(mugs) != 1:
+        raise S5.SampleError("fine_hang_on needs bind.hook and exactly one bind.objs")
+    mug = mugs[0]
+    ids = [hook, mug]
+    removed = sum((w.scene_prims_of(a) for a in set(ids)), [])
+    fx = b.get("fixed")
+    if not fx:
+        raise S5.SampleError("fine_hang_on needs bind.fixed {stance, at}")
+    st = fixed_stance(S, src, fx)
+    plc = fixed_placements(S, src, st, fx)
+    pl = {p.asset_id: p for p in plc}
+    for aid in ids:
+        if aid not in pl:
+            raise S5.SampleError(f"hang: bind.fixed.at has no pose for {aid}")
+
+    clear = float(b.get("clear_m") or HANG_CLEAR_M)
+    mh, sh = _hang_rec(S, mug), _hang_rec(S, hook)
+    fit, why = scout.hang_fit(mh, sh, clear)
+    if fit is None:
+        raise S5.SampleError(f"hang: {why}")
+    hole, arm = fit["hole"], fit["arm"]
+
+    # --- both on the table and clear of each other
+    from shapely import affinity as _aff
+    from shapely.geometry import box as _box
+
+    def foot(q):
+        a = w.asset(q.asset_id)
+        r = _box(-a.size[0] / 2, -a.size[1] / 2, a.size[0] / 2, a.size[1] / 2)
+        return _aff.translate(_aff.rotate(r, q.yaw_deg, origin=(0, 0), use_radians=False), q.xyz[0], q.xyz[1])
+
+    free = w.free_region(src, removed)
+    fps = {q.asset_id: foot(q) for q in plc}
+    for q in plc:
+        if not free.buffer(1e-6).contains(fps[q.asset_id]):
+            raise S5.SampleError(f"hang: {q.asset_id} at {tuple(round(v, 3) for v in q.xyz[:2])} is not fully "
+                                 f"on {src.name}")
+    d0 = fps[hook].distance(fps[mug])
+    if d0 < 0.03:
+        raise S5.SampleError(f"hang: {hook} and {mug} are {d0*100:.1f} cm apart, under the 3 cm their "
+                             f"footprints need to stand clear")
+
+    # --- where the arm is in the world, and which way it runs
+    hp, mp = pl[hook], pl[mug]
+    ys = math.radians(hp.yaw_deg)
+    Rs = S5._rot(ys)
+    tip_xy = Rs @ np.asarray(arm["tip"][:2]) + np.asarray(hp.xyz[:2])
+    arm_z = hp.xyz[2] + float(arm["z"])
+    ax = np.asarray(arm["axis"][:2], float)
+    if float(np.linalg.norm(ax)) < 1e-6:
+        raise S5.SampleError("hang: the arm has no horizontal direction to slide along")
+    ax = Rs @ (ax / float(np.linalg.norm(ax)))
+    trunk_xy = np.asarray(hp.xyz[:2])
+    inward = trunk_xy - tip_xy
+    if float(inward @ ax) < 0:                     # make ax point from the tip back toward the trunk
+        ax = -ax
+    seat_xy = tip_xy + ax * HANG_SEAT_IN_M
+
+    # --- the mug's pose when hung: its handle tunnel lined up with the arm, the hole over the seat
+    psi = math.atan2(float(ax[1]), float(ax[0])) - math.radians(float(hole["yaw_deg"]))
+    hole_xy = S5._rot(psi) @ np.asarray(hole["c"][:2])
+    mug_xy = seat_xy - hole_xy
+    hole_above = float(hole["z"]) - float(mh["z0"])          # the hole's height above the mug's own bottom
+    mug_bottom = arm_z - hole_above
+    air = mug_bottom - src.top_z
+    if air < HANG_MIN_AIR_M:
+        raise S5.SampleError(
+            f"hang: hung on an arm {(arm_z-src.top_z)*100:.1f} cm over the table, {mug} would hang with its "
+            f"bottom {air*100:.1f} cm off it (needs {HANG_MIN_AIR_M*100:.0f} cm) - its handle is "
+            f"{hole_above*100:.1f} cm up a {(mh['z1']-mh['z0'])*100:.1f} cm mug. Use a taller stand")
+    ma = w.asset(mug)
+    if arm["past"] < hole["r"] + 0.008:
+        raise S5.SampleError(
+            f"hang: the arm stands only {arm['past']*100:.1f} cm out from the stand, less than the "
+            f"{hole['r']*100:.1f} cm radius of the handle - the mug would foul the trunk before it is on")
+
+    geo = _common_geo(S, src, st, hp.prim, w.asset(hook))
+    geo["arm_z"] = round(arm_z, 4)
+    geo["seat_xy"] = [round(float(seat_xy[0]), 4), round(float(seat_xy[1]), 4)]
+
+    tg = [_grasp_tg(S, mp), {"obj": None, "kind": "place",
+                             "xyz": [round(float(seat_xy[0] - ax[0] * HANG_APPROACH_M), 4),
+                                     round(float(seat_xy[1] - ax[1] * HANG_APPROACH_M), 4),
+                                     round(arm_z + 0.02, 4)]}]
+    L = S._layout(st, plc, [{"stance": S5._st(st), "targets": tg}], geo, removed=removed, primary=mp.xyz[:2])
+    L.params["targets"] = {"hang_on": {mug: [round(float(mug_xy[0]), 4), round(float(mug_xy[1]), 4),
+                                             round(mug_bottom, 4)]}}
+    # the grasp keeps the mug's yaw, so the handle has to point the right way from the start; there is no
+    # knob that turns an object down onto a target, and inventing one to dodge a pose fix would hide it
+    want = (math.degrees(psi)) % 360.0
+    have = float(mp.yaw_deg) % 360.0
+    dy = abs((want - have + 180.0) % 360.0 - 180.0)
+    if dy > float(b.get("yaw_tol_deg") or 12.0):
+        raise S5.SampleError(
+            f"hang: {mug} starts at yaw {have:.0f} deg, so its handle faces {dy:.0f} deg away from the arm; "
+            f"a top-down grasp keeps that yaw all the way to the hook. Set bind.fixed.at.{mug} yaw to "
+            f"{want:.0f}")
+    L.params["lift_carry"] = {mug: {"dz": round(max(0.03, arm_z + 0.03 - mp.xyz[2]), 4),
+                                    "carry": [0.0, 0.0, round(max(0.03, arm_z + 0.03 - mp.xyz[2]), 4)]}}
+    # come in along the arm, not down onto it (place_waypoints front_in)
+    L.params["place_front"] = {"in": [round(float(ax[0]), 4), round(float(ax[1]), 4)],
+                               "front_d": HANG_APPROACH_M}
+    L.params["min_object_gap_m"] = 0.03
+    L.params["transit_obj_center"] = True
+    L.params["card_objs"] = {"hook": hp.prim, "d1": mp.prim}
+    # the judge's own geometry: the arm as a world box (the stand does not move) and the handle as a band
+    # of the mug's own bounding box, so bmk.derived._hung can test one against the other
+    r = float(arm["d"]) / 2 + 0.012
+    lo = [min(tip_xy[0], trunk_xy[0]) - r, min(tip_xy[1], trunk_xy[1]) - r, arm_z - r]
+    hi = [max(tip_xy[0], trunk_xy[0]) + r, max(tip_xy[1], trunk_xy[1]) + r, arm_z + r]
+    hf = (hole_above - float(hole["r"])) / max(1e-6, float(mh["z1"]) - float(mh["z0"]))
+    ht = (hole_above + float(hole["r"])) / max(1e-6, float(mh["z1"]) - float(mh["z0"]))
+    L.params["parts"] = {
+        hp.prim.rsplit("/", 1)[-1]: {"rod": {"derive": "world_box", "lo": [round(v, 4) for v in lo],
+                                             "hi": [round(v, 4) for v in hi]}},
+        mp.prim.rsplit("/", 1)[-1]: {"hang_hole": {"derive": "aabb_frac",
+                                                   "lo_frac": [0.0, 0.0, round(max(0.0, hf - 0.05), 3)],
+                                                   "hi_frac": [1.0, 1.0, round(min(1.0, ht + 0.05), 3)]}}}
+    L.params["hang"] = {"arm_z": round(arm_z, 4), "arm_d": arm["d"], "hole_d": round(hole["r"] * 2, 4),
+                        "play_m": fit["play_m"], "air_m": round(air, 4),
+                        "hole_above_base_m": round(hole_above, 4)}
+    return L
 
 def _s_ring(S, tp):
     """fixed poses (bind.fixed {stance, at}); targets.ring_on[aid] = where each ring's bottom lands on the post.
@@ -3288,6 +3446,41 @@ def card(spec, assets, n_roles: dict) -> dict:
                              "when": {"any": [{"displaced": {"obj": p, "min_cm": pier_cm}} for p in ("$pier1", "$pier2")]}},
             "collapsed": {"desc": "搭好后整座桥塌了",
                           "when": {"all": [{"step_done": {"id": "on_piers"}}, {"not": bridged}]}},
+        }
+        c = _hdr(spec, "basic", params, related, instr)
+        c.update(steps=steps, goal=goal, violations=VIOL, failure_tags={**fails, **_common_fail(related)})
+        return c
+    if kind == "hang":            # FINE hang-on-arm (12-13 HK-1): a mug onto a stand's arm by its handle
+        hold = float(b.get("hold_s", 3.0))
+        tilt = float(b.get("hang_tilt_deg", HANG_TILT_DEG))
+        move_cm = float(b.get("stand_move_cm", HANG_STAND_MOVE_CM))
+        o, hk = "$d1", "$hook"
+        params = {"hook": _ref(cat(b["hook"])), "d1": _ref(cat(b["objs"][0])), "geo": {"type": "text"}}
+        # `hung` is the engine's own: the stand's rod part inside the mug's hang_hole part, while the mug is
+        # still, let go of, and resting on nothing (bmk.derived._hung). s5 writes both boxes into the contract,
+        # so this is the real test and not a bounding-box guess - a mug standing beside the hook is supported
+        # by the table and can never satisfy it.
+        on = {"all": [{"hung": {"obj": o, "hook": hk}},
+                      {"released": {"obj": o}},
+                      {"not": {"tilted": {"obj": o, "min_deg": tilt, "absolute": True}}}]}
+        steps = [{"id": "grasp_1", "expr": {"holding": {"obj": o}}, "keep_until": "on_1",
+                  "keep": {"holding": {"obj": o}}},
+                 {"id": "lifted_1", "expr": {"all": [{"holding": {"obj": o}}, {"lifted": {"obj": o, "min_cm": 3}}]}},
+                 {"id": "on_1", "expr": on, "hold_s": hold, "keep_until": "end"}]
+        steady = [{"not": {"displaced": {"obj": hk, "min_cm": move_cm}}},
+                  {"not": {"tilted": {"obj": hk, "min_deg": tilt, "absolute": True}}}]
+        goal = {"all": [{"step_ok": {"id": "on_1"}}] + steady}
+        related = [hk, o]
+        fails = {
+            "item_on_floor": {"desc": "杯子掉到地上", "when": {"event": {"type": "drop_outside"}}},
+            "dropped_in_transit": {"desc": "抓起后、挂上去前掉了", "when": {"step_lost": {"id": "grasp_1"}}},
+            "not_hung": {"desc": f"回合结束时杯子没有挂在架子上（钩杆没穿过杯把、还放在桌上、或歪过 {tilt:.0f} 度）",
+                         "when": {"not": on}},
+            "stand_knocked": {"desc": f"架子被碰动超过 {move_cm:.0f} cm 或倒了",
+                              "when": {"any": [{"displaced": {"obj": hk, "min_cm": move_cm}},
+                                               {"tilted": {"obj": hk, "min_deg": tilt, "absolute": True}}]}},
+            "slipped_off": {"desc": "挂上去后又滑下来",
+                            "when": {"all": [{"step_done": {"id": "on_1"}}, {"not": on}]}},
         }
         c = _hdr(spec, "basic", params, related, instr)
         c.update(steps=steps, goal=goal, violations=VIOL, failure_tags={**fails, **_common_fail(related)})

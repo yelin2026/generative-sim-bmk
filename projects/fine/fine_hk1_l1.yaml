@@ -1,0 +1,64 @@
+# 悬挂 HK-1 马克杯挂上杯架 L1（单钩立架 + 带把马克杯），台球房西墙边橡木边桌，机器人不动（12-13）
+#
+# 与方案页的差异：
+#  1. 方案页的 L3 用 mug ppdqbj（红色马克杯）。它的把手孔**只在渲染网格上，碰撞体是凸包**——
+#     对物理来说是一块实心饼，钩杆穿不进去。dhnxww 同样。scout.through_holes 0.6 秒查出来的。
+#     全库真正有碰撞体通孔的杯子只有 6 个，最大的是 mug yxaapv，孔径 2.92 cm。
+#  2. 挂架不用方案页的衣帽架缩 0.2（底/高 0.42，按 ST-4 学到的规矩会被挂上去的杯子带倒），
+#     改用 hook akwlam 缩 2.5：高 15.9 cm、底座 11.1 x 17.5 cm、底/高 1.10，臂是水平的、
+#     直径 1.78 cm、伸出主干 4.3 cm。孔 2.92 对臂 1.78，单边余量 0.57 cm。
+#  3. 挂的动作是**横向送入**，不是垂直落下：杯子从上面放下去，把手只会压在臂上而不是套住臂。
+#     采样器用 place_front 让手先在臂外侧对齐、再沿臂方向平移进去。
+#  4. 判据用引擎自带的 hung()：要求钩杆的 rod 盒落在杯子的 hang_hole 盒里，且杯子静止、已松手、
+#     不被任何支撑面托着。两个盒子由 s5 量出来写进契约（scout.through_holes / scout.arms）。
+name: fine_hk1_l1
+out: "{assets_root}/bmkgen_out/20261210_fine/fine_hk1_l1"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/external/robowild/billiards_fine/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/external/robowild/billiards_fine/bmk/genie_g2
+  genie_scene_usd: simready/scenes/external/robowild/billiards_fine/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+  enable_collisions: true
+assets:
+  # 立柱：烛台缩 0.5。底座 4.7 cm 撑 17.8 cm 的杆，质量给足，否则放环时一碰就倒（判据 post_knocked）
+  - {id: hook, path: "{assets_root}/objects/behavior1k_dec/hook/akwlam/usd/akwlam.usd", keep_colliders: true,
+     scale: 2.5, provided: {annotation: {mass_kg: 0.80, static_friction: 0.7, dynamic_friction: 0.6}}}
+  - {id: mug, path: "{assets_root}/objects/behavior1k_dec/mug/yxaapv/usd/yxaapv.usd", keep_colliders: true,
+     scale: 1.0, provided: {annotation: {mass_kg: 0.25, static_friction: 0.8, dynamic_friction: 0.7}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    # 固定位姿（站位坐标系：前方 m、左方 m、相对朝向 deg）。沿用 ST-4 验收过的那组位置：
+    # 挂架靠近机器人正前、杯子在左侧。挂架 yaw 270 让钩臂指向杯子那一侧（世界 +y），
+    # 杯子的 yaw 由采样器算出来——俯抓保持朝向，把手起始就得对着钩臂，对不上会直接报出该填的角度。
+    - {id: hk1_mug_on_hook, template: fine_hang_on, src: S02,
+       bind: {hook: hook, objs: [mug], hold_s: 3.0, release_dz: 0.01,
+              fixed: {stance: [-1.65, 1.82, 180.0],
+                      at: {hook: [0.52, -0.02, 270.0], mug: [0.6, -0.34, 0.0]}}},
+       name_zh: "HK-1 马克杯挂上杯架", zh: ["把桌上的马克杯挂到钩架的横臂上"],
+       en: ["Hang the mug on the arm of the stand by its handle."]}
+layout: {host: gpu4, per_task: 1, min_layouts: 1, n_try: 30, irm: false}
+physics: {host: gpu4}
+accept: {oracle: {port_base: 26980}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "精细操作 ST-4 两环套柱 L1（烛台立杆 + 两个胶带卷）"}

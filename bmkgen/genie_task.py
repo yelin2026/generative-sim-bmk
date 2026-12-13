@@ -812,6 +812,8 @@ def write_contract(path: Path, objs: List[dict], assets: Dict[str, AssetMeta]):
         a = assets.get(ob["asset_id"])
         inst = {"id": ob["name"], "name_zh": (a.name_zh if a and a.name_zh else ob["name"]), "prim": f"/Workspace/Objects/{ob['name']}",
                 "attrs": {"asset_id": ob["asset_id"]}}
+        if ob.get("parts"):      # a sampler measured a part the judge needs (fine_hang_on: the stand's rod,
+            inst["parts"] = dict(ob["parts"])     # the mug's hang_hole) - see cap_tasks._s_hang
         movable = [j for j in (a.joints if a else []) if getattr(j, "kind", getattr(j, "type", "revolute")) in ("revolute", "prismatic")] \
             if a and a.articulated else []
         if movable:              # the judge's $art.door (cards: joint_ge) = the first movable joint (articulation DOF 0)
@@ -1098,7 +1100,8 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
     for pl in layout.placements:
         a = assets.get(pl.asset_id)
         usd = a.usd if a and a.usd else next((x["path"] for x in p.assets if x["id"] == pl.asset_id), "")
-        objs.append({"name": obj_name(pl.prim), "asset_id": pl.asset_id, "usd": ctx.ctr(usd), "xyz": [float(v) for v in pl.xyz],
+        objs.append({"name": obj_name(pl.prim), "parts": (layout.params.get("parts") or {}).get(obj_name(pl.prim)),
+                     "asset_id": pl.asset_id, "usd": ctx.ctr(usd), "xyz": [float(v) for v in pl.xyz],
                      "yaw": float(pl.yaw_deg), "roll": float((layout.params.get("lie") or {}).get(pl.prim, 0.0))})
         ce = next((x for x in p.assets if x["id"] == pl.asset_id), {}).get("cloth")
         if ce:                         # FEM towel: s0..s5 used the rigid proxy, genie gets the deformable (bmkgen/cloth.py)

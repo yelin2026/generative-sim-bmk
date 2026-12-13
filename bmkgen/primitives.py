@@ -552,7 +552,10 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                     steps[-1]["drop"] = 0.0                          # it down into the parent (2.5 mm radial gap)
             if prim == "place" and P.get("place_shelf"):     # onto a shelf layer: lower in front, cross in level
                 steps[-1]["shelf"] = dict(P["place_shelf"])
-            elif prim == "place" and P.get("place_front"):   # top hand onto a shelf layer: line up, then straight in
+            elif prim in ("place", "place_in") and P.get("place_front"):
+                # line up outside, then straight in. Shelves need it so the carried item does not cross the
+                # front diagonally; hanging needs it because a mug lowered onto a hook lands its handle on
+                # top of the arm instead of around it (12-13 HK-1)
                 pf = P["place_front"]
                 r = math.hypot(*(am.size_m[:2])) / 2 if am else 0.04
                 steps[-1].update(front_in=[float(v) for v in pf["in"]], front_back=float(pf["front_d"]) + r + 0.06)
