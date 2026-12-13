@@ -2877,6 +2877,8 @@ def _s_bim_sweep(S, tp):
     L = S._layout(st, plc, [{"stance": S5._st(st), "targets": tg}], geo, removed=removed, primary=tpl_.xyz[:2])
     L.params["targets"] = {"pan": [round(g[0], 4), round(g[1], 4), round(src.top_z, 4)],
                            "src": [float(tpl_.xyz[0]), float(tpl_.xyz[1]), round(src.top_z, 4)]}
+    if b.get("place_edge_margin_m") is not None:
+        L.params["place_edge_margin_m"] = float(b["place_edge_margin_m"])
     L.params["pan_hold"] = {"xyz": hold_xyz, "yaw": hold_yaw,
                             "handle": [float(v) for v in (b.get("handle") or [0.0, 0.0, 0.0])]}
     roles = {"tool": tprim, "pan": pprim}

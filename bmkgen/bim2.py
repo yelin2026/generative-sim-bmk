@@ -481,12 +481,15 @@ def plan_hold_pan(plan: dict, s: dict, stance0, q0, home, log=print):
                         f"the hold pose -- a held grip keeps its orientation, so give it the hold yaw to start with")
     # top-down on the handle, pads across its 3 cm width (the pan's own x axis): form closed, so a 28 cm pan
     # hanging off it cannot slide out of the jaws the way a cup body does (12-12 BIM-1)
-    x = np.array([math.cos(yaw0), math.sin(yaw0), 0.0])
     z = np.array([0.0, 0.0, -1.0])
-    Rg = Rot.from_matrix(np.column_stack([x, np.cross(z, x), z]))
+    # the jaws close across the handle either way round: both wrist rolls are the same grip, and the one the
+    # arm can still carry under the table lip is not always the first (12-13: +-x differ by ~2 cm of reach)
+    Rgs = [Rot.from_matrix(np.column_stack([x, np.cross(z, x), z]))
+           for x in (np.array([math.cos(yaw0), math.sin(yaw0), 0.0]),
+                     np.array([-math.cos(yaw0), -math.sin(yaw0), 0.0]))]
     pre = g0 + np.array([0.0, 0.0, PAN_PRE_M])
     errs: List[str] = []
-    for path in AL.branches(g0, Rg, [pre], q0, n=PAN_SEEDS)[:PAN_BRANCHES]:
+    for Rg, path in [(R, pp) for R in Rgs for pp in AL.branches(g0, R, [pre], q0, n=PAN_SEEDS)[:PAN_BRANCHES]]:
         what = "approach"
         try:
             app = AL.interp(q0, path[0])
