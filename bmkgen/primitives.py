@@ -2273,6 +2273,20 @@ def _wedge_front_x(slab, n=13):
     return min(xs)
 
 
+def _wedge_y_span(slab, n=13):
+    """the keep-out wedge's base-y extent (min, max): the lateral analogue of _wedge_front_x"""
+    import numpy as np
+    h, u0, sg, W = slab["h"], slab["u0"], slab["sign"], slab["W"]
+    ys = [float(h[1])]
+    for k in range(n + 1):
+        a = math.radians(sg * slab["a_max"] * k / n)
+        c, sn = math.cos(a), math.sin(a)
+        u = np.array([c * u0[0] - sn * u0[1], sn * u0[0] + c * u0[1]])
+        ys.append(float(h[1] + W * u[1]))
+    return min(ys), max(ys)
+
+
+DOOR_SIDE_CLEAR_M = 0.10            # lateral standoff beyond the wedge's y extent
 DOOR_FRONT_CLEAR_M = (0.12, 0.20)   # standoff in front of the leaf's nearest edge, tried in order
 DOOR_FRONT_X_MIN = 0.22             # never pull the hand nearer the torso than this
 
@@ -2319,6 +2333,33 @@ def _home_over_door(arm, s, stance, q, home, log=print):
                 return out
             except PlanError as e:
                 errs.append(f"over +{dz:.2f}: {e}"[:90])
+        # 3) retract, THEN fold. The two routes above walk the hand to home's POSITION keeping the current wrist
+        # orientation and turn it there, and that turn is a joint-space move at full stretch: 12-13 L2 failed every
+        # over-the-top height with "joint interpolation crosses the open door", not on the arc itself. Folding from
+        # the retracted pose instead never puts the hand next to the leaf while the elbow swings.
+        for xs in sorted({max(DOOR_FRONT_X_MIN, xf - d) for d in DOOR_FRONT_CLEAR_M}):
+            pts = [np.asarray(p0, float), np.array([xs, p0[1], p0[2]])]
+            try:
+                route = arm.chain(q, pts, R0)
+                out = _jt(route + arm.interp(route[-1], home), "arm_home")
+                log(f"[primitives] arm_home: retract to x {xs:.2f} m, then fold")
+                return out
+            except PlanError as e:
+                errs.append(f"retract {xs:.2f}: {e}"[:90])
+        # 4) around the hinge side: the lateral analogue of route 1, for a leaf that blocks the way back but
+        # leaves the other side of the appliance free
+        y0_, y1_ = _wedge_y_span(slab)
+        for ys_ in sorted({y0_ - DOOR_SIDE_CLEAR_M, y1_ + DOOR_SIDE_CLEAR_M},
+                          key=lambda v: abs(v - float(p1[1]))):
+            pts = [np.asarray(p0, float), np.array([p0[0], ys_, p0[2]]),
+                   np.array([p1[0], ys_, p1[2]]), np.asarray(p1, float)]
+            try:
+                route = arm.chain(q, pts, R0)
+                out = _jt(route + arm.interp(route[-1], home), "arm_home")
+                log(f"[primitives] arm_home: around the hinge side at y {ys_:.2f} m")
+                return out
+            except PlanError as e:
+                errs.append(f"side {ys_:.2f}: {e}"[:90])
         try:
             out = _jt(arm.interp(q, home), "arm_home")
             log("[primitives] arm_home: the plain fold clears the open door")
@@ -2331,7 +2372,7 @@ def _home_over_door(arm, s, stance, q, home, log=print):
     # door open and then could not close it: 12-13 L2 arm_home 44 -> 76 deg and the drive to the shut stance
     # 76 -> 106 (its 110 deg stop), after which the close swept 62 calls at the planned 45 deg and never touched
     # the door. A layout whose fold cannot clear the open door is not a layout - let s5 reject it and draw another.
-    raise PlanError("arm home: no route clears the open door (" + "; ".join(errs[:3]) + ")")
+    raise PlanError("arm home: no route clears the open door (" + "; ".join(errs[:9]) + ")")
 
 
 def _plan_door_push(arm, s, stance, q, log=print):
