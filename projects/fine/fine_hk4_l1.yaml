@@ -48,8 +48,8 @@ tasks:
     # 杯子的 yaw 由采样器算出来——俯抓保持朝向，把手起始就得对着钩臂，对不上会直接报出该填的角度。
     - {id: hk4_sandal_on_rail, template: fine_hang_on, src: S03,
        bind: {hook: hook, objs: [mug], hold_s: 3.0, release_dz: 0.01,
-              fixed: {stance: [-0.21, 1.25, 90.0],
-                      at: {hook: [0.80, 0.0, 90.0], mug: [0.80, -0.35, 157.0]}}},
+              fixed: {stance: [0.65, 1.03, 90.0],
+                      at: {hook: [0.65, 0.0, 90.0], mug: [0.60, -0.32, 0.0]}}},
        name_zh: "HK-4 拖鞋挂上晾衣架", zh: ["把桌上的凉鞋用鞋带环挂到晾衣架的横杆上"],
        en: ["Hang the sandal on the rail by its strap."]}
 layout: {host: gpu4, per_task: 1, min_layouts: 1, n_try: 30, irm: false}

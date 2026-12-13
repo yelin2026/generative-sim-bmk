@@ -1155,34 +1155,8 @@ def _s_hang(S, tp):
         raise S5.SampleError(f"hang: {why}")
     hole, arm = fit["hole"], fit["arm"]
 
-    # --- both on the table and clear of each other
-    from shapely import affinity as _aff
-    from shapely.geometry import box as _box
-
-    def foot(q):
-        a = w.asset(q.asset_id)
-        r = _box(-a.size[0] / 2, -a.size[1] / 2, a.size[0] / 2, a.size[1] / 2)
-        return _aff.translate(_aff.rotate(r, q.yaw_deg, origin=(0, 0), use_radians=False), q.xyz[0], q.xyz[1])
-
-    free = w.free_region(src, removed)
-    fps = {q.asset_id: foot(q) for q in plc}
-    for q in plc:
-        if not free.buffer(1e-6).contains(fps[q.asset_id]):
-            # say how much room there IS: the live free region is what is left after the scene's own clutter,
-            # and it can be far smaller than the surface. Without this the author re-tries positions blind
-            # (12-13: eight HK-4 layouts spent on a table whose free strip was 11 cm wide)
-            b = tuple(round(v, 2) for v in free.bounds)
-            fb = tuple(round(v, 2) for v in fps[q.asset_id].bounds)
-            raise S5.SampleError(f"hang: {q.asset_id} at {tuple(round(v, 3) for v in q.xyz[:2])} is not fully "
-                                 f"on {src.name}: its footprint {fb} does not fit the free region "
-                                 f"{b} (area {free.area:.3f} m2, in {getattr(free, 'geom_type', '?')})")
-    d0 = fps[hook].distance(fps[mug])
-    if d0 < 0.03:
-        raise S5.SampleError(f"hang: {hook} and {mug} are {d0*100:.1f} cm apart, under the 3 cm their "
-                             f"footprints need to stand clear")
-
     # --- where the arm is in the world, and which way it runs
-    hp, mp = pl[hook], pl[mug]
+    hp = pl[hook]
     ys = math.radians(hp.yaw_deg)
     Rs = S5._rot(ys)
     tip_xy = Rs @ np.asarray(arm["tip"][:2]) + np.asarray(hp.xyz[:2])
@@ -1199,6 +1173,58 @@ def _s_hang(S, tp):
 
     # --- the mug's pose when hung: its handle tunnel lined up with the arm, the hole over the seat
     psi = math.atan2(float(ax[1]), float(ax[0])) - math.radians(float(hole["yaw_deg"]))
+
+    # --- the object's yaw is not the author's to choose: a top-down grasp keeps whatever yaw the object
+    # starts at, so its handle must already line up with the arm. The arm direction is only known here,
+    # after the stand is placed, so pinning both yaw and position in bind.fixed.at puts the author in a
+    # loop: fix the yaw, the rotated footprint no longer fits; move it, the yaw changes again (12-13, HK-4).
+    # Take bind.fixed.at as the hint it can be, and solve the rest.
+    from shapely import affinity as _aff
+    from shapely.geometry import box as _box
+
+    def foot(q):
+        a = w.asset(q.asset_id)
+        r = _box(-a.size[0] / 2, -a.size[1] / 2, a.size[0] / 2, a.size[1] / 2)
+        return _aff.translate(_aff.rotate(r, q.yaw_deg, origin=(0, 0), use_radians=False), q.xyz[0], q.xyz[1])
+
+    free = w.free_region(src, removed)
+    import os as _os
+    if _os.environ.get("BMKGEN_DUMP_FREE"):
+        open(_os.environ["BMKGEN_DUMP_FREE"], "w").write(free.wkt)
+    hp0 = pl[hook]
+    if not free.buffer(1e-6).contains(foot(hp0)):
+        raise S5.SampleError(
+            f"hang: {hook} at {tuple(round(v, 3) for v in hp0.xyz[:2])} is not fully on {src.name}: its "
+            f"footprint {tuple(round(v, 2) for v in foot(hp0).bounds)} does not fit the free region "
+            f"{tuple(round(v, 2) for v in free.bounds)} (area {free.area:.3f} m2)")
+    hook_fp = foot(hp0)
+    m0 = pl[mug]
+    yaw_want = round(math.degrees(psi) % 360.0, 2)
+    hint = np.asarray(m0.xyz[:2], float)
+    best = None
+    for rad in [r / 100.0 for r in range(0, 46, 2)]:          # outward from the author's hint, 2 cm steps
+        ring = [(0.0, 0.0)] if rad == 0 else [
+            (rad * math.cos(math.radians(t)), rad * math.sin(math.radians(t))) for t in range(0, 360, 10)]
+        for dx, dy in ring:
+            xy = (round(float(hint[0] + dx), 4), round(float(hint[1] + dy), 4))
+            z = round(w.plane_z(src, xy) - w.asset(mug).lo[2] + 0.002, 4)
+            cand = S5.Placement(m0.prim, mug, (xy[0], xy[1], z), yaw_want, src.name)
+            f = foot(cand)
+            if not free.buffer(1e-6).contains(f) or hook_fp.distance(f) < 0.03:
+                continue
+            best = cand
+            break
+        if best is not None:
+            break
+    if best is None:
+        raise S5.SampleError(
+            f"hang: with its handle turned to yaw {yaw_want:.0f} deg to meet the arm, {mug} "
+            f"(footprint {tuple(round(v, 2) for v in foot(S5.Placement(m0.prim, mug, m0.xyz, yaw_want, src.name)).bounds)}) "
+            f"fits nowhere within 45 cm of {tuple(round(v, 3) for v in m0.xyz[:2])} that is also 3 cm clear "
+            f"of {hook}: free region {tuple(round(v, 2) for v in free.bounds)}, area {free.area:.3f} m2")
+    plc = [best if q.asset_id == mug else q for q in plc]
+    pl = {q.asset_id: q for q in plc}
+
     hole_xy = S5._rot(psi) @ np.asarray(hole["c"][:2])
     mug_xy = seat_xy - hole_xy
     hole_above = float(hole["z"]) - float(mh["z0"])          # the hole's height above the mug's own bottom
@@ -1219,6 +1245,7 @@ def _s_hang(S, tp):
     geo["arm_z"] = round(arm_z, 4)
     geo["seat_xy"] = [round(float(seat_xy[0]), 4), round(float(seat_xy[1]), 4)]
 
+    mp = pl[mug]
     tg = [_grasp_tg(S, mp), {"obj": None, "kind": "place",
                              "xyz": [round(float(seat_xy[0] - ax[0] * HANG_APPROACH_M), 4),
                                      round(float(seat_xy[1] - ax[1] * HANG_APPROACH_M), 4),
@@ -1226,17 +1253,6 @@ def _s_hang(S, tp):
     L = S._layout(st, plc, [{"stance": S5._st(st), "targets": tg}], geo, removed=removed, primary=mp.xyz[:2])
     L.params["targets"] = {"hang_on": {mug: [round(float(mug_xy[0]), 4), round(float(mug_xy[1]), 4),
                                              round(mug_bottom, 4)]}}
-    # the grasp keeps the mug's yaw, so the handle has to point the right way from the start; there is no
-    # knob that turns an object down onto a target, and inventing one to dodge a pose fix would hide it
-    want = (math.degrees(psi)) % 360.0
-    have = float(mp.yaw_deg) % 360.0
-    dy = abs((want - have + 180.0) % 360.0 - 180.0)
-    if dy > float(b.get("yaw_tol_deg") or 12.0):
-        raise S5.SampleError(
-            f"hang: {mug} starts at yaw {have:.0f} deg (world), so its handle faces {dy:.0f} deg away from "
-            f"the arm; a top-down grasp keeps that yaw all the way to the hook. bind.fixed.at is in the "
-            f"stance frame, so set {mug}'s yaw there to "
-            f"{(want - _stance_yaw(b)) % 360.0:.0f}")
     L.params["lift_carry"] = {mug: {"dz": round(max(0.03, arm_z + 0.03 - mp.xyz[2]), 4),
                                     "carry": [0.0, 0.0, round(max(0.03, arm_z + 0.03 - mp.xyz[2]), 4)]}}
     # come in along the arm, not down onto it (place_waypoints front_in)
