@@ -704,6 +704,7 @@ CLOTH_NEED_AREA = 0.03       # stance prefilter (s5 item sector 0.40-0.70 m): th
 
 
 CLOTH_FWD, CLOTH_LAT = (0.46, 0.62), (-0.06, 0.06)   # towel centre in the stance frame (m ahead, m to the left)
+CLOTH_FOLD_FWD = (0.48, 0.70)                        # fold: the cloth centre's band ahead of the stance
 CONT_FWD, CONT_LAT = (0.42, 0.70), (-0.50, -0.25)    # container centre (right of the towel; release reach is checked by genie IK)
 
 
@@ -796,6 +797,22 @@ def _place_rect(S, src, st, aid, removed, zone, yaw, avoid=(), prim=None, tries=
     raise S5.SampleError(f"no spot: {aid} on {src.name}")
 
 
+
+def _fold_hold(w) -> int:
+    """steps held at the release pose with the jaws shut (layout.cloth_fold_hold_n)"""
+    return int((w.ctx.p.raw.get("layout") or {}).get("cloth_fold_hold_n", _pr.CLOTH_FOLD_HOLD_N))
+
+def _fold_over(w) -> float:
+    """how far past the near corner the far one is laid (layout.cloth_fold_over_m, m).
+
+    A corner released on the fold line springs back: 12-12 dt_pants L0, with the 1 cm default, had both pairs within
+    3.4 cm at t=37.5 s and the cuff pair back out at 9.1 cm by t=42.5 -- the trouser leg hangs from the crotch and
+    only the waist end stayed put. Laying it further over is what holds it, but the overshoot travels TOWARDS the
+    robot, so the placer has to leave that much more table in front (see _s_cloth_flat)."""
+    import bmkgen.primitives as _pr
+    return float((w.ctx.p.raw.get("layout") or {}).get("cloth_fold_over_m", _pr.CLOTH_FOLD_OVER_M))
+
+
 def _cloth_cfg(S, tp, cpl, ca=None, kpl=None):
     """layout.params.cloth (judge signals, bmkgen/cloth.py) for the towel placement cpl (+ container kpl / asset ca)"""
     a = S.w.asset(cpl.asset_id)
@@ -803,6 +820,8 @@ def _cloth_cfg(S, tp, cpl, ca=None, kpl=None):
          "half": [round(float(a.size[0]) / 2, 4), round(float(a.size[1]) / 2, 4)], "top_z": round(float(cpl.xyz[2] + float(a.lo[2])), 4)}
     if tp["cloth_mode"] == "fold":
         c["fold_axis"] = "y"
+        c["fold_over_m"] = _fold_over(S.w)
+        c["fold_hold_n"] = _fold_hold(S.w)
     if kpl is not None:
         c["container"] = kpl.prim
         lo, hi = _box_of(ca)
@@ -869,7 +888,12 @@ def _s_cloth_flat(S, tp):
     # edge lay 0-3 cm from the edge, went over it and the towel slid onto the floor)
     # towel centre 0.48-0.70 m out: the far pinches of a fold on a tall table are out of top-down reach at 0.58+ (12-10 sr33
     # DFM-2: 0 of 1500 layouts; 10 cm closer plans), the s5 host fold check (reach_check.cloth_fold) drops the far ones
-    tpl, _ = _place_rect(S, src, st, tid, removed, S5._sector(st[:2], st[2], r=(0.48, 0.70), ang=22.0), yaw, edge=CLOTH_FOLD_EDGE_M)
+    # layout.cloth_fold_fwd moves the whole band out: the overshoot eats table in FRONT of the cloth, and on a table
+    # whose near edge the stance already hugs, the only room left is further out (12-13 dt_pants: over 4.5 cm emptied
+    # the zone, 1416/1500 "no spot", with the band still starting at 0.48)
+    fwd = tuple(float(x) for x in ((w.ctx.p.raw.get("layout") or {}).get("cloth_fold_fwd") or CLOTH_FOLD_FWD))
+    tpl, _ = _place_rect(S, src, st, tid, removed, S5._sector(st[:2], st[2], r=fwd, ang=22.0), yaw,
+                           edge=CLOTH_FOLD_EDGE_M + _fold_over(w))
     top = tpl.xyz[2] + float(ta.lo[2])
     hx, hy = float(ta.size[0]) / 2, float(ta.size[1]) / 2
     c, s_ = math.cos(math.radians(tpl.yaw_deg)), math.sin(math.radians(tpl.yaw_deg))

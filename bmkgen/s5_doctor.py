@@ -72,6 +72,11 @@ LAYOUT_KNOBS = {
     "cloth_fold_fwd": {"type": "range", "lo": 0.44, "hi": 0.76, "default": [0.48, 0.70],
                        "about": "fold: band for the cloth centre ahead of the stance. Pushing it out buys the room "
                                 "cloth_fold_over_m needs at the near edge, and costs reach at the far pinch."},
+    "cloth_fold_hold_n": {"type": "int", "lo": 3, "hi": 16, "default": 3,
+                          "about": "fold: steps standing still at the release pose with the jaws shut, before they "
+                                   "open. The pin servo lags the hand by ~2.5 cm (12-13 cloth_fold_check), and the "
+                                   "fold is decided by where the corner is when released, so this buys placement "
+                                   "accuracy. It costs episode seconds, nothing else."},
     "cloth_fold_over_m": {"type": "float", "lo": 0.01, "hi": 0.06, "default": 0.01,
                           "about": "fold: how far past the near corner the far one is laid, against the springback "
                                    "of the released layer. It costs table in front: the placer keeps the cloth this "
