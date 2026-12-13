@@ -53,6 +53,11 @@ def _robot_export(a):
     return 0 if bad < len(tids) else 1
 
 
+def _mech_physics():
+    from .mechanism import PHYSICS
+    return PHYSICS
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["batch"]:                    # 8-GPU host batch driver (tools/sim_batch.py), its own arguments
@@ -112,6 +117,13 @@ def main(argv=None):
     x.add_argument("--max-layouts", type=int, help="at most N base layouts per task (the first passing ones)")
     x.add_argument("--pick", help="json file {task: [layout, ...]}: only these base layouts (written by accept)")
     x.add_argument("--install", action="store_true", help="install into this machine's evaluate_sim_bmk / genie_sim / assets")
+    m = sub.add_parser("mechanism", help="new mechanism or one more instance of a family? (bmkgen/mechanism.py)")
+    m.add_argument("project", nargs="?", help="project yaml: audit its output dir")
+    m.add_argument("--card", help="classify a requirement BEFORE any sim: its judge card")
+    m.add_argument("--physics", default="rigid", choices=list(_mech_physics()), help="with --card")
+    m.add_argument("--shape", default="", help="with --card: the asset / cloth shape, for the assumption checks")
+    m.add_argument("--want", type=int, default=3, help="layouts this project wants per BMK (default 3)")
+    m.add_argument("--families", action="store_true", help="the registry: every family and its empty slots")
     c = sub.add_parser("phys-compare")
     c.add_argument("project")
     c.add_argument("--ref", help="another output dir whose s1b values are added as a column")
@@ -124,6 +136,30 @@ def main(argv=None):
         sys.exit(0 if all(v in ("ok", "cached", "provided") for v in res.values()) else 1)
     if a.cmd == "regress":
         sys.exit(regress(a.project, a.set_baseline, a.yes, a.until))
+    if a.cmd == "mechanism":
+        from . import mechanism as mech
+        if a.families:
+            reg = mech.families()
+            for card in sorted(reg):
+                f = reg[card]
+                miss = [x for x in ("motion", "predicate", "zone") if not f.get(x)]
+                miss += ([] if f["knobs"] else ["knobs"]) + ([] if f["gate"] else ["gate"])
+                print("%-18s templates=%-3d knobs=%-2d gates=%-26s missing=%s"
+                      % (card, len(f["templates"]), len(f["knobs"]), ",".join(f["gates"])[:26], ",".join(miss) or "-"))
+            sys.exit(0)
+        if a.card:
+            res = mech.classify(a.card, a.physics, a.shape)
+            print(mech.report_md(res, "classify"))
+            sys.exit(0 if res["verdict"] in ("covered", "unchecked") else 1)
+        if not a.project:
+            print("give a project to audit, or --card to classify, or --families", file=sys.stderr)
+            sys.exit(2)
+        from .pipeline import Ctx
+        ctx = Ctx(Project.load(a.project), llm_enabled=False)
+        res = mech.audit(ctx.out, want=a.want)
+        print(mech.report_md(res, "audit"))
+        print("written:", mech.write(ctx.out, res, "audit"))
+        sys.exit(0 if not res["new_mechanism_suspected"] else 1)
     if a.cmd == "tmax":
         from .pipeline import Ctx
         from .stages import s9_judge
