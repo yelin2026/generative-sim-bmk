@@ -83,9 +83,9 @@ tasks:
           - 0.0
     name_zh: ST-2 三层叠套
     zh:
-    - 把三个花盆由大到小叠套成一摞：先把中号放进大号，再把小号放进中号
+    - 把三个碗由大到小叠套成一摞：先把中号放进大号，再把小号放进中号
     en:
-    - 'Stack the three flower pots: put the medium one into the big one, then the
+    - 'Stack the three bowls: put the medium one into the big one, then the
       small one into the medium one.'
 layout:
   host: gpu4
@@ -112,4 +112,4 @@ external:
   bmk_mirror: '{bmk_mirror}'
   genie_sim: '{genie_sim}'
 report:
-  name_zh: 精细操作 ST-2 三层叠套 L1（陶土花盆）
+  name_zh: 精细操作 ST-2 三层叠套 L1（陶土碗）

@@ -54,7 +54,7 @@ tasks:
        bind: {post: post, objs: [ring_big], hold_s: 2.0, release_dz: 0.01,
               fixed: {stance: [-1.65, 1.82, 180.0],
                       at: {post: [0.52, -0.02, 0.0], ring_big: [0.6, -0.34, 0.0]}}},
-       name_zh: "ST-4 两环套柱", zh: ["把桌上的胶带卷套到立杆上，让它落到杆底"],
+       name_zh: "ST-4 单环套柱", zh: ["把桌上的胶带卷套到立杆上，让它落到杆底"],
        en: ["Thread the tape roll down over the post so that it comes to rest at the bottom."]}
 layout: {host: gpu4, per_task: 1, min_layouts: 1, n_try: 30, irm: false}
 physics: {host: gpu4}
@@ -66,4 +66,4 @@ external:
   bmk_repo: "{bmk_repo}"
   bmk_mirror: "{bmk_mirror}"
   genie_sim: "{genie_sim}"
-report: {name_zh: "精细操作 ST-4 两环套柱 L1（烛台立杆 + 两个胶带卷）"}
+report: {name_zh: "精细操作 ST-4 单环套柱 L1（卷纸架立杆 + 胶带卷）"}

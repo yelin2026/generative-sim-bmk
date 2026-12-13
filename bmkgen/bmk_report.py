@@ -29,6 +29,14 @@ from typing import Dict, List, Optional
 CATEGORIES = {"NAV": "导航", "GRS": "抓取", "PLC": "放置", "ART": "铰链", "HRI": "人机交互", "DFM": "柔性",
               "FINE": "精细操作", "LIQ": "液体", "FRC": "力反馈"}
 ORDER = list(CATEGORIES)
+# a BMK whose code follows its own plan rather than the nine category prefixes: ST-1..4 and HK-1..4
+# are the 12-10 fine-manipulation plan's own numbering, and they were all landing in 其他 (12-13)
+ALIAS = {"ST": "FINE", "HK": "FINE"}
+
+
+def cat_key(code: str) -> str:
+    k = (code or "").split("-")[0]
+    return ALIAS.get(k, k)
 CAP_ZH = {"MOB": "移动", "DEX": "灵巧操作", "SPA": "空间关系", "PHY": "物理", "TOOL": "工具", "SAF": "安全", "LNG": "语言",
           "HRI": "人机交互", "ART": "铰链", "DFM": "柔性", "MEM": "记忆", "POSTURE": "姿态"}
 NULL_ZH = {"stand_still": "原地不动", "declare_done": "直接宣布完成", "flail": "乱挥手臂"}
@@ -134,10 +142,13 @@ def collect(project_paths: List[str]) -> List[dict]:
                 lays = []
                 for e in sorted(es, key=lambda e: int(re.sub(r"\D", "", e["layout"]) or 0)):
                     v = find_video(out, e["task"])
+                    pkn = pk["info"].get("project") or tp.stem.replace("eval_package_", "")
+                    mv = re.search(r"_l(\d+)$", pkn)
                     lays.append({"layout": e["layout"], "genie_task": e["task"], "video": str(v) if v else None,
+                                 "pkg": pkn, "variant": f"L{mv.group(1)}" if mv else pkn,
                                  "ref_s": (e.get("ref") or {}).get("duration_s"), "ref_ok": (e.get("ref") or {}).get("ok"),
                                  "t_max_s": round(e["t_max_steps"] / float(e.get("control_hz") or 30), 1) if e.get("t_max_steps") else None})
-                rows.append({"code": code, "cat": CATEGORIES.get(code.split("-")[0], "其他") if code else "其他",
+                rows.append({"code": code, "cat": CATEGORIES.get(cat_key(code), "其他") if code else "其他",
                              "name": re.sub(r"^\s*[A-Z]+-\d+\s*", "", name), "task_id": tid, "project": ctx.p.name,
                              "project_yaml": str(Path(pp).resolve()), "out": str(out), "package": str(tp),
                              "package_name": pk["info"].get("project") or tp.stem.replace("eval_package_", ""),
@@ -149,9 +160,28 @@ def collect(project_paths: List[str]) -> List[dict]:
                              "ref": pk["info"].get("ref_success"), "ref_all": pk["info"].get("ref_success_all_layouts"),
                              "commit": (pk["info"].get("generator") or {}).get("commit"),
                              "created": pk["info"].get("created"), "layouts": lays})
-    rows.sort(key=lambda r: (ORDER.index(r["code"].split("-")[0]) if r["code"].split("-")[0] in ORDER else 99,
+    rows.sort(key=lambda r: (ORDER.index(cat_key(r["code"])) if cat_key(r["code"]) in ORDER else 99,
                              int(r["code"].split("-")[1]) if "-" in r["code"] else 0, r["task_id"]))
-    return rows
+    return merge_variants(rows)
+
+
+def merge_variants(rows: List[dict]) -> List[dict]:
+    """One BMK, one card. A BMK's layouts are built as separate projects (fine_st1_l1/_l2/_l3), so the
+    same code came out as three cards with an identical instruction and one video each (12-13)."""
+    out, seen = [], {}
+    for r in rows:
+        key = (r["code"], r["task_id"]) if r["code"] else (r["package_name"], r["task_id"])
+        if key not in seen:
+            seen[key] = dict(r, variants=[])
+            out.append(seen[key])
+            m = seen[key]
+        else:
+            m = seen[key]
+            m["layouts"] = m["layouts"] + r["layouts"]
+        m["variants"].append({"package_name": r["package_name"], "project": r["project"], "package": r["package"],
+                              "project_yaml": r["project_yaml"], "commit": r["commit"], "created": r["created"],
+                              "ref": r["ref"]})
+    return out
 
 
 # ------------------------------------------------------------------------------------------------ html
@@ -191,7 +221,7 @@ def render(rows: List[dict], dest: Path, title: str, copy_videos: bool = True) -
         for L in r["layouts"]:
             n_lay += 1
             if L["video"] and copy_videos:
-                d = vdir / r["package_name"] / f"{L['layout']}.mp4"
+                d = vdir / (L.get("pkg") or r["package_name"]) / f"{L['layout']}.mp4"
                 d.parent.mkdir(parents=True, exist_ok=True)
                 if not d.exists() or d.stat().st_size != Path(L["video"]).stat().st_size:
                     shutil.copy2(L["video"], d)
@@ -237,14 +267,17 @@ def _bmk_html(r: dict) -> str:
     steps = "".join(f"<li><code>{_e(s.get('id'))}</code>{' · 保持 ' + _e(s.get('hold_s')) + ' s' if s.get('hold_s') else ''}"
                     f"<div class='mut small'>{_e(_expr(s.get('expr')))}</div></li>" for s in r["steps"])
     fails = "".join(f"<li><code>{_e(k)}</code> {_e(v)}</li>" for k, v in r["fails"].items())
-    pkg = r["package"]
-    man = f"configs/bmkgen/{r['package_name']}/manifest.json"
-    cmds = (f"# 安装评测包（在 evaluate_sim_bmk 目录里）\nbash tools/bmk.sh install-bmk {pkg}\n"
-            f"# 运行评测\nMANIFEST={man} bash tools/bmk.sh run \"<deadline>\"\n"
-            f"# 重新生成这个 BMK（create_bmk 目录里）\npython -m bmkgen.cli accept {r['project_yaml']} --detach")
+    vs = r.get("variants") or [r]
+    cl = ["# 安装评测包（在 evaluate_sim_bmk 目录里）"]
+    cl += [f"bash tools/bmk.sh install-bmk {v['package']}" for v in vs]
+    cl += ["# 运行评测"]
+    cl += [f'MANIFEST=configs/bmkgen/{v["package_name"]}/manifest.json bash tools/bmk.sh run "<deadline>"' for v in vs]
+    cl += ["# 重新生成（create_bmk 目录里）"]
+    cl += [f"python -m bmkgen.cli accept {v['project_yaml']} --detach" for v in vs]
+    cmds = "\n".join(cl)
     vids = []
     for L in r["layouts"]:
-        cap = f"{_e(L['layout'])} · 参考解 {_e(L['ref_s'])} s" + (f" · 上限 {_e(L['t_max_s'])} s" if L.get("t_max_s") else "")
+        cap = f"{_e(L.get('variant') or L['layout'])} · 参考解 {_e(L['ref_s'])} s" + (f" · 上限 {_e(L['t_max_s'])} s" if L.get("t_max_s") else "")
         if L.get("src"):
             vids.append(f"<div class='vid'><video controls preload='metadata' src='{_e(L['src'])}'></video><div class='cap'>{cap}</div></div>")
         else:
@@ -258,8 +291,9 @@ def _bmk_html(r: dict) -> str:
             f"<b>判失败的情况</b><ul>{fails}</ul>"
             f"<div class='small'>违规即失败：{_e('、'.join(r['violations']) or '无')}</div></div>"
             f"<div><b>验收</b><ul><li>参考解：包内 {_e(r['ref'])}，全部 layout {_e(r['ref_all'])}</li>"
-            f"<li>空策略：{nl}</li><li>任务 id <code>{_e(r['task_id'])}</code> · 项目 <code>{_e(r['project'])}</code> · "
-            f"生成代码 <code>{_e(r['commit'])}</code> · 导出 {_e(r['created'])}</li></ul>"
+            f"<li>任务 id <code>{_e(r['task_id'])}</code></li>"
+            + "".join(f"<li>{_e(v['project'])} · 生成代码 <code>{_e(v['commit'])}</code> · "
+                      f"导出 {_e(v['created'])}</li>" for v in (r.get("variants") or [])) + "</ul>"
             f"<b>命令</b><pre>{_e(cmds)}</pre></div></div></section>")
 
 
