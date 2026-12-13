@@ -2115,7 +2115,7 @@ def _art_chain_stance(S, b, cands, make, load_geo=None):
     import json as _json
     from . import reach_check
     w = S.w
-    key = "chain2_" + hashlib.sha1(_json.dumps([5, cands, b.get("pose"), b.get("inner"), b.get("obj"), b.get("art"),
+    key = "chain2_" + hashlib.sha1(_json.dumps([6, bool(w.cfg.get("door_stance_spread")), cands, b.get("pose"), b.get("inner"), b.get("obj"), b.get("art"),
                                                b.get("pull_deg"), b.get("open_deg"), w.rc.get("arm")],
                                               sort_keys=True, default=str).encode()).hexdigest()[:16]
 
@@ -2128,7 +2128,13 @@ def _art_chain_stance(S, b, cands, make, load_geo=None):
         best_c, best_at, kinds_at, box = None, None, {}, None
         S5 = _S5()
         loads = _art_load_cands(S, load_geo[1], load_geo[2], load_geo[3], load_geo[4]) if load_geo else [None]
-        pairs = [(d_, l_) for d_ in _spread_by_range(cands, b, DOOR_STANCES) for l_ in loads[:LOAD_STANCES]]
+        # layout.door_stance_spread: off by default. Spreading the door stances over the distance bands changed
+        # which stance the microwave BMK picked and its close push then shoved the robot's own base
+        # (12-13 L1: closed at 282 s before, not_closed + body_moved after). It was added for the mini fridge,
+        # which is geometrically infeasible on this table anyway, so the default stays "the n nearest".
+        door_c = (_spread_by_range(cands, b, DOOR_STANCES) if w.cfg.get("door_stance_spread")
+                  else cands[:DOOR_STANCES])
+        pairs = [(d_, l_) for d_ in door_c for l_ in loads[:LOAD_STANCES]]
         for i, (st_, stl_) in enumerate(pairs):
             L = make(tuple(st_), None if stl_ is None else tuple(stl_))
             grid = S5._obstacle_grid(w, L)
