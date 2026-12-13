@@ -85,6 +85,7 @@ def log(**kw):
 STEPS = []
 STEPS_BY_EP = None
 ARM_IK = None
+HOME_ARM = None
 if (a.policy == "oracle" or a.check) and PLAN.get("error"):
     log(event="plan_error", error="build_plan: " + PLAN["error"])
     sys.exit(2)
@@ -117,6 +118,7 @@ if a.policy == "oracle" or a.check:
         log(event="plan_error", error=str(e))
         sys.exit(2)
     ARM_IK = PR.Arm(ARM, PLAN["init_state"]["body_state"], PLAN["ik_cfg"], PLAN.get("posture"))
+    HOME_ARM = np.array(PLAN["init_state"]["init_arm"], float)
     log(event="plan", sec=round(time.time() - t0, 1), n=len(STEPS),
         kinds=[s["kind"] + (":" + s["name"] if s["kind"] == "jt" else "") for s in STEPS])
     if a.steps_out:
@@ -224,6 +226,30 @@ def obj_world(tg, name, bp, Rb):
     if name and name in (tg.get("objects") or {}):
         return bp + Rb @ np.array(tg["objects"][name], float)
     return None
+
+
+def _pred(stroke, pose):
+    """(pose the stroke started from, pose the model expects it to leave) — the turn gain is read from the pair"""
+    after = stroke.get("pose_after")
+    return [list(stroke.get("pose_before") or pose), list(after)] if after else None
+
+
+def obj_pose_in(tg, name, stance, bp, Rb, byaw):
+    """measured pose (x, y, yaw rad) of an object in the frame of the PLANNED stance (push_pose specs are written
+    there, while the hook reports in the current base_link frame: the base drifts by a few cm / degrees)"""
+    if not name or name not in (tg.get("objects") or {}):
+        return None
+    o = np.array(tg["objects"][name], float)
+    Ro = (tg.get("objects_rot") or {}).get(name)
+    yaw_b = math.atan2(float(Ro[1][0]), float(Ro[0][0])) if Ro else 0.0
+    if not stance:
+        return [float(o[0]), float(o[1]), float(yaw_b)]
+    w = bp + Rb @ o                                            # world
+    yaw_w = byaw + yaw_b
+    sx, sy, syaw = float(stance[0]), float(stance[1]), math.radians(float(stance[2]))
+    c, s_ = math.cos(syaw), math.sin(syaw)
+    dx, dy = float(w[0]) - sx, float(w[1]) - sy
+    return [c * dx + s_ * dy, -s_ * dx + c * dy, wrap(yaw_w - syaw)]
 
 
 # ---------------------------------------------------------------- null policies
@@ -474,6 +500,62 @@ def step(req):
             info.update(touching=tg.get("gripper_contacts"), grip_q=S.get("gripper_states"))
         if adv:
             st["base_goal"] = goal
+    elif w["kind"] == "push_pose":        # NPH push to a pose (12-11): plan ONE stroke from the measured pose,
+        # splice it into the plan ahead of a copy of this item, and come back when it has run
+        sp = w["spec"]
+        n = a.hold_chunk
+        if st["jhold"] is not None:
+            arms(res, [st["jhold"]], n)
+        base_hold(res, tg, n)
+        adv = True
+        pose = obj_pose_in(tg, sp.get("obj"), sp.get("stance"), bp, Rb, byaw)
+        left = int(w.get("left") or 0)
+        if pose is None:
+            log(event="push_pose_no_object", obj=sp.get("obj"))
+        else:
+            pred = w.get("pred")        # what the last stroke was predicted to leave behind
+            if pred is not None:
+                k = PR.turn_gain(pred, pose, float(w.get("gain") or 1.0))
+                if k is not None:
+                    w = dict(w, gain=k)
+                    sp = dict(sp, c2=float(sp["c2"]) / k)   # reality turns k times as much: a tighter friction radius
+                    log(event="push_pose_gain", gain=round(k, 2))
+            dp, dth = PR.push_pose_err(sp, pose)
+            info.update(dp_cm=round(dp * 100, 1), dyaw_deg=round(math.degrees(dth), 1), left=left,
+                        pose=[round(v, 3) for v in pose])
+            if PR.push_pose_done(sp, pose):
+                seat = sp.get("seat") and int(w.get("seats") or 0) < int(sp.get("seat_tries") or 3)
+                got = None
+                if seat:
+                    try:
+                        got = PR.plan_seat_stroke(ARM_IK, sp, np.asarray(q, float), pose,
+                                                  log=lambda m: log(event="planner", msg=m), home=HOME_ARM)
+                    except PR.PlanError as e:
+                        log(event="push_pose_seat_fail", error=str(e)[:200])
+                if got is not None:
+                    subs, _, stroke = got
+                    STEPS[st["i"] + 1:st["i"] + 1] = list(subs) + [dict(w, left=left, seats=int(w.get("seats") or 0) + 1,
+                                                                        pred=_pred(stroke, pose))]
+                    log(event="push_pose_seat", len_m=round(float(stroke["len"]), 3), dp_cm=round(dp * 100, 1))
+                else:
+                    log(event="push_pose_done", obj=sp.get("obj"), dp_cm=round(dp * 100, 1),
+                        dyaw_deg=round(math.degrees(dth), 1), strokes=int(w.get("planned") or 0) - left)
+            elif left <= 0:
+                log(event="push_pose_budget", obj=sp.get("obj"), dp_cm=round(dp * 100, 1),
+                    dyaw_deg=round(math.degrees(dth), 1))
+            else:
+                try:
+                    got = PR.plan_one_stroke(ARM_IK, sp, np.asarray(q, float), pose,
+                                             log=lambda m: log(event="planner", msg=m))
+                except PR.PlanError as e:
+                    got = None
+                    log(event="push_pose_fail", error=str(e)[:200])
+                if got is not None:
+                    subs, _, stroke = got
+                    STEPS[st["i"] + 1:st["i"] + 1] = list(subs) + [dict(w, left=left - 1,
+                                                                        pred=_pred(stroke, pose))]
+                    log(event="push_pose_stroke", left=left - 1, len_m=round(float(stroke["len"]), 3),
+                        dp_cm=round(dp * 100, 1), dyaw_deg=round(math.degrees(dth), 1))
     elif w["kind"] == "answer":               # capability templates: submit the layout's expected answer, then go on
         if a.targets_file:
             with open(os.path.join(os.path.dirname(a.targets_file), "answers.jsonl"), "a") as f:

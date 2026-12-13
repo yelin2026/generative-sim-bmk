@@ -1962,8 +1962,11 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
         ok &= inside
         surf_fp.append((p.prim, poly))
     gaps = []
+    flush = {pr for pr in (P.get("flush_prims") or ())}   # decals set into the surface: objects may rest on them
     for i in range(len(surf_fp)):
         for j in range(i + 1, len(surf_fp)):
+            if surf_fp[i][0] in flush or surf_fp[j][0] in flush:
+                continue
             d = surf_fp[i][1].distance(surf_fp[j][1])
             gaps.append(d)
             ok &= d >= float(P.get("min_object_gap_m", rules.OBJECT_GAP_M)) - 1e-6   # dense picks set it lower
@@ -2525,7 +2528,7 @@ def _task_limits(w: World, st: dict) -> Tuple[int, Optional[int]]:
     n_try = int(w.cfg.get("n_try_irm", N_TRY_IRM)) if irm_mode else int(w.cfg.get("n_try", N_TRY))
     give_up = int(w.cfg.get("give_up_after", GIVE_UP_AFTER)) if irm_mode else None
     if (getattr(t, "bindings", None) or {}).get("fixed"):
-        n_try = 1    # bind.fixed (nest_in, 12-10): every draw is the same layout - 29 of 30 draws were duplicates (23 s)
+        n_try = 1    # bind.fixed (push / nest / bim, 12-10): every draw is the same layout, the rest are duplicates
     n_try = max(n_try, st.get("tries_cap", 0)) if st.get("tries_cap") else n_try
     return n_try, give_up
 

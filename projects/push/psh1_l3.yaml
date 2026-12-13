@@ -1,0 +1,59 @@
+# 非抓握滑推 PSH-1 L1（12-11）：把红色 T 形块沿桌面推到黑色桌垫上（朝向不限），不许拿起来。机器人不动，工作台 S12。
+# 三个 layout 位置相同、只换资产（L1 红 T + SimReady 桌垫 / L2 蓝 T + BEHAVIOR 餐垫 / L3 玩具路 T 块 + 文件夹）。
+name: psh1_l3
+out: "{assets_root}/bmkgen_out/20261211_push/psh1_l3"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/table_only/background.usda"
+  genie_scene_dir: background/sandbox/table_only
+  genie_scene_usd: background/sandbox/table_only/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/background/sandbox/table_only/scene_meta.json"}
+assets:
+  # SimReady 玩具路 T 形块，厚度 1.3 cm 拉高到 2.6 cm（太薄手指会蹭到桌面）
+  - {id: t_red, path: "{assets_root}/objects/push_sweep/wood_t_s/asset.usda", keep_colliders: true}
+  # SimReady 文件夹 0.31 × 0.22 × 0.006 m（薄片，嵌平在桌面里，固定不动）
+  - {id: desk_mat, path: "{assets_root}/simready/rw_scene16_taskprops_document_packet/asset.usdz",
+     provided: {annotation: {category: mat, name_zh: 文件夹, aliases: [document folder, folder]}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - id: psh1_push_mat
+      template: push_onto
+      src: S01
+      bind:
+        obj: t_red
+        mat: desk_mat
+        fixed:
+          stance: [-0.81, -2.22, -90.0]
+          at: {t_red: [0.66, -0.17, 0.0], desk_mat: [0.66, 0.06, 90.0]}
+          sink: [desk_mat]
+        goal_offset: [0.0, -0.06]  # 推到垫子中线附近：手与块之间会打滑
+        mat_margin: 0.02
+      name_zh: "PSH-1 把 T 形块推到桌垫上"
+      zh: ["把玩具路块推到文件夹上，不要把它拿起来"]
+      en: ["Slide the toy road piece onto the document folder. Do not pick it up."]
+layout: {per_task: 1, min_layouts: 1, n_try: 6, irm: false, oriented_place: true}
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 24080}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "PSH-1 T 形块滑推上垫（L3 玩具路块 + 文件夹）"}
