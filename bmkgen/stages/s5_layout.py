@@ -1988,8 +1988,21 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
             continue
         region = w.free_region(s, moved)
         poly = rect_poly(p.xyz[:2], math.radians(p.yaw_deg), a.lo, a.hi) if a.handle is not None or a.size[0] > 0.2 or w.cfg.get("oriented_place") else _pt(p.xyz[:2]).buffer(a.radius)   # oriented_place: its rectangle (the circle failed every edge-near price tag, 12-10)
-        inside = region.buffer(1e-6).contains(poly.buffer(rules.PLACE_EDGE_MARGIN_M if a.radius < 0.15 else 0.01))
-        cl[f"place:{p.prim}"] = bool(inside)
+        mg = rules.PLACE_EDGE_MARGIN_M if a.radius < 0.15 else 0.01
+        inside = region.buffer(1e-6).contains(poly.buffer(mg))
+        # a bare False says the item is not on its surface but not by how much or on which side, and the two fixes
+        # (move it 5 cm / pick a smaller asset / the asset's origin is not its centre) look nothing alike (12-13)
+        if inside:
+            cl[f"place:{p.prim}"] = True
+        else:
+            out_ = poly.buffer(mg).difference(region)
+            ib, fb = poly.bounds, region.bounds
+            cl[f"place:{p.prim}"] = ("off {} by {:.3f} m2 over x[{:.2f},{:.2f}] y[{:.2f},{:.2f}]; "
+                                     "item x[{:.2f},{:.2f}] y[{:.2f},{:.2f}] (+{:.3f} margin); "
+                                     "free x[{:.2f},{:.2f}] y[{:.2f},{:.2f}]").format(
+                p.support, out_.area, *(lambda ob: (ob[0], ob[2], ob[1], ob[3]))(
+                    out_.bounds if not out_.is_empty else (0.0, 0.0, 0.0, 0.0)),
+                ib[0], ib[2], ib[1], ib[3], mg, fb[0], fb[2], fb[1], fb[3])
         ok &= inside
         surf_fp.append((p.prim, poly))
     gaps = []
@@ -2310,17 +2323,20 @@ def check_why(c: str, checks: dict) -> str:
             if not v:
                 parts.append(f"{k}=false")
         elif isinstance(v, (int, float)):
-            if k != "min_object_gap" and v < need and (worst is None or v < worst[1]):
-                worst = (k, float(v))
+            thr = rules.OBJECT_GAP_M if k == "min_object_gap" else need
+            if v < thr and (worst is None or v - thr < worst[1] - worst[2]):
+                worst = (k, float(v), float(thr))
         elif isinstance(v, str):
             parts.append(f"{k}={v}")
         elif isinstance(v, list) and v:
             parts.append(f"{k}={v[:3]}")
     if worst:
-        parts.insert(0, "%s %+.3f m (need %+.3f)" % (worst[0], worst[1], need))
+        parts.insert(0, "%s %+.3f m (need %+.3f)" % (worst[0], worst[1], worst[2]))
     for k in ("kind", "error"):
         if d.get(k):
             parts.append(f"{k}={str(d[k])[:120]}")
+    if not parts:                       # never return nothing: a silent bucket is what this whole change is against
+        parts = [f"detail={ {k: v for k, v in list(d.items())[:6]} }"]
     return "; ".join(parts[:4])
 
 
