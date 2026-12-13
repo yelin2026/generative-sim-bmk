@@ -204,7 +204,11 @@ def render(rows: List[dict], dest: Path, title: str, copy_videos: bool = True) -
     for r in rows:
         by_cat.setdefault(r["cat"], []).append(r)
     h = [f"<!doctype html><html lang='zh'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
-         f"<title>{_e(title)}</title><style>{CSS}</style></head><body><main>",
+         f"<title>{_e(title)}</title>"
+         # claude.ai needs a plain-language summary to index a published page
+         f"<meta name='claude:search' content='{_e(title)}：机器人仿真基准任务（BMK）的验收报告。"
+         f"每个任务列出名称、中英文指令、判定阈值和通过情况，每个 layout 附一段参考解的渲染视频，可直接播放。'>"
+         f"<style>{CSS}</style></head><body><main>",
          f"<h1>{_e(title)}</h1><div class='mut small'>生成于 {time.strftime('%Y-%m-%d %H:%M')} · {len(rows)} 个 BMK · "
          f"{n_lay} 个 layout · {n_vid} 个参考解视频 · bmkgen/bmk_report.py</div>",
          "<h2>总览</h2><table><tr><th>编号</th><th>类别</th><th>任务</th><th>给机器人的指令</th><th>layout</th><th>参考解</th><th>时长上限</th><th>视频</th></tr>"]
