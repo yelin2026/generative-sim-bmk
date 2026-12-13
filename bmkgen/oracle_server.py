@@ -57,6 +57,10 @@ ap.add_argument("--flail-s", type=float, default=0.0, help="flail: sweep for thi
 ap.add_argument("--abort-on-miss", action="store_true", help="oracle: the grip closed on the grasp object but the hand "
                 "is empty (no contact, fingers fully closed or the object far from the hand, bmkgen/grasp_miss.py) and no "
                 "later grasp follows -> skip the rest of the plan and hold (lift / drive / place cannot change the outcome)")
+ap.add_argument("--rehearse", action="store_true", help="grasp rehearsal (bmkgen/rehearse.py): execute the plan "
+                "only as far as the lift that follows the first grasp, then hold the grip and idle. The grasp "
+                "failures that decide most dead tasks are settled by then, so this reaches the same verdict in "
+                "seconds instead of a full episode to t_max. A plan with no grasp is run whole.")
 ap.add_argument("--steps-in", default="", help="debug / sub-tests: execute these executor steps instead of planning; json "
                 "{\"episodes\": [[step, ...], ...]}: one list per oracle episode of the process (the last one repeats)")
 ap.add_argument("--episode-policies", default="", help="comma list: policy of the process's 1st, 2nd, ... episode "
@@ -116,6 +120,15 @@ if a.policy == "oracle" or a.check:
             for _s in STEPS:
                 if _s.get("kind") == "jt":
                     _s["slow"] = True
+        if a.rehearse and not a.steps_in:
+            from bmkgen import rehearse as RH
+            short = RH.cut(STEPS)
+            if short is None:
+                log(event="rehearse", msg="no grasp block in this plan: running it whole")
+            else:
+                log(event="rehearse", msg=f"cut {len(STEPS)} steps to {len(short)}: "
+                                          f"through the lift of {RH.grasp_object(STEPS)}")
+                STEPS = short
     except PR.PlanError as e:
         log(event="plan_error", error=str(e))
         sys.exit(2)
