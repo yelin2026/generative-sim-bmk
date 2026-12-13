@@ -68,7 +68,8 @@ def test_loop_stops_when_a_patch_reaches_the_target(tmp_path):
     prompts = []
 
     def ask(system, prompt, schema):
-        prompts.append(json.loads(prompt))
+        # the prompt is the field notes (bmkgen/field_notes.py) followed by the evidence JSON
+        prompts.append(json.loads(prompt[prompt.index('{"evidence"'):]))
         r = len(prompts)
         return {"diagnosis": f"d{r}", "code_suspects": ["carry clearance rule"] if r == 1 else [],
                 "experiments": [{"name": f"r{r}a", "patch": {"layout": {"irm_bearing_max_deg": 40 + 10 * r}}},

@@ -203,6 +203,11 @@ def evidence(out: Path, pmap: list, task_id: str, layout: str) -> dict:
                                      for i, r in enumerate(res)]}
     ev["physics"] = phys
     ev["overrides_now"] = (_jl(art / "repair" / "oracle_overrides" / task_id / f"{layout}.json") or {}).get("overrides")
+    # the task's template, so the field notes handed to the agent are the ones this task is about
+    for d in (_jl(art / "s4_tasks" / "tasks.json") or {}).get("tasks") or []:
+        if d.get("task_id") == task_id:
+            ev["template"] = d.get("template")
+            break
     return ev
 
 
@@ -400,7 +405,10 @@ def agent_prompt(ev: dict, cls: dict, tried: List[dict], per_round: int) -> str:
                                   "planner", "overrides_now")}
     slim["segments"] = [{k: s.get(k) for k in ("name", "kind", "calls", "max_jerr", "last_jerr", "hand_start",
                                               "hand_end", "done", "stalled", "grip")} for s in ev.get("segments") or []]
-    return (f"Knob catalogue (patch JSON keys; objects.<asset_id>.<knob> for per-object knobs):\n"
+    from . import field_notes
+    notes = field_notes.for_task(ev.get("template") or "")
+    return ((f"Field notes, measured on earlier runs of this generator:\n{notes}\n\n" if notes else "")
+            + f"Knob catalogue (patch JSON keys; objects.<asset_id>.<knob> for per-object knobs):\n"
             f"{json.dumps(RP.KNOBS, ensure_ascii=False)}\n\n"
             f"Failure classification (code): {json.dumps(cls, ensure_ascii=False)}\n\n"
             f"Evidence: {json.dumps(slim, ensure_ascii=False)[:14000]}\n\n"
