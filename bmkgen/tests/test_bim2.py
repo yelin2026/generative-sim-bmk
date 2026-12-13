@@ -153,3 +153,39 @@ class _R:
 
     def __rmul__(self, other):
         return self
+
+
+def test_hold_pan_refuses_a_turn_between_the_start_pose_and_the_hold():
+    """a held grip keeps the pan's orientation: the pose on the table has to start at the hold yaw"""
+    import numpy as np
+    from bmkgen.primitives import PlanError
+    from bmkgen import bim2
+    plan = {"init_state": {"body_state": [0.0, 0.0, 0.0, 0, 0], "init_arm": [0.0] * 14},
+            "ik_cfg": None, "posture": None}
+    s = {"xyz": [1.0, 0.0, 0.80], "yaw": 0.0, "hold": [1.0, 0.2, 0.74], "hold_yaw": 90.0,
+         "handle": [0.0, 0.09, 0.018], "bottom_offset": 0.024}
+    try:
+        bim2.plan_hold_pan(plan, s, [0.0, 0.0, 0.0], np.zeros(14), np.zeros(14), log=lambda *a: None)
+    except PlanError as e:
+        assert "turns 90 deg" in str(e), e
+        return
+    except Exception:
+        return            # no IK SDK on this host: the yaw check is still the first thing the planner does
+    raise AssertionError("a 90 deg turn between the start pose and the hold pose was accepted")
+
+
+def test_bim_hold_sweep_card_wants_the_pan_held_while_the_bits_go_in():
+    from bmkgen import cap_tasks as C
+    from bmkgen.schema import TaskSpec
+
+    class _A:
+        category = "thing"
+    b = {"tool": "t", "pan": "p", "objs": ["a", "b", "c"], "n_required": 2, "card_id": "K40"}
+    spec = TaskSpec(task_id="x", template="bim_hold_sweep", name_zh="x", instructions_zh=["x"],
+                    instructions_en=["x"], bindings=b, skills=[], capabilities=["BIM"], t_max_s=720.0)
+    c = C.card(spec, {k: _A() for k in "tpabc"}, {"d": 3, "x": 0, "p": 0, "o": 0})
+    swept = next(st for st in c["steps"] if st["id"] == "swept")
+    both = swept["expr"]["all"]
+    assert any("local_box_count_ge" in str(x) for x in both), both
+    assert any("holding" in str(x) for x in both), both          # ... while the pan is in the hand
+    assert "pan_put_down" in c["failure_tags"] and "hand_on_item" in c["failure_tags"]

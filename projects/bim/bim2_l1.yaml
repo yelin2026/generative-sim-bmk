@@ -1,0 +1,75 @@
+# BIM-2 L1（12-13）：左手把簸箕端在桌沿外、低于桌面，右手用扫帚把桌上的螺母扫过桌沿、落进簸箕里。
+# 单手做不了：簸箕全程离桌 ≥ 3 cm 被握着，手不能碰碎物。会议室会议桌，机器人固定站位、底座不动。
+# 几何（12-13 实测）：簸箕 18.4 × 28 × 4.8 cm，手柄 10 cm 长 × 3.0 宽 × 1.2 厚、在簸箕底面上方 3.5 cm；
+# 桌面 0.7621，站位离近侧桌沿 0.58 m（原 BIM 站位 0.487 m 往后退 9.3 cm，给簸箕腾出桌外的位置）。
+name: bim2_l1
+out: "{assets_root}/bmkgen_out/20261211_bim/bim2_l1"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/kosmo/5_meeting_room/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/kosmo/5_meeting_room/bmk/genie_g2
+  genie_scene_usd: simready/scenes/kosmo/5_meeting_room/bmk/genie_g2/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/bmkgen_out/20261211_bim/bim4_l1/artifacts/s2_scene/scene_meta.json"}
+assets:
+  # 扫帚：RoboDojo 手扫帚，tools/push_assets.py 已烘成躺平的 broom_flat（TSW-1 用的同一件）
+  - {id: broom, path: "{assets_root}/objects/push_sweep/broom_flat/asset.usda", keep_colliders: true,
+     provided: {annotation: {category: tool, name_zh: 手扫帚, aliases: [broom, brush]}}}
+  # 簸箕：被端在手里，所以 container_inner 只圈簸箕斗（不含手柄），质量按塑料簸箕 0.3 kg
+  - {id: pan, path: "{assets_root}/objects/robodojo/rigid/broom_shovel/robodojo_broom_shovel_00000/Aligned.usda",
+     keep_colliders: true,
+     provided: {annotation: {category: container, name_zh: 簸箕, aliases: [dustpan], mass_kg: 0.3,
+                             container_inner: {lo: [-0.080, -0.130, -0.022], hi: [0.080, 0.030, 0.040]}}}}
+  - {id: nut, path: "{assets_root}/objects/robodojo/rigid/factory_nut/robodojo_factory_nut_00000/Aligned.usda",
+     provided: {annotation: {category: other, name_zh: 螺母, aliases: [nut, hex nut]}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - id: bim2_sweep_over_edge
+      template: bim_hold_sweep
+      src: S03
+      bind:
+        tool: broom
+        pan: pan
+        objs: [nut, nut, nut]
+        n_required: 2
+        gap_m: 0.02
+        handle: [0.0, 0.09, 0.018]     # 手柄中心（簸箕自身坐标系）：顶抓，指面夹住 3 cm 宽的柄
+        hold: [0.50, 0.00, 0.07]       # 端住的位置：身前 0.50 m、中线上，簸箕最低点低于桌面 7 cm
+        hold_yaw: 0.0                  # 手柄朝机器人左侧；桌上初始朝向必须相同（端起来不改朝向）
+        sweep_goal: [0.55, -0.05]      # 每个螺母推到这里：越过桌沿 3 cm，正落在簸箕口上方
+        fixed:
+          stance: [-5.6958, -0.3216, 99.53]
+          at:
+            pan: [0.56, 0.30, 0.0]                  # 簸箕初始放在左前方桌面上
+            broom: [0.66, -0.26, 90.0]              # 扫帚横放，长边垂直于往回扫的方向
+            nut: [[0.63, -0.11, 0.0], [0.63, -0.05, 0.0], [0.64, 0.01, 0.0]]
+      name_zh: "BIM-2 端着簸箕把螺母扫下桌"
+      zh: ["左手把簸箕端到桌沿外、略低于桌面，右手用扫帚把桌上的螺母扫过桌沿、扫进簸箕里，全程不要用手去拿螺母，也不要把簸箕放下"]
+      en: ["Hold the dustpan in your left hand just past the table edge and a little below the top, then sweep the
+            nuts off the edge into it with the broom in your right hand. Never pick the nuts up by hand and never
+            put the dustpan down."]
+layout: {per_task: 1, min_layouts: 1, n_try: 6, irm: false, oriented_place: true}
+physics: {host: gpu4}
+accept: {oracle: {port_base: 24060}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "BIM-2 端容器扫入（L1 手扫帚 + 塑料簸箕 + 螺母）"}

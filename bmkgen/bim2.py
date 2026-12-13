@@ -441,3 +441,70 @@ def plan_assist(plan: dict, block: List[dict], stance0, q0, home, log):
     kinds = Counter(x.split(":")[0] for x in errs)
     raise PlanError(f"hold_steady {h0.get('obj')} + put_on {put.get('obj')}: no pair of branches: "
                     + "; ".join(errs[-2:]) + " | by kind: " + ", ".join(f"{k} x{v}" for k, v in kinds.most_common(8)))
+
+
+# ============================================================================= BIM-2: hold the pan, sweep into it
+# The dustpan is held by its handle just outside the table edge and BELOW the top, so the sweeping tool can run
+# over the edge without hitting it: the pan's walls are 4.8 cm, the broom head runs 2 mm over the table, so the
+# pan's lowest point goes PAN_DROP_M under the top and its rim still clears (12-13 measurement of the RoboDojo
+# dustpan: body 0.184 x 0.18 x 0.048, handle 0.10 long x 0.030 wide x 0.012 thick, 3.5 cm above the pan floor).
+PAN_PRE_M = 0.10         # the hand comes down on the handle from this high
+PAN_LIFT_M = 0.07        # ... lifts the pan this far off the table before it travels
+PAN_SEEDS = 240
+PAN_BRANCHES = 8
+
+
+def plan_hold_pan(plan: dict, s: dict, stance0, q0, home, log=print):
+    """BIM-2: the LEFT hand takes the dustpan by its handle and holds it at a fixed pose outside the table edge.
+    It stays there for the rest of the plan -- every later step is a right-arm step, and _merge_arms keeps the
+    left joints -- so this returns (executor steps, q) and the main expand loop simply goes on.
+
+    The oracle drives the plan's own arm (right) with a plain grip and both grippers with {"both": True}, so the
+    left hand can only be closed by closing both, after which the right has to be opened again before it picks
+    the tool up (same dance as plan_assist)."""
+    import numpy as np
+    from scipy.spatial.transform import Rotation as Rot
+    waist = plan["init_state"]["body_state"]
+    AL = Arm("left", waist, plan["ik_cfg"], plan.get("posture"))
+    h = [float(v) for v in s["handle"]]                       # handle centre in the pan's own frame
+    c_b = np.array(_yaw_to_base(stance0, s["xyz"]), float)    # pan origin, base frame, where it stands
+    hold_b = np.array(_yaw_to_base(stance0, s["hold"]), float)   # ... and where it is held
+    yaw0 = math.radians(float(s.get("yaw", 0.0)) - float(stance0[2]))
+    yaw1 = math.radians(float(s.get("hold_yaw", 0.0)))        # the pan's yaw while held, relative to the stance
+    def _off(yaw):
+        c, sn = math.cos(yaw), math.sin(yaw)
+        return np.array([c * h[0] - sn * h[1], sn * h[0] + c * h[1], h[2]])
+    g0, tgt = c_b + _off(yaw0), hold_b + _off(yaw1)
+    if abs((yaw1 - yaw0 + math.pi) % (2 * math.pi) - math.pi) > math.radians(3.0):
+        raise PlanError(f"hold_pan: the pan turns {math.degrees(yaw1 - yaw0):.0f} deg between its start pose and "
+                        f"the hold pose -- a held grip keeps its orientation, so give it the hold yaw to start with")
+    # top-down on the handle, pads across its 3 cm width (the pan's own x axis): form closed, so a 28 cm pan
+    # hanging off it cannot slide out of the jaws the way a cup body does (12-12 BIM-1)
+    x = np.array([math.cos(yaw0), math.sin(yaw0), 0.0])
+    z = np.array([0.0, 0.0, -1.0])
+    Rg = Rot.from_matrix(np.column_stack([x, np.cross(z, x), z]))
+    pre = g0 + np.array([0.0, 0.0, PAN_PRE_M])
+    errs: List[str] = []
+    for path in AL.branches(g0, Rg, [pre], q0, n=PAN_SEEDS)[:PAN_BRANCHES]:
+        what = "approach"
+        try:
+            app = AL.interp(q0, path[0])
+            what = "carry"
+            up = AL.chain(path[-1], [g0, g0 + [0.0, 0.0, PAN_LIFT_M], tgt + [0.0, 0.0, PAN_LIFT_M], tgt], Rg)
+        except PlanError as e:
+            errs.append(f"{what}: {e}"[:110])
+            continue
+        out, q = [], np.asarray(q0, float)
+
+        def seg(name, traj, slow=True):
+            nonlocal q
+            tr = _merge_arms(q, [(AL, list(traj))])
+            q = tr[-1]
+            return _jt(tr, name, slow=slow)
+
+        out += [seg("bim2_pan_approach", app, slow=False), seg("bim2_pan_take", path),
+                _both("closed", 4), _both("closed", 2), _grip("open", 2),
+                seg("bim2_pan_hold", up)]
+        log(f"[bim2] pan held at {[round(float(v), 3) for v in tgt]} (base frame)")
+        return out, q
+    raise PlanError("hold_pan: " + "; ".join(errs[:3] or ["no grasp branch"]))

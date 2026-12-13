@@ -710,6 +710,18 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                           **({"rim": float(rim[2])} if rim else {})})
         elif prim == "release_hand":
             steps.append({"op": "release_hand"})
+        elif prim == "hold_pan":            # BIM-2: the left hand holds the dustpan outside the table edge (bim2)
+            aid, k = obj_ref(args[0])
+            s = obj_step(aid, k)
+            am = assets.get(aid)
+            hold = (P.get("pan_hold") or {})
+            if not hold:
+                raise ValueError(f"layout {layout.name}: no pan_hold pose (params.pan_hold)")
+            s.update(op="hold_pan", inner=dict((am.container_inner if am else None) or {}),
+                     handle=[float(v) for v in hold["handle"]], hold=[float(v) for v in hold["xyz"]],
+                     hold_yaw=float(hold["yaw"]))
+            steps.append(s)
+            moved[(aid, k)] = {"xyz": [float(v) for v in hold["xyz"]], "yaw": float(s["yaw"])}
         elif prim == "hold_steady":         # BIM-1 / BIM-3: the left hand holds the receiver (bim2.plan_assist)
             aid, k = obj_ref(args[0])
             s = obj_step(aid, k)
@@ -2488,6 +2500,12 @@ def expand(plan: dict, log=print) -> List[dict]:
             continue
         if s["op"] == "cloth":                # FEM towel: carry / fold phases (_plan_cloth)
             block, stance, q = _plan_cloth(plan, s, stance, q, home, log)
+            out += block
+            i += 1
+            continue
+        if s["op"] == "hold_pan":             # BIM-2: the left hand lifts the pan out past the table edge and
+            from .bim2 import plan_hold_pan   # holds it there; every step after this one is a right-arm step
+            block, q = plan_hold_pan(plan, s, stance, q, home, log)
             out += block
             i += 1
             continue

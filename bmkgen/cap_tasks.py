@@ -90,6 +90,13 @@ CAP_TEMPLATES: Dict[str, dict] = {
                                 "release_assist(obj)"],
                      "desc": "BIM.HOLD_CAP: the left hand holds the cup steady on the table while the right hand "
                              "sets its lid on the rim"},
+    "bim_hold_sweep": {"caps": ["BIM", "TOOL", "NPH"], "sampler": "bim_sweep", "card": "bim_sweep", "t_max": 720,
+                       "null": ["not_swept"],
+                       "skills": ["navigate(src)", "hold_pan(pan)", "grasp(tool)", "lift(tool)",
+                                  "for o in objs: push(o, pan)", "place(tool, src)", "release(tool)"],
+                       "desc": "one hand holds a dustpan in the air just past the table edge while the other "
+                               "sweeps the bits off the edge into it with a brush (the bits are never touched "
+                               "by hand and the pan is never put down)"},
     "bim_handover": {"caps": ["BIM", "DEX"], "sampler": "bim_handover", "card": "bim_handover", "t_max": 300,
                      "null": ["no_handover"],
                      "skills": ["navigate(src)", "handover(obj)", "place_in2(obj, container)", "release_hand(obj)"],
@@ -744,46 +751,6 @@ NEST_GAP_M = 0.04           # gap between the round items on the desk: a rim pin
 NEST_XY_TOL_M = 0.012       # nest judge: the child's axis within the rest gap + this of the parent's axis
 NEST_Z_TOL_M = (0.012, 0.015)   # ... and its bottom within [-lo, +hi] of the computed rest height (sitting on the rim
                                 # of a bowl leaves it >= 2 cm high)
-
-
-def fixed_stance(S, src, fx: dict):
-    """bind.fixed.stance: [x, y, yaw_deg] (world), or "auto": of s5's stance candidates for the surface, the one that
-    faces its centre most squarely (smallest lateral offset of the surface centroid, then the nearest)"""
-    st = fx.get("stance", "auto")
-    if isinstance(st, (list, tuple)):
-        return (float(st[0]), float(st[1]), math.radians(float(st[2])))
-    S5 = _S5()
-    c = S.w.stances(src)
-    if not c:
-        raise S5.SampleError(f"no stance at {src.name}")
-    from shapely.geometry import Polygon
-    cx, cy = Polygon(src.polygon).centroid.coords[0]
-
-    def key(q):
-        dx, dy = cx - q["xy"][0], cy - q["xy"][1]
-        fwd = math.cos(q["yaw"]) * dx + math.sin(q["yaw"]) * dy
-        lat = -math.sin(q["yaw"]) * dx + math.cos(q["yaw"]) * dy
-        return (round(abs(lat), 2), -fwd if fwd < 0 else fwd)
-    q = min(c, key=key)
-    return (q["xy"][0], q["xy"][1], q["yaw"])
-
-
-def fixed_placements(S, src, st, fx: dict, prims: dict = None):
-    """bind.fixed.at: {asset id: [fwd, lat, yaw_deg]} in the stance frame (x ahead, y to the left, yaw relative to the
-    stance heading) -> Placements on src (z from the surface plane). The same numbers in the 3 layouts of a BMK keep
-    the start poses while the assets change"""
-    S5 = _S5()
-    out = []
-    c, s_ = math.cos(st[2]), math.sin(st[2])
-    for aid, v in fx["at"].items():
-        a = S.w.asset(aid)
-        fwd, lat = float(v[0]), float(v[1])
-        yaw = math.degrees(st[2]) + (float(v[2]) if len(v) > 2 else 0.0)
-        xy = (st[0] + c * fwd - s_ * lat, st[1] + s_ * fwd + c * lat)
-        z = S.w.plane_z(src, xy) - a.lo[2] + 0.002
-        prim = (prims or {}).get(aid) or S.uprim(aid)
-        out.append(S5.Placement(prim, aid, (round(xy[0], 4), round(xy[1], 4), round(z, 4)), round(yaw, 2), src.name))
-    return out
 
 
 def _usd(S, aid) -> str:
@@ -2848,6 +2815,82 @@ def _s_sweep(S, tp):
     return L
 
 
+def _s_bim_sweep(S, tp):
+    """BIM-2: the dustpan, the tool and the bits at fixed poses on the table; the pan is then held (bind.hold) in
+    the air outside the table edge, low enough for the tool to run over the edge above it, and every bit is swept
+    to bind.sweep_goal -- a point past the edge, over the pan's mouth -- so it drops in.
+
+    bind.hold = [forward, left, drop] of the pan's ORIGIN in the stance frame: drop is how far its lowest point
+    sits BELOW the table top. bind.hold_yaw turns it; since a held grip keeps the pan's orientation, the pose on
+    the table has to start at that yaw too (plan_hold_pan refuses otherwise)."""
+    S5 = _S5()
+    w, b = S.w, S.b
+    src = S.surf("src")
+    tid, pid = b["tool"], b["pan"]
+    objs = list(b["objs"])
+    fx = b.get("fixed")
+    if not fx:
+        raise S5.SampleError("bim_hold_sweep needs bind.fixed {stance, at}")
+    ids = set([tid, pid] + objs)
+    removed = sum((w.scene_prims_of(x) for x in ids), [])
+    st = fixed_stance(S, src, fx)
+    pprim, tprim = S.uprim(pid), S.uprim(tid)
+    plc = fixed_placements(S, src, st, fx, prims={pid: pprim, tid: tprim})
+    _fixed_check(S, src, plc, removed, gap=float(b.get("gap_m") or 0.015), sink=tuple(fx.get("sink") or ()))
+    by_id = {}
+    for p_ in plc:
+        by_id.setdefault(p_.asset_id, []).append(p_)
+    tpl_, ppl = by_id[tid][0], by_id[pid][0]
+    pa = w.asset(pid)
+    # where the pan is held: forward / left of the stance, its lowest point `drop` below the table top
+    hv = b.get("hold") or [0.48, 0.07, 0.07]
+    hxy = fixed_xy(st, hv)
+    hz = float(src.top_z) - abs(float(hv[2])) - float(pa.lo[2])
+    hold_xyz = [round(hxy[0], 4), round(hxy[1], 4), round(hz, 4)]
+    hold_yaw = float(b.get("hold_yaw") or 0.0)
+    rim = float(src.top_z) - (hz + float(pa.hi[2]))      # pan rim this far below the table top
+    if rim < BIM_PAN_RIM_M:
+        raise S5.SampleError(f"held pan rim only {rim * 100:.1f} cm below the table top "
+                             f"(the sweeping tool runs over the edge: >= {BIM_PAN_RIM_M * 100:.0f} cm)")
+    # the goal of every stroke: a point past the table edge, over the pan's mouth
+    g = fixed_xy(st, b["sweep_goal"])
+    inner = dict(pa.container_inner or {})
+    if inner.get("lo") is not None:
+        lo, hi = inner["lo"], inner["hi"]
+        cw, sw = math.cos(math.radians(math.degrees(st[2]) + hold_yaw)), math.sin(math.radians(math.degrees(st[2]) + hold_yaw))
+        mx, my = (float(lo[0]) + float(hi[0])) / 2, (float(lo[1]) + float(hi[1])) / 2
+        mouth = (hold_xyz[0] + cw * mx - sw * my, hold_xyz[1] + sw * mx + cw * my)
+        half = (min(float(hi[0]) - float(lo[0]), float(hi[1]) - float(lo[1]))) / 2
+        if math.dist(g, mouth) > half:
+            raise S5.SampleError(f"sweep goal is {math.dist(g, mouth) * 100:.1f} cm from the held pan's mouth "
+                                 f"(its half width is {half * 100:.1f} cm): the bits would miss it")
+    tg = [_grasp_tg(S, tpl_)]
+    for p_ in plc:
+        if p_.asset_id in objs:
+            tg.append({"kind": "touch", "obj": None, "xyz": [float(p_.xyz[0]), float(p_.xyz[1]), float(p_.xyz[2])],
+                       "approach": "top"})
+    tg.append({"kind": "touch", "obj": None, "xyz": [float(g[0]), float(g[1]), float(src.top_z)], "approach": "top"})
+    geo = _common_geo(S, src, st, pprim, pa)
+    geo["goal_xy"] = [round(g[0], 4), round(g[1], 4)]
+    geo["n_required"] = int(b.get("n_required") or max(1, len(objs) - 1))
+    geo["pan_rim_cm"] = round(rim * 100, 1)
+    L = S._layout(st, plc, [{"stance": S5._st(st), "targets": tg}], geo, removed=removed, primary=tpl_.xyz[:2])
+    L.params["targets"] = {"pan": [round(g[0], 4), round(g[1], 4), round(src.top_z, 4)],
+                           "src": [float(tpl_.xyz[0]), float(tpl_.xyz[1]), round(src.top_z, 4)]}
+    L.params["pan_hold"] = {"xyz": hold_xyz, "yaw": hold_yaw,
+                            "handle": [float(v) for v in (b.get("handle") or [0.0, 0.0, 0.0])]}
+    roles = {"tool": tprim, "pan": pprim}
+    k = 0
+    for aid in objs:
+        for p_ in by_id.get(aid, []):
+            k += 1
+            roles[f"d{k}"] = p_.prim
+    L.params["card_objs"] = roles
+    L.params["min_object_gap_m"] = float(b.get("gap_m") or 0.015)
+    L.params["tool_clear_m"] = float(b.get("tool_clear_m") or 0.002)
+    return L
+
+
 def _s_push_contact(S, tp):
     """box, and a second (heavier) box PUSH_DIST + gap further along the push direction"""
     L = _s_push(S, tp)
@@ -3161,6 +3204,10 @@ def _s_bim_hold(S, tp):
     return L
 
 
+BIM_PAN_UP_CM = 15.0          # bim_hold_sweep card: the pan counts as carried once it is this far from where
+                              # it stood on the table (it is held BELOW the top, so `lifted` says nothing)
+BIM_PAN_RIM_M = 0.015         # bim_hold_sweep: the held pan's rim stays at least this far below the table top,
+                              # or the sweeping tool hits it as it runs over the edge
 BIM_HOLD_LIFT_CM = 2.0        # bim_hold_insert card: the receiver is held this high off the table
 BIM_HO_MIN_CM = 10.0           # bim_handover card: the item is this high above the table while both hands hold it
 BIM_HO_FWD_M = (0.50, 0.70)    # bim_handover: item / container centre ahead of the fixed stance
@@ -3627,6 +3674,39 @@ def card(spec, assets, n_roles: dict) -> dict:
         c.update(steps=steps, goal={"step_ok": {"id": "handed"}},
                  violations=["human_contact_force", "knock_over", "drop_outside", "fallen"],
                  failure_tags={**fails, **_common_fail(["$obj"])})
+        return c
+    if kind == "bim_sweep":      # BIM-2 (12-13): one hand holds the pan off the table edge, the other sweeps into it
+        nd = n_roles["d"]
+        params = {"tool": _ref(cat(b["tool"])), "pan": _ref(cat(b["pan"])), "geo": {"type": "text"}}
+        movers = []
+        for i in range(1, nd + 1):
+            params[f"d{i}"] = _ref(cat(b["objs"][min(i - 1, len(b["objs"]) - 1)]))
+            movers.append(f"$d{i}")
+        need = int(b.get("n_required") or max(1, nd - 1))
+        up = float(b.get("pan_up_cm") or BIM_PAN_UP_CM)
+        in_pan = {"local_box_count_ge": {"objs": movers, "frame": "$pan", "lo": "$geo.box_lo", "hi": "$geo.box_hi",
+                                         "n": need}}
+        # "in the hand, off the table": the pan is HELD and has been carried away from where it stood. It cannot
+        # be judged by `lifted` -- it ends up lower than it started, hanging below the table top past the edge.
+        held = {"all": [{"holding": {"obj": "$pan"}}, {"displaced": {"obj": "$pan", "min_cm": up}}]}
+        hand_item = {"ever": {"any": [{"lifted": {"obj": o, "min_cm": 4}} for o in movers]}}
+        # the pan has to be in the hand, in the air, while the bits go in -- that is what makes this a two-arm
+        # task: one hand cannot sweep and hold at once
+        steps = [{"id": "pan_held", "expr": held},
+                 {"id": "tool_grasped", "expr": {"holding": {"obj": "$tool"}}},
+                 {"id": "swept", "expr": {"all": [in_pan, held]}, "hold_s": 1.0, "keep_until": "end"}]
+        goal = {"all": [{"step_ok": {"id": "swept"}}, {"not": hand_item}]}
+        fails = {"no_pan": {"desc": f"没把簸箕端到桌沿外（离开原位 {up:.0f} cm 以上）",
+                            "when": {"not": {"step_done": {"id": "pan_held"}}}},
+                 "no_tool": {"desc": "没拿扫帚 / 刷子", "when": {"not": {"step_done": {"id": "tool_grasped"}}}},
+                 "not_swept": {"desc": f"回合结束时簸箕里不足 {need} 个", "when": {"not": in_pan}},
+                 "pan_put_down": {"desc": "簸箕中途被放下了（要求一直端在手里）",
+                                  "when": {"all": [{"step_done": {"id": "pan_held"}}, {"not": held}]}},
+                 "hand_on_item": {"desc": "直接用手拿了碎屑（要求用工具扫）", "when": hand_item},
+                 "item_on_floor": {"desc": "碎屑掉到地上", "when": {"event": {"type": "drop_outside"}}}}
+        c = _hdr(spec, "basic", params, ["$tool", "$pan"] + movers, instr)
+        c.update(steps=steps, goal=goal, violations=["knock_over", "fallen"],
+                 failure_tags={**fails, **_common_fail(["$tool", "$pan"] + movers, cm=5.0)})
         return c
     if kind == "sweep":          # TSW-1 (12-11): bits swept into the dustpan with a held tool
         nd = n_roles["d"]
