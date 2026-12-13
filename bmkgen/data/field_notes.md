@@ -24,6 +24,19 @@ anything, that is said too. Add to this file when a run teaches something; do no
   all three sectors while the hold itself was perfect (2 mm sag, 1.5 deg). That is physics.grasp_push_mm, not
   a grip force problem.
 - The smallest thing taken off a table so far is 5.5 x 3.2 cm, and it is picked up on every run.
+- Nothing under 1.9 cm high, in the pose the task starts it in, comes off a surface at all. The hand stops with
+  its fingertips 4 mm above the support, so the closed pads cover at most (height - 4 mm) and they need 15 mm;
+  below that they hold the top edge and the object slides out as the arm lifts. 12-13 four sr33 tasks had never
+  produced a reference solution and all four read grasp -> lost:grasp -> dropped_in_transit: a marker lying at
+  1.59 cm, a battery at 1.53, a pen at 1.20, a 1.27 cm dongle. A pen-shaped item lying flat is 1-2 cm, so it has
+  to start standing in a stand. No knob moves this; it is the asset or the task. s4 refuses it now
+  (s4_tasks.grasp_too_low), and the audit over 350 capability tasks flags only tasks that never had a solution.
+- A stand only works if the item fits its opening: 12-13 FINE-1 put a 4.45 x 1.58 cm marker in a 2.7 x 2.7 cm pen
+  stand, and every episode grasped it where it lay across the mouth and never lifted it (lifted_1 null).
+- An insert task whose container s1 found no cavity in is judged on the bounding box plus 10 cm, so a pass can
+  mean the item is resting on the lid. 12-13 the sr33 battery holder had no cavity because a fixed 1 cm grid
+  cannot see a 2.2 cm mouth; the grid now follows the footprint. The holder's real mouth is 1.54 cm against a
+  1.53 cm battery - 0.07 mm a side, against the ~1 cm clearance [nest_in] measures, so that task is impossible.
 
 ## [nest_in] stacking bowls
 - A nested pair needs about 1 cm of radial clearance (bind.min_gap_m). 1.5 mm looks right in the replay and

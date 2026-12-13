@@ -745,6 +745,80 @@ def grasp_unverified(ctx, skills: list, b: dict) -> list:
     return bad
 
 
+def start_height_m(tp: dict, b: dict, m) -> float:
+    """how high the item stands where the task starts it: a template with `lie` lays it on its side (so its smaller
+    cross-section is its height), a `stand` binding holds it upright, anything else rests on its own base"""
+    sz = [float(x) for x in m.size_m]
+    return min(sz[0], sz[1]) if (tp.get("lie") and not b.get("stand")) else sz[2]
+
+
+def grasp_too_low(tp: dict, b: dict, assets: dict) -> list:
+    """(asset, height) of each grasped asset the jaw cannot take off a surface in the pose this task starts it in.
+    The floor is rules.TOP_GRASP_MIN_HEIGHT_M; an asset with a level (side) grasp is left alone, as the planner
+    falls back to it. 12-13 sr33: FINE-1 / FINE-2 / FINE-3 all laid a pen-shaped item flat (1.2-1.6 cm) and
+    PLC-9 bound a 1.27 cm dongle, and every one of them reached the simulator and timed out there."""
+    out = []
+    for aid in grasp_targets(list(tp["skills"]), b):
+        m = assets.get(aid)
+        if m is None:
+            continue
+        h = start_height_m(tp, b, m)
+        if h >= rules.TOP_GRASP_MIN_HEIGHT_M:
+            continue
+        # a level (side) grasp saves it only when the item keeps its own grasps: a template with `lie` replaces
+        # them with one synthetic top grasp on the lying box (primitives._grasp_candidates), so there is nothing
+        # to fall back to - the real FINE-1 marker carries 24 grasps, half of them level, and still dropped
+        if not tp.get("lie") and any(abs(float(g.approach[2])) < 0.3 for g in (m.grasps or [])):
+            continue
+        out.append((aid, round(h, 4)))
+    return out
+
+
+def stand_too_small(b: dict, assets: dict) -> list:
+    """(item, stand, item footprint, stand opening) where the item cannot go into the stand the task starts it in.
+    A `stand` binding exists to hold a low item upright so the jaw can take it (see grasp_too_low), which only
+    works if the item fits the opening. 12-13 sr33 FINE-1: a 4.45 x 1.58 cm marker was given the nine_fine pen
+    stand, whose cavity is 2.7 x 2.7 cm. It cannot have been standing in it; the oracle grasped it where it lay
+    across the mouth and never got it free - grasp_1 at 32 s, lifted_1 never, on every episode."""
+    sid = b.get("stand")
+    st = assets.get(sid) if isinstance(sid, str) else None
+    if st is None or not st.container_inner:
+        return []
+    lo, hi = st.container_inner["lo"], st.container_inner["hi"]
+    mouth = (float(hi[0] - lo[0]), float(hi[1] - lo[1]))
+    out = []
+    for aid in (b.get("objs") or [b.get("obj")]):
+        m = assets.get(aid) if isinstance(aid, str) else None
+        if m is None:
+            continue
+        foot = sorted(float(x) for x in m.size_m[:2])          # upright: the two horizontal sides
+        if foot[0] > min(mouth) or foot[1] > max(mouth):
+            out.append((aid, sid, [round(x, 4) for x in foot], [round(x, 4) for x in sorted(mouth)]))
+    return out
+
+
+INSERT_TEMPLATES = ("place_in", "place_in_upright")   # the ones that mean "inside", not "on top of"
+
+
+def container_not_hollow(template: str, b: dict, assets: dict) -> list:
+    """containers of an insert task that s1 found no cavity in. place_in then aims at the top of the bounding box
+    and the judge box is the whole asset plus 10 cm of slack, so the item resting on the lid passes and the BMK
+    never tests the insertion it is named after (12-13 sr33 FINE-1 / FINE-2 / FINE-3).
+
+    Keyed on the template, not on its skills: phy_stack (a block on a block, a carton on a carton) runs the very
+    same `place_in(o, container)` primitive, and there the flat target is the point. Matching the skill string
+    flagged 9 stacking tasks of 350 - noise that teaches an author to skip the warning."""
+    if template not in INSERT_TEMPLATES:
+        return []
+    out = []
+    for k in ("container", "c1", "c2"):
+        aid = b.get(k)
+        m = assets.get(aid) if isinstance(aid, str) else None
+        if m is not None and not m.container_inner:
+            out.append(aid)
+    return out
+
+
 def run_capability(ctx, assets, scene, card, cfg) -> dict:
     """capability templates (bmkgen/cap_tasks.py): the project lists the tasks explicitly (tasks.capability)"""
     from .. import cap_tasks as C
@@ -781,6 +855,36 @@ def run_capability(ctx, assets, scene, card, cfg) -> dict:
                            "physics.allow_unverified_grasp: true to keep it", source="code", blocking=True,
                            evidence={aid: _grasp_evidence(ctx, aid) for aid in bad})
             continue
+        low = grasp_too_low(tp, b, assets)
+        rid_l = f"s4.cap.{ci}.grasp_too_low"
+        if low and not ctx.review.decided(rid_l):
+            problems.append(f"{t}: {[a for a, _ in low]} too low to grasp where this task starts them")
+            ctx.review.add(rid_l, "s4_tasks", f"{t}: " + "; ".join(
+                f"{a} is {h * 100:.1f} cm high where this task starts it" for a, h in low)
+                + f" - under the {rules.TOP_GRASP_MIN_HEIGHT_M * 100:.1f} cm the jaw needs to take anything off a "
+                  "surface, so the lift drops it. Start it standing instead: bind a stand (bind.stand, as "
+                  "projects/nine_fine.yaml does for its pen) and use place_in, or pick a taller object",
+                source="code", blocking=True, evidence={a: {"start_height_m": h} for a, h in low})
+            continue
+        wedged = stand_too_small(b, assets)
+        rid_s = f"s4.cap.{ci}.stand_too_small"
+        if wedged and not ctx.review.decided(rid_s):
+            problems.append(f"{t}: {[a for a, _, _, _ in wedged]} do not fit the stand they start in")
+            ctx.review.add(rid_s, "s4_tasks", f"{t}: " + "; ".join(
+                f"{a} is {f[0]*100:.1f} x {f[1]*100:.1f} cm across and the {s} opening is "
+                f"{o[0]*100:.1f} x {o[1]*100:.1f} cm" for a, s, f, o in wedged)
+                + " - it cannot be standing in it, so the arm grasps it where it lies across the mouth and never "
+                  "lifts it free. Bind a stand it fits, or an item that fits this stand",
+                source="code", blocking=True,
+                evidence={a: {"footprint_m": f, "stand": s, "opening_m": o} for a, s, f, o in wedged})
+            continue
+        flat = container_not_hollow(t, b, assets)
+        rid_c = f"s4.cap.{ci}.container_not_hollow"
+        if flat and not ctx.review.decided(rid_c):
+            ctx.review.add(rid_c, "s4_tasks", f"{t}: s1 found no cavity in {flat}, so the place aims at the top of "
+                           "the bounding box and the judge box is the whole asset plus 10 cm: the item resting on "
+                           "top passes and the insertion is never tested. Give the asset container_inner in the "
+                           "project, or bind a container that has one", source="code", blocking=False)
         if tp["sampler"] == "cart":
             src = e.get("src") if e.get("src") not in (None, "auto") else max([s for s in usable if s.kind == "table"] or usable,
                                                                                 key=lambda s: _area(s.free_polygon or s.polygon)).name

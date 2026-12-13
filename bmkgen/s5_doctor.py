@@ -79,7 +79,9 @@ scene clearance along every drive / carry, reach). A task came up short. From th
  - propose experiments: each a small patch (1-2 knobs) testing ONE hypothesis, only knobs from the catalogue,
    values inside their ranges; a task patch may change src / dst to a scene surface by its exact name.
 Do not repeat a patch that was already probed. Prefer task / layout knobs; posture knobs make the motion less
-human-like and are only allowed when the catalogue lists them. Answer with JSON only."""
+human-like and are only allowed when the catalogue lists them.
+
+Answer with JSON only."""""
 
 SCHEMA = {"type": "object", "required": ["diagnosis", "code_suspects", "experiments"],
           "properties": {
