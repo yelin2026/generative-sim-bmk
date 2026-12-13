@@ -297,5 +297,5 @@ HK-1 最后一版在整个可达区域扫了 16 组位姿，全部被 clearance 
 ## [general] 几何问题要在派仿真之前判掉
 三个倒液 BMK、九个 layout，accept 轮次一共烧了约 37 小时，其中约 30 小时是返工 —— 每一次返工都是在
 一个静态几何就能否掉的计划上跑满仿真。一个失败 episode 会跑满 `t_max`（14400 步，350–520 s），一个
-layout 大约 6 个 episode。所以：改完计划先跑 `python -m bmkgen.plan_check <run dir>`（s6 之后自动跑，
+layout 大约 6 个 episode。所以：计划改完先用静态几何判一遍（倒液分支的 `bmkgen.plan_check` 在 s6 之后自动跑，
 accept 不会派已经被判死的 layout），它一秒钟回答的问题，仿真要用小时。
