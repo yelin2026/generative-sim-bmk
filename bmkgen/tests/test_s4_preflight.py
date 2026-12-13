@@ -53,20 +53,19 @@ def test_tall_enough_items_pass(h):
 
 def test_a_container_without_a_cavity_is_flagged():
     a = {"cup": _asset("cup", (0.06, 0.06, 0.08)), "x": _asset("x", (0.05, 0.05, 0.1))}
-    assert S4.container_not_hollow(PUT, {"objs": ["x"], "container": "cup"}, a) == ["cup"]
+    assert S4.container_not_hollow("place_in", {"objs": ["x"], "container": "cup"}, a) == ["cup"]
 
 
 def test_a_measured_cavity_is_not_flagged():
     a = {"cup": _asset("cup", (0.06, 0.06, 0.08), inner={"lo": [-0.02, -0.02, 0.0], "hi": [0.02, 0.02, 0.07]}),
          "x": _asset("x", (0.05, 0.05, 0.1))}
-    assert S4.container_not_hollow(PUT, {"objs": ["x"], "container": "cup"}, a) == []
+    assert S4.container_not_hollow("place_in", {"objs": ["x"], "container": "cup"}, a) == []
 
 
 def test_a_task_that_does_not_insert_is_not_flagged():
-    """pick_lift has no place_in: its 'container' is scenery, not a target to drop into"""
+    """pick_lift does not insert: its 'container' is scenery, not a target to drop into"""
     a = {"cup": _asset("cup", (0.06, 0.06, 0.08)), "x": _asset("x", (0.05, 0.05, 0.1))}
-    assert S4.container_not_hollow({"skills": ["navigate(src)", "grasp(obj)", "lift(obj)"]},
-                                   {"obj": "x", "container": "cup"}, a) == []
+    assert S4.container_not_hollow("pick_lift", {"obj": "x", "container": "cup"}, a) == []
 
 
 def test_a_lying_item_gets_no_side_grasp_credit():
@@ -75,3 +74,11 @@ def test_a_lying_item_gets_no_side_grasp_credit():
     a = {"marker": _asset("marker", (0.0445, 0.0159, 0.1398), [TOP, SIDE]), "c": _asset("c", (0.3, 0.17, 0.1))}
     assert S4.grasp_too_low(LAY, {"objs": ["marker"], "container": "c"}, a) == [("marker", 0.0159)]
     assert S4.grasp_too_low(PUT, {"objs": ["marker"], "container": "c"}, a) == []
+
+
+def test_stacking_is_not_an_insertion():
+    """phy_stack runs the same place_in primitive, but its target is meant to be flat: a block on a block.
+    12-13: matching the skill string instead of the template flagged 9 such tasks of 350."""
+    a = {"block": _asset("block", (0.05, 0.05, 0.05)), "x": _asset("x", (0.04, 0.04, 0.04))}
+    assert S4.container_not_hollow("phy_stack", {"objs": ["x"], "container": "block"}, a) == []
+    assert S4.container_not_hollow("place_in", {"objs": ["x"], "container": "block"}, a) == ["block"]

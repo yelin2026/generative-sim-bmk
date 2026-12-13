@@ -774,11 +774,18 @@ def grasp_too_low(tp: dict, b: dict, assets: dict) -> list:
     return out
 
 
-def container_not_hollow(tp: dict, b: dict, assets: dict) -> list:
+INSERT_TEMPLATES = ("place_in", "place_in_upright")   # the ones that mean "inside", not "on top of"
+
+
+def container_not_hollow(template: str, b: dict, assets: dict) -> list:
     """containers of an insert task that s1 found no cavity in. place_in then aims at the top of the bounding box
     and the judge box is the whole asset plus 10 cm of slack, so the item resting on the lid passes and the BMK
-    never tests the insertion it is named after (12-13 sr33 FINE-1 / FINE-2 / FINE-3)."""
-    if "place_in" not in " ".join(tp.get("skills") or []):
+    never tests the insertion it is named after (12-13 sr33 FINE-1 / FINE-2 / FINE-3).
+
+    Keyed on the template, not on its skills: phy_stack (a block on a block, a carton on a carton) runs the very
+    same `place_in(o, container)` primitive, and there the flat target is the point. Matching the skill string
+    flagged 9 stacking tasks of 350 - noise that teaches an author to skip the warning."""
+    if template not in INSERT_TEMPLATES:
         return []
     out = []
     for k in ("container", "c1", "c2"):
@@ -836,7 +843,7 @@ def run_capability(ctx, assets, scene, card, cfg) -> dict:
                   "projects/nine_fine.yaml does for its pen) and use place_in, or pick a taller object",
                 source="code", blocking=True, evidence={a: {"start_height_m": h} for a, h in low})
             continue
-        flat = container_not_hollow(tp, b, assets)
+        flat = container_not_hollow(t, b, assets)
         rid_c = f"s4.cap.{ci}.container_not_hollow"
         if flat and not ctx.review.decided(rid_c):
             ctx.review.add(rid_c, "s4_tasks", f"{t}: s1 found no cavity in {flat}, so the place aims at the top of "
