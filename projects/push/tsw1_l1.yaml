@@ -20,8 +20,8 @@ assets:
   - {id: pan, path: "{assets_root}/objects/robodojo/rigid/broom_shovel/robodojo_broom_shovel_00000/Aligned.usda", keep_colliders: true,
      provided: {annotation: {category: container, name_zh: 簸箕, aliases: [dustpan], mass_kg: 1.0,
                              container_inner: {lo: [-0.085, -0.13, -0.028], hi: [0.085, 0.13, 0.04]}}}}
-  - {id: chip, path: "{assets_root}/simready/robowild_poker_chip_025/asset.usdz",
-     provided: {annotation: {category: other, name_zh: 筹码, aliases: [poker chip, chip]}}}
+  - {id: chip, path: "{assets_root}/objects/push_sweep/nut_hex/Aligned.usda",
+     provided: {annotation: {category: other, name_zh: 螺母, aliases: [nut, hex nut]}}}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
@@ -49,10 +49,10 @@ tasks:
           at:
             broom: [0.58, -0.315, 90.0]     # 长轴横放：抓得到，而且扫帚头的长边正好垂直于往前扫的方向
             pan: [0.74, -0.06, 90.0]       # 簸箕在桌子远端、口朝机器人：从近往远扫，手一直留在可达带里
-            chip: [[0.55, -0.105, 0.0], [0.56, -0.045, 0.0], [0.55, 0.015, 0.0]]   # 同一资产的三份：位姿列表
-      name_zh: "TSW-1 把筹码扫进簸箕"
-      zh: ["用扫帚把桌上的筹码扫进簸箕里，不要用手去拿筹码"]
-      en: ["Sweep the poker chips on the table into the dustpan with the broom. Do not pick the chips up by hand."]
+            chip: [[0.55, -0.135, 0.0], [0.56, -0.06, 0.0], [0.55, 0.015, 0.0]]   # 同一资产的三份：位姿列表
+      name_zh: "TSW-1 把螺母扫进簸箕"
+      zh: ["用扫帚把桌上的螺母扫进簸箕里，不要用手去拿螺母"]
+      en: ["Sweep the metal nuts on the table into the dustpan with the broom. Do not pick them up by hand."]
 layout: {per_task: 1, min_layouts: 1, n_try: 6, irm: false, oriented_place: true}
 physics: {host: gpu4}
 accept: {oracle: {port_base: 24030}}

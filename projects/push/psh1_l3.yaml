@@ -14,11 +14,11 @@ scene:
   sim_support: false
   provided: {scene_meta: "{assets_root}/background/sandbox/table_only/scene_meta.json"}
 assets:
-  # SimReady 玩具路 T 形块，厚度 1.3 cm 拉高到 2.6 cm（太薄手指会蹭到桌面）
-  - {id: t_red, path: "{assets_root}/objects/push_sweep/wood_t_s/asset.usda", keep_colliders: true}
+  # L3 换目标垫：BEHAVIOR 鼠标垫 0.31 × 0.22 × 0.006 m
+  - {id: t_red, path: "{assets_root}/objects/push_sweep/t_red/asset.usda", keep_colliders: true}
   # SimReady 文件夹 0.31 × 0.22 × 0.006 m（薄片，嵌平在桌面里，固定不动）
-  - {id: desk_mat, path: "{assets_root}/simready/rw_scene16_taskprops_document_packet/asset.usdz",
-     provided: {annotation: {category: mat, name_zh: 文件夹, aliases: [document folder, folder]}}}
+  - {id: desk_mat, path: "{assets_root}/objects/behavior1k_dec/mousepad/mfrcto/usd/mfrcto.usd",
+     provided: {annotation: {category: mat, name_zh: 鼠标垫, aliases: [mousepad, mat]}}}
 robot:
   id: g2_crsb_90d
   platform: g2_crsb_90d
@@ -39,13 +39,13 @@ tasks:
         mat: desk_mat
         fixed:
           stance: [-0.81, -2.22, -90.0]
-          at: {t_red: [0.66, -0.17, 0.0], desk_mat: [0.66, 0.06, 90.0]}
+          at: {t_red: [0.66, -0.34, 0.0], desk_mat: [0.66, 0.0, 90.0]}
           sink: [desk_mat]
-        goal_offset: [0.0, -0.06]  # 推到垫子中线附近：手与块之间会打滑
+        goal_offset: [0.0, -0.03]  # 推到垫子中线附近：手与块之间会打滑
         mat_margin: 0.02
       name_zh: "PSH-1 把 T 形块推到桌垫上"
-      zh: ["把玩具路块推到文件夹上，不要把它拿起来"]
-      en: ["Slide the toy road piece onto the document folder. Do not pick it up."]
+      zh: ["把红色 T 形块推到鼠标垫上，不要把它拿起来"]
+      en: ["Slide the red T block onto the mousepad. Do not pick it up."]
 layout: {per_task: 1, min_layouts: 1, n_try: 6, irm: false, oriented_place: true}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 24080}}
@@ -56,4 +56,4 @@ external:
   bmk_repo: "{bmk_repo}"
   bmk_mirror: "{bmk_mirror}"
   genie_sim: "{genie_sim}"
-report: {name_zh: "PSH-1 T 形块滑推上垫（L3 玩具路块 + 文件夹）"}
+report: {name_zh: "PSH-1 T 形块滑推上垫（L3 红色 T + 鼠标垫）"}
