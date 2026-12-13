@@ -313,8 +313,7 @@ def classify(card: str, physics: str = "rigid", shape: str = "", assets: Optiona
             if not ok:
                 unchecked.append(dict(a, reason=f"violated: {note}", source=src))
                 missing.append("motion")
-                if src == "builder":
-                    sure.append(f"assumption {a['id']} violated, from the cloth builder itself")
+                sure.append("assumption %s violated (%s)" % (a["id"], src))
                 why.append(f"assumption '{a['id']}' is violated by this asset ({note}): the family's primitive "
                            f"does not cover it -- treat as a new mechanism, not a third layout")
     verdict = ("new_mechanism" if {"motion", "predicate", "zone"} & set(missing)
