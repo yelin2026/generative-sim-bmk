@@ -193,6 +193,35 @@ RULES: List[dict] = [
      "seen": "12-13 [('clearance', 80)] cost four open_deg probes and a push_open probe, hours, all negative; "
              "printing 'best -0.237 m at (-0.77,-3.54,+90 deg)' settled it in a minute, and the cupboard then "
              "went 0/60 to 1/1 in four one-shot steps"},
+    {"family": "hinge", "id": "an_open_door_is_an_obstacle",
+     "when": "any motion between opening a door and closing it: arm home, the drive between stances, the retreat "
+             "after the item is released",
+     "do": "plan it against the leaf's swept wedge, and if no route clears it, reject the layout",
+     "why": "the robot knocks the door to its stop, and the close sweep then pushes at the planned angle with "
+            "the leaf far outside its arc - 2500 s of episode time without ever touching the door",
+     "seen": "12-13 L2 arm_home 44 -> 76 deg, drive 76 -> 106 (its stop), close 62 calls at 0 movement; L1 "
+             "arm_home 36.7 -> 61.7; after the fold was fixed the retreat still took L1 from 37.6 to 20.0"},
+    {"family": "any", "id": "no_silent_geometric_fallback",
+     "when": "a geometric route, surface or anchor cannot be computed",
+     "do": "raise, or at least print why; never return an empty keep-out, a zero height or a straight-line path",
+     "why": "the stage then reports ok and the damage shows up a sim run later, attributed to something else",
+     "seen": "12-13 three in one day: arm_home folded through the leaf after 'no route clears the open door'; "
+             "surface lookup by name defaulted top_z to 0.0; the nav leaf returned [] because the hinge read "
+             "came back None, so the legs were flagged past_open_door and planned exactly as before"},
+    {"family": "any", "id": "asset_frame_is_not_world",
+     "when": "using an asset's handle, front, approach or hinge from a card or a target",
+     "do": "rotate it by the placement yaw first; check the result against the robot's side of the asset",
+     "why": "a yaw of 180 flips it exactly, which looks like a working computation and silently mirrors the "
+            "geometry onto the free side",
+     "seen": "12-13 the open-leaf wedge was built on the wrong side of the microwave: the path was byte-identical "
+             "to the unblocked one and the drive still shoved the door from 43 to 9.8 deg"},
+    {"family": "any", "id": "print_the_numbers_before_the_next_sim",
+     "when": "a geometric change does not produce the effect it should",
+     "do": "dump the computed quantities next to the layout's own poses and read them; do not spend another "
+           "sim run on it",
+     "why": "a sim run is 15 minutes and reports a symptom; the numbers are seconds and report the cause",
+     "seen": "12-13 the mirrored wedge was found by printing hinge, handle, outward normal and the path points "
+             "against the asset pose, after two sim rounds had only shown 'still fails'"},
     {"family": "any", "id": "never_default_a_lookup_miss",
      "when": "a name lookup fails (a surface, an asset, a joint)",
      "do": "say so loudly and stop; never fall back to a neutral-looking number",
