@@ -45,6 +45,9 @@ tasks:
       template: art_put_close
       src: S01
       bind:
+        # bind the surface by height+position, not by name: s2 names it S01 when the LLM is down and
+        # center_table when it answers, so a cached project and a fresh one disagree (12-13)
+        surface_hints: {S01: {top_z: 0.7156, xy: [-0.8, -3.0]}}
         art: fridge2
         joint: RefrigeratorDoorHinge   # the lower (fridge) door; the freezer door above stays shut
         obj: pink_cup

@@ -2293,6 +2293,37 @@ SHORT_HINTS = [
 ]
 
 
+def check_why(c: str, checks: dict) -> str:
+    """the failed check's own numbers: which field failed, by how much, against what it needed
+
+    Why: the rejection histogram names the check ("clearance x60") but not the field or the margin, and the fixes
+    differ completely - a stance 2 cm too close to the table, an item placed over the surface edge, and a door
+    sweep blocked by a second object all land in the same bucket. 12-13: a day of probes on a bucket name.
+    """
+    d = (checks.get(c) or {}).get("detail") or {}
+    if not isinstance(d, dict):
+        return ""
+    need = rules.ROBOT_START_CLEARANCE_M
+    worst, parts = None, []
+    for k, v in d.items():
+        if isinstance(v, bool):
+            if not v:
+                parts.append(f"{k}=false")
+        elif isinstance(v, (int, float)):
+            if k != "min_object_gap" and v < need and (worst is None or v < worst[1]):
+                worst = (k, float(v))
+        elif isinstance(v, str):
+            parts.append(f"{k}={v}")
+        elif isinstance(v, list) and v:
+            parts.append(f"{k}={v[:3]}")
+    if worst:
+        parts.insert(0, "%s %+.3f m (need %+.3f)" % (worst[0], worst[1], need))
+    for k in ("kind", "error"):
+        if d.get(k):
+            parts.append(f"{k}={str(d[k])[:120]}")
+    return "; ".join(parts[:4])
+
+
 def short_hint(rej: dict, tries: int):
     """(reason, count, hint) for the most frequent rejection of a task that came up short; None without rejections"""
     rs = {k: v for k, v in (rej or {}).items() if k != "duplicate" and not k.startswith("any:")}
@@ -2387,7 +2418,10 @@ def _run(ctx) -> dict:
                                        "tries": tries, "rejected": rej,
                                        "first_leg_m": [a.checks["nav"]["detail"]["first_leg_m"] for a in acc],
                                        "plan_unsupported": unsup}
-        ctx.log(f"[s5] {t.task_id}: {len(acc)}/{rules.LAYOUTS_PER_TASK} layouts in {tries} tries; rejected {rej}")
+        whys = {k: v for k, v in (st.get("why") or {}).items() if v}
+        ctx.log(f"[s5] {t.task_id}: {len(acc)}/{rules.LAYOUTS_PER_TASK} layouts in {tries} tries; rejected {rej}"
+                + (f"; first example of each: {whys}" if whys else ""))
+        summary["tasks"][t.task_id]["why"] = whys
         if acc:
             first_ok[t.task_id] = (t, acc[0])
         if unsup:
@@ -2638,7 +2672,7 @@ def _draw(w: World, t: TaskSpec, seed: int, skip, acc_keys=None, prior=None, fea
     L.checks = checks
     bad = [c for c in CHECK_ORDER if not checks[c]["ok"]]
     if bad:
-        return {"kind": "bad", "bad": bad}
+        return {"kind": "bad", "bad": bad, "why": check_why(bad[0], checks)}
     if acc_keys and any(_similar_keys(_sim_key(L), k) for k in acc_keys):
         return {"kind": "ok", "L": L, "dup": True}
     if w.cfg.get("plan_check"):          # computed even if the fold finds a duplicate drawn later (then unused)
@@ -2676,6 +2710,7 @@ def _fold(w: World, st: dict, d: dict):
         bump("repair_rejected")
     elif kind == "bad":
         bump(d["bad"][0])
+        st.setdefault("why", {}).setdefault(d["bad"][0], d.get("why") or "")
         for c in d["bad"]:
             bump(f"any:{c}")
     else:

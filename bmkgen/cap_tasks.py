@@ -2113,7 +2113,7 @@ def _art_chain_stance(S, b, cands, make, load_geo=None):
     import json as _json
     from . import reach_check
     w = S.w
-    key = "chain2_" + hashlib.sha1(_json.dumps([4, cands, b.get("pose"), b.get("inner"), b.get("obj"), b.get("art"),
+    key = "chain2_" + hashlib.sha1(_json.dumps([5, cands, b.get("pose"), b.get("inner"), b.get("obj"), b.get("art"),
                                                b.get("pull_deg"), b.get("open_deg"), w.rc.get("arm")],
                                               sort_keys=True, default=str).encode()).hexdigest()[:16]
 
@@ -2126,7 +2126,7 @@ def _art_chain_stance(S, b, cands, make, load_geo=None):
         best_c, best_at, kinds_at, box = None, None, {}, None
         S5 = _S5()
         loads = _art_load_cands(S, load_geo[1], load_geo[2], load_geo[3], load_geo[4]) if load_geo else [None]
-        pairs = [(d_, l_) for d_ in cands[:DOOR_STANCES] for l_ in loads[:LOAD_STANCES]]
+        pairs = [(d_, l_) for d_ in _spread_by_range(cands, b, DOOR_STANCES) for l_ in loads[:LOAD_STANCES]]
         for i, (st_, stl_) in enumerate(pairs):
             L = make(tuple(st_), None if stl_ is None else tuple(stl_))
             grid = S5._obstacle_grid(w, L)
@@ -2168,6 +2168,31 @@ def _art_chain_stance(S, b, cands, make, load_geo=None):
         raise _S5().SampleError("hinge card: no stance pair plans the whole chain (" + _chain_why(res) + ")")
     d_, l_ = sts[int(S.rng.integers(len(sts)))]
     return tuple(d_), (None if l_ is None else tuple(l_))
+
+
+def _spread_by_range(cands, b, n: int):
+    """the n door stances to try: the nearest of each distance band first, not the n nearest
+
+    The card candidates are sorted by (distance, |lateral|) and one band holds 8 lateral cells, so the n nearest
+    were all the same distance from the asset - the search never tried standing further back. 12-13: the mini
+    fridge failed all 80 pairs with the stance box y[-2.49,-2.49] (zero spread), each one 0.17 m inside the table,
+    while four further bands were on the list and never reached. Same count of pairs, so the same cost.
+    """
+    pose = (b.get("pose") or {}).get("art") or [0.0, 0.0, 0.0]
+    bands: dict[int, list] = {}
+    for c in cands:
+        d = math.hypot(float(c[0]) - float(pose[0]), float(c[1]) - float(pose[1]))
+        bands.setdefault(int(round(d / 0.06)), []).append(c)
+    out, keys = [], sorted(bands)
+    while keys and len(out) < n:
+        for k in list(keys):
+            if not bands[k]:
+                keys.remove(k)
+                continue
+            out.append(bands[k].pop(0))
+            if len(out) >= n:
+                break
+    return out
 
 
 def _chain_why(res: dict) -> str:

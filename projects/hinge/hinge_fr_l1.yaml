@@ -37,6 +37,9 @@ tasks:
       template: art_put_close
       src: S01
       bind:
+        # bind the surface by height+position, not by name: s2 names it S01 when the LLM is down and
+        # center_table when it answers, so a cached project and a fresh one disagree (12-13)
+        surface_hints: {S01: {top_z: 0.7156, xy: [-0.8, -3.0]}}
         art: fridge_mini
         joint: door_hinge
         obj: pink_cup
@@ -44,7 +47,7 @@ tasks:
         pull_deg: 20        # handle pull, then fingertip push to open_deg (the door limit is 95 deg)
         open_deg: 80
         # world frame: the fridge door faces the robot (+y), the cup beyond the hinge (-x), where the door never sweeps
-        pose: {art: [-0.78, -2.95, 180.0], obj: [-1.19, -2.80, 0.0], stance: card}
+        pose: {art: [-0.78, -3.08, 0.0], obj: [-1.19, -2.80, 0.0], stance: card}
         # cavity, asset frame (front = +y, floor just above the asset origin): x / y range, floor z,
         # front = door inner face along the outward front axis, headroom = usable height
         inner: {x: [-0.12, 0.12], y: [-0.14, 0.08], goal: [0.0, 0.02], z: 0.014, front: 0.133, headroom: 0.44}
