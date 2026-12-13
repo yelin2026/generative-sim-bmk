@@ -64,7 +64,8 @@ tasks:
       name_zh: "HINGE-1 打开微波炉，放进酸奶杯，再关上"
       zh: ["打开微波炉的门，把浅粉色酸奶杯放进微波炉里，再把门关上"]
       en: ["Open the microwave, put the pink yogurt cup inside, then close the door."]
-layout: {per_task: 1, min_layouts: 1, n_try: 60, hinge_card: true, robust_perturb_deg: 5}
+layout: {per_task: 4, min_layouts: 1, n_try: 120, hinge_card: true, robust_perturb_deg: 5}
+# per_task 4：链路站位是从若干候选里随机抽的，单个 layout 等于赌一次；多给几个让 accept 逐个试（12-13）
 physics: {host: gpu4}
 accept: {oracle: {port_base: 24000}, gripper_force: 15}   # pulling a sealed fridge door open
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
