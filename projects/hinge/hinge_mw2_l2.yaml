@@ -51,7 +51,7 @@ tasks:
         obj: pink_cup
         fix_kg: 1200        # closing the door still shoved the 200 kg pinned body 15 cm (12-12)
         side_grasp: false   # tall opening: the cup is grasped from above and set straight in (a level side grasp shoves it over)
-        push_open: false    # open by the handle: one arc, 20 s (a fingertip push open took 308 s)
+        push_open: true     # 0.016 m 细横杆带不动整弧：preflight 八种角度 0 站位（12-13）
         close_push: true    # shut with a fingertip push on the door (the re-grasp missed the handle: the door does not stop exactly where the plan assumed)
         pull_deg: 35
         open_deg: 45
