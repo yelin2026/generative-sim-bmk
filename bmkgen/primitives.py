@@ -2193,7 +2193,7 @@ def door_push_points(s, stance, dz: float = 0.0):
         # stalled, and the judge needs 5). Derive it from phi instead of writing one number for every door.
         r_end_ = W if on_handle else W * DOOR_PUSH_R[1]
         phi_ = math.degrees(math.atan2(abs(off), max(0.05, r_end_)))
-        over = float(s.get("close_over_deg") or max(DOOR_PUSH_OVER_DEG, phi_ + JOINT_TRACK_LEAD_SLACK_DEG))
+        over = float(s.get("close_over_deg") or DOOR_PUSH_OVER_DEG)
         a0, a1 = float(s["from_deg"]) + DOOR_PUSH_GAP_DEG + margin, float(s["to_deg"]) - over
     # push at the handle height (where a person pushes), never nearer the top of the door than DOOR_PUSH_TOP_M:
     # a fixed offset below the top is fine on a 0.24 m microwave door but out of reach on a 0.5 m fridge door
@@ -2342,7 +2342,7 @@ def _plan_door_push(arm, s, stance, q, log=print):
     # the arm can reach it, and the executor's angle pacing then closes in on wherever the door actually is
     # (lead-in, overshoot): the derived overshoot first, the old fixed one as a fallback so a door whose longer
     # sweep has no IK still plans (it just cannot be shut as far)
-    _tries = ([(float(m), None) for m in (s.get("close_margins") or [0.0])] + [(0.0, DOOR_PUSH_OVER_DEG)]
+    _tries = ([(float(m), None) for m in (s.get("close_margins") or [0.0])]
               if s["to"] != "open" else [(0.0, None)])
     for _m, _ov in _tries:
      s_ = dict(s, close_margin_deg=float(_m), **({} if _ov is None else {"close_over_deg": float(_ov)}))

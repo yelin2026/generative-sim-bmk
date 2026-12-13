@@ -2837,7 +2837,12 @@ def _fold(w: World, st: dict, d: dict):
         if w.cfg.get("plan_check"):
             if not L.checks["plan"]["ok"]:
                 bump("plan")
-                bump(f"plan:{L.checks['plan']['detail'].get('kind') or 'other'}")
+                k_ = f"plan:{L.checks['plan']['detail'].get('kind') or 'other'}"
+                bump(k_)
+                # the plan check had no example either: 'plan:ik x118' says the reference solution does not plan
+                # but not which motion or by how much, which is the same blind alley the other buckets were in
+                d_ = L.checks["plan"]["detail"]
+                st.setdefault("why", {}).setdefault(k_, str(d_.get("why") or d_.get("error") or d_.get("step") or d_)[:220])
                 return
             if L.checks["plan"]["detail"].get("replans"):
                 bump("replanned")
