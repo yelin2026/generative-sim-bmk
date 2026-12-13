@@ -2313,8 +2313,11 @@ def _home_over_door(arm, s, stance, q, home, log=print):
             errs.append(f"plain: {e}"[:90])
     finally:
         arm.keepout = None
-    log(f"[primitives] arm_home: no route clears the open door ({'; '.join(errs[:4])}); folding anyway")
-    return _jt(arm.interp(q, home), "arm_home")
+    # folding through the leaf anyway was the old behaviour and it produced reference solutions that knocked the
+    # door open and then could not close it: 12-13 L2 arm_home 44 -> 76 deg and the drive to the shut stance
+    # 76 -> 106 (its 110 deg stop), after which the close swept 62 calls at the planned 45 deg and never touched
+    # the door. A layout whose fold cannot clear the open door is not a layout - let s5 reject it and draw another.
+    raise PlanError("arm home: no route clears the open door (" + "; ".join(errs[:3]) + ")")
 
 
 def _plan_door_push(arm, s, stance, q, log=print):
