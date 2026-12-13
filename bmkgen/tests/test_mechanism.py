@@ -35,6 +35,16 @@ def test_a_family_without_knobs_is_immature_not_new():
 
 
 # ------------------------------------------------- trigger 1: before a sim
+def test_a_card_that_holds_two_kinds_of_physics_vetoes_neither():
+    """card "put" carries dfm_soft_in_bowl and dfm_towel_in_basket next to the rigid templates. Declaring
+    it rigid-only made the gate veto two templates that work -- caught before the merge, 12-13."""
+    reg = M.families()
+    assert {"rigid", "deformable"} <= reg["put"]["physics"]
+    for ph in ("rigid", "deformable"):
+        r = M.classify("put", ph, "towel")
+        assert r["verdict"] == "covered" and not r["confident"], ph
+
+
 def test_unknown_card_is_a_new_mechanism():
     r = M.classify("fold_shirt_on_hanger", "deformable", "shirt")
     assert r["verdict"] == "new_mechanism" and r["confident"]
