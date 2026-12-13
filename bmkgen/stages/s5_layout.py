@@ -2362,6 +2362,12 @@ SHORT_HINTS = [
     ("no IRM stance", "the IRM has no base pose reaching the grasp: a lower / nearer placement, or another surface"),
     ("no stance at", "the surface has no standing spot next to it (walls / furniture around it, or the robot footprint "
                      "does not fit): another surface, or check the scene's free floor there"),
+    ("place_reach", "the place pose is out of reach: for place_in the item is released over the container's RIM "
+                     "(a hand lowered to the inner floor hits the wall), so rim height + half the item needs to be "
+                     "within the arm's top-grasp reach - a lower container, or a shorter item"),
+    ("bim_reach", "no two-hand grasp of the box: raise the tilt / along candidates, and make sure the reach model "
+                  "offers the hand turned 180 deg about its approach axis (bmkgen/traj_check.py equivalent_grasps) - "
+                  "a wrist at its limit rejects every candidate otherwise"),
     ("plan:ik", "IK fails on the sampled poses: target out of reach (too high / deep) for the stance"),
     ("clearance", "robot or arm collides with the scene at the stance: a more open surface side"),
     ("reach", "targets outside the arm's reach from the stance"),

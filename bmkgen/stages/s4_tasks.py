@@ -770,6 +770,19 @@ def run_capability(ctx, assets, scene, card, cfg) -> dict:
             problems.append(f"{t}: assets {missing} not annotated (s1)")
             ctx.review.add(f"s4.cap.{ci}.assets", "s4_tasks", f"{t}: assets {missing} missing from s1", blocking=False)
             continue
+        # a container the card binds but s1 found no cavity in: _box_of falls back to the bounding box + 10 cm, so
+        # "inside" quietly becomes "anywhere above it". The usual cause is the s1 category (only
+        # s1_annotate.CONTAINERS get a cavity) - a bowl the LLM called "other" (12-13 ARX X5 PLC-1).
+        for _ck in ("container", "c1", "c2", "cart"):
+            _cid = b.get(_ck)
+            if isinstance(_cid, str) and _cid in assets and assets[_cid].container_inner is None:
+                ctx.review.add(f"s4.cap.{ci}.{_ck}_no_cavity", "s4_tasks",
+                               f"{t}: container {_cid} (s1 category {assets[_cid].category}) has no container_inner, "
+                               "so the judge tests 'inside' against its bounding box + 10 cm. Give the category in the "
+                               "project: assets[].provided.annotation.category (one of s1_annotate.CONTAINERS)",
+                               source="code", blocking=False)
+                ctx.log(f"[s4] {t}: container {_cid} has no cavity (s1 category {assets[_cid].category}); "
+                        "the 'inside' test falls back to its bounding box")
         bad = grasp_unverified(ctx, list(tp["skills"]), b)
         rid_g = f"s4.cap.{ci}.grasp_unverified"
         if not bad and rid_g in ctx.review.items and not ctx.review.decided(rid_g):

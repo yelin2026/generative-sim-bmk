@@ -32,6 +32,7 @@ import copy
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import time
@@ -45,6 +46,9 @@ OUT_SUB = "exec_doctor"
 STALL_JERR = 0.03            # rad: a jt step that ends with this tracking error did not reach its last point
 MOVED_M = 0.03               # an object that moved this far before it was grasped was disturbed
 NEIGHBOR_M = 0.12            # neighbours closer than this to the grasp target are "clutter"
+STUCK_M = 0.01               # a segment whose hand moved less than this never left its start
+IK_RESID_M = 0.05            # a straight-segment residual this large is not ordinary tracking error
+IK_RESID_RE = re.compile(r"IK error ([0-9.]+) m(?:[^\n]*? over ([0-9.]+) m)?")
 
 
 # ----------------------------------------------------------------------------------------------------- helpers
@@ -262,6 +266,45 @@ def fluid_follow(run_dir: Optional[str]) -> Optional[dict]:
         return {"error": f"{type(e).__name__}: {e}"[:200]}
 
 
+def ik_branch_evidence(ev: dict) -> Optional[dict]:
+    """keyframes on different IK branches: a clean plan whose arm never moved (bmkgen/traj_check.py)
+
+    Signature, deterministic: the planner reported no error (every keyframe solved, the cost looked perfect), yet a
+    straight segment ends about its own length short - the executor seeds each row from the row before and cannot
+    cross a branch. Either the reference solution says so itself (traj_check.residual_report in the server log) or
+    the hand simply did not move while the joints kept missing their target, with nothing in the way."""
+    from . import traj_check as TC
+    if ev.get("plan_error"):
+        return None
+    hits = []
+    for msg in ev.get("planner") or []:
+        m = IK_RESID_RE.search(msg or "")
+        if not m:
+            continue
+        err = float(m.group(1))
+        span = float(m.group(2)) if m.group(2) else None
+        if err >= IK_RESID_M and (span is None or TC.branch_break(err, span)):
+            hits.append({"msg": (msg or "")[:160], "err_m": err, "span_m": span})
+    stuck = []
+    for sg in ev.get("segments") or []:
+        a, b = sg.get("hand_start"), sg.get("hand_end")
+        if sg.get("done") or not a or not b or len(a) < 3 or len(b) < 3:
+            continue
+        moved = math.dist(list(a)[:3], list(b)[:3])
+        if moved < STUCK_M and float(sg.get("last_jerr") or 0.0) > STALL_JERR:
+            stuck.append({"name": sg.get("name"), "moved_m": round(moved, 4), "jerr": sg.get("last_jerr")})
+    if not hits and not stuck:
+        return None
+    if not hits:
+        # the hand can also stand still because something blocks it: only call it a branch break when nothing did
+        g0 = (ev.get("grasps") or [{}])[0]
+        if any(n.get("dist_m", 1.0) < NEIGHBOR_M for n in g0.get("neighbors") or []):
+            return None
+        if any((v.get("moved_m") or 0.0) > MOVED_M for v in (ev.get("objects") or {}).values()):
+            return None
+    return {"planner_hits": hits, "stuck_segments": stuck}
+
+
 def classify(ev: dict) -> dict:
     """failure type + phase from the evidence (deterministic)"""
     facts: List[str] = []
@@ -274,6 +317,21 @@ def classify(ev: dict) -> dict:
         pe = str(ev["plan_error"])
         typ = "plan_joint_limit" if "joints at limit" in pe or "joint limit" in pe else "plan_error"
         return {"type": typ, "phase": "plan", "facts": [pe[:200]]}
+    brk = ik_branch_evidence(ev)
+    if brk:
+        facts.append("the plan solved every keyframe but an arm never left a segment: "
+                     + (f"planner {brk['planner_hits'][0]['msg']}" if brk["planner_hits"] else
+                        f"segment {brk['stuck_segments'][0]['name']} moved the hand "
+                        f"{brk['stuck_segments'][0]['moved_m']} m with tracking error "
+                        f"{brk['stuck_segments'][0]['jerr']} rad, nothing in the way"))
+        facts.append("keyframe reachable != trajectory reachable: the keyframes sit on different IK branches (a wrist "
+                     "at its limit) and the executor, seeding every row from the row before, cannot cross one. Fix in "
+                     "the reach model: walk the chain with bmkgen.traj_check.track_chain and drop the candidate, and "
+                     "offer the hand turned 180 deg about its approach axis (traj_check.equivalent_grasps) - the same "
+                     "parallel-jaw grasp on the other side of the wrist range")
+        return {"type": "ik_branch_discontinuity", "phase": (last.get("name") or "plan"), "facts": facts,
+                "branch": brk, "unmet": sorted(t.split(":", 1)[1] for t in tags if t.startswith("goal_unmet:")),
+                "end_reason": res.get("end_reason")}
     unmet = sorted(t.split(":", 1)[1] for t in tags if t.startswith("goal_unmet:"))
     first_fail = next((t.split(":", 1)[1] for t in tags if t.startswith("first_fail:")), None)
     all_cps = bool(cps) and all(v is not None for v in cps.values())
@@ -361,6 +419,10 @@ def rule_patch(ev: dict, cls: dict, tried: List[dict]) -> Optional[dict]:
     if g0.get("kind") in cls.get("failed_kinds", []) and cls.get("held_kinds"):
         cands.append(({"objects": {aid: {"grasp_kind": cls["held_kinds"][0]}}},
                       f"grasp kind {g0.get('kind')} failed s1b, {cls['held_kinds'][0]} held"))
+    if cls["type"] in ("ik_branch_discontinuity", "bimanual_no_hold") and aid:
+        cands.append(({"objects": {aid: {"grasp_flip": True}}},
+                      "wrist stuck at its limit / hands never closed on the faces: the same parallel-jaw grasp with "
+                      "the hand turned 180 deg about its approach axis (bmkgen/traj_check.py equivalent_grasps)"))
     if cls["type"] in ("descend_blocked", "knocked_before_grasp") and any(
             n["dist_m"] < NEIGHBOR_M for n in g0.get("neighbors") or []):
         cands.append(({"objects": {aid: {"neighbor_clear_m": 0.015}}},
