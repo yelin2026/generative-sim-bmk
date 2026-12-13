@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 # towel defaults (12-04 sub-test T1: 60 Hz, 1 cm grid, settles flat in < 1 s, 60 pinned nodes lift it with 1-2 cm lag)
-DEFAULTS = {"size": [0.32, 0.24], "res": 0.01, "density": 200.0, "thickness": 0.002, "stretch": 1000.0, "shear": 10.0,
+DEFAULTS = {"shape": "rect", "legs": {}, "size": [0.32, 0.24], "res": 0.01, "density": 200.0, "thickness": 0.002, "stretch": 1000.0, "shear": 10.0,
             "bend": 0.002, "static_friction": 0.8, "dynamic_friction": 0.6, "youngs": 5.0e5, "poisson": 0.45, "iters": 16,
             "rest_offset": 0.002, "contact_offset": 0.006, "color": [0.75, 0.82, 0.9], "proxy_thick": 0.004}
 OUT_MAX = 0.2          # cloth in a container: at most this share of the nodes outside (>= 80 % inside)
@@ -75,6 +75,65 @@ def grid(sx: float, sy: float, res: float):
             tris += [(a, b, c), (a, c, d)] if (i + j) % 2 else [(a, b, d), (b, c, d)]
     uv = [((x + sx / 2) / sx, (y + sy / 2) / sy) for (x, y, _) in pts]
     return pts, tris, uv, nx, ny
+
+
+def _pants_grid_long_y(sx: float, sy: float, res: float, crotch: float, gap: float):
+    """flat trousers: the rectangle minus a centred notch rising from the bottom edge, so two legs hang off a waist.
+
+    Folding one leg onto the other is a mirror across the cloth-local y axis, and the silhouette is symmetric about
+    it, and corner_pairs takes the extreme node along each diagonal, which here is a cuff corner rather than a bbox
+    corner (it is an argmax over the nodes, not a corner of the bounds). The fold judging is NOT free, though, and
+    an earlier version of this docstring said it was. Measured 12-13 on the recorded nodes, both ways:
+      - cloth.area does not halve. A folded towel reads 0.398; folded trousers read 0.611, against AREA_MAX 0.60.
+        The notch means the silhouette cannot reach half, so the towel's ceiling rejects a correct fold.
+      - corner_d does not close. tools/cloth_fold_check.py --axis y, ideal carry, 8 trials over two sizes: one pair
+        reaches ~0.05 m and the other sits at 0.11-0.14 m, flat in the overshoot. It is a geometric residue.
+    Treat a tapered, notched garment as its own mechanism, not as a towel with a hole in it.
+
+    crotch: notch height as a share of the length; gap: notch width as a share of the width.
+    """
+    nx, ny = int(round(sx / res)) + 1, int(round(sy / res)) + 1
+    xs = [-sx / 2 + sx * i / (nx - 1) for i in range(nx)]
+    ys = [-sy / 2 + sy * j / (ny - 1) for j in range(ny)]
+    x_in, y_up = gap * sx / 2, -sy / 2 + crotch * sy
+    eps = 1e-9
+
+    def cut(x, y):                      # strict, so the nodes ON the notch edge stay and the legs keep inner edges
+        return abs(x) < x_in - eps and y < y_up - eps
+
+    keep, idx, pts, uv = [], {}, [], []
+    for j, y in enumerate(ys):
+        for i, x in enumerate(xs):
+            if cut(x, y):
+                continue
+            idx[(i, j)] = len(pts)
+            keep.append((i, j))
+            pts.append((x, y, 0.0))
+            uv.append(((x + sx / 2) / sx, (y + sy / 2) / sy))
+    tris = []
+    for j in range(ny - 1):
+        for i in range(nx - 1):
+            q = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+            if any(c not in idx for c in q):          # a cell touching the notch is dropped whole
+                continue
+            a, b, c, d = (idx[c] for c in q)
+            tris += [(a, b, c), (a, c, d)] if (i + j) % 2 else [(a, b, d), (b, c, d)]
+    return pts, tris, uv, nx, ny
+
+
+def pants_grid(sx: float, sy: float, res: float, crotch: float = 0.58, gap: float = 0.16):
+    """flat trousers with the legs along cloth-local -x, so the fold across y brings one leg onto the other.
+
+    sx is the length (waist at +x, cuffs at -x), sy the hip width. The orientation is not cosmetic: cap_tasks
+    hard-codes fold_axis "y" and lays the cloth out with local y pointing at the robot, so y is both the folded
+    dimension and the depth the arm has to cover. Pants built with the length along y asked for 0.38 m of depth
+    and s5 rejected all 1500 draws with "sample: no spot" (12-12, first dt_pants run).
+    """
+    pts, tris, uv, nx, ny = _pants_grid_long_y(sy, sx, res, crotch, gap)
+    pts = [(y, x, 0.0) for (x, y, _z) in pts]
+    uv = [(v, u) for (u, v) in uv]
+    tris = [(a, c, b) for (a, b, c) in tris]     # the swap mirrors the sheet; put the winding back
+    return pts, tris, uv, ny, nx
 
 
 def _rot(yaw_deg):
@@ -300,18 +359,26 @@ def towel_texture(path: str, color, size: int = 512, seed: int = 0, pattern: str
     return out
 
 
-def asset_current(cloth_usd: str) -> bool:
+def asset_current(cloth_usd: str, d: Optional[dict] = None) -> bool:
+    """the built asset is still what the project asks for: same ASSET_VERSION and, when d is given, same spec.
+
+    The spec has to be part of this. It was not until 12-12, and editing a project's cloth size then changed nothing:
+    s0 reported the OLD size from the stale stamp, s5 drew against the old proxy, and the only clue was that the
+    rejection counts did not move (dt_pants, two runs lost to it)."""
     try:
-        return int(json.loads((Path(cloth_usd).parent / ASSET_STAMP).read_text()).get("version", 0)) >= ASSET_VERSION
+        q = json.loads((Path(cloth_usd).parent / ASSET_STAMP).read_text())
     except (OSError, ValueError):
         return False
+    if int(q.get("version", 0)) < ASSET_VERSION:
+        return False
+    return d is None or q.get("spec") == spec(d)
 
 
 def ensure_asset(cloth_usd: str, proxy_usd: Optional[str] = None, d: Optional[dict] = None) -> bool:
     """build the towel asset (cloth.usda, proxy.usda, towel_diffuse.png) when missing or older than ASSET_VERSION.
     Returns True when it (re)built. The physics (grid, rest shape, material) only depends on the spec."""
     cu = Path(cloth_usd)
-    if cu.exists() and asset_current(str(cu)) and (proxy_usd is None or Path(proxy_usd).exists()):
+    if cu.exists() and asset_current(str(cu), d) and (proxy_usd is None or Path(proxy_usd).exists()):
         return False
     s = spec(d)
     cu.parent.mkdir(parents=True, exist_ok=True)
@@ -336,7 +403,9 @@ def write_cloth_usd(path: str, d: Optional[dict] = None, texture: Optional[str] 
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
     sx, sy = (float(v) for v in s["size"])
-    pts, tris, uv, nx, ny = grid(sx, sy, float(s["res"]))
+    lg = s.get("legs") or {}
+    pts, tris, uv, nx, ny = (pants_grid(sx, sy, float(s["res"]), float(lg.get("crotch", 0.58)), float(lg.get("gap", 0.16)))
+                             if s.get("shape") == "pants" else grid(sx, sy, float(s["res"])))
     if out.exists():
         out.unlink()
     st = Usd.Stage.CreateNew(str(out))

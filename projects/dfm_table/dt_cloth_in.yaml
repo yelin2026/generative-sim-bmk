@@ -14,9 +14,9 @@ path_map:
   - ["{assets_root}", /geniesim_assets]
   - ["{genie_sim}", /workspace]
 scene:
-  usd: "{assets_root}/simready/scenes/kosmo/5_meeting_room/bmk/scene.usda"
-  genie_scene_dir: simready/scenes/kosmo/5_meeting_room/bmk/genie_g2
-  genie_scene_usd: simready/scenes/kosmo/5_meeting_room/bmk/genie_g2/background.usda
+  usd: "{assets_root}/simready/scenes/kosmo/5_meeting_room/bare_s03/scene.usda"
+  genie_scene_dir: simready/scenes/kosmo/5_meeting_room/bare_s03/genie_g2
+  genie_scene_usd: simready/scenes/kosmo/5_meeting_room/bare_s03/genie_g2/background.usda
   sim_support: false
   freeze_props: true
   flat_supports: true
@@ -59,11 +59,11 @@ tasks:
   templates: []
   require_mobile_share: 0.0
   capability:
-    - {id: bmk3_cloth_in, template: dfm_cloth_in, src: S03, bind: {obj: cloth_blue, container: basket_woven}, name_zh: "BMK-3 会议室：布放进篮子",
+    - {id: bmk3_cloth_in, template: dfm_cloth_in, src: S01, bind: {obj: cloth_blue, container: basket_woven}, name_zh: "BMK-3 桌面：布放进篮子",
        zh: ["把桌上的布放进篮子里"], en: ["Put the cloth on the table into the basket."]}
-layout: {host: gpu8b, per_task: 1, min_layouts: 3, n_try: 3000, cloth_fwd_max: 0.68, cloth_lat: [-0.02, 0.10], verify_rounds: 6,
+layout: {host: gpu4, per_task: 1, min_layouts: 3, n_try: 3000, cloth_fwd_max: 0.68, cloth_lat: [-0.02, 0.10], verify_rounds: 6,
          asset_variants: {cloth_blue: [cloth_blue, cloth_yellow, cloth_red], basket_woven: [basket_woven, basket_crate, tray_toolbox]}}
-physics: {host: gpu8b, local_fallback: false, allow_unverified_grasp: true}
+physics: {host: gpu4, local_fallback: false, allow_unverified_grasp: true}
 oracle: {abort_on_miss: false, abort_on_drop: false, physics_extremes: false, reuse_trajectories: false, port_base: 26200}
 accept: {oracle: {port_base: 26200}, bmk_layouts: 3}
 llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}

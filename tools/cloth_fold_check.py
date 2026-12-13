@@ -27,7 +27,10 @@ ap.add_argument("--size", default="0.40,0.30", help="sx,sy in m (pants: overall 
 ap.add_argument("--res", type=float, default=0.015)
 ap.add_argument("--crotch", type=float, default=0.58, help="pants: crotch height as a fraction of the length")
 ap.add_argument("--gap", type=float, default=0.16, help="pants: gap between the legs as a fraction of the width")
-ap.add_argument("--axis", default="x", help="fold axis (the corners pair across it)")
+# default None: resolved below to the axis the judge uses for this shape. Hard-coding "x" here cost 12-13 a day --
+# CL.pants_grid lays the legs along local -x, so leg-onto-leg is a fold across y (cap_tasks._cloth_cfg writes
+# fold_axis "y"), and the x default silently measured waist-onto-cuffs instead.
+ap.add_argument("--axis", default=None, help="fold axis (the corners pair across it); default: y for pants, x for rect")
 ap.add_argument("--over", default="0.01,0.03,0.05", help="overshoots to try (m, comma list)")
 ap.add_argument("--goal", type=float, default=0.05, help="corner pair distance that counts as folded (m)")
 ap.add_argument("--inset", type=float, default=0.02, help="grasp inset from the corner (m)")
@@ -49,6 +52,8 @@ ap.add_argument("--out", default="/tmp/cloth_fold_check.json")
 # without it, so a remote call ends with  ... run <project.used.json>  and we ignore the pair here.
 ap.add_argument("rest", nargs="*", help=argparse.SUPPRESS)
 args = ap.parse_args()
+if args.axis is None:
+    args.axis = "y" if args.shape == "pants" else "x"
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 

@@ -800,15 +800,20 @@ def _place_rect(S, src, st, aid, removed, zone, yaw, avoid=(), prim=None, tries=
 
 def _fold_hold(w) -> int:
     """steps held at the release pose with the jaws shut (layout.cloth_fold_hold_n)"""
+    import bmkgen.primitives as _pr
     return int((w.ctx.p.raw.get("layout") or {}).get("cloth_fold_hold_n", _pr.CLOTH_FOLD_HOLD_N))
+
 
 def _fold_over(w) -> float:
     """how far past the near corner the far one is laid (layout.cloth_fold_over_m, m).
 
-    A corner released on the fold line springs back: 12-12 dt_pants L0, with the 1 cm default, had both pairs within
-    3.4 cm at t=37.5 s and the cuff pair back out at 9.1 cm by t=42.5 -- the trouser leg hangs from the crotch and
-    only the waist end stayed put. Laying it further over is what holds it, but the overshoot travels TOWARDS the
-    robot, so the placer has to leave that much more table in front (see _s_cloth_flat)."""
+    A corner released on the fold line can spring back: 12-12 dt_pants L0, with the 1 cm default, had both pairs
+    within 3.4 cm at t=37.5 s and the cuff pair back out at 9.1 cm by t=42.5. That was one draw, and two attempts to
+    generalise it both went wrong -- read the [dfm_cloth] note in bmkgen/data/field_notes.md before trusting a
+    number here. What the 12-13 measurement does support, on the axis the judge uses: overshoot is worth a
+    centimetre or two and no more. Past that it is flat in the result, on a towel and on trousers alike, so a fold
+    that misses by more than a centimetre is not an overshoot that wants raising. The overshoot also travels
+    TOWARDS the robot, so the placer has to leave that much more table in front (see _s_cloth_flat)."""
     import bmkgen.primitives as _pr
     return float((w.ctx.p.raw.get("layout") or {}).get("cloth_fold_over_m", _pr.CLOTH_FOLD_OVER_M))
 
