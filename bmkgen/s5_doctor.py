@@ -20,6 +20,12 @@ Nothing is written to the project: the result is <out>/artifacts/s5_doctor/<task
 
     python -m bmkgen.s5_doctor projects/nine_cart_plc1.yaml --task plc1_cart_to_shelf [--src <out dir>]
         [--rounds 3] [--per-round 3] [--probe-n 150] [--target 2] [--allow-quality]
+
+--sweep is the same probe machinery without the LLM: a grid over the named layout knobs (or `auto`), thinned to
+--sweep-max, probed in parallel, reported as a table of the feasible set. Use it when the knobs are numeric and the
+question is WHERE in the range the task works -- that is most short s5 runs, and it is what hand-tuning actually does.
+
+    python -m bmkgen.s5_doctor projects/dfm_table/dt_pants.yaml --task bmk2_fold_pants --sweep auto --verify --probe-n 60
 """
 from __future__ import annotations
 
@@ -63,6 +69,13 @@ LAYOUT_KNOBS = {
     # container's room; hand-tuning them took the afternoon of 12-11 and is exactly this doctor's loop.
     "cloth_fwd_max": {"type": "float", "lo": 0.55, "hi": 0.75, "default": 0.62,
                       "about": "cloth centre: furthest ahead of the base (its grasp is a top-down pinch)"},
+    "cloth_fold_fwd": {"type": "range", "lo": 0.44, "hi": 0.76, "default": [0.48, 0.70],
+                       "about": "fold: band for the cloth centre ahead of the stance. Pushing it out buys the room "
+                                "cloth_fold_over_m needs at the near edge, and costs reach at the far pinch."},
+    "cloth_fold_over_m": {"type": "float", "lo": 0.01, "hi": 0.06, "default": 0.01,
+                          "about": "fold: how far past the near corner the far one is laid, against the springback "
+                                   "of the released layer. It costs table in front: the placer keeps the cloth this "
+                                   "much further from the near edge, so raising it can empty the zone."},
     "cloth_lat": {"type": "range", "lo": -0.30, "hi": 0.30, "default": [-0.06, 0.06],
                   "about": "cloth centre: band to the left of the stance (right arm; far left stops converging)"},
     "cont_fwd_max": {"type": "float", "lo": 0.50, "hi": 0.80, "default": 0.70,
@@ -338,6 +351,119 @@ def score(r: dict) -> tuple:
     return (r.get("accepted", 0), -(r.get("tries") or 10 ** 6))
 
 
+# ------------------------------------------------------------------ knob sweep (no LLM)
+def grid_values(spec: dict, n: int) -> list:
+    """n values of one catalogue knob across its range, the current value always among them.
+
+    A `range` knob slides its window at the current width instead of widening it: the window's width is the task's
+    tolerance and the sweep is about WHERE it sits (12-13 dt_pants: cloth_fold_fwd [0.48,0.70] -> [0.52,0.72] was the
+    whole fix)."""
+    t, cur = spec.get("type"), spec.get("current", spec.get("default"))
+    if t == "bool":
+        return [False, True]
+    if t == "float":
+        lo, hi = float(spec["lo"]), float(spec["hi"])
+        vals = [round(lo + (hi - lo) * i / (n - 1), 4) for i in range(n)] if n > 1 else []
+    elif t == "range":
+        lo, hi = float(spec["lo"]), float(spec["hi"])
+        cw = list(cur if isinstance(cur, (list, tuple)) else (spec.get("default") or [lo, hi]))
+        w = float(cw[1]) - float(cw[0])
+        vals = ([[round(x, 4), round(x + w, 4)] for x in
+                 (lo + (hi - w - lo) * i / (n - 1) for i in range(n))] if n > 1 and hi - w > lo else [])
+    else:
+        return [cur]
+    if cur is not None and cur not in vals:
+        vals.append(list(cur) if isinstance(cur, (list, tuple)) else cur)
+    return vals
+
+
+def auto_knobs(proj: dict, task: str, cat: dict) -> List[str]:
+    """the layout knobs worth sweeping for this task: those whose name shares a word with the task's template, plus
+    whatever the project already sets (someone was tuning them)"""
+    cap = _cap_task(proj, task) or {}
+    toks = [t for t in re.split(r"[^a-z0-9]+", str(cap.get("template") or "").lower()) if len(t) >= 4]
+    lay_cat = cat.get("layout") or {}
+    names = [k for k, v in lay_cat.items() if v.get("type") in ("float", "range", "bool") and any(t in k for t in toks)]
+    for k in (proj.get("layout") or {}):
+        if k in lay_cat and k not in names and lay_cat[k].get("type") in ("float", "range", "bool"):
+            names.append(k)
+    return names
+
+
+def sweep_combos(cat: dict, knobs: List[str], points: int, limit: int) -> List[dict]:
+    """the grid as patches: the current point first, then the full grid, or a seeded sample of it when it is bigger
+    than `limit`.
+
+    Not an even stride: the product's fast axes have periods that divide any round stride, so striding 144 combos
+    down to 12 froze two of the four knobs at one value (caught 12-13 on dt_pants). A seeded sample is deterministic
+    and varies every axis."""
+    import itertools
+    import random
+    axes = [(k, grid_values((cat.get("layout") or {})[k], points)) for k in knobs]
+    axes = [(k, v) for k, v in axes if v]
+    names = [k for k, _ in axes]
+    cur = {k: (cat.get("layout") or {})[k].get("current", (cat.get("layout") or {})[k].get("default")) for k in names}
+    rows = [dict(zip(names, c)) for c in itertools.product(*[v for _, v in axes])]
+    if limit and len(rows) > limit:
+        idx = sorted(random.Random(0).sample(range(len(rows)), limit))
+        rows = [rows[i] for i in idx]
+    out, seen = [], set()
+    for r in [cur] + rows:
+        k = json.dumps(r, sort_keys=True, default=str)
+        if k not in seen:
+            seen.add(k)
+            out.append({"layout": r})
+    return out[:max(limit, 1) + 1] if limit else out
+
+
+def sweep_md(res: dict) -> str:
+    out = [f"# s5 knob sweep: {res['task']}", "",
+           f"knobs: {', '.join(res['knobs'])}  |  {len(res['probes'])} probes  |  target {res['target']} layouts", ""]
+    out.append("| accepted | tries | wall s | " + " | ".join(res["knobs"]) + " | top rejection |")
+    out.append("|---:|---:|---:|" + "---|" * len(res["knobs"]) + "---|")
+    for r in sorted(res["probes"], key=score, reverse=True):
+        lay = (r.get("patch") or {}).get("layout") or {}
+        rej = next(iter((r.get("rejected") or {}).items()), ("", 0))
+        out.append(f"| {r.get('accepted', 0)} | {r.get('tries', 0)} | {r.get('wall_s')} | "
+                   + " | ".join(str(lay.get(k, "-")) for k in res["knobs"])
+                   + f" | {rej[0]} {rej[1] or ''} |")
+    out += ["", f"feasible (>= {res['target']}): {len(res['feasible'])} of {len(res['probes'])}"]
+    if res.get("best"):
+        out += ["", "best patch:", "```json", json.dumps(res["best"]["patch"], indent=1, ensure_ascii=False), "```"]
+    return "\n".join(out)
+
+
+def run_sweep(proj: dict, task: str, cat: dict, knobs: List[str], probe_fn: Callable, out_dir: Path,
+              points: int = 3, limit: int = 12, target: int = 2, workers: int = 0, log=print) -> dict:
+    """probe a grid of knob values in parallel and report the feasible set. No LLM: when s5 comes up short on a task
+    whose knobs are numeric, the answer is usually a place in the range, and finding it by hand costs an afternoon
+    (12-11 dt_cloth_in) or seven s5 runs plus a hand-written sweep (12-13 dt_pants, 34 s each)."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    combos = sweep_combos(cat, knobs, points, limit)
+    log(f"[sweep] {task}: {len(combos)} probes over {', '.join(knobs)}")
+    probes = []
+    with ThreadPoolExecutor(max_workers=workers or min(8, len(combos) or 1)) as ex:
+        futs = [(i, c, ex.submit(probe_fn, c, out_dir / f"probe_{i:02d}")) for i, c in enumerate(combos)]
+        for i, c, f in futs:
+            try:
+                r = {**f.result(), "name": f"p{i:02d}"}
+            except Exception as ex2:  # noqa: BLE001 - one bad probe must not lose the rest
+                r = {"patch": c, "name": f"p{i:02d}", "accepted": 0, "tries": 0, "error": f"{type(ex2).__name__}: {ex2}"}
+            probes.append(r)
+            log(f"[sweep]   {r['name']}: {r.get('accepted', 0)}/{r.get('tries', 0)} in {r.get('wall_s')} s "
+                f"{(r.get('patch') or {}).get('layout')}")
+    feasible = [r for r in probes if r.get("accepted", 0) >= target]
+    best = max(probes, key=score, default=None)
+    res = {"task": task, "knobs": knobs, "target": target, "probes": probes, "feasible": feasible,
+           "best": best if best and best.get("accepted", 0) > 0 else None,
+           "solved": bool(feasible)}
+    (out_dir / "sweep.json").write_text(json.dumps(res, indent=1, ensure_ascii=False, default=str))
+    (out_dir / "sweep.md").write_text(sweep_md(res))
+    if res["best"]:
+        (out_dir / "best_patch.json").write_text(json.dumps(res["best"]["patch"], indent=1, ensure_ascii=False))
+    return res
+
+
 # ------------------------------------------------------------------ the loop
 def run_doctor(proj: dict, proj_path: Path, src_out: Path, task: str, ask: Callable, probe_fn: Callable,
                out_dir: Path, rounds: int = 3, per_round: int = 3, target: int = 2, allow_quality: bool = False,
@@ -466,6 +592,10 @@ def main(argv=None):
     ap.add_argument("--workers", type=int, default=0, help="s5 sampling processes per probe (0 = s5 default)")
     ap.add_argument("--verify", action="store_true", help="probe with the genie plan check on (use a small --probe-n): "
                                                         "for a task whose draws place fine and fail the arm")
+    ap.add_argument("--sweep", help="grid-sweep these layout knobs instead of asking the LLM (comma list, or 'auto' "
+                                    "for the ones this task's template exposes plus the ones the project already sets)")
+    ap.add_argument("--sweep-points", type=int, default=3, help="values per knob")
+    ap.add_argument("--sweep-max", type=int, default=12, help="most probes in one sweep (the grid is thinned evenly)")
     a = ap.parse_args(argv)
     from .llm import LLM, settings
     from .pipeline import to_local
@@ -475,6 +605,21 @@ def main(argv=None):
     src = Path(a.src) if a.src else Path(to_local(sitecfg.expand_project(copy.deepcopy(proj))["out"],
                                                  proj.get("path_map") or []))
     out_dir = src / "artifacts" / OUT_SUB / a.task
+    if a.sweep:
+        cat = knob_catalogue(proj, a.task, a.allow_quality, keep_task=True)
+        knobs = (auto_knobs(proj, a.task, cat) if a.sweep == "auto"
+                 else [k.strip() for k in a.sweep.split(",") if k.strip()])
+        bad = [k for k in knobs if k not in (cat.get("layout") or {})]
+        if bad or not knobs:
+            print(f"[sweep] unknown or empty knobs: {bad or 'none given'}; catalogue: "
+                  f"{', '.join(sorted(cat.get('layout') or {}))}")
+            return 2
+        pf = lambda patch, d: probe(proj, pp, src, a.task, patch, d, a.probe_n, a.target, a.timeout,
+                                    workers=a.workers, verify=a.verify)
+        r = run_sweep(proj, a.task, cat, knobs, pf, out_dir, a.sweep_points, a.sweep_max, a.target, log=print)
+        print(sweep_md(r))
+        print(f"[sweep] {out_dir}")
+        return 0 if r["solved"] else 1
     ls = settings(proj.get("llm") or {})
     llm = LLM(out_dir / "llm_cache", enabled=True, model=ls["model"], effort=ls.get("effort", "high"),
               backend=ls["backend"], oauth_token_file=ls.get("oauth_token_file", ""),
