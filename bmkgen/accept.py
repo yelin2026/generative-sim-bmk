@@ -64,7 +64,7 @@ from . import sitecfg, state_tools
 REPO = Path(__file__).resolve().parents[1]
 # oracle settings of the acceptance batch (the former tools/accept_unattended.sh, 11-27), overridable by the project's accept.oracle
 ACCEPT_ORACLE = {"runs": 1, "null_policies": ["stand_still", "declare_done", "flail"], "gpu_free_mb": 9500, "port_base": 19440}
-STEPS = ["recover", "version", "workstation", "regress", "keep", "sim", "doctor", "select", "freeze", "summary", "export", "videos", "report"]
+STEPS = ["recover", "version", "workstation", "mechgate", "regress", "keep", "sim", "doctor", "select", "freeze", "summary", "mechanism", "export", "videos", "report"]
 BMK_LAYOUTS = 5                      # layouts per BMK (accept --bmk-layouts / project accept.bmk_layouts)
 
 
@@ -401,6 +401,38 @@ class Accept:
             rc = self.sh([py, "-m", "bmkgen.cli", "run", self.project, "--until", "s6_build", "--yes"])
         return rc
 
+    def mechgate(self):
+        """the ring's cheap veto, between the workstation stages and the first second of simulator time.
+
+        s4 and s5 have run, so this sees both the registry (is there a primitive, a predicate, a zone rule,
+        knobs and a gate for this family?) and the s5 yield (did it find its layouts, or brute-force them?).
+        It refuses only what it is sure of: a judge card that does not exist, or an assumption the cloth
+        builder itself contradicts. Everything else is logged and the run goes on -- a false veto costs
+        somebody a run they were right to want. --mech-gate off skips it, strict also vetoes brute force."""
+        if self.a.mech_gate == "off":
+            self.log("mechgate: off")
+            return 0
+        from . import mechanism as mech
+        try:
+            g = mech.gate(self.out, want=self._bmk_n() or 3, strict=self.a.mech_gate == "strict")
+            mech.write(self.out, g, "gate")
+        except Exception as e:  # noqa: BLE001 - a gate that breaks must not stop an acceptance
+            self.log(f"mechgate: skipped ({type(e).__name__}: {e})")
+            return 0
+        for r in g["tasks"]:
+            if r["verdict"] != "covered":
+                self.log(f"mechgate: {r['task']} {r['verdict']}"
+                         + (" (confident)" if r.get("confident") else "")
+                         + (f" missing={','.join(r['missing'])}" if r.get("missing") else ""))
+                for w in r["why"][:3]:
+                    self.log(f"mechgate:   {w}")
+        self.log(f"mechgate: {g['verdict']}")
+        if g["veto"]:
+            self.log("mechgate: stopping before the simulator. Build the family's missing slot, or re-run "
+                     "with --mech-gate off if you mean to spend the sim time anyway.")
+            return 3
+        return 0
+
     def _keep_on(self) -> bool:
         return bool(getattr(self.a, "keep_passed", True)) and self._bmk_n() > 0
 
@@ -456,6 +488,10 @@ class Accept:
             return 0
         if self.status["steps"].get("workstation", {}).get("rc") not in (0, None):
             self.log("skipped: the workstation stages failed")
+            return 99
+        if self.status["steps"].get("mechgate", {}).get("rc") not in (0, None):
+            self.log("skipped: the mechanism gate refused this project (artifacts/mechanism/gate.md); "
+                     "--mech-gate off runs it anyway")
             return 99
         if not (self.out / "artifacts" / "s5_layout" / "kept_tasks.json").exists():
             self.log("skipped: no kept_tasks.json (the batch would run the whole manifest)")
@@ -720,6 +756,32 @@ class Accept:
         self._vproc = subprocess.Popen([str(c) for c in cmd], cwd=REPO, stdout=open(self._vlog, "w"),
                                        stderr=subprocess.STDOUT)
 
+    def mechanism(self):
+        """mechanism axis: did this acceptance need a new mechanism, or was it one more instance of a family?
+
+        Runs after summary, on the artifacts the run already wrote: no sim, no LLM, under a second. It also
+        appends one ledger row per task, which is the only way to see whether a family is getting cheaper
+        (instance N should cost at most a third of instance 1; if it does not, the family was not factored)."""
+        from . import mechanism as mech
+        try:
+            res = mech.audit(self.out, want=self._bmk_n() or 3)
+            md = mech.write(self.out, res, "audit")
+            t0 = (self.status["steps"].get("recover") or {}).get("started") or ""
+            wall = max(0.0, time.time() - (time.mktime(time.strptime(t0, "%Y-%m-%d %H:%M:%S")) if t0 else time.time()))
+            for tid, tv in (res.get("tasks") or {}).items():
+                mech.record(self.out, tv["card"], tid, wall, accepted=not tv["signals"],
+                            project=str(self.project), signals=tv["signals"])
+            self.log(f"mechanism: {res['verdict']}")
+            for sig in res["signals"]:
+                if sig.get("systematic") or sig["signal"] == "family_maturity":
+                    self.log(f"mechanism: {sig['task' if 'task' in sig else 'card']} {sig['signal']} "
+                             f"slot={sig.get('slot', '-')}: {sig.get('note', '')[:160]}")
+            self.log(f"mechanism: {md}")
+            return 0
+        except Exception as e:  # noqa: BLE001 - a diagnosis must never fail an acceptance
+            self.log(f"mechanism: skipped ({type(e).__name__}: {e})")
+            return 0
+
     def videos(self):
         """replay videos of the accepted episodes (bmkgen/videos.py): per task 1 success + every failure, <out>/videos/index.html;
         a failure here does not change the acceptance result (summary is written before)"""
@@ -969,6 +1031,10 @@ def add_args(ap):
     ap.add_argument("--keep-passed", action=argparse.BooleanOptionalAction, default=True,
                     help="do not run layouts again whose reference solution passed in an earlier acceptance and that are "
                     "unchanged (ledger artifacts/accept_passed.json); stop a task once it has --bmk-layouts passing ones")
+    ap.add_argument("--mech-gate", choices=["on", "strict", "off"], default="on",
+                    help="mechanism gate before the simulator (bmkgen/mechanism.py): on = refuse only what the "
+                    "registry is sure of (a card that does not exist, an assumption the asset contradicts), "
+                    "strict = also refuse a brute-forced s5, off = skip (default on)")
     ap.add_argument("--doctor", action=argparse.BooleanOptionalAction, default=True,
                     help="exec doctor on tasks that failed every layout: rule + LLM repairs verified in the simulator "
                     "(project accept.doctor; default on)")
