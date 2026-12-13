@@ -82,3 +82,42 @@ def test_stacking_is_not_an_insertion():
     a = {"block": _asset("block", (0.05, 0.05, 0.05)), "x": _asset("x", (0.04, 0.04, 0.04))}
     assert S4.container_not_hollow("phy_stack", {"objs": ["x"], "container": "block"}, a) == []
     assert S4.container_not_hollow("place_in", {"objs": ["x"], "container": "block"}, a) == ["block"]
+
+
+STAND = {"lo": [-0.0135, -0.0135, -0.0175], "hi": [0.0135, 0.0135, 0.0275]}   # the nine_fine pen stand
+
+
+def test_a_flat_marker_does_not_fit_a_pen_stand():
+    """sr33 FINE-1: a 4.45 x 1.58 cm marker in a 2.7 x 2.7 cm stand. grasp_1 at 32 s, lifted_1 never."""
+    a = {"marker": _asset("marker", (0.0445, 0.0158, 0.1398), [TOP]),
+         "pen_stand": _asset("pen_stand", (0.079, 0.079, 0.055), inner=STAND)}
+    w = S4.stand_too_small({"objs": ["marker"], "stand": "pen_stand"}, a)
+    assert [x[0] for x in w] == ["marker"]
+    assert w[0][2] == [0.0158, 0.0445] and w[0][3] == [0.027, 0.027]
+
+
+def test_a_round_pen_fits_it():
+    """the nine_fine pen, 0.98 x 1.2 cm, is what the stand was measured with"""
+    a = {"pen": _asset("pen", (0.0098, 0.012, 0.14), [TOP]),
+         "pen_stand": _asset("pen_stand", (0.079, 0.079, 0.055), inner=STAND)}
+    assert S4.stand_too_small({"objs": ["pen"], "stand": "pen_stand"}, a) == []
+
+
+def test_no_stand_is_not_checked():
+    a = {"pen": _asset("pen", (0.2, 0.2, 0.14), [TOP])}
+    assert S4.stand_too_small({"objs": ["pen"]}, a) == []
+
+
+def test_a_stand_without_a_measured_cavity_is_not_checked():
+    """nothing to compare against: the cavity checks (container_not_hollow) cover that case"""
+    a = {"pen": _asset("pen", (0.2, 0.2, 0.14), [TOP]), "s": _asset("s", (0.05, 0.05, 0.05))}
+    assert S4.stand_too_small({"objs": ["pen"], "stand": "s"}, a) == []
+
+
+def test_the_long_side_is_matched_against_the_long_opening():
+    """a slot takes a flat item the right way round: 1.0 x 4.0 cm goes into a 1.5 x 5.0 cm mouth"""
+    slot = {"lo": [-0.025, -0.0075, 0.0], "hi": [0.025, 0.0075, 0.04]}
+    a = {"x": _asset("x", (0.04, 0.010, 0.12), [TOP]), "s": _asset("s", (0.08, 0.04, 0.05), inner=slot)}
+    assert S4.stand_too_small({"objs": ["x"], "stand": "s"}, a) == []
+    a["x"] = _asset("x", (0.04, 0.02, 0.12), [TOP])              # 2 cm thick: past the 1.5 cm slot
+    assert len(S4.stand_too_small({"objs": ["x"], "stand": "s"}, a)) == 1

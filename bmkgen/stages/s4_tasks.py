@@ -774,6 +774,29 @@ def grasp_too_low(tp: dict, b: dict, assets: dict) -> list:
     return out
 
 
+def stand_too_small(b: dict, assets: dict) -> list:
+    """(item, stand, item footprint, stand opening) where the item cannot go into the stand the task starts it in.
+    A `stand` binding exists to hold a low item upright so the jaw can take it (see grasp_too_low), which only
+    works if the item fits the opening. 12-13 sr33 FINE-1: a 4.45 x 1.58 cm marker was given the nine_fine pen
+    stand, whose cavity is 2.7 x 2.7 cm. It cannot have been standing in it; the oracle grasped it where it lay
+    across the mouth and never got it free - grasp_1 at 32 s, lifted_1 never, on every episode."""
+    sid = b.get("stand")
+    st = assets.get(sid) if isinstance(sid, str) else None
+    if st is None or not st.container_inner:
+        return []
+    lo, hi = st.container_inner["lo"], st.container_inner["hi"]
+    mouth = (float(hi[0] - lo[0]), float(hi[1] - lo[1]))
+    out = []
+    for aid in (b.get("objs") or [b.get("obj")]):
+        m = assets.get(aid) if isinstance(aid, str) else None
+        if m is None:
+            continue
+        foot = sorted(float(x) for x in m.size_m[:2])          # upright: the two horizontal sides
+        if foot[0] > min(mouth) or foot[1] > max(mouth):
+            out.append((aid, sid, [round(x, 4) for x in foot], [round(x, 4) for x in sorted(mouth)]))
+    return out
+
+
 INSERT_TEMPLATES = ("place_in", "place_in_upright")   # the ones that mean "inside", not "on top of"
 
 
@@ -842,6 +865,18 @@ def run_capability(ctx, assets, scene, card, cfg) -> dict:
                   "surface, so the lift drops it. Start it standing instead: bind a stand (bind.stand, as "
                   "projects/nine_fine.yaml does for its pen) and use place_in, or pick a taller object",
                 source="code", blocking=True, evidence={a: {"start_height_m": h} for a, h in low})
+            continue
+        wedged = stand_too_small(b, assets)
+        rid_s = f"s4.cap.{ci}.stand_too_small"
+        if wedged and not ctx.review.decided(rid_s):
+            problems.append(f"{t}: {[a for a, _, _, _ in wedged]} do not fit the stand they start in")
+            ctx.review.add(rid_s, "s4_tasks", f"{t}: " + "; ".join(
+                f"{a} is {f[0]*100:.1f} x {f[1]*100:.1f} cm across and the {s} opening is "
+                f"{o[0]*100:.1f} x {o[1]*100:.1f} cm" for a, s, f, o in wedged)
+                + " - it cannot be standing in it, so the arm grasps it where it lies across the mouth and never "
+                  "lifts it free. Bind a stand it fits, or an item that fits this stand",
+                source="code", blocking=True,
+                evidence={a: {"footprint_m": f, "stand": s, "opening_m": o} for a, s, f, o in wedged})
             continue
         flat = container_not_hollow(t, b, assets)
         rid_c = f"s4.cap.{ci}.container_not_hollow"
