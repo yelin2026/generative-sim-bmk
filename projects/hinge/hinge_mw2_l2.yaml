@@ -52,7 +52,6 @@ tasks:
         fix_kg: 1200        # closing the door still shoved the 200 kg pinned body 15 cm (12-12)
         side_grasp: false   # tall opening: the cup is grasped from above and set straight in (a level side grasp shoves it over)
         push_open: true     # 0.016 m 细横杆带不动整弧：preflight 八种角度 0 站位（12-13）
-        door_push_face_m: 0.012  # 关门领先角：0.012 在这扇 0.457 m 宽的门上只有 7.0 度，手指擦过去（12-13）
         close_push: true    # shut with a fingertip push on the door (the re-grasp missed the handle: the door does not stop exactly where the plan assumed)
         pull_deg: 35
         open_deg: 45
