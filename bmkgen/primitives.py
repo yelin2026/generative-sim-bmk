@@ -2409,7 +2409,10 @@ def expand(plan: dict, log=print) -> List[dict]:
             # shut stance still stretched out over the table from the load, and it swept the open door from 41 deg
             # to its 105 deg stop on the way - the closing step then had nothing left to push
             nxt = next((x for x in steps[i + 1:] if x["op"] not in ("grip", "release")), None)
-            if nxt is not None and nxt["op"] == "door_push" and np.abs(q - home).max() > 1e-3:
+            # door_push OR grasp_handle: both are how the chain shuts the door, so both mean the leaf is open on
+            # this drive. 12-13: with close_push false the next op is grasp_handle, the fold was skipped, and the
+            # arm was carried stretched out to the shut stance - drive 34 -> 105 deg, the door's stop, again
+            if nxt is not None and nxt["op"] in ("door_push", "grasp_handle") and np.abs(q - home).max() > 1e-3:
                 out.append(_home_over_door(arm, nxt, stance, q, home, log))
                 q = home.copy()
             out += [_drive(w, 0.03) for w in s["path"]]
