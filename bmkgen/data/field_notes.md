@@ -364,3 +364,19 @@ keycap_swap_fixture（scale 0.66，19.07 × 5.41 × 5.68 cm）看着是个**开�
    指定非凸的碰撞近似。
 3. 验收通过不等于视觉成立。跨接类任务**必须看回放最后一帧**：横梁两端是不是真的各压住一个墩子。
    这一条光靠判据和 1/1 的参考解查不出来。
+
+## [general] 搭桥 / 跨接：先量宽度，夹爪握不住的横杆静态指标全过也没用
+G2 夹爪抓 19 cm 长的横杆，宽度有硬门槛，实测坎在 2.11 cm 和 4.00 cm 之间：
+  - 2.11 cm（robodojo_chocolate_bar_00004）：preflight 0 problem，预言机
+    tags=['lost:grasp_1','dropped_in_transit']，抓到了在搬运途中脱手——
+    细长杆在窄夹口里一转就滑出去。
+  - 4.00 cm（benchmark_box_003）、4.74 cm（building_blocks_022）：都通过。
+另外两条同样只能靠实测：
+  - 资产自带的 shape 标签不可信。sft_pen_001 标 cylindrical 确是圆筒（架上去会滚），
+    benchmark_snack_246 标 cylindrical 其实是方火腿块。要判会不会滚，量中段截面的
+    面积 / 外接矩形：方条约 100%，圆柱约 78.5%（pi/4）。
+  - 底面拱起会让接触变成一条线。雀巢六连包（robodojo_tissue_00001）拱 2.6 mm，
+    墩线下平带 0.0 mm，放上去会摇；preflight 的 _bridge_check 要求 >= 8 mm 平带，
+    这条比自己写的最低 2 mm 内的采样点覆盖接触点严，直接用 preflight 筛更快。
+资产在流水线坐标系里可能是竖着的（scout.get 的 size[2] 最大），模板按
+max(size_x, size_y) 取长度，会把一根 19 cm 的杆看成 5 cm。筛选时别先把三维排序。
