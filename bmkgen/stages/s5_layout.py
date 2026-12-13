@@ -1948,7 +1948,7 @@ def _open_leaf_quads(w: World, L: Layout, n: int = 8):
     # which way the leaf swings: the one that carries it OUT along the door's outward normal (approach points at
     # the door from the robot), derived instead of taken from hinge_side so a mirrored asset cannot block the
     # free side of the appliance and make every drive unplannable
-    n_out = -np.asarray(tgh["approach"], float)[:2]
+    n_out = -(R @ np.asarray(tgh["approach"], float)[:2])   # approach is in the ASSET frame: rotate it to world
     sign = 1.0 if float(np.array([-u0[1], u0[0]]) @ n_out) > 0 else -1.0
     deg = float(P.get("push_deg") or P.get("open_deg") or 60.0)
     W += OPEN_LEAF_MARGIN_M
