@@ -14,3 +14,7 @@
 	path = robots/unitree_g1
 	url = git@github.com:yelin2026/bmk-robot-unitree-g1.git
 	branch = main
+[submodule "robots/arx_x5"]
+	path = robots/arx_x5
+	url = git@github.com:yelin2026/bmk-robot-arx-x5.git
+	branch = main

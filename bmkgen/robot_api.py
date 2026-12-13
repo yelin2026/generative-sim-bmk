@@ -31,6 +31,7 @@ robot section when the section names it (robot.plugin), its preset, its robot.ki
                  s3_spec_sheet(ctx, robot, card)        measured spec sheet values (footprint_m)
     s5           stance_geom{kind: geometry}            stance / item geometry of the store samplers without an IRM
                  (bmkgen/robots/g1_layouts.GEOM), uses_stance_samplers(robot)
+                 samplers{cap sampler: fn(S, tp) -> Layout}   own s5 samplers (cap_tasks.sample), before the core ones
                  s5_setup(world)                        plan model name, stance ring, cfg switches
                  s5_plan_check(world, task, layout)     reference-solution feasibility of a layout
                  s5_accept_check(world, task, layout)   last check before a layout is accepted (serial, in _fold):
@@ -67,6 +68,7 @@ class RobotPlugin:
     hands: Dict[str, Dict[str, Any]] = {}
     sim_backends: Dict[str, tuple] = {}
     stance_geom: Dict[str, Dict[str, Any]] = {}
+    samplers: Dict[str, Any] = {}            # capability sampler name -> fn(S, tp) -> Layout (cap_tasks.sample)
     oracle_server: Optional[str] = None
     episode_script: Optional[str] = None
     package_dir: Optional[Path] = None       # set by the loader: the plugin package (bmk_robot_*)

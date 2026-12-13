@@ -796,9 +796,11 @@ def run_capability(ctx, assets, scene, card, cfg) -> dict:
         zh = list(e.get("zh") or [tp["desc"]])
         en = list(e.get("en") or [tp["desc"]])
         caps = list(tp["caps"])
-        mobile = bool(tp.get("mobile", False))
-        if mobile and "MOB" not in caps:
+        mobile = bool(tp.get("mobile", False)) and (card is None or card.mobile)   # a fixed robot (ARX X5, table arm)
+        if mobile and "MOB" not in caps:                                           # never drives: start == stance
             caps.append("MOB")
+        elif not mobile and "MOB" in caps:
+            caps.remove("MOB")
         geo_keys = "all"
         b.update(geo_keys=geo_keys, card_id=f"K{card_start + ci:02d}")
         if t in C.T0_SKIP:

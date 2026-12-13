@@ -7,9 +7,10 @@ Robot-specific code that is not the default robot lives in its own repository, a
 | `robots/galaxea_r1pro` | `yelin2026/bmk-robot-galaxea-r1pro` (private) | `galaxea_r1pro` | Galaxea R1 Pro + its gripper (preset `r1pro`) or Wuji Hand 2.2 (`hand: wuji`) |
 | `robots/agibot_g2` | `yelin2026/bmk-robot-agibot-g2` (private) | `agibot_g2` | Agibot G2 + Sharpa Wave (`robot.hand: sharpa`), + Wuji (`wuji`, experimental) |
 | `robots/unitree_g1` | `yelin2026/bmk-robot-unitree-g1` (private) | `unitree_g1` | Unitree G1 + Dex1 gripper (preset `g1`; dexterous hands not supported) |
+| `robots/arx_x5` | `yelin2026/bmk-robot-arx-x5` (private) | `arx_x5` | ARX X5 dual arm, table-edge mount as RoboDojo `dual_x5` (preset `arx_x5`) |
 
 ```bash
-git submodule update --init robots/galaxea_r1pro robots/agibot_g2 robots/unitree_g1
+git submodule update --init robots/galaxea_r1pro robots/agibot_g2 robots/unitree_g1 robots/arx_x5
 ```
 
 Without plugins create_bmk behaves as before for its own robots: **G2 + 90d gripper (default), own URDF robots**
@@ -35,7 +36,7 @@ module names, `:`-separated). A plugin package imports the core as `bmkgen.*`; t
 | capability | `sim_backends{backend: stages built here}` | `robot_presets.builds_here` (R1 Pro: s6 only, episodes via its `r1_accept.py`) |
 | s1b | `s1b_rig(ctx, card, cfg)` | `s1b_physics._rig` |
 | s3 | `s3_profile`, `s3_base`, `s3_check_usd_z`, `s3_gripper`, `s3_control`, `s3_fk_note`, `s3_spec_sheet` | `s3_robot.run` |
-| s5 | `stance_geom{kind: geometry}` / `uses_stance_samplers` (store samplers without IRM), `s5_setup(world)`, `s5_plan_check(world, task, layout)`, `s5_accept_check(world, task, layout)` (last check before acceptance, serial) | `cap_tasks.sample`, `robots/g1_layouts.geom`, `s5_layout.World`, `plan_check` |
+| s5 | `samplers{cap sampler: fn(S, tp) -> Layout}` (own samplers, tried before the core ones: ARX X5 table-edge mount), `stance_geom{kind: geometry}` / `uses_stance_samplers` (store samplers without IRM), `s5_setup(world)`, `s5_plan_check(world, task, layout)`, `s5_accept_check(world, task, layout)` (last check before acceptance, serial) | `cap_tasks.sample`, `robots/g1_layouts.geom`, `s5_layout.World`, `plan_check` |
 | s6 | `s6_build(ctx, tasks, keep, scene, assets, card, errors)` | `s6_build.run` |
 | oracle | `oracle_server`, `episode_script` (paths in the plugin repo) | the plugin's accept tool |
 | hands | `hands{name: preset}`, `hand_model(name)`, `hand_rig(name, usd, side, force)`, `hand_robot_defaults(name, assets)` | `bmkgen/dexhand.py` (planner geometry switch, s1b rig, project defaults) |
@@ -65,10 +66,11 @@ open half width, `jaw_q`) and the G2 planner keeps working with the hand as a pi
 | Unitree G1 | Dex1 two-finger | `{preset: g1}` (robots/unitree_g1) | plain Isaac (`robots/unitree_g1/tools/g1_accept.py`) | `bmkgen-eval-g1/1` (plugin export) | `tools/bmk_package.py install`; `tools/g1/run_episode.py` / `tools/g1/a2a/devbox_batch.sh` |
 | Galaxea R1 Pro | its parallel gripper (default) | `{preset: r1pro}` (robots/galaxea_r1pro) | plain Isaac (`robots/galaxea_r1pro/tools/r1_accept.py`) | `bmkgen-eval-r1pro/1` (plugin export) | `tools/bmk_package.py install`; `tools/r1pro/run_episode.py --hand-cfg configs/r1pro_gripper.json` |
 | Galaxea R1 Pro | Wuji Hand 2.2 | `{preset: r1pro, hand: wuji}` | same | same | same, `--hand-cfg configs/r1pro_hand.json` |
+| ARX X5 dual arm (fixed) | 2 × X5 parallel gripper | `{preset: arx_x5}` (robots/arx_x5) | plain Isaac (`robots/arx_x5/tools/x5_accept.py`) | `bmkgen-eval-arx_x5/1` (plugin export) | `tools/bmk_package.py install`; `tools/arx_x5/run_episode.py` (branch `arx-x5-runner`) |
 
 `python3 tools/bmk_package.py check <package> [--validate]` in evaluate_sim_bmk (>= 8af29f9) checks without installing
-that a package of any of the three formats loads on that machine: checksums, manifest, cards, contract, base assets,
-genie robot cfg + robot USD (G2) or the runner files (G1 / R1 Pro), scene USDs and their dependencies.
+that a package of any of the four formats loads on that machine: checksums, manifest, cards, contract, base assets,
+genie robot cfg + robot USD (G2) or the runner files (G1 / R1 Pro / ARX X5; ARX X5 on branch `arx-x5-runner`), scene USDs and their dependencies.
 Not covered yet: the G1 with dexterous hands (only Dex1; a
 `robot.hand` other than gripper / dex1 on the G1 is an error). Shared by the G1 and R1 Pro plugins and kept in the core:
 `bmkgen/robots/g1_layouts.py` (store samplers without an IRM, geometry per robot kind) and `tools/g1_episode_args.py`
