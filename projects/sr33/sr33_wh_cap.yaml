@@ -1,0 +1,45 @@
+# sr33 (sr33 仓储工作站 避障/推接触/放标记): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
+name: sr33_wh_cap
+out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_wh_cap"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/nvidia/warehouse_workcell_001/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/nvidia/warehouse_workcell_001/bmk/genie_g2
+  genie_scene_usd: simready/scenes/nvidia/warehouse_workcell_001/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+assets:
+  - {id: beer, path: "{assets_root}/simready/objects/real2sim/real2sim_1e9c7af50f674a17b8db11151c656068/asset.usda"}
+  - {id: stool, path: "{assets_root}/simready/objects/real2sim/real2sim_907a48d6594fe56185508402e6d10cb0/asset.usda"}
+  - {id: belvita, path: "{assets_root}/simready/objects/real2sim/real2sim_9b2a3b3714344859a76ecdae08cc706e/asset.usda"}
+  - {id: milkduds, path: "{assets_root}/simready/objects/real2sim/real2sim_617cc30a85a54299b65434e48b5f8abe/asset.usda"}
+  - {id: pudding, path: "{assets_root}/simready/objects/real2sim/real2sim_6a7d28a757dc44bca3f9bec5df386c6a/asset.usda"}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: nav1_avoid_stool, template: nav_avoid, src: S01, bind: {landmark: beer, obstacles: [stool], start_m: [2.0, 4.0]}, name_zh: "NAV-1 仓储工作站：绕开凳子到工作台", zh: ["走到工作台前，面朝台上的啤酒罐停下；路上有凳子，别碰到"], en: ["Go to the workbench and stop facing the beer can; there is a stool in the way, do not touch it."]}
+    - {id: frc2_push_contact, template: nph_push_contact, src: S01, bind: {obj: belvita, anchor: milkduds, push_m: 0.18}, name_zh: "FRC-2 仓储工作站：推到接触但不推动", zh: ["把饼干盒推过去，刚好碰到糖果盒就停，别把糖果盒推动"], en: ["Push the biscuit box until it just touches the candy box, without moving the candy box."]}
+    - {id: spa3_pudding_spot, template: place_move, src: S01, dst: S01, bind: {obj: pudding}, name_zh: "SPA-3 仓储工作站：布丁杯放到标记处", zh: ["把布丁杯挪到台面上标记的位置"], en: ["Move the pudding cup to the marked spot on the bench."]}
+layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000}
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 24900}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "sr33 仓储工作站 避障/推接触/放标记"}

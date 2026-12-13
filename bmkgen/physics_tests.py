@@ -369,8 +369,21 @@ def collision_points(stage, root, rel_to=None):
         elif p.IsA(UsdGeom.Cube):
             s = (p.GetAttribute("size").Get() or 2.0) / 2
             vs = [Gf.Vec3f(a, b, c) for a in (-s, s) for b in (-s, s) for c in (-s, s)]
+        elif p.IsA(UsdGeom.Cylinder) or p.IsA(UsdGeom.Capsule) or p.IsA(UsdGeom.Sphere):   # 12-09 battery: guide-purpose
+            r = float(p.GetAttribute("radius").Get() or 1.0)                                   # primitives have no default bound
+            h = 0.0 if p.IsA(UsdGeom.Sphere) else float(p.GetAttribute("height").Get() or 2.0) / 2 + (r if p.IsA(UsdGeom.Capsule) else 0.0)
+            if p.IsA(UsdGeom.Sphere):
+                h = r
+            ax = "XYZ".index(str(p.GetAttribute("axis").Get() or "Z")) if not p.IsA(UsdGeom.Sphere) else 2
+            vs = []
+            for k in range(16):
+                c, sn = r * np.cos(k * np.pi / 8), r * np.sin(k * np.pi / 8)
+                for z in (-h, 0.0, h):
+                    v = [0.0, 0.0, 0.0]
+                    v[ax], v[(ax + 1) % 3], v[(ax + 2) % 3] = z, c, sn
+                    vs.append(Gf.Vec3f(*v))
         else:
-            b = UsdGeom.Boundable(p).ComputeLocalBound(Usd.TimeCode.Default(), UsdGeom.Tokens.default_).GetRange()
+            b = UsdGeom.Boundable(p).ComputeLocalBound(Usd.TimeCode.Default(), UsdGeom.Tokens.default_, UsdGeom.Tokens.guide).GetRange()
             if b.IsEmpty():
                 continue
             lo, hi = b.GetMin(), b.GetMax()

@@ -24,6 +24,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import shutil
 import traceback
 from pathlib import Path
 
@@ -37,7 +38,7 @@ needs_isaac = False
 PROJECT_KEYS: list = ["assets"]
 PROVIDED = (("asset", "normalized"),)   # bmkgen/provided.py
 CODE_DEPS: list = ["geom.py"]
-ARTICULATED_SUPPORTED = ("microwave", "cabinet") + rules.TWIST_ART_KEYS
+ARTICULATED_SUPPORTED = ("microwave", "cabinet", "fridge", "refrigerator", "washer", "door") + rules.TWIST_ART_KEYS   # 12-09: fridge / washer / door = vertical-hinge doors (open_articulated)
 HANDLE_RE = re.compile(r"handle|pull|knob|grip", re.I)
 APPROX_MAP = {"convexHull": "convex_hull", "convexDecomposition": "convex_decomposition", "none": "mesh",
               "boundingCube": "boxes", "boundingSphere": "sphere", "meshSimplification": "mesh", "sdf": "sdf"}
@@ -72,6 +73,10 @@ def run(ctx) -> dict:
             ctx.review.add(f"s0.{aid}.ingest_failed", "s0_ingest", f"asset {aid} could not be ingested: {type(e).__name__}: {e}",
                            evidence={"path": a.get("path"), "trace": traceback.format_exc()[-1500:]}, source="code",
                            blocking=True)
+            # the half-written asset.usda and the PREVIOUS meta.json would otherwise stay on disk and read as a
+            # finished asset: 12-11 a wrapper that ingested empty left an 11-byte USD next to a stale meta, so s1b let
+            # the basket fall 19.8 m through the table and s5 rejected 934 of 1500 draws on a -6.8e38 bounding box
+            shutil.rmtree(ctx.path("s0_ingest", aid, "asset.usda").parent, ignore_errors=True)
             res["failed"].append(aid)
     return res
 
@@ -160,7 +165,16 @@ def _ingest_usd(ctx, aid, src: Path, d: Path) -> AssetMeta:
         if not joints and len(bodies) == 1:
             art_roots = []      # an articulation root only because of the meta links' fixed joints
     articulated = bool(joints or art_roots)
-    if articulated or len(bodies) != 1:
+    # project asset `rigid: true` (12-09 sr33): a small rigged part (iron dial / steam button, basket handles) is not the
+    # task's subject -> one rigid body: the source's links lose RigidBodyAPI / MassAPI / ArticulationRootAPI, its joints
+    # are deactivated, the colliders of every link become the wrapper root's compound collider (visuals unchanged)
+    entry = next((a for a in (getattr(ctx.p, "assets", None) or []) if a.get("id") == aid), {})
+    rigidify = bool(entry.get("rigid")) and (articulated or len(bodies) > 1)
+    if rigidify:
+        notes.append(f"rigid: true: {len(bodies)} bodies / {len(joints)} joints merged into one rigid body")
+        articulated, bodies = False, bodies[:1]
+        rsrc = dp
+    elif articulated or len(bodies) != 1:
         rsrc = dp
         if not articulated and len(bodies) > 1:
             notes.append(f"{len(bodies)} rigid bodies but no joints")
@@ -213,6 +227,15 @@ def _ingest_usd(ctx, aid, src: Path, d: Path) -> AssetMeta:
         for api in (UsdPhysics.RigidBodyAPI, UsdPhysics.MassAPI, UsdPhysics.ArticulationRootAPI):
             if child.HasAPI(api):
                 child.RemoveAPI(api)
+        if rigidify:
+            from pxr import Usd as _Usd
+            for q in _Usd.PrimRange(child):
+                if q.IsA(UsdPhysics.Joint):
+                    q.SetActive(False)
+                    continue
+                for api in (UsdPhysics.RigidBodyAPI, UsdPhysics.MassAPI, UsdPhysics.ArticulationRootAPI):
+                    if q.HasAPI(api):
+                        q.RemoveAPI(api)
         if omnigibson and meta.source.get("mass_kg") == "provided":
             # OmniGibson computes mass from the category density at load time; the USD keeps a placeholder (1 kg)
             meta.source["mass_kg"] = "provided_flagged"

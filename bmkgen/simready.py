@@ -152,14 +152,85 @@ def _static_collision_tris(stage, objects_scope: str = "/World/Objects"):
     cache = UsdGeom.XformCache(Usd.TimeCode.Default())
     out = []
     for prim in stage.Traverse():
-        if not prim.IsA(UsdGeom.Mesh) or prim.GetPath().pathString.startswith(objects_scope + "/"):
+        if prim.GetPath().pathString.startswith(objects_scope + "/"):
             continue
-        if not _has_collision(prim):
+        if prim.IsA(UsdGeom.Cube) and _has_collision(prim):      # mesh-built rooms (nvidia / robowild): Cube floor + walls
+            out.append(_box_tris(_cube_corners(prim, cache), faces=BOX_FACES[1:]))   # no bottom face: a floor slab is its top
+            continue
+        if not prim.IsA(UsdGeom.Mesh) or not _has_collision(prim):
             continue
         t = _tris_of(prim, cache)
         if t is not None:
             out.append(t)
     return np.concatenate(out) if out else np.zeros((0, 3, 3))
+
+
+BOX_FACES = [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]]
+
+
+def _cube_corners(prim, cache):
+    """world corners of a UsdGeom.Cube (bottom face 0-3, top face 4-7, same order as BOX_FACES)"""
+    from pxr import Gf, UsdGeom
+    h = 0.5 * float(UsdGeom.Cube(prim).GetSizeAttr().Get() or 2.0)
+    M = cache.GetLocalToWorldTransform(prim)
+    loc = [(-h, -h, -h), (h, -h, -h), (h, h, -h), (-h, h, -h), (-h, -h, h), (h, -h, h), (h, h, h), (-h, h, h)]
+    return [tuple(M.Transform(Gf.Vec3d(*c))) for c in loc]
+
+
+def _box_tris(corners, faces=None):
+    import numpy as np
+    c = np.asarray(corners, dtype=float)
+    t = []
+    for f in faces or BOX_FACES:
+        t.append([c[f[0]], c[f[1]], c[f[2]]])
+        t.append([c[f[0]], c[f[2]], c[f[3]]])
+    return np.asarray(t)
+
+
+def cube_colliders(stage, objects_scope: str = "/World/Objects") -> List[dict]:
+    """static collision Cubes outside the objects scope (floor / walls of mesh-built rooms): s2, the nav grid and the
+    scene cloud read collision MESHES only, so the import adds an invisible box Mesh at each (cube_proxy_usda)"""
+    from pxr import Usd, UsdGeom, UsdPhysics
+    from .stages.s2_scene import _has_collision
+    cache = UsdGeom.XformCache(Usd.TimeCode.Default())
+    out = []
+    for prim in stage.Traverse():
+        if not prim.IsA(UsdGeom.Cube) or prim.GetPath().pathString.startswith(objects_scope + "/") or not _has_collision(prim):
+            continue
+        q, dyn = prim, False
+        while q and q.GetPath().pathString != "/":
+            if q.HasAPI(UsdPhysics.RigidBodyAPI):
+                dyn = True
+                break
+            q = q.GetParent()
+        if not dyn:
+            out.append({"prim": prim.GetPath().pathString, "corners": _cube_corners(prim, cache)})
+    return out
+
+
+def cube_proxy_usda(cubes: List[dict], world_inv=None) -> str:
+    """prims under /World/BmkCubeProxy: invisible static box Meshes at the scene's collision Cubes (corners given in
+    world = the source scene's frame; world_inv maps them into /World's local frame when /World itself is transformed)"""
+    if not cubes:
+        return ""
+    s = ['    def Xform "BmkCubeProxy" (\n        doc = "bmkgen simready import: box Meshes at the scene collision '
+         'Cubes (s2 / nav / scene cloud read meshes only; bmkgen/simready.py cube_colliders)"\n    )\n    {\n']
+    idx = ", ".join(str(i) for f in BOX_FACES for i in f)
+    for k, c in enumerate(cubes):
+        pts = c["corners"]
+        if world_inv is not None:
+            from pxr import Gf
+            pts = [tuple(world_inv.Transform(Gf.Vec3d(*p))) for p in pts]
+        ptxt = ", ".join(f"({x:.5f}, {y:.5f}, {z:.5f})" for x, y, z in pts)
+        s.append(f'        def Mesh "Cube_{k:02d}" (\n            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]\n        )\n'
+                 f'        {{\n            int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]\n'
+                 f'            int[] faceVertexIndices = [{idx}]\n'
+                 f'            point3f[] points = [{ptxt}]\n'
+                 f'            uniform token physics:approximation = "convexHull"\n'
+                 f'            token visibility = "invisible"\n'
+                 f'            custom string bmk:cube = "{c["prim"]}"\n        }}\n')
+    s.append("    }\n")
+    return "".join(s)
 
 
 def floor_z(tris) -> Optional[float]:
@@ -529,10 +600,15 @@ def import_scene(entry: Path, objects_scope: str = "/World/Objects", proxy: bool
         raise RuntimeError(f"{src}: no horizontal collider found (no floor)")
     dz = -fz if abs(fz) >= FLOOR_EPS_M else 0.0
     proxies = support_proxies(support_patches(st, fz, objects_scope), fz) if proxy else []
+    from pxr import UsdGeom as _G
+    _w = st.GetPrimAtPath("/World")
+    _winv = _G.Xformable(_w).ComputeLocalToWorldTransform(0).GetInverse() if _w else None
+    cubes = cube_colliders(st, objects_scope)
+    children = _proxy_usda(proxies) + cube_proxy_usda(cubes, _winv)
     d = entry / IMPORT_DIR
     (d / "genie_g2").mkdir(parents=True, exist_ok=True)
     wrapper = d / "scene.usda"
-    _write_wrapper(src, wrapper, dz, _proxy_usda(proxies))
+    _write_wrapper(src, wrapper, dz, children)
     prune = None
     if splats:
         pl = d / "screen_covers.usda"
@@ -544,7 +620,7 @@ def import_scene(entry: Path, objects_scope: str = "/World/Objects", proxy: bool
             from pxr import UsdGeom
             Mw = UsdGeom.Xformable(stw.GetPrimAtPath("/World")).ComputeLocalToWorldTransform(0).GetInverse()
             _write_prune_layer(pl, prune, [list(Mw.GetRow(r)) for r in range(4)])
-            _write_wrapper(src, wrapper, dz, _proxy_usda(proxies), over_layers=[pl.name])
+            _write_wrapper(src, wrapper, dz, children, over_layers=[pl.name])
     st2 = Usd.Stage.Open(str(wrapper))
     bodies = _rigid_bodies(st2, objects_scope)
     _write_genie_bg(wrapper, d / "genie_g2" / "background.usda", bodies)
@@ -567,6 +643,7 @@ def import_scene(entry: Path, objects_scope: str = "/World/Objects", proxy: bool
             "floor_z_source": round(fz, 4), "dz": round(dz, 4), "background": scene_json.get("background"),
             "checks": (scene_json.get("checks") or {}).get("status"), "rigid_bodies": bodies, "objects": objs,
             "support_proxies": [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in p.items()} for p in proxies],
+            "cube_proxies": [c["prim"] for c in cubes],
             "splat_prune": {k: v for k, v in (prune or {}).items() if k != "opacities"} or None}
     (d / "simready_import.json").write_text(json.dumps(info, ensure_ascii=False, indent=1) + "\n")
     return info

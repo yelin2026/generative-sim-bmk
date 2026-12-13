@@ -1,0 +1,42 @@
+# sr33 (HRI-1 会议室 递水): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
+name: sr33_meet_hri1
+out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_meet_hri1"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/kosmo/5_meeting_room/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/kosmo/5_meeting_room/bmk/genie_g2
+  genie_scene_usd: simready/scenes/kosmo/5_meeting_room/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+assets:
+  - {id: water, path: "{assets_root}/simready/objects/real2sim/real2sim_cac08325136228959dc7cd59defc8881/asset.usda"}
+  - {id: person, path: "{assets_root}/objects/bmkgen_human/mannequin_receive_right/receiving.usda",
+     pose: {from: "{assets_root}/objects/behavior1k_dec/mannequin/nphsfp/usd/standing.usda", kind: receive, side: right},
+     provided: {annotation: {category: person, name_zh: 顾客, aliases: [person, customer]}, physics: {verified: true}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: hri1_handover_water, template: hri_handover, src: S03, bind: {obj: water, person: person}, name_zh: "HRI-1 会议室：递矿泉水给人", zh: ["把矿泉水递给那边站着的人"], en: ["Hand the bottle of water to the person standing over there."]}
+layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 6000, irm: false}
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 26450}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "HRI-1 会议室 递水"}

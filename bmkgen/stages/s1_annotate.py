@@ -221,6 +221,8 @@ def annotate_one(ctx, m: AssetMeta, maxw: float, wsrc: str, pool=None):
         m.source = {**src_map, **{k: "provided" for k in given}}
         if "mass_kg" in given:
             m.notes = [n for n in m.notes if n != rules.USD_MASS_NOTE]
+            if _provided_mod.asset_by_id(ctx, aid).get("simready"):   # library metadata, not a human value
+                m.notes.append(rules.LIB_MASS_NOTE)
         if "static_friction" in given:
             m.notes = [n for n in m.notes if n != rules.USD_MU_NOTE]
         m.notes.append(f"s1: provided {sorted(given)}")
@@ -234,6 +236,7 @@ def annotate_one(ctx, m: AssetMeta, maxw: float, wsrc: str, pool=None):
         _semantics(ctx, m, vis, renders)
     if "com" not in given:
         _com(m, vis)
+    _MAXW[m.asset_id] = maxw
     if "grasps" not in given:
         _grasps(ctx, m, st, vis, maxw, wsrc)
     if not m.articulated and "stable_poses" not in given:
@@ -257,9 +260,63 @@ def annotate_one(ctx, m: AssetMeta, maxw: float, wsrc: str, pool=None):
     return m, vis, fut
 
 
+_MAXW: dict = {}          # gripper max width per asset (annotate_one -> finish_one)
+
+
+def body_grasps(m: AssetMeta, vis, maxw) -> int:
+    """heavy tall item without a grasp near its centre of mass height: level body grasps there (rules.HEAVY_GRASP_*),
+    put first (the planner takes the first grasp; s1b tests the best side grasp). Returns how many were added."""
+    import numpy as np
+    if m.articulated or m.container_inner or not maxw or float(m.mass_kg) < rules.HEAVY_GRASP_MASS_KG:
+        return 0
+    lo, hi = geom.bbox(vis)
+    lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+    ext = hi - lo
+    h = float(ext[2])
+    lim = float(maxw) - rules.GRASP_MARGIN_M
+    if h < rules.HEAVY_GRASP_TALL_RATIO * float(min(ext[0], ext[1])):
+        return 0
+    com = np.asarray(m.com if m.com is not None else (lo + hi) / 2, float)
+    zc = float(min(max(com[2], lo[2] + rules.SIDE_GRASP_MIN_ABOVE_SUPPORT_M), hi[2] - rules.HEAVY_GRASP_TOP_CLEAR_M))
+    if any(abs(float(g.pos[2]) - zc) <= rules.HEAVY_GRASP_NEAR_COM_FRAC * h and g.kind != "handle" for g in m.grasps):
+        return 0
+    V = np.asarray(vis.vertices, float)
+    band = V[np.abs(V[:, 2] - zc) < max(0.01, 0.05 * h)]
+    if len(band) < 4:
+        band = V
+    c = (band[:, :2].min(0) + band[:, :2].max(0)) / 2
+    added = []
+    top = max([g.score for g in m.grasps], default=1.0)
+    for ax in (0, 1):                                  # closing along x or y; approach along the other axis, both sides
+        w = float(band[:, ax].max() - band[:, ax].min())
+        if w > lim:
+            continue
+        closing = [0.0, 0.0, 0.0]
+        closing[ax] = 1.0
+        d = float(band[:, 1 - ax].max() - band[:, 1 - ax].min())      # depth along the approach
+        for sgn in (1.0, -1.0):
+            app = [0.0, 0.0, 0.0]
+            app[1 - ax] = sgn
+            # Grasp.pos is the gripper centre: just outside the near face, the fingers reach in past the middle
+            # (12-10: the centre on the object axis put the palm inside the carton, every branch rejected)
+            back = d / 2 + rules.BODY_GRASP_PALM_CLEAR_M
+            pos = (float(c[0]) - app[0] * back, float(c[1]) - app[1] * back, zc)
+            added.append(Grasp(pos=pos, approach=tuple(app), closing=tuple(closing),
+                               width_m=round(w, 5), kind="pinch", score=round(top + 0.1 - 0.01 * len(added), 4),
+                               source="code:body_com"))
+    if added:
+        added.sort(key=lambda g: g.width_m)            # the narrower body width first
+        m.grasps = added + list(m.grasps)
+        m.notes.append(f"body grasps at the COM height z {zc:.3f} ({len(added)}): {m.mass_kg:.2f} kg, {h:.3f} m tall, "
+                       f"no grasp within {rules.HEAVY_GRASP_NEAR_COM_FRAC:g} x height of the COM (rules.HEAVY_GRASP_*)")
+    return len(added)
+
+
 def finish_one(ctx, m: AssetMeta, vis, votes) -> AssetMeta:
     """pass 2: material votes -> AssetMeta.phys + mass / friction where not provided, USD layer, save"""
     _physics(ctx, m, vis, votes)
+    if "grasps" not in (_provided_mod.asset_by_id(ctx, m.asset_id).get("annotation") or {}):
+        body_grasps(m, vis, _MAXW.get(m.asset_id))
     m.usd = str(_write_layer(ctx, m))
     m.save(ctx.path("s1_annotate", f"{m.asset_id}.json"))
     return m
@@ -419,7 +476,7 @@ def _physics(ctx, m: AssetMeta, vis, votes=None):
     except Exception:  # noqa: BLE001
         V, how, A = None, "none", None
     est = PR.estimate(list(votes or []), V, A, fallback_material=MATERIAL_OF.get(m.category, "plastic"),
-                      fallback_structure=STRUCTURE_OF.get(m.category, "solid"))
+                      fallback_structure=fallback_structure(m))
     est["volume_how"] = how
     m.phys = est
     m.source["phys"] = est["source"]
@@ -438,6 +495,8 @@ def _physics(ctx, m: AssetMeta, vis, votes=None):
     if not m.articulated and usd_mass_implausible(m, est):
         implaus = float(m.mass_kg)
         m.source["mass_kg"] = "provided_flagged"
+        if rules.LIB_MASS_NOTE in m.notes:
+            m.notes.append(rules.LIB_MASS_REPLACED_NOTE)
     if not m.articulated:
         flagged = m.source.get("mass_kg") == "provided_flagged"
         if (m.source.get("mass_kg") != "provided" or m.mass_kg <= 0) and est.get("mass_kg"):
@@ -506,13 +565,30 @@ def usd_mu_implausible(m: AssetMeta) -> bool:
     return not (float(e["lo"]) - 1e-6 <= float(m.static_friction) <= float(e["hi"]) + 1e-6)
 
 
+def fallback_structure(m: AssetMeta) -> str:
+    """structure without LLM votes: per category, except items named as a drink (rules.LIQUID_NAME_WORDS) are filled"""
+    st = STRUCTURE_OF.get(m.category, "solid")
+    if m.category in ("box", "bottle", "can", "other") and not m.container_inner:
+        txt = " ".join([m.name_zh or ""] + list(m.aliases or [])).lower()
+        if any(w in txt for w in rules.LIQUID_NAME_WORDS) and not any(w in txt for w in rules.LIQUID_NAME_EXCLUDE):
+            return "filled_liquid"
+    return st
+
+
 def usd_mass_implausible(m: AssetMeta, est: dict) -> bool:
-    """a mass authored in the asset USD (s0 note rules.USD_MASS_NOTE) far outside the material estimate: the asset
+    """a mass authored in the asset USD (s0 note rules.USD_MASS_NOTE) or given by an asset library's metadata
+    (rules.LIB_MASS_NOTE, SimReady) far outside the material estimate: the asset
     authors often leave 0.1 / 1 kg placeholders or scale errors, and a too heavy object slips out of the jaw"""
     e = (est or {}).get("mass_kg")
-    if m.source.get("mass_kg") != "provided" or rules.USD_MASS_NOTE not in m.notes or not e or m.mass_kg <= 0:
+    if m.source.get("mass_kg") != "provided" or not e or m.mass_kg <= 0 or \
+            not (rules.USD_MASS_NOTE in m.notes or rules.LIB_MASS_NOTE in m.notes):
         return False
     if est.get("source") != "llm_votes" and est.get("uncertain"):
+        return False
+    if rules.USD_MASS_NOTE not in m.notes and est.get("structure") != "filled_liquid" and             (est.get("source") != "llm_votes" or est.get("uncertain")):
+        # a library mass is only overruled by a trustworthy estimate: a sealed drink (water x fill is a physical
+        # floor) or agreeing LLM votes. 12-10 sr33 audit: the LLM-off category estimate would have replaced 30 of 60
+        # library masses, many wrongly (stool 5.9 -> 67 kg, paper cup 6 -> 138 g, iron 0.83 -> 2.4 kg)
         return False
     f = rules.USD_MASS_IMPLAUSIBLE_FACTOR
     return m.mass_kg > float(e["hi"]) * f or m.mass_kg < float(e["lo"]) / f

@@ -1,0 +1,39 @@
+# sr33 (SPA-2 酒店大厅 可乐拉到前沿): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
+name: sr33_lobby_spa2
+out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_lobby_spa2"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk/genie_g2
+  genie_scene_usd: simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+assets:
+  - {id: coke, path: "{assets_root}/simready/objects/real2sim/real2sim_52c006b9514a11782bf00c2f0bde0f68/asset.usda"}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: spa2_pull_front_coke, template: pull_front, src: S08, dst: S08, bind: {obj: coke}, name_zh: "SPA-2 酒店大厅：可乐从货架深处拉到前沿", zh: ["把货架这一层里面的可乐拿到这一层的最前面"], en: ["Bring the Coke from the back of this shelf layer to its front edge."]}
+layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000, shelf_headroom_m: 0.85}
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 24850}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "SPA-2 酒店大厅 可乐拉到前沿"}

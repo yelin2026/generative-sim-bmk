@@ -1,0 +1,42 @@
+# sr33 (GRS-2 会议室 从购物篮拿奶昔): SimReady internal assets (http://192.168.30.56:8796, 12-09), G2, 1 layout per task
+name: sr33_meet_grs2
+out: "{assets_root}/bmkgen_out/20261209_sr33/sr33_meet_grs2"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/kosmo/5_meeting_room/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/kosmo/5_meeting_room/bmk/genie_g2
+  genie_scene_usd: simready/scenes/kosmo/5_meeting_room/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+assets:
+  - {id: basket, path: "{assets_root}/simready/objects/real2sim/real2sim_045067700e6af67312083e392493dec7/asset.usda", rigid: true}
+  - {id: shake_caramel, path: "{assets_root}/simready/objects/real2sim/real2sim_601ea1ec843e400aa8ec87d04e6c4656/asset.usda"}
+  - {id: shake_choc, path: "{assets_root}/simready/objects/real2sim/real2sim_b60e52355c774b5586990d56816c5061/asset.usda"}
+  - {id: shake_berry, path: "{assets_root}/simready/objects/real2sim/real2sim_de0d62db2b3740239ec5294bbdb70ec8/asset.usda"}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: grs2_pick_out_shake, template: pick_out, src: S03, bind: {obj: shake_caramel, container: basket, others: [shake_choc, shake_berry]}, name_zh: "GRS-2 会议室：从购物篮拿出焦糖奶昔", zh: ["从购物篮里拿出焦糖味的蛋白奶昔"], en: ["Take the caramel protein shake out of the shopping basket."]}
+layout: {host: gpu8b, per_task: 1, min_layouts: 1, n_try: 3000, irm: false, zone_r: [0.40, 0.85], oriented_place: true}
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 26350}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "GRS-2 会议室 从购物篮拿奶昔"}

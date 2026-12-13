@@ -109,6 +109,10 @@ if a.policy == "oracle" or a.check:
             STEPS = TR.expand(PLAN, a.reuse_lib, log=lambda m: log(event="planner", msg=m), event=log)
         else:
             STEPS = PR.expand(PLAN, log=lambda m: log(event="planner", msg=m))
+        if (PLAN.get("repair") or {}).get("slow"):          # repair: every arm segment at the slow pace
+            for _s in STEPS:
+                if _s.get("kind") == "jt":
+                    _s["slow"] = True
     except PR.PlanError as e:
         log(event="plan_error", error=str(e))
         sys.exit(2)
@@ -226,18 +230,32 @@ def obj_world(tg, name, bp, Rb):
 FLAIL = [(0, 1.0, 3.0, 0.0), (1, 0.6, 4.1, 1.0), (3, 0.8, 2.3, 0.5), (7, 1.0, 3.4, 2.0), (8, 0.6, 3.7, 0.3), (10, 0.8, 2.9, 1.5)]
 
 
+def flail_over() -> bool:
+    """is the flail sweep over? The sim side writes <idle-file>.stop after --flail-s SIM seconds (sim_launch
+    BMKGEN_FLAIL_S): it is the only side with a clock. The call count below is a backstop for an older sim side,
+    and a loose one - it assumes one control row is one 1/30 s step, while genie may spend several steps on a row
+    (12-12: 1800 rows ran 120 sim-seconds, so a 60 s cap swept 120 s and the flail episode cost twice what it should)."""
+    if a.flail_s <= 0:
+        return False
+    if a.idle_file and os.path.exists(a.idle_file + ".stop"):
+        return True
+    return st["calls"] * a.idle_chunk / 30.0 >= a.flail_s
+
+
 def null_step(q):
     res = {}
     n = a.idle_chunk
     if st["q0"] is None and len(q) == 14:
         st["q0"] = q.copy()
     q0 = st["q0"] if st["q0"] is not None else np.zeros(14)
-    if cur_policy() == "flail" and a.flail_s > 0 and st["calls"] * n / 30.0 >= a.flail_s:
+    if cur_policy() == "flail" and flail_over():
         if st.get("flail_hold") is None:            # the posture of the last sweep step: no jump when the sweep ends
-            r = q0.copy()
-            t = a.flail_s
-            for j, amp, per, ph in FLAIL:
-                r[j] += min(1.0, t / 2.0) * amp * math.sin(2 * math.pi * t / per + ph)
+            r = st.get("flail_last")
+            if r is None:                           # no sweep step yet (cap of 0 s): the posture flail_s would reach
+                r = q0.copy()
+                t = a.flail_s
+                for j, amp, per, ph in FLAIL:
+                    r[j] += min(1.0, t / 2.0) * amp * math.sin(2 * math.pi * t / per + ph)
             st["flail_hold"] = r
         arms(res, [st["flail_hold"]], n)
         signal_idle("flail_done")
@@ -250,6 +268,7 @@ def null_step(q):
                 r[j] += min(1.0, t / 2.0) * amp * math.sin(2 * math.pi * t / per + ph)
             rows.append(r)
         st["grip"] = a.closed if (st["calls"] // 4) % 2 else a.open
+        st["flail_last"] = rows[-1]                 # held as-is when the sweep is cut: no jump
         arms(res, rows, n)
     else:
         if cur_policy() == "declare_done" and not st["claimed"] and a.targets_file:
@@ -494,6 +513,14 @@ def step(req):
                             log(event="fix_fail", error=str(e)[:160])
             if w.get("pour_fix") and ARM_IK is not None:
                 st["traj"] = pour_fix(w, tg, st["traj"])
+            if w.get("lift_from_here") and st.get("push_stopped") and ARM_IK is not None and len(q) == 14:
+                # the push stopped early (push_stop): the planned lift starts at the overshoot end -> lift from here
+                try:
+                    p_, R_ = ARM_IK.fk(np.asarray(q, float))
+                    st["traj"] = ARM_IK.chain(np.asarray(q, float), [p_, np.asarray(p_) + [0, 0, float(w["lift_from_here"])]], R_)
+                    info["lift_from_here"] = True
+                except Exception as e:  # noqa: BLE001 - keep the planned lift
+                    log(event="lift_from_here_fail", error=str(e)[:160])
             if w["name"] in LIFT_NAMES:
                 skip = lift_start(st["traj"], tg)
                 if skip:
@@ -519,6 +546,16 @@ def step(req):
             st["traj"], st["k"], st["n"], st["alt_used"] = done + w["alt"], 0, 1, True
             log(event="approach_stall", i=st["i"], jerr=jerr, back=len(done), alt=len(w["alt"]))
             adv = False
+        ps = w.get("push_stop")
+        if ps and not adv:
+            o = (tg.get("objects") or {}).get(ps.get("obj"))
+            if o is not None:
+                ow = bp + Rb @ np.array(o, float)
+                prog = float((ow[:2] - np.asarray(ps["goal"], float)) @ np.asarray(ps["dir"], float))
+                if prog >= -float(ps["tol"]):          # the object is at its goal: stop pushing
+                    st["jhold"] = np.array(q, float) if len(q) == 14 else st["jhold"]
+                    st["k"], adv, st["push_stopped"] = len(traj), True, True
+                    log(event="push_stop", i=st["i"], n=st["n"], prog_cm=round(prog * 100, 1))
         carried = st["held_obj"] or (st["grasp_obj"] if st["grip"] == a.closed else None)
         # held_obj is never set while a grasp object is armed (the grip branch above arms the miss check first), so the
         # touchdown also uses the object of the last descend with the jaw closed (12-09: no touchdown event in any

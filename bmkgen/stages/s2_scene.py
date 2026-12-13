@@ -114,7 +114,9 @@ def run(ctx) -> dict:
                        "s2 / s5 still plan on them, the simulator does not collide with them (objects fall through); set "
                        "scene.enable_collisions: true (s6 turns them on in the per-task scene wrapper)", source="code",
                        blocking=True, evidence={"count": n_off})
-    res = analyse(geo, ray_res=rules.SURFACE_RAY_GRID_M, nav_res=rules.NAV_GRID_M, log=ctx.log)
+    # scene.min_walkable_m2 (12-09 sr33 8F meeting room: 0.71 m2 between table and chairs, enough to stand at the table)
+    res = analyse(geo, ray_res=rules.SURFACE_RAY_GRID_M, nav_res=rules.NAV_GRID_M, log=ctx.log,
+                  min_walk_m2=float(sc.get("min_walkable_m2", 1.0)))
     ctx.log(f"[s2] analysis done [{time.time() - t0:.1f}s]")
 
     # ---- names
@@ -374,6 +376,8 @@ def raster_hits(T: np.ndarray, x0: float, y0: float, res: float, nx: int, ny: in
         out_z.append(z[ins])
         out_n.append(nzu[tt][ti][ins])
         start = stop
+    if not out_c:                                   # no triangle covers a ray-grid cell (12-09 laundry: a thin object)
+        return np.zeros(0, np.int64), np.zeros(0), np.zeros(0)
     c, z, n = np.concatenate(out_c), np.concatenate(out_z), np.concatenate(out_n)
     # a ray through a shared edge / vertex hits both triangles: drop the duplicate
     o = np.lexsort((z, c))
@@ -449,7 +453,7 @@ def mask_components(mask, conn8=False):
 
 
 # ----------------------------------------------------------------------------- analysis
-def analyse(geo: dict, ray_res: float = 0.02, nav_res: float = 0.05, log=print) -> dict:
+def analyse(geo: dict, ray_res: float = 0.02, nav_res: float = 0.05, log=print, min_walk_m2: float = 1.0) -> dict:
     from scipy import ndimage, sparse
     from scipy.sparse.csgraph import connected_components
     S = geo["static"]
@@ -623,7 +627,7 @@ def analyse(geo: dict, ray_res: float = 0.02, nav_res: float = 0.05, log=print) 
         g = mask_to_geom(m_, grid.origin[0], grid.origin[1], nav_res, simplify=0.02)
         comps.append({"label": L, "area": a, "polygon": largest_exterior(g)})
     comps.sort(key=lambda c: -c["area"])
-    walkable = [c["polygon"] for c in comps if c["area"] >= 1.0]
+    walkable = [c["polygon"] for c in comps if c["area"] >= min_walk_m2]
 
     # ---- keep task surfaces: shelf layers anywhere in range, others within TASK_Z_RANGE; next to walkable floor
     from shapely.geometry import Polygon as _Poly

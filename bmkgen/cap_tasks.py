@@ -497,7 +497,8 @@ def _place_items(S, src, st, aids, removed, polys=(), taken=()):
     """items in the stance sector, clear of the given footprints (containers) and of each other"""
     S5 = _S5()
     w = S.w
-    region = w.free_region(src, removed).intersection(S5._sector(st[:2], st[2], r=ITEM_ZONE_R, ang=ITEM_ZONE_DEG))
+    zr = tuple(w.cfg["zone_r"]) if w.cfg.get("zone_r") else ITEM_ZONE_R   # layout.zone_r (12-09)
+    region = w.free_region(src, removed).intersection(S5._sector(st[:2], st[2], r=zr, ang=ITEM_ZONE_DEG))
     out, taken = [], list(taken)
     for aid in aids:
         a = w.asset(aid)
@@ -782,9 +783,9 @@ def _s_cloth_put(S, tp):
     yaw = st[2] + math.pi / 2 + math.radians(float(S.rng.uniform(-CLOTH_YAW_JITTER_DEG, CLOTH_YAW_JITTER_DEG)))
     # both inside the right arm's top-down reach (tools/cloth_reachmap.py, waist leant -0.45: base y -0.40 .. 0.05):
     # the towel ahead, the container on the right of it
-    tpl, tpoly = _place_rect(S, src, st, tid, removed, _box_zone(st, CLOTH_FWD, CLOTH_LAT), yaw, edge=0.03)
+    tpl, tpoly = _place_rect(S, src, st, tid, removed, _box_zone(st, (CLOTH_FWD[0], float((w.ctx.p.raw.get("layout") or {}).get("cloth_fwd_max", CLOTH_FWD[1]))), CLOTH_LAT), yaw, edge=0.03)
     cyaw = st[2] + math.radians(float(S.rng.uniform(-10, 10))) + (math.pi / 2 if ca.size[0] > ca.size[1] else 0.0)
-    cpl, cpoly = _place_rect(S, src, st, cid, removed, _box_zone(st, CONT_FWD, CONT_LAT), cyaw, avoid=[tpoly])
+    cpl, cpoly = _place_rect(S, src, st, cid, removed, _box_zone(st, (CONT_FWD[0], float((w.ctx.p.raw.get("layout") or {}).get("cont_fwd_max", CONT_FWD[1]))), CONT_LAT), cyaw, avoid=[tpoly])
     top = tpl.xyz[2] + float(ta.lo[2])
     tgt = _container_target(S, ca, cpl)
     # reach prefilter on the pinch only: the release above the container is decided by the genie IK check (s5 verify)
@@ -810,7 +811,9 @@ def _s_cloth_flat(S, tp):
     yaw = st[2] + math.pi / 2 + math.radians(float(S.rng.uniform(-CLOTH_YAW_JITTER_DEG, CLOTH_YAW_JITTER_DEG)))
     # >= CLOTH_FOLD_EDGE_M from the table edges: the fold drags the bottom layer towards the robot (12-05 L0: the near
     # edge lay 0-3 cm from the edge, went over it and the towel slid onto the floor)
-    tpl, _ = _place_rect(S, src, st, tid, removed, S5._sector(st[:2], st[2], r=(0.58, 0.70), ang=22.0), yaw, edge=CLOTH_FOLD_EDGE_M)
+    # towel centre 0.48-0.70 m out: the far pinches of a fold on a tall table are out of top-down reach at 0.58+ (12-10 sr33
+    # DFM-2: 0 of 1500 layouts; 10 cm closer plans), the s5 host fold check (reach_check.cloth_fold) drops the far ones
+    tpl, _ = _place_rect(S, src, st, tid, removed, S5._sector(st[:2], st[2], r=(0.48, 0.70), ang=22.0), yaw, edge=CLOTH_FOLD_EDGE_M)
     top = tpl.xyz[2] + float(ta.lo[2])
     hx, hy = float(ta.size[0]) / 2, float(ta.size[1]) / 2
     c, s_ = math.cos(math.radians(tpl.yaw_deg)), math.sin(math.radians(tpl.yaw_deg))
@@ -1002,7 +1005,7 @@ def _irm_place_and_stance(S, src, aid, removed, tries=40, kind="grasp"):
     raise S5.SampleError(f"no IRM stance for {aid} on {src.name}")
 
 
-def _face_stance(S, src, aid, removed, tries=60, face=True):
+def _face_stance(S, src, aid, removed, tries=60, face=True, dist=None):
     """nav_goto on surfaces without a stance candidate: the item anywhere on the free surface, the robot base on the main
     walkable area 0.05-0.55 m beyond its front edge distance, facing the item, footprint clear of the scene. Navigation
     needs no arm reach, so no IRM (the IRM found no grasp / place stance at the middle gondola and shelf 1)."""
@@ -1018,7 +1021,10 @@ def _face_stance(S, src, aid, removed, tries=60, face=True):
             break
         for _ in range(30):
             ang = float(S.rng.uniform(-math.pi, math.pi))
-            r = a.radius + front + float(S.rng.uniform(0.10, 0.60))
+            # dist (bind.face_dist, nav_point only, 12-09 gym: both small tables against the wall): stop this far beyond the
+            # front edge distance instead, on open floor facing the landmark; the GOTO_DIST_M reach check is then skipped
+            lo_d, hi_d = dist or (0.10, 0.60)
+            r = a.radius + front + float(S.rng.uniform(lo_d, hi_d))
             q = (p[0] + r * math.cos(ang), p[1] + r * math.sin(ang))
             yaw = math.atan2(p[1] - q[1], p[0] - q[0])
             if not face:                  # side-on to the item (along a narrow aisle): the card checks no heading
@@ -1027,7 +1033,7 @@ def _face_stance(S, src, aid, removed, tries=60, face=True):
                 continue
             if w.grid.rect_clearance(q, yaw, w.fp) < rules.ROBOT_START_CLEARANCE_M + 0.03:
                 continue
-            if max(math.hypot(p[0] - q[0], p[1] - q[1]) - a.radius, 0.0) > GOTO_DIST_M:
+            if dist is None and max(math.hypot(p[0] - q[0], p[1] - q[1]) - a.radius, 0.0) > GOTO_DIST_M:
                 continue
             z = w.plane_z(src, p) - a.lo[2] + 0.002
             pl = S5.Placement(S.uprim(aid), aid, (round(p[0], 4), round(p[1], 4), round(z, 4)),
@@ -1072,7 +1078,9 @@ def _s_goto(S, tp):
         st = S.stance(src, need_area=_need(S, [mark] + distract), removed=removed, radius=min(rmax, 0.06))
         plc = _place_items(S, src, st, [mark], removed)
     except S5.SampleError:
-        pl, st = _face_stance(S, src, mark, removed, face=b.get("face", True))
+        fd = b.get("face_dist") if tp.get("point") else None
+        pl, st = _face_stance(S, src, mark, removed, face=b.get("face", True),
+                              dist=tuple(float(v) for v in fd) if fd else None)
         plc = [pl]
     m = plc[0]
     a = w.asset(mark)
@@ -1292,6 +1300,26 @@ def _s_pick_in(S, tp):
     order = list(range(len(inside)))
     S.rng.shuffle(order)
     pts = _inside_points(S, ca, cpl, len(inside))
+    if S.oriented:                 # layout.oriented_place (12-10 sr33 GRS-2): the items in the half towards the robot -
+        # the basket centre lands ~0.70 m ahead, the end of the G2 top-down reach
+        np_ = _np()
+        toward = np_.array(st[:2], float) - np_.array(cpl.xyz[:2], float)
+        toward = toward / max(1e-9, float(np_.linalg.norm(toward)))
+        sh = 0.25 * float(min(ca.size[0], ca.size[1]))
+        pts = [np_.asarray(q, float)[:2] + toward * sh for q in pts]
+        # 12-10: the shift put the last of three shakes into the basket wall (spread along the shift) -> each point is
+        # clamped to the inner box less the item's half width + 1 cm, in the container frame
+        lo_i, hi_i = _box_of(ca)
+        Rc = S5._rot(math.radians(cpl.yaw_deg))
+        c0 = np_.asarray(cpl.xyz[:2], float)
+        for k, x in enumerate([inside[i] for i in order]):
+            a = w.asset(x)
+            m = 0.5 * float(max(a.size[0], a.size[1])) + 0.01
+            loc = Rc.T @ (pts[k] - c0)
+            for j in (0, 1):
+                lo_j, hi_j = float(lo_i[j]) + m, float(hi_i[j]) - m
+                loc[j] = (lo_j + hi_j) / 2 if lo_j > hi_j else min(max(loc[j], lo_j), hi_j)
+            pts[k] = Rc @ loc + c0
     lo_box, _ = _box_of(ca)
     plc = [cpl]
     for k, idx in enumerate(order):

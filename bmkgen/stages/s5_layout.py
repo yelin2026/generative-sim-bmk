@@ -70,8 +70,10 @@ N_TRY = 120                      # sampling attempts per task
 CHECK_ORDER = ("reach", "nav", "clearance", "judge_t0", "robust")
 ZONE_R = (0.40, 0.70)            # objects are sampled in this ring in front of the stance ...
 ZONE_ANG_DEG = 60.0              # ... within +-this of the stance heading
+ORIENT_JITTER_DEG = 10.0         # layout.oriented_place: item yaw jitter about the short-side-to-robot pose
 MW_STANCE_M = (0.75, 0.90)       # base centre to microwave centre along the door normal (G2 0.823, G1 0.87)
 MW_HANDLE_SHIFT_M = (0.0, 0.10)
+ART_INSET_M = (0.06, 0.30)       # door face of an articulated object back from the support edge (drawn per layout)
 FLOOR_ART_DRAWS = 400            # floor spots tried for a fridge-like asset
 FLOOR_ART_CLEAR_M = 0.03         # its footprint vs the static scene
 FLOOR_ART_BACK_PROBE_M = 0.20    # clearance of the footprint moved this far back: small = backed against a wall
@@ -126,6 +128,28 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #                     draws, lowered to feas_loo x the lowest leave-one-out rank of a passing draw (weak features skip
 #                     little); a feas_eps share of seeds is always plan-checked (exploration). Labels are appended to
 #                     artifacts/s5_feas/<task>.jsonl; feas_warm also trains from that file (earlier runs)
+#   ik_seed_lib       plan check: seed each grasp candidate's IK with this many nearest configurations of the arm's
+#                     FK sample library (bmkgen/reach_check.py lib_seeds, the seeding bmkgen/irm.py already used)
+#                     instead of 240 uniform random seeds; 0 = the planner's random seeds. That one call is 60-75 %
+#                     of all s5 IK rows (12-12 profile: 480 rows x 57 of 500 calls on nine_art_mw) and the fused
+#                     kernel is 42 % of the plan check's CPU. 12-12 A/B (tools/plan_check_agree.py): over 103 layouts
+#                     of nine_art_mw / nine_grs / nine_cart_plc1 / nine_fine / feas1_mobile_fetch, 96 seeds left every
+#                     verdict unchanged at 21-47 % less CPU (IK rows -70 to -90 %); the wider kosmo_teahouse run (235
+#                     accepted layouts + 346 draws, 1327 -> 832 s CPU, x1.6) then showed it is NOT verdict-neutral:
+#                     568/581 agree, 9 verdicts turn reject -> accept (mostly carry / drive - the library seeds find a
+#                     grasp branch the random ones missed) and 4 turn accept -> reject. Both directions are search
+#                     coverage, not a looser test - the check only ever accepts a branch that passes every geometric
+#                     test - so a flip to accept removes a false rejection and a flip to reject costs one redraw.
+#                     The plan check itself is deterministic (581/581 over two runs of the same code), so the churn is
+#                     the seed set, not noise. At 48 and 24 seeds 2 / 3 of 41 verdicts flip, so 96 is the value used.
+#                     Unset (the default) means IK_SEED_LIB_G2 on a G2 card and 0 on every other robot: over 13
+#                     projects / ~2600 plan checks with their rejected draws (12-12) the saving is a G2 one (x1.2
+#                     nine_slot, x1.6 feas5, x1.8 kosmo / hri1, x1.9 liq1 / cap_teahouse_bim, x2.0 nine_fine), while
+#                     G1 (x1.0 grs, x0.8 cart_plc1) and R1 Pro (x1.0 grs2, x0.9 plc2) only ever lost time, at
+#                     identical verdicts. Set it per project to override either way
+#   ik_seed_rand      uniform random seeds kept alongside the library ones (0 = none; see reach_check.SEED_RAND for
+#                     what they buy back)
+#   ik_seed_gate_m    optional unreachable-candidate gate on that query (0 = off, see reach_check.SEED_GATE_M)
 #   ik_backend        IK backend of the s5 plan checks (bmkgen/kin_fast.py: cpu = fused C++ build, numpy, cuda, auto);
 #                     env BMKGEN_IK wins; restored after s5 so later stages keep theirs (12-08 combined A/B with
 #                     feas_prior on: s5 wall 1500 -> 835 s over plc3/grs3/slot/hri, same layouts)
@@ -134,6 +158,15 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #                     (no IK needed) and the holding drive legs (base + idle arm) are swept against the scene with the
 #                     same thresholds; a block that must fail is rejected without IK and replanned as before
 #                     (default on; 12-08 A/B, same accepted layouts: CPU grs3 -42 %, plc3 -60 %, slot -27 %, hri -11 %)
+#   cand_prefilter    candidate pre-filter (World.fit_surfaces, after BEHAVIOR-1K's _filter_object_scope): a template that
+#                     picks a support surface at random tests every candidate ONCE per task - can the asset stand on it
+#                     at any (stance, inset) at all - and the draws then sample only among the survivors. Before, every
+#                     draw rediscovered the same geometric fact ("<asset> does not fit on <surface>"); 12-10 hinge runs
+#                     spent 532 draws on it (def_nine_art_mw 328 of 750). No survivor -> the task fails at once with
+#                     "fits on no candidate surface" instead of burning n_try draws
+#   fit_retries       in-draw local resample (after Sceniris's "only resample the failed env"): when the drawn
+#                     (stance, inset) of an articulated support does not fit, redraw just those two up to this many
+#                     times instead of throwing the whole draw away (0 = off, the old one-shot behaviour)
 #   constraint_gen    cart templates (shelf_to_cart, cart_to_surface) draw two near stances only when the turn
 #                     between them clears the scene (bmkgen/s5_constraints.py: drive envelope, yaw profiles and threshold
 #                     of the plan check); constraint_raw_share of the draws (seeded) stay unconstrained. The cart park gap
@@ -149,8 +182,14 @@ PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported"
                  "plan_prior_min_acc": 3, "plan_prior_share": 0.75,
                  "feas_prior": True, "feas_warm": False, "feas_q": 0.5, "feas_eps": 0.15, "feas_min_pos": 3,
                  "feas_min_n": 100, "feas_refit": 25, "feas_l2": 1.0, "feas_loo": 0.8,
-                 "plan_precheck": True,
-                 "constraint_gen": True, "constraint_raw_share": 0.15, "ik_backend": "cpu"}
+                 "plan_precheck": True, "cand_prefilter": True, "fit_retries": 8,
+                 "constraint_gen": True, "constraint_raw_share": 0.15, "ik_backend": "cpu",
+                 "ik_seed_lib": None, "ik_seed_rand": 0, "ik_seed_gate_m": 0.0}
+IK_SEED_LIB_G2 = 96              # layout.ik_seed_lib None = this on a G2 card, 0 on any other robot. 12-12, 13 projects
+                                 # / ~2600 plan checks incl. rejected draws: the FK library seeds pay off on the G2
+                                 # (x1.2 nine_slot .. x2.0 nine_fine) and not elsewhere - G1 x1.0 / x0.8, R1 Pro x1.0 /
+                                 # x0.9, same verdicts throughout. Their nearest library configurations seem to crowd
+                                 # into one branch, so the replans cost more than the IK rows save.
 IRM_TEMPLATES = ("pick_place", "fetch_from_shelf")
 IRM_TOP = 3                      # the sampler picks one of the best IRM_TOP stances at random (layout diversity)
 IRM_SCENE_TOP = 12               # stances ranked by the IRM that get the scene-clearance test per query
@@ -321,6 +360,7 @@ class World:
         self._stances: Dict[str, list] = {}
         self._dfield: Dict[tuple, np.ndarray] = {}
         self._free: Dict[tuple, Any] = {}
+        self._fitc: Dict[tuple, Any] = {}
         self._main = None
         self.reach_model = "fallback"
         try:
@@ -331,6 +371,10 @@ class World:
             pass
         # planner model (bmkgen/primitives.py expand): one arm, waist pinned at the init body_state
         self.cfg = dict(PLAN_DEFAULTS, **((getattr(ctx.p, "raw", None) or {}).get("layout") or {}))
+        if self.cfg.get("zone_r"):                     # layout.zone_r [lo, hi] m (12-09: long items on a table the stance keeps 0.49 m off)
+            self.zone_r = tuple(float(v) for v in self.cfg["zone_r"])
+        if self.cfg.get("zone_ang"):                   # layout.zone_ang deg (same)
+            self.zone_ang = float(self.cfg["zone_ang"])
         # layouts drawn per task: project layout.per_task, default rules.LAYOUTS_SAMPLED (8): the BMK takes the first
         # accept.bmk_layouts (5) that pass s8, the rest are reserves the batch only runs when a layout fails (oracle.enough)
         rules.LAYOUTS_PER_TASK = int(self.cfg.get("per_task") or rules.LAYOUTS_SAMPLED)
@@ -382,12 +426,27 @@ class World:
                     pass
         return self._metas
 
+    def ik_seed_lib(self) -> int:
+        """layout.ik_seed_lib: FK-library IK seeds per grasp candidate, 0 = the planner's 240 uniform random seeds.
+        Unset (None) means IK_SEED_LIB_G2 on a G2 card and 0 on every other robot, where it was measured not to pay."""
+        v = os.environ.get("BMKGEN_IK_SEED_LIB")
+        v = int(v) if v not in (None, "") else self.cfg.get("ik_seed_lib")
+        if v is None:
+            v = IK_SEED_LIB_G2 if getattr(self.card, "root_prim", "") == "/genie" else 0
+        return int(v)
+
     def planner(self):
         if self._planner is None:
             from .. import reach_check
             st = self.rc["init_state"]
             self._planner = reach_check.HostPlanner(self.card, self.rc["arm"], st["body_state"], st["init_arm"],
-                                                    scene=self.scene(), precheck=bool(self.cfg.get("plan_precheck")))
+                                                    scene=self.scene(), precheck=bool(self.cfg.get("plan_precheck")),
+                                                    seed_lib=self.ik_seed_lib(),
+                                                    seed_gate_m=float(os.environ.get("BMKGEN_IK_SEED_GATE")
+                                                                      or self.cfg.get("ik_seed_gate_m")
+                                                                      or reach_check.SEED_GATE_M),
+                                                    seed_rand=int(os.environ.get("BMKGEN_IK_SEED_RAND")
+                                                                  or self.cfg.get("ik_seed_rand") or 0))
         return self._planner
 
     def scene(self):
@@ -454,18 +513,22 @@ class World:
         if key in self._shelf_info:
             return self._shelf_info[key]
         res = None
+        hr_max = float(self.cfg.get("shelf_headroom_m", rules.SHELF_HEADROOM_M))   # layout knob, default rules
         for s in self.meta.surfaces:
             if s.kind != "shelf" or abs(s.top_z - bottom_z) > 0.03:
                 continue
             P = Polygon(s.polygon)
             if not P.buffer(0.02).contains(Point(xy)):
                 continue
-            above = [t.top_z - s.top_z for t in self.meta.surfaces if s.top_z + 0.05 < t.top_z < s.top_z + rules.SHELF_HEADROOM_M
+            above = [t.top_z - s.top_z for t in self.meta.surfaces if s.top_z + 0.05 < t.top_z < s.top_z + hr_max
                      and Polygon(t.polygon).intersection(P).area > 0.3 * P.area]
             if not above:
                 break
             best = None
-            pts = list(s.polygon)
+            # simplified outline: scanned layers have staircase outlines (S08 lobby: 410 vertices, ~3 cm steps along a
+            # diagonal front) whose short axis-aligned steps pass right by the item (front_d ~0 for every spot)
+            Ps = P.simplify(0.04, preserve_topology=True)
+            pts = list(Ps.exterior.coords)[:-1] if Ps.geom_type == "Polygon" and len(Ps.exterior.coords) > 3 else list(s.polygon)
             for a, b in zip(pts, pts[1:] + pts[:1]):
                 dx, dy = b[0] - a[0], b[1] - a[1]
                 L = math.hypot(dx, dy)
@@ -505,6 +568,13 @@ class World:
     def surface(self, name, hints=None) -> Surface:
         for s in self.meta.surfaces:
             if s.name == name:
+                return s
+        # s2 lets the LLM name surfaces (name_surfaces), so the same table is "S03" with the LLM off and
+        # "conference_table" with it on. A project binds src: S03 and keeps working only until s2 re-runs -- 12-12,
+        # adding two assets to dt_cloth_in re-ran s1b, which re-ran s2, and every draw died on "surface 'S03' not in
+        # scene_meta" with the layout untouched. The code id is the stable key and s2 already stores it.
+        for s in self.meta.surfaces:
+            if str(((self.extra.get("surfaces") or {}).get(s.name) or {}).get("id") or "") == name:
                 return s
         h = (hints or {}).get(name)
         if h:
@@ -556,6 +626,33 @@ class World:
                 g = g.difference(bad.buffer(rules.SUPPORT_CELL_PAD_M))
         return g.buffer(0)
 
+    def fit_surfaces(self, a, cands, f_loc, removed=(), insets=ART_INSET_M, n=5):
+        """layout.cand_prefilter: the candidate surfaces `a` can stand on at all, as _open_articulated places it -
+        tested once per (asset, candidate set) and cached. BEHAVIOR-1K filters a task's candidate parents the same way
+        (_filter_object_scope: try the predicate once per candidate, drop the ones that can never satisfy it)."""
+        key = (a.id, tuple(s.name for s in cands), tuple(sorted(removed)))
+        if key in self._fitc:
+            return self._fitc[key]
+        keep = []
+        for s in cands:
+            st = self.stances(s)
+            if not st:
+                continue
+            region = self.free_region(s, removed)
+            ok = False
+            for q in st:
+                for ins in np.linspace(insets[0], insets[1], n):
+                    c, yaw, _ = _art_pose(q, f_loc, a, float(ins))
+                    if _art_fits(region, c, yaw, a):
+                        ok = True
+                        break
+                if ok:
+                    break
+            if ok:
+                keep.append(s)
+        self._fitc[key] = keep
+        return keep
+
     def scene_prims_of(self, aid) -> List[str]:
         return [o.prim for o in self.meta.objects if o.asset_id == aid]
 
@@ -580,6 +677,12 @@ class World:
                 lo, hi, handle, front, slide, grip_d = _usd_info(self.ctx.local(path))
             except Exception as e:  # noqa: BLE001
                 self.ctx.log(f"[s5] bbox of {aid} from {path} failed: {e}")
+        # project assets[].art_handle {handle: [x, y, z], front: [x, y]} (asset frame, m): the door to open on a run of
+        # doors (12-09 tea-room base cabinets: no pull prim, the first door at the wall end gave front -x)
+        ah = next((a.get("art_handle") for a in (self.ctx.p.assets or []) if a.get("id") == aid and a.get("art_handle")), None)
+        if ah:
+            handle = np.asarray(ah["handle"], float)
+            front = tuple(float(v) for v in ah["front"][:2])
         if meta is not None and any(meta.size_m):
             sz = np.asarray(meta.size_m, float)
             if lo is None:
@@ -596,6 +699,7 @@ class World:
                      "source": "default"}
         info = AssetInfo(aid, lo, hi, cat, inner, handle, front, slide)
         info.grip_d = float(grip_d or 0.0)
+        info.sweep = (ah or {}).get("sweep") if path else None   # art_handle.sweep {hinge: [x, y], width: m}: one door of a run
         self.assets[aid] = info
         return info
 
@@ -807,6 +911,23 @@ def _door_handle(st, root, lo, hi, mpu):
 
 
 # ============================================================================= helpers
+def _art_pose(q, f_loc, a, inset: float):
+    """(centre, yaw, outward normal) of an articulated object placed at stance `q` with its door face `inset` m back
+    from the surface edge - the placement _open_articulated draws, as a function so the pre-filter uses the same one"""
+    n = -np.array([math.cos(q["yaw"]), math.sin(q["yaw"])])
+    depth = float(abs(np.dot(f_loc, (a.hi - a.lo)[:2])) / 2)
+    center = np.asarray(q["edge_xy"]) - n * (depth + inset)
+    yaw = math.atan2(n[1], n[0]) - math.atan2(f_loc[1], f_loc[0])
+    yaw = (yaw + math.pi) % (2 * math.pi) - math.pi
+    return center, yaw, n
+
+
+def _art_fits(region, center, yaw, a) -> bool:
+    """the object's footprint is inside the surface's free region (the test _open_articulated rejects a draw on)"""
+    return bool(region.buffer(0.75 * rules.SURFACE_RAY_GRID_M).contains(
+        rect_poly(center, yaw, a.lo, a.hi).buffer(0.01)))
+
+
 def _sector(xy, yaw, r=ZONE_R, ang=ZONE_ANG_DEG):
     from shapely.geometry import Polygon
     a = np.radians(np.linspace(-ang, ang, 25)) + yaw
@@ -935,6 +1056,15 @@ class Sampler:
         for aid in aids:
             a = self.w.asset(aid)
             r = a.radius
+            if self.oriented:
+                p, yaw = self._oriented_spot(a, region, zone, stance, taken)
+                if p is None:
+                    raise SampleError(f"no free spot for {aid} on {s.name} (oriented)")
+                z = self.w.plane_z(s, p) - a.lo[2] + 0.002
+                prim = prims[len(out)] if prims else self.uprim(aid)
+                out.append(Placement(prim, aid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(yaw, 2), s.name))
+                taken.append((p, r))
+                continue
             reg = region.buffer(-(r + rules.PLACE_EDGE_MARGIN_M)).intersection(zone)
             for (q, rq) in taken:
                 reg = reg.difference(_pt(q).buffer(r + rq + rules.OBJECT_GAP_M))
@@ -947,6 +1077,39 @@ class Sampler:
             out.append(Placement(prim, aid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(yaw, 2), s.name))
             taken.append((p, r))
         return out
+
+    @property
+    def oriented(self) -> bool:
+        """layout.oriented_place (12-10 sr33): items stand with their short footprint side towards the stance and are
+        kept on the table by their rectangle, not their circumscribed circle. The G2 base centre stays >= 0.49 m off
+        the edge and its top-down reach ends ~0.70 m ahead (tools/cloth_reachmap.py), so the circle buffer of a 21 x 5 cm
+        price tag (r 0.11) left a 0.06 m band and a 47 x 40 cm basket (r 0.31) none"""
+        return bool(self.w.cfg.get("oriented_place"))
+
+    def eff_radius(self, a) -> float:
+        """edge buffer of an item: half its short side when oriented, else its circumscribed radius"""
+        return 0.5 * float(min(a.size[0], a.size[1])) if self.oriented else a.radius
+
+    def oriented_yaw(self, a, stance) -> float:
+        """item yaw (deg) with its short footprint axis along the stance heading (+-ORIENT_JITTER_DEG, either way round)"""
+        base = math.degrees(stance[2]) + (0.0 if a.size[0] <= a.size[1] else 90.0)
+        return float(base + (180.0 if self.rng.random() < 0.5 else 0.0) + self.rng.uniform(-ORIENT_JITTER_DEG, ORIENT_JITTER_DEG))
+
+    def _oriented_spot(self, a, region, zone, stance, taken, tries=60):
+        """(xy, yaw) of an oriented item inside region (its rectangle) with its centre in zone, clear of taken"""
+        m = rules.PLACE_EDGE_MARGIN_M
+        reg = region.buffer(-(self.eff_radius(a) + m)).intersection(zone)
+        for (q, rq) in taken:
+            reg = reg.difference(_pt(q).buffer(a.radius + rq + rules.OBJECT_GAP_M))
+        inner = region.buffer(-m + 1e-6)
+        for _ in range(tries):
+            p = _sample_point(self.rng, reg)
+            if p is None:
+                return None, None
+            yaw = self.oriented_yaw(a, stance)
+            if inner.contains(rect_poly(p, math.radians(yaw), a.lo, a.hi)):
+                return p, yaw
+        return None, None
 
     def start_for(self, goal_xy, fp=None, grid=None, cart=None, dist=None):
         """aisle point MIN_NAV+ of geodesic path from goal (or `dist` = (lo, hi) m), facing along the path"""
@@ -1002,13 +1165,14 @@ class Sampler:
         aid = self.b["obj"]
         a = self.w.asset(aid)
         removed = self.w.scene_prims_of(aid)
-        st1 = self.stance(src, need_area=0.005, removed=removed, radius=a.radius)
+        st1 = self.stance(src, need_area=0.005, removed=removed, radius=self.eff_radius(a))
         plc = self.place_objs(src, st1, [aid], removed)
         if self.t.requires_mobile:
             st2 = self.stance(dst, need_area=0.005, removed=removed, radius=a.radius)
         else:
             st2 = st1
-        region = self.w.free_region(dst, removed).buffer(-(a.radius + rules.PLACE_EDGE_MARGIN_M)).intersection(_sector(st2[:2], st2[2], self.w.zone_r, self.w.zone_ang))
+        rg = self.eff_radius(a) if (self.oriented and st2 is st1) else a.radius
+        region = self.w.free_region(dst, removed).buffer(-(rg + rules.PLACE_EDGE_MARGIN_M)).intersection(_sector(st2[:2], st2[2], self.w.zone_r, self.w.zone_ang))
         if dst.name == src.name:
             region = region.difference(_pt(plc[0].xyz[:2]).buffer(0.30))
         g = _sample_point(self.rng, region)
@@ -1325,7 +1489,7 @@ class Sampler:
         aid = self.b["art"]
         a = self.w.asset(aid)
         prims = self.w.scene_prims_of(aid)
-        if a.on_floor and not prims:
+        if a.on_floor and not prims and not self.w.cfg.get("art_on_counter"):   # layout.art_on_counter (12-09 mini fridge 0.53 m on the hotel counter)
             return self._open_floor_art(aid, a)
         sup = None
         if prims:
@@ -1333,10 +1497,18 @@ class Sampler:
             sup = o.get("support")
         # its own support (where the scene has it) and every table / counter at 0.6-1.0 m (hand-made L1-L4: booth tables)
         cands = [s for s in self.w.meta.surfaces if s.name == sup or (s.kind in ("counter", "table") and 0.6 <= s.top_z - self.w.meta.floor_z <= 1.0)]
+        if self.w.cfg.get("art_support") and not prims:   # layout.art_support: the support it stands on (12-10 sr33 ART-5:
+            # a 0.89 m fridge on a 0.6 m table puts its handles at 1.1-1.2 m, no bending; the 0.6-1.0 m band picks higher ones)
+            cands = [s for s in self.w.meta.surfaces if s.name == self.w.cfg["art_support"]]
         if not cands:
             raise SampleError(f"no counter for {aid}")
         f_loc = a.front
         in_place = bool(self.w.cfg.get("art_in_place")) and bool(prims)
+        if not in_place and self.w.cfg.get("cand_prefilter"):   # layout.cand_prefilter: drop candidates it can never
+            fit = self.w.fit_surfaces(a, cands, f_loc, removed=prims)   # stand on, once per task instead of per draw
+            if not fit:
+                raise SampleError(f"{aid} fits on no candidate surface")
+            cands = fit
         if in_place:
             # layout.art_in_place: the scene's own articulated object stays where the scene has it (a scan / 3DGS scene
             # shows it there); the layouts vary the robot stance and start only (SimReady office microwave 12-08)
@@ -1352,13 +1524,18 @@ class Sampler:
             c = self.w.stances(s)
             if not c:
                 raise SampleError(f"no stance at {s.name}")
-            q = c[int(self.rng.integers(len(c)))]
-            n = -np.array([math.cos(q["yaw"]), math.sin(q["yaw"])])        # outward normal at the edge
-            depth = float(abs(np.dot(f_loc, (a.hi - a.lo)[:2])) / 2)
-            inset = float(self.rng.uniform(0.06, 0.30))
-            center = np.asarray(q["edge_xy"]) - n * (depth + inset) - _rot(0) @ [0, 0]
-            yaw = math.atan2(n[1], n[0]) - math.atan2(f_loc[1], f_loc[0])
-            yaw = (yaw + math.pi) % (2 * math.pi) - math.pi
+            # layout.fit_retries: redraw just the stance and the inset while the object hangs off the surface, instead
+            # of throwing the draw away (Sceniris resamples only the instances whose placement failed, not the batch)
+            reg_fit = self.w.free_region(s, prims)
+            center = yaw = n = None
+            for _ in range(1 + max(0, int(self.w.cfg.get("fit_retries") or 0))):
+                q = c[int(self.rng.integers(len(c)))]
+                inset = float(self.rng.uniform(*ART_INSET_M))
+                center, yaw, n = _art_pose(q, f_loc, a, inset)
+                if _art_fits(reg_fit, center, yaw, a):
+                    break
+            else:
+                raise SampleError(f"{aid} does not fit on {s.name}")
         # handle side: lateral sign of the handle in the world
         h = a.handle if a.handle is not None else np.array([0.4 * a.hi[0], a.lo[1], 0.0])
         hw = _rot(yaw) @ h[:2]
@@ -1876,6 +2053,8 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
     for p in L.placements:
         if not p.support or p.support.startswith("/"):
             continue
+        if w.cfg.get("art_in_place") and p.prim in w.scene_prims_of(p.asset_id):
+            continue        # the scene's own articulated object left where it stands (12-09 tea-room chiller: own footprint)
         a = w.asset(p.asset_id)
         try:
             s = w.surface(p.support, task.bindings.get("surface_hints"))
@@ -1884,7 +2063,7 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
             ok = False
             continue
         region = w.free_region(s, moved)
-        poly = rect_poly(p.xyz[:2], math.radians(p.yaw_deg), a.lo, a.hi) if a.handle is not None or a.size[0] > 0.2 else _pt(p.xyz[:2]).buffer(a.radius)
+        poly = rect_poly(p.xyz[:2], math.radians(p.yaw_deg), a.lo, a.hi) if a.handle is not None or a.size[0] > 0.2 or w.cfg.get("oriented_place") else _pt(p.xyz[:2]).buffer(a.radius)   # oriented_place: its rectangle (the circle failed every edge-near price tag, 12-10)
         inside = region.buffer(1e-6).contains(poly.buffer(rules.PLACE_EDGE_MARGIN_M if a.radius < 0.15 else 0.01))
         cl[f"place:{p.prim}"] = bool(inside)
         ok &= inside
@@ -1905,7 +2084,8 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
             if prim in moved or prim == mw.prim:
                 continue
             from shapely.geometry import box
-            if o["bbox_hi"][2] > mw.xyz[2] - 0.15 and box(o["bbox_lo"][0], o["bbox_lo"][1], o["bbox_hi"][0], o["bbox_hi"][1]).intersects(sweep):
+            if (o["bbox_hi"][2] > mw.xyz[2] - 0.15 and o["bbox_lo"][2] < mw.xyz[2] + float(a.hi[2])    # 12-09: above the door top = clear
+                    and box(o["bbox_lo"][0], o["bbox_lo"][1], o["bbox_hi"][0], o["bbox_hi"][1]).intersects(sweep)):
                 hit.append(prim)
         cl["door_sweep_blocked_by"] = hit
         ok &= not hit
@@ -1916,7 +2096,7 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
 
     # ---------------- robust
     fails, n = [], 0
-    d, dy = rules.ROBUST_PERTURB_M, rules.ROBUST_PERTURB_DEG
+    d, dy = rules.ROBUST_PERTURB_M, float(w.cfg.get("robust_perturb_deg", rules.ROBUST_PERTURB_DEG))   # layout.robust_perturb_deg (12-09: a counter appliance)
     perts = [(d, 0, 0), (-d, 0, 0), (0, d, 0), (0, -d, 0), (0, 0, dy), (0, 0, -dy)]
     for prim in list(plc) + [k for k, f in floor.items() if not f.get("held") and not f.get("fixed")]:   # fixed: never moves
         for (px, py, pyaw) in perts:
@@ -1993,6 +2173,10 @@ def _door_sweep(mw: Placement, a: AssetInfo, door: dict):
     cen = (a.hi + a.lo)[:2] / 2
     hinge = cen + f * abs(np.dot(f, half)) + lat * hs * abs(np.dot(lat, half))
     R = 2 * abs(np.dot(lat, half)) * 0.95
+    sw = getattr(a, "sweep", None)
+    if sw:            # 12-09: a run of doors (tea-room base cabinets 5.4 m): the opened door's own hinge and width
+        hinge = np.asarray(sw["hinge"][:2], float)
+        R = float(sw["width"]) * 0.95
     pts = [hinge]
     closed = -lat * hs
     for t in np.radians(np.linspace(0, 110, 12)):
@@ -2217,6 +2401,18 @@ def _run(ctx) -> dict:
         sel = {x.strip() for x in os.environ["BMKGEN_S5_TASKS"].split(",") if x.strip()}
         tasks = [t for t in tasks if t.task_id in sel]
     ctx.log(f"[s5] {len(tasks)} tasks from {src}; reach model: {w.reach_model}; footprint {w.fp}")
+    # say it now, not 1500 draws from now: an asset outside the measured envelope fails one draw at a time and every
+    # rejection count blames the sampler instead (12-11/12 dt_cloth_in, a day of it)
+    from .. import asset_fit
+    _rid = str(((ctx.p.raw.get("robot") or {}).get("id")) or "")
+    _strict = str((w.cfg or {}).get("asset_fit", "")).lower() == "strict"
+    for _t in tasks:
+        try:
+            _s = w.surface(_t.bindings.get("src"), (_t.bindings or {}).get("surface_hints") or {})
+        except Exception:
+            continue
+        asset_fit.report(ctx, w, _t, float(_s.top_z), _rid, _strict,
+                         ((ctx.p.raw.get("layout") or {}).get("asset_variants") or {}))
     out = ctx.art / "s5_layout"
     skip = rejected_seeds(ctx, out)          # layouts later stages rejected (repair loop): never drawn again
     key = _input_key(ctx)
@@ -2249,6 +2445,7 @@ def _run(ctx) -> dict:
                 f"{sum(not v['done'] for v in states.values())} tasks ({prev['n_rejected']} rejected layouts)")
     if w.cfg.get("plan_check") and w.plan_model == "g2":
         w.scene()                            # built once before the sampling workers fork
+        _warm_ik(w)                          # IK kernel build + seed library: once here, not in every worker
         w.irm_map()
     _feas_warm(ctx, w, states)
     _fill_all(w, states, list(states), n_workers(w), ctx.log, ctx=ctx)
@@ -2412,6 +2609,26 @@ def rejected_seeds(ctx, out: Path) -> Dict[str, Dict[str, str]]:
 
 _POOL_W: Optional["World"] = None
 _POOL_T: Dict[str, "TaskSpec"] = {}
+
+
+def _warm_ik(w: "World"):
+    """build what every sampling worker would otherwise build itself: the fused IK library (kin_fast, g++ ~2 s) and
+    the planner's FK seed library (~1 s), so the forked children inherit them copy-on-write"""
+    from .. import kin_fast, reach_check
+    try:
+        kin_fast.warm(str(w.cfg.get("ik_backend") or PLAN_DEFAULTS["ik_backend"]))
+    except Exception as e:  # noqa: BLE001
+        w.ctx.log(f"[s5] IK kernel warm-up skipped: {type(e).__name__}: {e}")
+    if w.cfg.get("plan_check") and w.ik_seed_lib():
+        try:
+            pl = w.planner()
+            if pl is not None:
+                import time as _t
+                t0 = _t.time()
+                pl.seed_tree(pl.side)
+                w.ctx.log(f"[s5] IK seed library ({reach_check.SEED_LIB_N} poses) {_t.time() - t0:.1f} s")
+        except Exception as e:  # noqa: BLE001
+            w.ctx.log(f"[s5] IK seed library skipped: {type(e).__name__}: {e}")
 
 
 def n_workers(w: "World") -> int:
@@ -2798,6 +3015,17 @@ def _verify_rounds(ctx, w: World, states: Dict[str, dict]) -> List[dict]:
         if not refill:
             break
         _fill_all(w, states, sorted(refill), n_workers(w), ctx.log, ctx=ctx)
+    else:
+        # the last round's refills were never verified (12-10 sr33 DFM-2: two such layouts went to s8 and failed the
+        # same plan error twice): drop them, the task is short in s5 instead of failing in s8
+        for tid, st in states.items():
+            unv = [L for L in st["acc"] if "verify" not in L.checks]
+            for L in unv:
+                st["acc"].remove(L)
+            if unv:
+                st["rej"]["verify_unchecked"] = st["rej"].get("verify_unchecked", 0) + len(unv)
+                ctx.log(f"[s5] {tid}: {len(unv)} layout(s) from the last refill not verified (verify_rounds "
+                        f"{w.cfg.get('verify_rounds', 3)}): dropped")
     return log
 
 
