@@ -722,7 +722,12 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             steps.append({"op": "door_push", "to": to, "obj": g0.get("obj"), "handle": copy.deepcopy(g0["handle"]),
                           "top_z": top, "bottom_z": float(g0["xyz"][2]) - float(g0["bottom_offset"]), "from_deg": pull if to == "open" else push,
                           "to_deg": push if to == "open" else 0.0,
-                          "on_handle": bool(P.get("close_on_handle", True))})
+                          "on_handle": bool(P.get("close_on_handle", True)),
+                          # lead angle of the close sweep = atan(face / hinge->handle): the fingertips ride this
+                          # far outside the leaf plane so they push it instead of grazing it. A wider door turns
+                          # the same offset into a smaller angle (12-13: 8.3 deg closed mw_hall, 7.0 deg did not
+                          # close the 0.457 m mw_black), so it is per BMK.
+                          "face_m": float(P.get("door_push_face_m", DOOR_PUSH_FACE_M))})
         elif prim == "hold":
             aid = b.get(args[0], args[0])
             s = obj_step(aid, 0)
@@ -2156,12 +2161,13 @@ def door_push_points(s, stance, dz: float = 0.0):
     if float(t @ n) < 0:
         raise PlanError("door push: hinge sign does not open the door outwards")
     t_out = max(0.015, bn - 0.02)
+    face = float(s.get("face_m") or DOOR_PUSH_FACE_M)   # close only: opening already works at the default
     on_handle = False
     if s["to"] == "open":
         off = -DOOR_PUSH_FACE_M
         a0, a1 = float(s["from_deg"]) - DOOR_PUSH_GAP_DEG, float(s["to_deg"])
     else:
-        off = t_out + DOOR_PUSH_FACE_M
+        off = t_out + face
         a0, a1 = float(s["from_deg"]) + DOOR_PUSH_GAP_DEG, float(s["to_deg"]) - DOOR_PUSH_OVER_DEG
         on_handle = bool(s.get("on_handle"))
     # push at the handle height (where a person pushes), never nearer the top of the door than DOOR_PUSH_TOP_M:

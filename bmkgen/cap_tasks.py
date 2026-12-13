@@ -2061,6 +2061,8 @@ def _s_art_put_close(S, tp):
         # grasp on the open door, which fought it and spent the whole episode)
         L.params["close_push"] = bool(b.get("close_push", True)) and no_push
         L.params["close_on_handle"] = bool(b.get("close_on_handle", True))
+        if b.get("door_push_face_m") is not None:   # lead angle of the close sweep, see primitives.door_push_points
+            L.params["door_push_face_m"] = float(b["door_push_face_m"])
         # no_push: one handle arc straight to open_deg; otherwise a short pull and then a fingertip push
         L.params["open_deg"] = float(b.get("open_deg", ART_PUT_OPEN_DEG)) if no_push else float(b.get("pull_deg", ART_PUT_PULL_DEG))
         L.params["push_deg"] = float(b.get("open_deg", ART_PUT_OPEN_DEG))
