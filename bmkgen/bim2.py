@@ -450,6 +450,7 @@ def plan_assist(plan: dict, block: List[dict], stance0, q0, home, log):
 # dustpan: body 0.184 x 0.18 x 0.048, handle 0.10 long x 0.030 wide x 0.012 thick, 3.5 cm above the pan floor).
 PAN_PRE_M = 0.10         # the hand comes down on the handle from this high
 PAN_LIFT_M = 0.07        # ... lifts the pan this far off the table before it travels
+PAN_OUT_M = 0.18        # the pan swings out this far behind the hold pose before it slides in
 PAN_SEEDS = 240
 PAN_BRANCHES = 8
 
@@ -490,7 +491,13 @@ def plan_hold_pan(plan: dict, s: dict, stance0, q0, home, log=print):
         try:
             app = AL.interp(q0, path[0])
             what = "carry"
-            up = AL.chain(path[-1], [g0, g0 + [0.0, 0.0, PAN_LIFT_M], tgt + [0.0, 0.0, PAN_LIFT_M], tgt], Rg)
+            out_xy = tgt - np.array([PAN_OUT_M, 0.0, 0.0])          # same pose, pulled back clear of the table
+            w2 = np.array([out_xy[0], out_xy[1], float(g0[2]) + PAN_LIFT_M])
+            w3 = np.array([out_xy[0], out_xy[1], float(tgt[2])])
+            # the hold pose sits UNDER the table top (the pan's rim has to catch what comes over the edge), so
+            # the pan may not descend where the table is: out over the edge at carry height, down outside it,
+            # then straight in under the lip
+            up = AL.chain(path[-1], [g0, g0 + [0.0, 0.0, PAN_LIFT_M], w2, w3, tgt], Rg)
         except PlanError as e:
             errs.append(f"{what}: {e}"[:110])
             continue
