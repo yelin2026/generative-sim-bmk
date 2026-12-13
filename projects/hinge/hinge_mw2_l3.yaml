@@ -67,7 +67,7 @@ tasks:
 layout: {per_task: 4, min_layouts: 1, n_try: 120, hinge_card: true, robust_perturb_deg: 5}
 # per_task 4：链路站位是从若干候选里随机抽的，单个 layout 等于赌一次；多给几个让 accept 逐个试（12-13）
 physics: {host: gpu4}
-accept: {oracle: {port_base: 24000}, gripper_force: 15}   # pulling a sealed fridge door open
+accept: {oracle: {port_base: 24000}}   # gripper_force 不要写在这里：bmkgen 没有任何代码读 accept.gripper_force，参考解跑的是默认 4（12-13）
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
 isaac:
   cmd: tools/run_in_isaac.sh
