@@ -7,9 +7,9 @@ path_map:
   - ["{assets_root}", /geniesim_assets]
   - ["{genie_sim}", /workspace]
 scene:
-  usd: "{assets_root}/background/kosmo_appliances/scene.usda"
-  collision_usd: "{assets_root}/background/kosmo_appliances/collision.usdc"
-  genie_scene_dir: background/kosmo_appliances/genie_g2
+  usd: "{assets_root}/background/sandbox/table_only/background.usda"
+  genie_scene_dir: background/sandbox/table_only
+  genie_scene_usd: background/sandbox/table_only/background.usda
   enable_collisions: true
   freeze_props: true
   sim_support: false
@@ -34,7 +34,7 @@ tasks:
   capability:
     - id: fr_put_close
       template: art_put_close
-      src: S06
+      src: S01
       bind:
         art: cupboard
         joint: RightHinge   # the right door only; the left one stays shut
@@ -45,7 +45,7 @@ tasks:
         open_deg: 60
         judge_open_deg: 50
         # world frame: the fridge door faces the robot (+y), the cup beyond the hinge (-x), where the door never sweeps
-        pose: {art: [-8.53, -2.25, 180.0], obj: [-8.94, -2.10, 0.0], stance: card}
+        pose: {art: [-0.78, -2.95, 180.0], obj: [-1.19, -2.80, 0.0], stance: card}
         # cavity, asset frame (front = +y, floor just above the asset origin): x / y range, floor z,
         # front = door inner face along the outward front axis, headroom = usable height
         inner: {x: [0.02, 0.26], y: [-0.26, -0.06], goal: [0.14, -0.12], z: 0.02, front: 0.302, headroom: 0.56}

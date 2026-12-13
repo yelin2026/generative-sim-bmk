@@ -9,13 +9,12 @@ path_map:
   - ["{assets_root}", /geniesim_assets]
   - ["{genie_sim}", /workspace]
 scene:
-  usd: "{assets_root}/background/kosmo_appliances/scene.usda"
-  collision_usd: "{assets_root}/background/kosmo_appliances/collision.usdc"
-  genie_scene_dir: background/kosmo_appliances/genie_g2
+  usd: "{assets_root}/background/sandbox/table_only/background.usda"
+  genie_scene_dir: background/sandbox/table_only
+  genie_scene_usd: background/sandbox/table_only/background.usda
   enable_collisions: true
   freeze_props: true
   sim_support: false
-  provided: {scene_meta: "{assets_root}/bmkgen_out/cap_teahouse_b_g2m/artifacts/s2_scene/scene_meta.json"}
 assets:
   - {id: fridge2, path: "{assets_root}/simready/objects/external/robowild/robowild_compact_double_door_fridge/asset.usdz",
      # hinge friction pinned at the code default: s1b calibrated it up to 3.0 N*m, which needs 8 N at the handle,
@@ -44,7 +43,7 @@ tasks:
   capability:
     - id: fr_put_close
       template: art_put_close
-      src: center_south_island_table
+      src: S01
       bind:
         art: fridge2
         joint: RefrigeratorDoorHinge   # the lower (fridge) door; the freezer door above stays shut
@@ -55,7 +54,7 @@ tasks:
         open_deg: 60
         judge_open_deg: 5        # the door only has to clear the free-edge half of the mouth; a wider arc needs the robot to stand back, out of reach of the shelf
         # world frame: the fridge door faces the robot (+y), the cup beyond the hinge (-x), where the door never sweeps
-        pose: {art: [-8.60, -2.42, 180.0], obj: [-9.01, -2.27, 0.0], stance: card}
+        pose: {art: [-0.78, -2.95, 180.0], obj: [-1.19, -2.80, 0.0], stance: card}
         # cavity, asset frame (front = +y, floor just above the asset origin): x / y range, floor z,
         # front = door inner face along the outward front axis, headroom = usable height
         inner: {x: [-0.15, 0.15], y: [-0.18, -0.10], goal: [0.0, -0.16], z: 0.025, front: 0.214, headroom: 0.30}
