@@ -12,7 +12,7 @@ from typing import Iterable, List
 
 PATH = os.path.join(os.path.dirname(__file__), "data", "field_notes.md")
 ALWAYS = ("general", "grasp", "posture", "reach")
-ALIAS = {"phy_bridge": ("bridge",), "phy_stack": ("bridge",)}
+ALIAS = {"phy_bridge": ("bridge",), "phy_stack": ("bridge",), "liq_carry": ("pour",), "liq_pour": ("pour",)}
 
 
 def sections() -> List[tuple]:
