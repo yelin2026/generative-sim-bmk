@@ -723,6 +723,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                           "top_z": top, "bottom_z": float(g0["xyz"][2]) - float(g0["bottom_offset"]), "from_deg": pull if to == "open" else push,
                           "to_deg": push if to == "open" else 0.0,
                           "on_handle": bool(P.get("close_on_handle", True)),
+                          "close_margins": ([float(P["close_margin_deg"])] if P.get("close_margin_deg") is not None
+                                            else list(DOOR_CLOSE_START_MARGIN_DEG)),
                           # lead angle of the close sweep = atan(face / hinge->handle): the fingertips ride this
                           # far outside the leaf plane so they push it instead of grazing it. A wider door turns
                           # the same offset into a smaller angle (12-13: 8.3 deg closed mw_hall, 7.0 deg did not
@@ -2126,6 +2128,14 @@ DOOR_PUSH_R = (0.85, 0.65)    # contact radius along the leaf, fraction of hinge
 DOOR_PUSH_TOP_M = 0.05        # fingertips this far below the door top (the hand stays above the door / cabinet)
 DOOR_PUSH_FACE_M = 0.012      # fingertip half thickness: contact line this far off the face
 DOOR_PUSH_OVER_DEG = 3.0      # close: sweep this far past closed (the door seats against its stop)
+# Close: start the arc this far OUTSIDE where the door was planned to be. The executor paces the sweep against the
+# door's measured angle (oracle_server joint_track) and stops on contact, so a lead-in costs nothing when the door
+# is where it was planned - but without it the arc starts exactly at the planned angle, and a door that opened any
+# further sits behind the whole arc and is never touched. 12-13: planned 45 deg + 8 deg gap = arc from 53, and the
+# door had swung to 53.0 - the close spent 2500 s of episode time and never moved it.
+# tried largest first: the lead-in is free when the arm can reach it, and 0 is the old behaviour, so a door the
+# arm can only just reach still plans (12-13: a flat 15 deg made every one of 118 draws fail plan:ik)
+DOOR_CLOSE_START_MARGIN_DEG = (15.0, 10.0, 5.0, 0.0)
 DOOR_PUSH_STEP_DEG = 15.0     # the sweep is a push against a pinned body: coarse steps are enough, and at
                               # 5 deg with slow pacing a 45 deg sweep cost ~300 s of episode (12-12)
 DOOR_PUSH_UP_M = 0.12
@@ -2168,7 +2178,8 @@ def door_push_points(s, stance, dz: float = 0.0):
         a0, a1 = float(s["from_deg"]) - DOOR_PUSH_GAP_DEG, float(s["to_deg"])
     else:
         off = t_out + face
-        a0, a1 = float(s["from_deg"]) + DOOR_PUSH_GAP_DEG, float(s["to_deg"]) - DOOR_PUSH_OVER_DEG
+        margin = float(s.get("close_margin_deg", 0.0))
+        a0, a1 = float(s["from_deg"]) + DOOR_PUSH_GAP_DEG + margin, float(s["to_deg"]) - DOOR_PUSH_OVER_DEG
         on_handle = bool(s.get("on_handle"))
     # push at the handle height (where a person pushes), never nearer the top of the door than DOOR_PUSH_TOP_M:
     # a fixed offset below the top is fine on a 0.24 m microwave door but out of reach on a 0.5 m fridge door
@@ -2310,42 +2321,47 @@ def _plan_door_push(arm, s, stance, q, log=print):
     """closed fingertips down beside the door, swept along the door arc, backed off and lifted"""
     from scipy.spatial.transform import Rotation as R
     errs = []
-    for dz in DOOR_PUSH_DZ:
-      try:
-        pre, pts, back, post, (_a0, _a1, _phi) = door_push_points(s, stance, dz)
-      except PlanError as e:
-        errs.append(str(e)[:80])
-        continue
-      for xdir in door_push_dirs(pts):
-        Rc = frame([0, 0, -1.0], [float(xdir[0]), float(xdir[1]), 0.0])
-        for path in arm.branches(pts[0], Rc, [pre], q)[:24]:
-                  try:
-                      approach = arm.interp(q, path[0])
-                  except PlanError as e:
-                      errs.append(str(e)[:80])
-                      continue
-                  for tw in PUSH_TWIST_DEG:
-                      R1 = R.from_euler("z", tw, degrees=True) * Rc
-                      try:
-                          mv = arm.chain(path[-1], pts, R1, R0=Rc)
-                          up = arm.chain(mv[-1], [pts[-1], back, post], R1)
-                      except PlanError as e:
-                          errs.append(f"twist {tw:+.0f}: {e}"[:90])
-                          continue
-                      log(f"[primitives] door push {s['to']} {dz:+.2f} m: {s['from_deg']:.0f} -> {s['to_deg']:.0f} deg, twist {tw:+.0f}")
-                      dpj = _jt(mv, "door_push")
-                      if s["to"] != "open" and s.get("obj"):
-                          # closed loop (oracle_server joint_track): the sweep is paced against the door's own angle
-                          # and stops when it is shut. Open loop, the arc either overshot into the leaf or stopped
-                          # short of the judged 5 deg, because the door does not follow the planned angle (12-12)
-                          dpj["joint_track"] = {"joint": f"{s['obj']}.door", "alt": f"{s['obj']}.joint0",
-                                                "a0": _a0, "a1": _a1, "phi": _phi,
-                                                "to": float(s["to_deg"]), "tol": DOOR_CLOSE_TOL_DEG}
-                      uj = _jt(up, "push_up")
-                      if dpj.get("joint_track"):     # the sweep may stop anywhere along the arc: retreat from there
-                          uj["lift_from_here"] = DOOR_PUSH_UP_M
-                      return ([_grip("closed", 4, no_grasp=True), _jt(approach, "approach"), _jt(path, "push_down", slow=True),
-                               dpj, uj, _grip("open", 2)], up[-1])
+    # the close lead-in, widest first: starting the arc outside where the door was planned to be is free when
+    # the arm can reach it, and the executor's angle pacing then closes in on wherever the door actually is
+    _margins = list(s.get("close_margins") or [0.0]) if s["to"] != "open" else [0.0]
+    for _m in _margins:
+     s_ = dict(s, close_margin_deg=float(_m))
+     for dz in DOOR_PUSH_DZ:
+       try:
+         pre, pts, back, post, (_a0, _a1, _phi) = door_push_points(s_, stance, dz)
+       except PlanError as e:
+         errs.append(str(e)[:80])
+         continue
+       for xdir in door_push_dirs(pts):
+         Rc = frame([0, 0, -1.0], [float(xdir[0]), float(xdir[1]), 0.0])
+         for path in arm.branches(pts[0], Rc, [pre], q)[:24]:
+                   try:
+                       approach = arm.interp(q, path[0])
+                   except PlanError as e:
+                       errs.append(str(e)[:80])
+                       continue
+                   for tw in PUSH_TWIST_DEG:
+                       R1 = R.from_euler("z", tw, degrees=True) * Rc
+                       try:
+                           mv = arm.chain(path[-1], pts, R1, R0=Rc)
+                           up = arm.chain(mv[-1], [pts[-1], back, post], R1)
+                       except PlanError as e:
+                           errs.append(f"twist {tw:+.0f}: {e}"[:90])
+                           continue
+                       log(f"[primitives] door push {s['to']} {dz:+.2f} m: {s['from_deg']:.0f} -> {s['to_deg']:.0f} deg, twist {tw:+.0f}")
+                       dpj = _jt(mv, "door_push")
+                       if s["to"] != "open" and s.get("obj"):
+                           # closed loop (oracle_server joint_track): the sweep is paced against the door's own angle
+                           # and stops when it is shut. Open loop, the arc either overshot into the leaf or stopped
+                           # short of the judged 5 deg, because the door does not follow the planned angle (12-12)
+                           dpj["joint_track"] = {"joint": f"{s['obj']}.door", "alt": f"{s['obj']}.joint0",
+                                                 "a0": _a0, "a1": _a1, "phi": _phi,
+                                                 "to": float(s["to_deg"]), "tol": DOOR_CLOSE_TOL_DEG}
+                       uj = _jt(up, "push_up")
+                       if dpj.get("joint_track"):     # the sweep may stop anywhere along the arc: retreat from there
+                           uj["lift_from_here"] = DOOR_PUSH_UP_M
+                       return ([_grip("closed", 4, no_grasp=True), _jt(approach, "approach"), _jt(path, "push_down", slow=True),
+                                dpj, uj, _grip("open", 2)], up[-1])
     raise PlanError(f"door push {s['to']}: no IK branch for the door sweep: " + "; ".join(errs[:3]))
 
 
