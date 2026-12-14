@@ -115,3 +115,30 @@ def test_s5_rejected_seeds(tmp_path, monkeypatch):
     assert S5.rejected_seeds(ctx, art / "s5_layout") == {"t1": {"1234": "s8_oracle:ik_failed"}}
     (art / "s5_layout" / "t1" / "L2.json").write_text(json.dumps({"seed": 999}))     # next run: L2 is another layout
     assert S5.rejected_seeds(ctx, art / "s5_layout") == {"t1": {"1234": "s8_oracle:ik_failed"}}
+
+
+def _cloth_in_plan(g_xy, k_xy, top=0.80, rim=0.90):
+    """primitives.cloth_step("cloth_carry") shape: right hand pinches the cloth at g_xy, drops it into a basket at k_xy"""
+    plan = _pick_place_plan((0.54, -0.10))
+    g, zc, rel = [g_xy[0], g_xy[1], top + 0.01], rim + 0.15, rim + 0.05
+    R = lambda p: {"right": [float(v) for v in p]}  # noqa: E731
+    ph = [{"name": "hover", "pts": R(g[:2] + [g[2] + 0.08])}, {"name": "descend", "pts": R(g), "grip": "closed"},
+          {"name": "lift", "pts": R(g[:2] + [zc])}, {"name": "carry", "pts": R(list(k_xy) + [zc])},
+          {"name": "lower", "pts": R(list(k_xy) + [rel]), "grip": "closed"},
+          {"name": "settle", "pts": R(list(k_xy) + [rel]), "grip": "open"}, {"name": "retreat", "pts": R(list(k_xy) + [rel + 0.12])}]
+    plan["steps"] = [plan["steps"][0], {"op": "cloth", "mode": "in", "obj": "cloth", "hands": ["right"], "phases": ph,
+                                        "table_z": top}]
+    return plan
+
+
+@needs_g2
+def test_host_planner_cloth_in(card):
+    """12-14: a cloth step with its own phases (cloth_carry in / cover) is host-checked like the fold, no longer
+    "unsupported" (which s5 keeps, leaving the decision to the slow genie verify: 13.5 h of devbox rounds on dt_cloth_in).
+    Agreement with genie expand on 43 dt_cloth_in layouts: 0 false rejects, 15 of 22 genie rejects caught on the host."""
+    from bmkgen import reach_check
+    hp = reach_check.HostPlanner(card, "right", INIT["body_state"], INIT["init_arm"])
+    r = reach_check.host_check(card, _cloth_in_plan((0.50, -0.20), (0.50, 0.05)), hp)
+    assert r["ok"], r
+    r = reach_check.host_check(card, _cloth_in_plan((1.30, -0.20), (0.50, 0.05)), hp)
+    assert not r["ok"] and r["kind"] == "ik" and r["error"].startswith("cloth in:"), r

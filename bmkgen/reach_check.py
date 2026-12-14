@@ -563,8 +563,9 @@ class HostPlanner:
         the first phase point, joint-space approach (elbow slack), straight lines through every phase point; a hand
         that cannot keep its yaw on a segment may turn to another CLOTH_YAWS yaw (as the executor does)"""
         np, PR = self.np, self.PR
+        mode = s.get("mode")
         try:
-            phases = PR.cloth_fold_phases(s, stance)
+            phases = s["phases"] if s.get("phases") else PR.cloth_fold_phases(s, stance)   # = primitives._plan_cloth
         except PR.PlanError as e:
             return {"ok": False, "error": str(e)[:300], "kind": "ik"}
         rng = np.random.default_rng(0)
@@ -585,7 +586,7 @@ class HostPlanner:
             if idx.size:
                 alive[idx] &= self.interp_ok(T, np.repeat(qa0[None], idx.size, 0), Q[idx][:, T.arm_idx])
             if not alive.any():
-                return {"ok": False, "error": f"cloth fold: {sd} hand cannot reach {np.round(P[0], 3).tolist()} "
+                return {"ok": False, "error": f"cloth {mode}: {sd} hand cannot reach {np.round(P[0], 3).tolist()} "
                                               f"top-down (host)", "kind": "ik"}
             for a, b in zip(P[:-1], P[1:]):
                 A, B = np.repeat(a[None], len(Q), 0), np.repeat(b[None], len(Q), 0)
@@ -600,7 +601,7 @@ class HostPlanner:
                     Qn[at], R[at], al = Qt[at], R2[at], al | at
                 Q, alive = Qn, al
                 if not alive.any():
-                    return {"ok": False, "error": f"cloth fold: no {sd}-hand branch through the phases (host)",
+                    return {"ok": False, "error": f"cloth {mode}: no {sd}-hand branch through the phases (host)",
                             "kind": "ik"}
         return {"ok": True, "q": q_out}
 
@@ -821,9 +822,12 @@ class HostPlanner:
                 q = self.home.copy()
                 i += 1
                 continue
-            if s["op"] == "push" or (s["op"] == "cloth" and s.get("mode") == "fold" and not s.get("phases")):
+            if s["op"] in ("push", "cloth"):
                 # 12-10: these were left to the genie verify alone (2 layouts a round, 3 rounds): push / fold tasks
-                # with a low feasible share ran out of rounds and kept unverified layouts (sr33 FRC-2, DFM-2)
+                # with a low feasible share ran out of rounds and kept unverified layouts (sr33 FRC-2, DFM-2).
+                # 12-14: cloth steps with their own phases (cloth_carry: in / cover) too. They fell through to
+                # "unsupported", which s5 keeps, so only the genie verify judged them: 841 verify rounds, 13.5 h on
+                # the devboxes for dt_cloth_in / dt_pants (12-10..13), 88% of the plans "no arm branch through the phases"
                 r = self.push(s, stance, q) if s["op"] == "push" else self.cloth_fold(s, stance, q)
                 if not r["ok"]:
                     return r
