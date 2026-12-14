@@ -45,3 +45,4 @@ def test_switch(monkeypatch):
     assert not PR.approach_rrt_on()
     monkeypatch.setenv("BMKGEN_APPROACH_RRT", "1")
     assert PR.approach_rrt_on()
+

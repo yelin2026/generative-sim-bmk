@@ -146,6 +146,9 @@ def test_host_planner_posture(card, monkeypatch):  # noqa: F811
     and behind the right shoulder is plannable only with a non-human reach -> kind "posture" """
     from bmkgen import reach_check
     monkeypatch.setenv("BMKGEN_POSTURE", "1")
+    # the straight / hover approach only: the rrt rescue (bmkgen/jrrt.py) finds a human-posture path to this orange
+    # (test_host_rrt_rescue_human_path)
+    monkeypatch.setenv("BMKGEN_APPROACH_RRT", "0")
     hp = reach_check.HostPlanner(card, "right", INIT["body_state"], INIT["init_arm"])
     r = reach_check.host_check(card, _pick_place_plan((0.54, -0.10)), hp)
     assert r["ok"], r
@@ -158,6 +161,22 @@ def test_host_planner_posture(card, monkeypatch):  # noqa: F811
     monkeypatch.setenv("BMKGEN_POSTURE", "0")
     hp0 = reach_check.HostPlanner(card, "right", INIT["body_state"], INIT["init_arm"])
     assert reach_check.host_check(card, _pick_place_plan((0.20, -0.55)), hp0)["ok"]
+
+
+@needs_g2
+def test_host_rrt_rescue_human_path(card, monkeypatch):  # noqa: F811
+    """the orange beside / behind the right shoulder: no straight / hover approach keeps a human posture, the rrt
+    rescue (bmkgen/jrrt.py, every frame held to the posture rules) finds one"""
+    from bmkgen import reach_check
+    monkeypatch.setenv("BMKGEN_POSTURE", "1")
+    plan = _pick_place_plan((0.20, -0.55))
+    monkeypatch.setenv("BMKGEN_APPROACH_RRT", "0")
+    hp = reach_check.HostPlanner(card, "right", INIT["body_state"], INIT["init_arm"])
+    assert reach_check.host_check(card, plan, hp)["kind"] == "posture"
+    monkeypatch.setenv("BMKGEN_APPROACH_RRT", "1")
+    hp = reach_check.HostPlanner(card, "right", INIT["body_state"], INIT["init_arm"])
+    assert reach_check.host_check(card, plan, hp)["ok"]
+    assert getattr(hp, "_rrt_n", 0) >= 1
 
 
 @needs_g2
