@@ -24,7 +24,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from .. import genie_task, rules, sim_version  # noqa: F401
+from .. import genie_task, mirror_guard, rules, sim_version  # noqa: F401
 from .. import provided as _provided_mod
 from ..schema import AssetMeta, Layout, RobotCard, SceneMeta, TaskSpec
 from . import s1b_physics
@@ -117,9 +117,17 @@ def run(ctx) -> dict:
     repo = ctx.p.external.get("bmk_repo")
     if repo and Path(repo).exists():
         mirror = ctx.p.external.get("bmk_mirror") or ""
-        env = dict(os.environ, MSS_MIRROR=mirror, MSS_CTR=ctx.ctr(mirror)) if mirror else None
-        r = subprocess.run(["bash", "-c", f". {repo}/tools/_env.sh && mss_sync"], capture_output=True, text=True, env=env)
-        ctx.log(f"[s6] mss_sync -> {r.returncode}")
+        # the mirror is shared by every project on this host: an old project's pinned checkout must not roll it back
+        ok, why = mirror_guard.may_sync(repo, mirror) if mirror else (True, "")
+        if not ok:
+            ctx.log(f"[s6] mss_sync skipped: {why}")
+            ctx.review.add("s6.mirror_older", "s6_build", why, source="code")
+        else:
+            env = dict(os.environ, MSS_MIRROR=mirror, MSS_CTR=ctx.ctr(mirror)) if mirror else None
+            r = subprocess.run(["bash", "-c", f". {repo}/tools/_env.sh && mss_sync"], capture_output=True, text=True, env=env)
+            ctx.log(f"[s6] mss_sync -> {r.returncode}")
+            if r.returncode == 0 and mirror:
+                mirror_guard.stamp(repo, mirror)
     # geometry gate (bmkgen/stages/nest_gate.py, 12-11): the built reference solution against the judge, here and
     # not in a 30-minute sim round. Nothing ships while a plan and its judge disagree.
     from . import nest_gate
