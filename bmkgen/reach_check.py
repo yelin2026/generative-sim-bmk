@@ -113,9 +113,6 @@ def verify(plans: Dict[str, dict], work_dir: Path, path_map=None, procs: int = E
 
 
 # ----------------------------------------------------------------------------- host: expand emulation (kin)
-BIM2_OPS = ("handover", "hold_steady")           # ops planned by bmkgen/bim2.py (two arms, different jobs)
-
-
 class HostPlanner:
     """host replica of primitives.expand on bmkgen.kin (no genie): the same grasp candidates (primitives
     _grasp_candidates), the same 240 random IK seeds per candidate, the same keyframes and 2 cm marching
@@ -799,8 +796,6 @@ class HostPlanner:
         for T, _ in self._trackers.values():          # same retry perturbations for every plan (deterministic)
             T.rng = np.random.default_rng(0)
         steps = plan["steps"]
-        if any(x["op"] in BIM2_OPS for x in steps):   # two-arm assist blocks: no vectorised replica (bmkgen/bim2.py)
-            return self.exact(plan)
         stance = list(plan["start"])
         q = self.home.copy()
         self.drives = []
@@ -815,6 +810,8 @@ class HostPlanner:
                 if not r["ok"]:
                     return r
                 q = r["q"]
+                i += 1
+                continue
             if s["op"] == "door_push":
                 # arm home before and after (primitives.expand): a joint move from the door / cavity posture swept
                 # the arm through the open door (12-10 BMK-1 sim)
@@ -872,19 +869,6 @@ class HostPlanner:
             return {"ok": False, "error": f"primitive {s['op']} outside a grasp..release block is not supported",
                     "kind": "unsupported"}
         return {"ok": True, "error": "", "drives": self.drives}
-
-    def exact(self, plan) -> dict:
-        """two-arm assist plans (bmkgen/bim2.py): the planner itself decides, no vectorised replica. Slower (seconds
-        a layout), fine for the fixed-stance BIM tasks whose layouts differ only in the assets."""
-        try:
-            self.PR.expand(plan, log=lambda *a, **k: None)
-        except self.PR.PlanError as e:
-            return {"ok": False, "error": str(e)[:300], "kind": "ik", "drives": []}
-        except ImportError:
-            return {"ok": True, "error": "", "drives": []}    # no genie IK here (host sampling): verify_expand decides
-        except Exception as e:                        # noqa: BLE001  (a build error in the plan itself)
-            return {"ok": False, "error": f"{type(e).__name__}: {e}"[:300], "kind": "build", "drives": []}
-        return {"ok": True, "error": "", "drives": []}
 
     def block(self, block, stance0, q0) -> dict:
         """grasp .. release block; an IK failure where the posture filter killed branches is reported as kind
@@ -1220,8 +1204,6 @@ class HostPlanner:
             elif op == "transit":
                 t = np.array(PR._yaw_to_base(stance, s["target"]))
                 dst = np.column_stack([np.full(len(hand), t[0]), np.full(len(hand), t[1]), hand[:, 2]])
-                if s.get("obj_center"):         # primitives.expand: the held item, not the hand, over the site (nest_in)
-                    dst[:, :2] += off[:, :2]
                 Q, alive = self.chain_pts(Q, alive, [hand, dst], R)
                 hand = dst
                 err = "transit: IK / limits"

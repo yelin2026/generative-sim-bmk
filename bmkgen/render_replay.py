@@ -732,6 +732,9 @@ class Replay:
         self.joint_names = list(self.robot.dof_names)
         self.t_phys = self.world.current_time
         w, h = size
+        # BMKGEN_VIDEO_VIEWS: which views the tile shows (default all of them); 12-13 the push / sweep report
+        # only wants "follow,head"
+        want = [v.strip() for v in (os.environ.get("BMKGEN_VIDEO_VIEWS") or "").split(",") if v.strip()]
         self.views = {"follow": "/bmkgen_follow_cam"}
         head = f"{rp}/{HEAD_CAM}"
         if stage.GetPrimAtPath(head).IsValid():
@@ -740,6 +743,8 @@ class Replay:
             _cam = f"{rp}/{_rel}"
             if stage.GetPrimAtPath(_cam).IsValid():
                 self.views[_vn] = _cam
+        if want:
+            self.views = {k: v for k, v in self.views.items() if k in want} or {"follow": "/bmkgen_follow_cam"}
         self.ann = {}
         for k, cam in self.views.items():
             prod = rep.create.render_product(cam, (w, h))
@@ -999,9 +1004,9 @@ def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
         rp.apply(frames[0], period)
         rp.render(WARMUP_RENDERS)
         nv = len(rp.views)
+        bar = bool(ep.get("title_bar", True))   # the delivered video is watched, not debugged: --no-title-bar
         cols = 2 if nv > 2 else nv                      # 3 or 4 views: a 2x2 tile, not one very wide strip
         rows = (nv + cols - 1) // cols
-        bar = bool(ep.get("title_bar", True))   # the delivered video is watched, not debugged: --no-title-bar
         enc = Encoder(out, size[0] * cols, size[1] * rows + (44 if bar else 0), fps)
         verdict = {True: ("SUCCESS", (90, 220, 90)), False: (f"FAIL ({res.get('end_reason') or '?'})", (90, 90, 240))}
         vtxt, vcol = verdict.get(res.get("success"), ("no verdict", (200, 200, 200)))

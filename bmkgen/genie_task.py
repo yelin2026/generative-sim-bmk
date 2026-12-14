@@ -1145,10 +1145,12 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
             except Exception:  # noqa: BLE001 - unreadable asset: the hook applies the API as before
                 pass
         fo = (layout.params.get("floor_objects") or {}).get(pl.prim) or {}
-        # a placed object pinned where it stands: the target pad, the frame an object is pushed into, the dustpan
-        # being swept into (12-11 push BMKs), or a tabletop appliance -- a real 13 kg microwave does not slide when
-        # its door is pushed, and box-collider friction does not hold it against a fingertip (12-10 BMK-1: 0.21 m)
-        pinned = pl.prim in (layout.params.get("pinned") or ()) or pl.prim in (layout.params.get("fixed_prims") or [])
+        # layout.params.fixed_prims / pinned: a placed object pinned where it stands (a tabletop appliance, or
+        # the 12-11 push BMKs' target pad / frame). A real 13 kg microwave does not slide when its door is
+        # pushed; the box-collider friction of the sim does not hold it against a position-controlled
+        # fingertip push (12-10 BMK-1: the body was shoved 0.21 m).
+        pinned = (pl.prim in (layout.params.get("fixed_prims") or [])
+                  or pl.prim in (layout.params.get("pinned") or ()))
         if fo.get("fixed") or pinned:   # not checked for a start drop (s7)
             objs[-1]["fixed"] = True
             # articulated (fridge): heavy root link; plain rigid body (person): kinematic

@@ -59,8 +59,8 @@ tasks:
           tol_m: 0.035
       t_max: 900          # 闭环推动：每一笔都要重新规划，默认 420 s 不够
       name_zh: "PSH-3 把三角尺推进直角里"
-      zh: ["把三角尺推进两根尺子围成的直角里，让它的两条直角边都贴住尺子，不要把它拿起来"]
-      en: ["Push the set square into the right angle formed by the two rulers so both of its legs lie against them. Do not pick it up."]
+      zh: ["把三角尺推进两根尺子围成的直角里，让它贴住尺子（只要贴住两把尺子中的一把即可，不必同时贴住两把），不要把它拿起来"]
+      en: ["Push the set square into the right angle formed by the two rulers so that it lies against them. Touching one of the two rulers is enough; it need not touch both. Do not pick it up."]
 layout: {per_task: 1, min_layouts: 1, n_try: 6, irm: false, oriented_place: true}
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 24110}}

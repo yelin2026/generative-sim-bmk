@@ -3108,47 +3108,54 @@ def _s_sweep(S, tp):
     S5 = _S5()
     w, b = S.w, S.b
     src = S.surf("src")
-    tid, pid = b["tool"], b["pan"]
+    tid, pid = b["tool"], b.get("pan")
     objs = list(b["objs"])
     fx = b.get("fixed")
     if not fx:
         raise S5.SampleError("tool_sweep needs bind.fixed {stance, at}")
-    ids = set([tid, pid] + objs)
+    ids = set([tid] + ([pid] if pid else []) + objs)
     removed = sum((w.scene_prims_of(x) for x in ids), [])
     st = fixed_stance(S, src, fx)
-    pprim, tprim = S.uprim(pid), S.uprim(tid)
-    prims = {pid: pprim, tid: tprim}
+    tprim = S.uprim(tid)
+    pprim = S.uprim(pid) if pid else None
+    prims = {tid: tprim} if pprim is None else {pid: pprim, tid: tprim}
     plc = fixed_placements(S, src, st, fx, prims=prims)
     _fixed_check(S, src, plc, removed, gap=float(b.get("gap_m") or 0.015), sink=tuple(fx.get("sink") or ()))
     by_id = {}
     for p_ in plc:
         by_id.setdefault(p_.asset_id, []).append(p_)
-    tpl_, ppl = by_id[tid][0], by_id[pid][0]
-    pa = w.asset(pid)
-    # the goal of every push: a point inside the pan's mouth (stance frame offset from the pan's origin)
-    off = b.get("pan_goal") or [0.0, 0.0]
+    tpl_ = by_id[tid][0]
+    ppl = by_id[pid][0] if pid else None
+    pa = w.asset(pid) if pid else None
     c, s_ = math.cos(st[2]), math.sin(st[2])
-    g = (ppl.xyz[0] + c * float(off[0]) - s_ * float(off[1]), ppl.xyz[1] + s_ * float(off[0]) + c * float(off[1]))
+    if pid:
+        # the goal of every push: a point inside the pan's mouth (stance frame offset from the pan's origin)
+        off = b.get("pan_goal") or [0.0, 0.0]
+        g = (ppl.xyz[0] + c * float(off[0]) - s_ * float(off[1]), ppl.xyz[1] + s_ * float(off[0]) + c * float(off[1]))
+    else:
+        # 12-13: no dustpan in the scene - the bits are swept clear, to a point given in the stance frame
+        off = b.get("sweep_goal") or [0.60, 0.0]
+        g = (st[0] + c * float(off[0]) - s_ * float(off[1]), st[1] + s_ * float(off[0]) + c * float(off[1]))
     tg = [_grasp_tg(S, tpl_)]
     for p_ in plc:
         if p_.asset_id in objs:
             tg.append({"kind": "touch", "obj": None, "xyz": [float(p_.xyz[0]), float(p_.xyz[1]), float(p_.xyz[2])],
                        "approach": "top"})
     tg.append({"kind": "touch", "obj": None, "xyz": [float(g[0]), float(g[1]), float(src.top_z)], "approach": "top"})
-    geo = _common_geo(S, src, st, pprim, pa)
+    geo = _common_geo(S, src, st, pprim, pa) if pid else _common_geo(S, src, st)
     geo["goal_xy"] = [round(g[0], 4), round(g[1], 4)]
     geo["n_required"] = int(b.get("n_required") or max(1, len(objs) - 1))
     L = S._layout(st, plc, [{"stance": S5._st(st), "targets": tg}], geo, removed=removed, primary=tpl_.xyz[:2])
     L.params["targets"] = {"pan": [round(g[0], 4), round(g[1], 4), round(src.top_z, 4)],
                            "src": [float(tpl_.xyz[0]), float(tpl_.xyz[1]), round(src.top_z, 4)]}
-    roles = {"tool": tprim, "pan": pprim}
+    roles = {"tool": tprim} if pprim is None else {"tool": tprim, "pan": pprim}
     k = 0
     for aid in objs:                                   # d1..dn in the order of bind.objs
         for p_ in by_id.get(aid, []):
             k += 1
             roles[f"d{k}"] = p_.prim
     L.params["card_objs"] = roles
-    L.params["pinned"] = [pprim]
+    L.params["pinned"] = [pprim] if pprim is not None else []
     L.params["min_object_gap_m"] = float(b.get("gap_m") or 0.015)
     L.params["flush_prims"] = [p.prim for p in plc if p.asset_id in set((b.get("fixed") or {}).get("sink") or ())]
     L.params["tool_clear_m"] = float(b.get("tool_clear_m") or 0.002)   # the broom head runs 2 mm over the table
@@ -4072,26 +4079,41 @@ def card(spec, assets, n_roles: dict) -> dict:
         return c
     if kind == "sweep":          # TSW-1 (12-11): bits swept into the dustpan with a held tool
         nd = n_roles["d"]
-        params = {"tool": _ref(cat(b["tool"])), "pan": _ref(cat(b["pan"])), "geo": {"type": "text"}}
+        pan_id = b.get("pan")
+        params = {"tool": _ref(cat(b["tool"])), "geo": {"type": "text"}}
+        if pan_id:
+            params["pan"] = _ref(cat(pan_id))
         movers = []
         for i in range(1, nd + 1):
             params[f"d{i}"] = _ref(cat(b["objs"][min(i - 1, len(b["objs"]) - 1)]))
             movers.append(f"$d{i}")
         need = int(b.get("n_required") or max(1, nd - 1))
-        in_pan = {"local_box_count_ge": {"objs": movers, "frame": "$pan", "lo": "$geo.box_lo", "hi": "$geo.box_hi",
-                                         "n": need}}
+        if pan_id:
+            in_pan = {"local_box_count_ge": {"objs": movers, "frame": "$pan", "lo": "$geo.box_lo", "hi": "$geo.box_hi",
+                                             "n": need}}
+            swept_desc = f"\u56de\u5408\u7ed3\u675f\u65f6\u7c38\u7b95\u91cc\u4e0d\u8db3 {need} \u4e2a"
+        else:    # 12-13: no dustpan in the scene - the bits only have to end swept clear of where they started
+            from itertools import combinations
+            min_cm = float(b.get("sweep_min_cm") or 8.0)
+            mv = [{"moved_from_start": {"obj": o, "min_cm": min_cm}} for o in movers]
+            in_pan = ({"all": mv} if need >= len(mv)
+                      else {"any": [{"all": list(k)} for k in combinations(mv, need)]})
+            swept_desc = f"\u56de\u5408\u7ed3\u675f\u65f6\u88ab\u626b\u5f00 \u2265 {min_cm:.0f} cm \u7684\u4e0d\u8db3 {need} \u4e2a"
         hand_item = {"ever": {"any": [{"lifted": {"obj": o, "min_cm": 4}} for o in movers]}}
         steps = [{"id": "tool_grasped", "expr": {"holding": {"obj": "$tool"}}},
                  {"id": "swept", "expr": in_pan, "hold_s": 1.0, "keep_until": "end"}]
         goal = {"all": [{"step_ok": {"id": "swept"}}, {"not": hand_item}]}
-        fails = {"no_tool": {"desc": "没拿扫帚 / 刷子", "when": {"not": {"step_done": {"id": "tool_grasped"}}}},
-                 "not_swept": {"desc": f"回合结束时簸箕里不足 {need} 个", "when": {"not": in_pan}},
-                 "hand_on_item": {"desc": "直接用手拿了碎屑（要求用工具扫）", "when": hand_item},
-                 "pan_moved": {"desc": "簸箕被推动 ≥ 3 cm", "when": {"ever": {"moved_from_start": {"obj": "$pan", "min_cm": 3.0}}}},
-                 "item_on_floor": {"desc": "碎屑被扫到地上", "when": {"event": {"type": "drop_outside"}}}}
-        c = _hdr(spec, "basic", params, ["$tool", "$pan"] + movers, instr)
+        fails = {"no_tool": {"desc": "\u6ca1\u62ff\u626b\u5e1a / \u5237\u5b50", "when": {"not": {"step_done": {"id": "tool_grasped"}}}},
+                 "not_swept": {"desc": swept_desc, "when": {"not": in_pan}},
+                 "hand_on_item": {"desc": "\u76f4\u63a5\u7528\u624b\u62ff\u4e86\u788e\u5c51\uff08\u8981\u6c42\u7528\u5de5\u5177\u626b\uff09", "when": hand_item},
+                 "item_on_floor": {"desc": "\u788e\u5c51\u88ab\u626b\u5230\u5730\u4e0a", "when": {"event": {"type": "drop_outside"}}}}
+        if pan_id:
+            fails["pan_moved"] = {"desc": "\u7c38\u7b95\u88ab\u63a8\u52a8 \u2265 3 cm",
+                                  "when": {"ever": {"moved_from_start": {"obj": "$pan", "min_cm": 3.0}}}}
+        watched = (["$tool", "$pan"] if pan_id else ["$tool"]) + movers
+        c = _hdr(spec, "basic", params, watched, instr)
         c.update(steps=steps, goal=goal, violations=["knock_over", "fallen"],
-                 failure_tags={**fails, **_common_fail(["$tool", "$pan"] + movers, cm=5.0)})
+                 failure_tags={**fails, **_common_fail(watched, cm=5.0)})
         return c
     if kind == "push_onto":      # PSH-1 (12-11): slid onto the pad, never lifted
         params = {"obj": _ref(cat(b["obj"])), "mat": _ref(cat(b["mat"])), "geo": {"type": "text"}}

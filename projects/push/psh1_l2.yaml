@@ -15,8 +15,8 @@ scene:
   provided: {scene_meta: "{assets_root}/background/sandbox/table_only/scene_meta.json"}
 assets:
   - {id: t_red, path: "{assets_root}/objects/push_sweep/t_blue/asset.usda", keep_colliders: true}
-  # BEHAVIOR 餐垫 0.264 × 0.436 × 0.004 m（薄片，嵌平在桌面里，固定不动）
-  - {id: desk_mat, path: "{assets_root}/objects/behavior1k_dec/place_mat/inqmsu/usd/inqmsu.usd",
+  # 棕色餐垫 0.264 × 0.436 × 0.004 m（薄片，嵌平在桌面里，固定不动）：BEHAVIOR 的那块在渲染里是白的，桌面上看不见（12-13）
+  - {id: desk_mat, path: "{assets_root}/objects/push_sweep/place_mat_brown/asset.usda",
      provided: {annotation: {category: mat, name_zh: 棕色餐垫, aliases: [place mat, mat]}}}
 robot:
   id: g2_crsb_90d
