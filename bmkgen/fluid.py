@@ -167,43 +167,6 @@ def pose_matrix(xyz, yaw_deg: float):
     return M
 
 
-# PBD material of the liquid written into task scenes. genie's pour_50ml template (and so every bmkgen fluid template,
-# tools/fluid_prep.py copies it) has viscosity 2.5e6 / cohesion 200: the liquid moves like paste - a sticky column,
-# a standing mound in the bowl (12-14). "water" = PhysX's own preset, omni.physx particleUtils.AddPBDMaterialWater,
-# which BEHAVIOR's FluidSystem uses for non-viscous fluids; "viscous" = AddPBDMaterialViscous; "template" = as copied.
-PBD_PRESETS = {
-    "water": {"cohesion": 0.01, "damping": 0.0, "friction": 0.1, "surfaceTension": 0.0074, "viscosity": 1.7e-6,
-              "vorticityConfinement": 0.0},
-    "viscous": {"cohesion": 0.2, "damping": 0.0, "friction": 0.2, "surfaceTension": 0.1, "viscosity": 0.0017,
-                "vorticityConfinement": 0.0},
-    "template": None,
-}
-PBD_PRESET = os.environ.get("BMK_FLUID_PBD", "water")
-
-
-def set_pbd(layer, root_path, preset: str = None) -> dict:
-    """every physxPBDMaterial:<k> under root_path in `layer` set to the preset's values; returns what was set"""
-    from pxr import Sdf
-    vals = PBD_PRESETS[preset or PBD_PRESET]
-    if not vals:
-        return {}
-    done = {}
-
-    def walk(spec):
-        for k, v in vals.items():
-            name = f"physxPBDMaterial:{k}"
-            if name in spec.attributes:
-                spec.attributes[name].default = float(v)
-                done[name] = float(v)
-            elif any(a.startswith("physxPBDMaterial:") for a in spec.attributes.keys()):
-                Sdf.AttributeSpec(spec, name, Sdf.ValueTypeNames.Float).default = float(v)
-                done[name] = float(v)
-        for c in spec.nameChildren:
-            walk(c)
-    walk(layer.GetPrimAtPath(root_path))
-    return done
-
-
 def write_fluid(layer, tpl: dict, dst_path: str, src_matrix) -> str:
     """copy the template's liquid into `layer` at dst_path with particles at the source container's pose src_matrix
     (row-vector 4x4); returns the particle prim path (in the layer)"""
@@ -229,7 +192,6 @@ def write_fluid(layer, tpl: dict, dst_path: str, src_matrix) -> str:
         for c in spec.nameChildren:
             walk(c)
     walk(layer.GetPrimAtPath(dp))
-    set_pbd(layer, dp)
     root = layer.GetPrimAtPath(dp)                             # liquid root frame = world (the template's is identity)
     for name in list(root.attributes.keys()):
         if name.startswith("xformOp"):
@@ -422,38 +384,6 @@ class FluidSignals:
             print(f"[bmkgen] fluid signals off: {self.err}", flush=True)
 
 
-DENSE_REC_N = int(os.environ.get("BMKGEN_FLUID_REC_N", "6000"))
-DENSE_REC_HZ = float(os.environ.get("BMKGEN_FLUID_REC_HZ", "10"))
-REC_STILL_M = float(os.environ.get("BMKGEN_FLUID_REC_STILL_M", "0.001"))   # skip a frame nothing moved this far in
-REC_BEAT_S = 2.0                                                             # ... but keep one every this many s
-
-
-def tune_native_recorder() -> None:
-    """the evaluation repository's FluidRecorder (bmk/fluid.py: 2000 particles at 5 Hz) records 6000 at 10 Hz, so the
-    replay can rebuild a smooth liquid surface (render_replay LiquidSurface); a frame in which no recorded particle
-    moved REC_STILL_M since the last record is skipped (one kept every REC_BEAT_S), which keeps resting / carried-
-    but-calm liquid from filling the sync (12-14). The replay interpolates linearly between records, any spacing."""
-    import numpy as np
-    import bmk.fluid as bf
-    bf.REC_N, bf.REC_HZ = DENSE_REC_N, DENSE_REC_HZ
-    add0 = bf.FluidRecorder.add
-    if getattr(add0, "_bmkgen_dense", False):
-        return
-
-    def add(self, t, P):
-        prev = getattr(self, "_bmkgen_prev", None)
-        if (prev is not None and self.idx is not None and self.last is not None and len(P) > self.idx[-1]
-                and t - self.last < REC_BEAT_S and float(np.abs(P[self.idx] - prev).max()) < REC_STILL_M):
-            return
-        last = self.last
-        add0(self, t, P)
-        if self.last != last and self.idx is not None and len(P) > self.idx[-1]:
-            self._bmkgen_prev = np.array(P[self.idx], copy=True)
-    add._bmkgen_dense = True
-    bf.FluidRecorder.add = add
-    print(f"[bmkgen] fluid recording: {DENSE_REC_N} particles at {DENSE_REC_HZ:g} Hz, still frames skipped", flush=True)
-
-
 def install() -> bool:
     """judge hook process: register the predicates; when BMK_BINDINGS carries geo.fluid, add the fluid signals to
     every frame (SignalReader.augment wrapper). Returns True when the signals are on."""
@@ -467,10 +397,6 @@ def install() -> bool:
         return False
     if bmk_ext.native():             # the evaluation repository's SignalReader reads the particles (bmk/fluid.py)
         print(f"[bmkgen] fluid signals: judged by the evaluation repository (bmk/fluid.py), {geo['particles']}", flush=True)
-        try:
-            tune_native_recorder()
-        except Exception as e:  # noqa: BLE001 - recording stays at the repository's defaults
-            print(f"[bmkgen] fluid recording not tuned: {type(e).__name__}: {e}", flush=True)
         return True
     from bmk.adapters import geniesim_signals as gs
     aug0 = gs.SignalReader.augment
