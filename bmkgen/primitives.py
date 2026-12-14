@@ -1200,8 +1200,142 @@ def _genie(ik_cfg: str):
         from geniesim_benchmark.utils.hard_ik import HardIKFKSolver, IKConvergenceError
         from geniesim_benchmark.utils.waist_kinematics import WaistChain, _parse_chain
         sv = HardIKFKSolver(robot_cfg=ik_cfg)
-    _G[ik_cfg] = (sv, IKConvergenceError, WaistChain, _parse_chain)
+    _memo_fk(sv)
+    _G[ik_cfg] = (sv, IKConvergenceError, _fast_chain_class(WaistChain), _parse_chain)
     return _G[ik_cfg]
+
+
+FK_MEMO = 8192      # joint vectors remembered per solver (FIFO)
+
+
+def _memo_fk(sv):
+    """remember genie's FK by exact joint values on this solver instance: HardIKFKSolver._fk (the SDK FK, used by
+    its IK residual) and compute_eef (both arms + scipy from_matrix / as_quat). The planner asks for the same joints
+    again and again - compute_eef(seed) in Arm._solve_raw, then the residual of the seed inside the solve, fk() of
+    the result, elbow_fix's Jacobian around it. 12-14 profile of 2 failing dt_cloth_in expands (142 s):
+    from_matrix 931 k calls 62 s, _fk 658 k calls. A pure function of q, so the results are the same bits.
+    BMKGEN_FK_MEMO=0: off."""
+    import os
+    if os.environ.get("BMKGEN_FK_MEMO", "1") == "0" or getattr(sv, "_bmkgen_memo", False):
+        return
+    import copy
+    import numpy as np
+    fk0, eef0 = getattr(sv, "_fk", None), getattr(sv, "compute_eef", None)
+    if fk0 is None or eef0 is None:
+        return
+    fk_c, eef_c = {}, {}
+
+    def _put(c, k, v):
+        if len(c) >= FK_MEMO:
+            c.pop(next(iter(c)))
+        c[k] = v
+
+    def _fk(side, q):
+        k = (side, np.asarray(q, float).tobytes())
+        m = fk_c.get(k)
+        if m is None:
+            m = fk0(side, q)
+            _put(fk_c, k, m)
+        return m.copy()
+
+    def compute_eef(arm_joint_states):
+        k = np.asarray(arm_joint_states, float).tobytes()
+        e = eef_c.get(k)
+        if e is None:
+            e = eef0(arm_joint_states)
+            _put(eef_c, k, e)
+        if isinstance(e, dict) and all(isinstance(v, list) for v in e.values()):
+            return {k: list(v) for k, v in e.items()}        # {side: [x y z qw qx qy qz]} of floats
+        return copy.deepcopy(e)
+
+    sv._fk, sv.compute_eef, sv._bmkgen_memo = _fk, compute_eef, True
+
+
+_FAST_CHAIN = {}
+
+
+def _rotvec_matrix(rv):
+    """Rotation.from_rotvec(rv).as_matrix() of scipy's compiled backend, step for step in scalar math: bit-identical
+    there (12-14: 300 000 random axes / angles in the geniesim4 container, scipy 1.17, 0 mismatches). Bit-identical
+    matters: the planner branches on thresholds and rounds joint keys, so a 1e-15 difference picked another branch
+    for 5 of 12 plannable dt_cloth_in plans (0.28 rad apart) - reference solutions s8 had accepted would change."""
+    import math
+    import numpy as np
+    x, y, z = float(rv[0]), float(rv[1]), float(rv[2])
+    angle = math.sqrt(x * x + y * y + z * z)
+    if angle <= 1e-3:
+        a2 = angle * angle
+        scale = 0.5 - a2 / 48 + a2 * a2 / 3840
+    else:
+        scale = math.sin(angle / 2) / angle
+    qx, qy, qz, qw = x * scale, y * scale, z * scale, math.cos(angle / 2)
+    x2, y2, z2, w2 = qx * qx, qy * qy, qz * qz, qw * qw
+    xy, zw, xz, yw, yz, xw = qx * qy, qz * qw, qx * qz, qy * qw, qy * qz, qx * qw
+    return np.array([[x2 - y2 - z2 + w2, 2 * (xy - zw), 2 * (xz + yw)],
+                     [2 * (xy + zw), -x2 + y2 - z2 + w2, 2 * (yz - xw)],
+                     [2 * (xz - yw), 2 * (yz + xw), -x2 - y2 + z2 + w2]])
+
+
+def _rotvec_exact() -> bool:
+    """is _rotvec_matrix bit-identical to this process's scipy? (another scipy version may round differently)"""
+    import numpy as np
+    from scipy.spatial.transform import Rotation as R
+    rng = np.random.default_rng(12)
+    for i in range(300):
+        a = rng.normal(size=3)
+        rv = a / np.linalg.norm(a) * float(rng.uniform(-3.2, 3.2) if i % 5 else rng.uniform(-2e-3, 2e-3))
+        if not np.array_equal(R.from_rotvec(rv).as_matrix(), _rotvec_matrix(rv)):
+            return False
+    return True
+
+
+def _fast_chain_class(WaistChain):
+    """genie's WaistChain with the same transform(), bit for bit, without scipy's per-call overhead: the joint
+    rotation by _rotvec_matrix, and the product of the leading joints kept while their values repeat (an Arm's waist
+    never moves). 12-14 profile of 43 dt_cloth_in expands (1060 s): WaistChain.transform 376 s cumulative over
+    1.76 M calls (elbow_out 233 s, link_points / arms_gap 152 s), nearly all of it scipy's array-api overhead.
+    Falls back to genie's class when this scipy is not bit-identical (_rotvec_exact) or BMKGEN_FAST_CHAIN=0."""
+    import os
+    if os.environ.get("BMKGEN_FAST_CHAIN", "1") == "0":
+        return WaistChain
+    if WaistChain in _FAST_CHAIN:
+        return _FAST_CHAIN[WaistChain]
+    if not _rotvec_exact():
+        _FAST_CHAIN[WaistChain] = WaistChain
+        return WaistChain
+    import numpy as np
+
+    class FastChain(WaistChain):
+        def _prep(self):
+            self._fj = [(j["origin"], j["type"], j["axis"], j["name"]) for j in self._joints]
+            self._lv, self._cum = None, [None] * len(self._fj)
+
+        def transform(self, joint_positions):
+            if not hasattr(self, "_fj"):
+                self._prep()
+            J, get = self._fj, joint_positions.get
+            vals = [0.0 if kind == "fixed" else float(get(name, 0.0)) for _, kind, _, name in J]
+            start, last = 0, self._lv
+            if last is not None:
+                while start < len(J) and vals[start] == last[start]:
+                    start += 1
+            mat = np.eye(4) if start == 0 else self._cum[start - 1]
+            for i in range(start, len(J)):          # the same products as WaistChain.transform, in the same order
+                origin, kind, axis, _ = J[i]
+                mat = mat @ origin
+                if kind != "fixed":
+                    step = np.eye(4)
+                    if kind == "prismatic":
+                        step[:3, 3] = axis * vals[i]
+                    else:
+                        step[:3, :3] = _rotvec_matrix(axis * vals[i])
+                    mat = mat @ step
+                self._cum[i] = mat
+            self._lv = vals
+            return mat.copy()
+
+    _FAST_CHAIN[WaistChain] = FastChain
+    return FastChain
 
 
 def _urdf_limits(urdf: str, names: List[str]):
