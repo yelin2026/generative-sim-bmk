@@ -700,6 +700,11 @@ class Replay:
         head = f"{rp}/{HEAD_CAM}"
         if stage.GetPrimAtPath(head).IsValid():
             self.views["head"] = head
+        if self.fluid is not None and LIQUID_CAM:
+            try:
+                self.views["liquid"] = self.fluid.side_camera(stage, np.asarray(first["base_pos"], float))
+            except Exception as ex:  # noqa: BLE001 - the two usual views still render
+                print(f"[render_replay] liquid camera: {type(ex).__name__}: {ex}", flush=True)
         self.ann = {}
         for k, cam in self.views.items():
             prod = rep.create.render_product(cam, (w, h))
@@ -811,11 +816,305 @@ class Replay:
 
 LIQUID_MIN_SIZE = (960, 720)            # per view, for episodes with a fluid recording
 
+# genie's fluid template paints the particles with an opaque UsdPreviewSurface (OpaqueLiquid, opacity 1), which
+# reads as wet gel rather than juice. The replay is only a picture, so it can light them like a liquid (12-13).
+LIQUID_OPACITY = float(os.environ.get("BMK_FLUID_OPACITY", "0.32"))
+LIQUID_ROUGHNESS = float(os.environ.get("BMK_FLUID_ROUGHNESS", "0.04"))
+LIQUID_IOR = float(os.environ.get("BMK_FLUID_IOR", "1.33"))
+LIQUID_R_SCALE = float(os.environ.get("BMK_FLUID_R_SCALE", "1.15"))
+# "mesh": the recorded particles become one liquid surface per frame (density splat + marching cubes), lit as tinted
+# glass; "spheres": the instancer's beads as before. Beads, even see-through ones, read as sand or paste (12-14).
+LIQUID_MODE = os.environ.get("BMK_FLUID_MODE", "mesh")
+LIQUID_VOXEL = float(os.environ.get("BMK_FLUID_VOXEL", "0.0015"))     # m
+LIQUID_KERNEL = float(os.environ.get("BMK_FLUID_KERNEL", "2.4"))      # splat support, x the drawn sphere radius
+LIQUID_LEVEL = float(os.environ.get("BMK_FLUID_LEVEL", "0.35"))       # iso level, 1 = one particle's peak
+LIQUID_DEPTH = float(os.environ.get("BMK_FLUID_DEPTH", "0.06"))
+LIQUID_RENDER = os.environ.get("BMK_FLUID_RENDER", "pt")        # pt: RealTimePathTracing for liquid episodes
+LIQUID_CAM = os.environ.get("BMK_FLUID_CAM", "1") != "0"          # a third view beside the receiver
+LIQUID_CAM_DIST = float(os.environ.get("BMK_FLUID_CAM_DIST", "0.38"))       # glass absorption depth, m: smaller = deeper tint
+
+
+def _liquid_material(stage, proto) -> None:
+    """the prototype's material, lit like a liquid: see-through, smooth, water's index of refraction"""
+    from pxr import Sdf, UsdShade
+    mat = UsdShade.MaterialBindingAPI(proto).ComputeBoundMaterial()[0]
+    if not mat:
+        return
+    for sh in (UsdShade.Shader(c) for c in mat.GetPrim().GetChildren()):
+        if not sh:
+            continue
+        for k, v in (("opacity", LIQUID_OPACITY), ("roughness", LIQUID_ROUGHNESS), ("ior", LIQUID_IOR)):
+            inp = sh.GetInput(k)
+            (inp or sh.CreateInput(k, Sdf.ValueTypeNames.Float)).Set(float(v))
+
+
+def _liquid_color(stage, proto):
+    """diffuse colour of the template's liquid material (tools/fluid_prep.py COLORS), for the surface's tint"""
+    from pxr import UsdShade
+    mat = UsdShade.MaterialBindingAPI(proto).ComputeBoundMaterial()[0]
+    for c in (mat.GetPrim().GetChildren() if mat else []):
+        sh = UsdShade.Shader(c)
+        inp = sh.GetInput("diffuseColor") if sh else None
+        if inp and inp.Get() is not None:
+            return tuple(float(x) for x in inp.Get())
+    return (0.55, 0.75, 0.95)
+
+
+class LiquidSurface:
+    """one mesh for the recorded liquid, made the way BEHAVIOR / RoboDojo get PhysX to make it (isosurface + smoothing +
+    anisotropy), but offline from the recording: each particle is pulled towards its neighbours' mean (smoothing), gets
+    an ellipsoidal kernel stretched along its neighbours' principal axis (Yu & Turk 2013 anisotropy, what PhysX
+    anisotropy does), is splatted into a density grid on the GPU (warp), and the LIQUID_LEVEL isosurface is extracted
+    with warp marching cubes. Same parent and local transform as the particle instancer. Material: an OmniSurface
+    liquid preset (OmniSurfacePresets.mdl: ClearWater / OrangeJuice, or ClearWater with the liquid's tint), as
+    BEHAVIOR's FluidSystem does; "glass" = OmniGlass (the first try, 12-14: read as a plastic strip)."""
+
+    MAX_VOX = 8_000_000
+    KR = 4.0           # largest / smallest kernel axis
+    NEIGH = 2.0        # neighbour radius, x the kernel support
+    LAMBDA = 0.9       # position smoothing weight
+
+    def __init__(self, stage, pi, r_draw: float, color):
+        from pxr import Gf, Sdf, UsdGeom, UsdShade
+        import numpy as np
+        self.np, self.stage = np, stage
+        par = pi.GetPrim().GetParent().GetPath()
+        self.mesh = UsdGeom.Mesh.Define(stage, par.AppendChild("bmkgen_liquid_surface"))
+        M = UsdGeom.Xformable(pi).GetLocalTransformation()
+        xf = UsdGeom.Xformable(self.mesh)
+        xf.ClearXformOpOrder()
+        xf.AddTransformOp().Set(Gf.Matrix4d(M))
+        self.mesh.CreateSubdivisionSchemeAttr("none")
+        self.mesh.CreateDoubleSidedAttr(False)
+        self.mesh.SetNormalsInterpolation(UsdGeom.Tokens.vertex)
+        self.mesh.GetPrim().CreateAttribute("primvars:doNotCastShadows", Sdf.ValueTypeNames.Bool).Set(True)
+        self.h = r_draw * LIQUID_KERNEL
+        self.color = tuple(float(c) for c in color)
+        root = par.AppendChild("bmkgen_liquid_looks")
+        self.mats = {}
+        c = self.color
+        # ClearWater for water; drinks = ClearWater with part of the light scattered back in the drink's colour
+        # (OrangeJuice's own preset leans on subsurface scattering, which the real-time renderer draws black, 12-14)
+        if c[2] > c[0]:
+            preset, over = "ClearWater", {}
+        else:
+            cloudy = c[0] > 0.85 and 0.35 < c[1] < 0.75 and c[2] < 0.3      # orange juice
+            wd = 0.55 if cloudy else 0.18
+            tint = tuple(min(1.0, 0.1 + 1.0 * x) for x in c)
+            preset, over = ("ClearWater", {"diffuse_reflection_weight": wd, "diffuse_reflection_color": c,
+                                           "specular_transmission_weight": 1.0 - wd,
+                                           "specular_transmission_color": tint,
+                                           "specular_transmission_scattering_depth": 0.02,
+                                           "specular_transmission_scattering_color": tuple(0.6 * x for x in c)})
+            self.drink = "juice" if cloudy else "drink"
+        self.preset = preset
+        m = UsdShade.Material.Define(stage, root.AppendChild("omni"))
+        sh = UsdShade.Shader.Define(stage, m.GetPath().AppendChild("Shader"))
+        sh.SetSourceAsset(Sdf.AssetPath("OmniSurfacePresets.mdl"), "mdl")
+        sh.SetSourceAssetSubIdentifier(f"OmniSurface_{preset}", "mdl")
+        for k, v in over.items():
+            if isinstance(v, tuple):
+                sh.CreateInput(k, Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*v))
+            else:
+                sh.CreateInput(k, Sdf.ValueTypeNames.Float).Set(float(v))
+        out = sh.CreateOutput("out", Sdf.ValueTypeNames.Token)
+        for o in (m.CreateSurfaceOutput("mdl"), m.CreateVolumeOutput("mdl"), m.CreateDisplacementOutput("mdl")):
+            o.ConnectToSource(out)
+        self.mats["omni"] = m
+        g = UsdShade.Material.Define(stage, root.AppendChild("glass"))
+        gs = UsdShade.Shader.Define(stage, g.GetPath().AppendChild("Shader"))
+        gs.SetSourceAsset(Sdf.AssetPath("OmniGlass.mdl"), "mdl")
+        gs.SetSourceAssetSubIdentifier("OmniGlass", "mdl")
+        gs.CreateInput("glass_color", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*self.color))
+        gs.CreateInput("glass_ior", Sdf.ValueTypeNames.Float).Set(LIQUID_IOR)
+        gs.CreateInput("depth", Sdf.ValueTypeNames.Float).Set(LIQUID_DEPTH)
+        go = gs.CreateOutput("out", Sdf.ValueTypeNames.Token)
+        for o in (g.CreateSurfaceOutput("mdl"), g.CreateVolumeOutput("mdl"), g.CreateDisplacementOutput("mdl")):
+            o.ConnectToSource(go)
+        self.mats["glass"] = g
+        self.set_look("omni")
+        self.aniso = True
+        self.stats = {}
+        self._kern = None
+
+    def set_look(self, name: str) -> None:
+        from pxr import UsdShade
+        UsdShade.MaterialBindingAPI.Apply(self.mesh.GetPrim()).Bind(self.mats[name],
+                                                                    UsdShade.Tokens.strongerThanDescendants)
+
+    def set_visible(self, on: bool) -> None:
+        from pxr import UsdGeom
+        img = UsdGeom.Imageable(self.mesh)
+        img.MakeVisible() if on else img.MakeInvisible()
+
+    def kernels(self, P):
+        """smoothed centres and per-particle inverse kernel matrices (u = |G d|^2, support u < 1) + support radius"""
+        np = self.np
+        h = self.h
+        n = len(P)
+        G = np.tile(np.eye(3) / h, (n, 1, 1))
+        ext = np.full(n, h)
+        if not self.aniso or n < 4:
+            return P, G, ext
+        from scipy.spatial import cKDTree
+        r = self.NEIGH * h
+        tree = cKDTree(P)
+        nb = tree.query_ball_point(P, r)
+        C = P.copy()
+        kr = self.KR
+        for i, js in enumerate(nb):
+            if len(js) < 4:
+                continue
+            X = P[js]
+            d = np.linalg.norm(X - P[i], axis=1)
+            w = np.clip(1.0 - (d / r) ** 3, 0.0, None)
+            sw = w.sum()
+            if sw <= 0:
+                continue
+            mu = (w[:, None] * X).sum(0) / sw
+            C[i] = (1.0 - self.LAMBDA) * P[i] + self.LAMBDA * mu
+            D = X - mu
+            cov = (w[:, None, None] * D[:, :, None] * D[:, None, :]).sum(0) / sw
+            ev, R = np.linalg.eigh(cov)                 # ascending
+            ev = np.sqrt(np.clip(ev[::-1], 1e-12, None))
+            R = R[:, ::-1]
+            ev = np.maximum(ev, ev[0] / kr)
+            a = ev / np.cbrt(ev.prod())                 # volume kept: axis scales with product 1
+            G[i] = (R / (h * a)).T                      # rows: axis k / (h a_k)
+            ext[i] = h * a.max()
+        return C, G, ext
+
+    def _splat_kernel(self):
+        if self._kern is None:
+            import warp as wp
+
+            @wp.kernel
+            def splat(P: wp.array(dtype=wp.vec3), G: wp.array(dtype=wp.mat33), E: wp.array(dtype=float),
+                      lo: wp.vec3, vox: float, nx: int, ny: int, nz: int, F: wp.array3d(dtype=float)):
+                i = wp.tid()
+                p = P[i]
+                e = E[i]
+                x0 = wp.max(0, int(wp.floor((p[0] - e - lo[0]) / vox)))
+                x1 = wp.min(nx - 1, int(wp.ceil((p[0] + e - lo[0]) / vox)))
+                y0 = wp.max(0, int(wp.floor((p[1] - e - lo[1]) / vox)))
+                y1 = wp.min(ny - 1, int(wp.ceil((p[1] + e - lo[1]) / vox)))
+                z0 = wp.max(0, int(wp.floor((p[2] - e - lo[2]) / vox)))
+                z1 = wp.min(nz - 1, int(wp.ceil((p[2] + e - lo[2]) / vox)))
+                g = G[i]
+                for ix in range(x0, x1 + 1):
+                    for iy in range(y0, y1 + 1):
+                        for iz in range(z0, z1 + 1):
+                            q = wp.vec3(lo[0] + float(ix) * vox, lo[1] + float(iy) * vox, lo[2] + float(iz) * vox) - p
+                            v = g * q
+                            u = wp.dot(v, v)
+                            if u < 1.0:
+                                t = 1.0 - u
+                                wp.atomic_add(F, ix, iy, iz, t * t * t)
+            self._kern = splat
+        return self._kern
+
+    def field(self, P):
+        """density grid over the particles' box on the GPU: (warp field, numpy field, lower corner, voxel)"""
+        np = self.np
+        import warp as wp
+        C, G, ext = self.kernels(P)
+        pad = float(ext.max()) + 2 * LIQUID_VOXEL
+        lo = C.min(0) - pad
+        hi = C.max(0) + pad
+        vox = LIQUID_VOXEL
+        while np.prod(np.ceil((hi - lo) / vox) + 1) > self.MAX_VOX:
+            vox *= 1.25
+        n = (np.ceil((hi - lo) / vox) + 1).astype(int)
+        dev = self.dev
+        F = wp.zeros(tuple(int(x) for x in n), dtype=float, device=dev)
+        wp.launch(self._splat_kernel(), dim=len(C), device=dev,
+                  inputs=[wp.array(C.astype(np.float32), dtype=wp.vec3, device=dev),
+                          wp.array(G.astype(np.float32), dtype=wp.mat33, device=dev),
+                          wp.array(ext.astype(np.float32), dtype=float, device=dev),
+                          wp.vec3(*[float(x) for x in lo]), float(vox), int(n[0]), int(n[1]), int(n[2]), F])
+        Fn = F.numpy()
+        try:
+            from scipy.ndimage import gaussian_filter
+            Fn = gaussian_filter(Fn, 0.6)
+            F = wp.array(Fn, dtype=float, device=dev)
+        except Exception:  # noqa: BLE001 - unsmoothed still works
+            pass
+        return F, Fn, lo, vox
+
+    @property
+    def dev(self):
+        g = os.environ.get("BMKGEN_GPU", "")
+        return "cuda:" + (g if g.isdigit() else "0")
+
+    def update(self, P) -> None:
+        np = self.np
+        from pxr import Vt
+        P = np.asarray(P, np.float64)
+        P = P[np.isfinite(P).all(1)]
+        if len(P) == 0:
+            self.mesh.GetPointsAttr().Set(Vt.Vec3fArray())
+            self.mesh.GetFaceVertexCountsAttr().Set(Vt.IntArray())
+            self.mesh.GetFaceVertexIndicesAttr().Set(Vt.IntArray())
+            return
+        F, Fn, lo, vox = self.field(P)
+        import warp as wp
+        up = lo + (np.array(Fn.shape) - 1) * vox
+        V, I = wp.MarchingCubes.extract_surface_marching_cubes(
+            F, float(LIQUID_LEVEL), wp.vec3(*[float(x) for x in lo]), wp.vec3(*[float(x) for x in up]))
+        V, I = V.numpy().astype(np.float32), I.numpy().astype(np.int32)
+        if len(I) == 0:
+            V = np.zeros((0, 3), np.float32)
+        gx, gy, gz = np.gradient(Fn)
+        f = (V - lo) / vox
+        i0 = np.clip(np.floor(f).astype(int), 0, np.array(Fn.shape) - 2)
+        t = np.clip(f - i0, 0.0, 1.0)
+        N = np.zeros_like(V)
+        for dx in (0, 1):                               # trilinear gradient: smooth shading, no voxel facets
+            for dy in (0, 1):
+                for dz in (0, 1):
+                    w = ((t[:, 0] if dx else 1 - t[:, 0]) * (t[:, 1] if dy else 1 - t[:, 1]) *
+                         (t[:, 2] if dz else 1 - t[:, 2]))
+                    ix = (i0[:, 0] + dx, i0[:, 1] + dy, i0[:, 2] + dz)
+                    N -= w[:, None] * np.stack([gx[ix], gy[ix], gz[ix]], 1)
+        N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-9)
+        tri = I.reshape(-1, 3)
+        if len(tri):
+            fn = np.cross(V[tri[:, 1]] - V[tri[:, 0]], V[tri[:, 2]] - V[tri[:, 0]])
+            if (fn * N[tri].mean(1)).sum() < 0:
+                tri = tri[:, ::-1]
+        self.mesh.GetPointsAttr().Set(Vt.Vec3fArray.FromNumpy(np.ascontiguousarray(V)))
+        self.mesh.GetNormalsAttr().Set(Vt.Vec3fArray.FromNumpy(np.ascontiguousarray(N.astype(np.float32))))
+        self.mesh.GetFaceVertexCountsAttr().Set(Vt.IntArray([3] * len(tri)))
+        self.mesh.GetFaceVertexIndicesAttr().Set(Vt.IntArray.FromNumpy(np.ascontiguousarray(tri.ravel())))
+        if len(V):
+            self.mesh.GetExtentAttr().Set(Vt.Vec3fArray([tuple(map(float, V.min(0))), tuple(map(float, V.max(0)))]))
+        self.stats = {"grid": list(map(int, Fn.shape)), "voxel_mm": round(vox * 1000, 2), "verts": int(len(V)),
+                      "tris": int(len(tri)), "preset": self.preset, "aniso": self.aniso}
+
+
+def liquid_render_settings(mode: str) -> None:
+    """RTX Real-Time 2.0 (path traced), as BEHAVIOR sets it for its fluids; "rt" = the RaytracedLighting default"""
+    import carb
+    st = carb.settings.get_settings()
+    if mode == "pt":
+        st.set_bool("/rtx/rtx/modes/rt/enabled", True)
+        st.set_bool("/rtx/rtx/modes/rt2/enabled", True)
+        st.set("/rtx/rendermode", "RealTimePathTracing")
+        st.set_bool("/rtx/reflections/enabled", True)
+        st.set_bool("/rtx/indirectDiffuse/enabled", True)
+        st.set_bool("/rtx/raytracing/fractionalCutoutOpacity", True)
+    else:
+        st.set("/rtx/rendermode", "RaytracedLighting")
+    st.set_int("/rtx/translucency/maxRefractionBounces", 12)
+
 
 class FluidReplay:
     """recorded liquid (bmkgen/fluid.py FluidRecorder) drawn by the particle instancer: isosurface off (it is only
     rebuilt by physics steps, which a state-only replay does not take), prototype radius scaled up by the sampling,
-    positions = the record nearest to each frame's time"""
+    its material made translucent, positions interpolated between the two records around each frame's time.
+
+    The recording is 5 Hz and a video frame is 0.1 s of sim time (fps 20 at speed 2), so holding the nearest
+    record froze the liquid every other frame - which is what made the pour look syrupy (12-13)."""
 
     def __init__(self, stage, head, times, pos):
         from pxr import Sdf, UsdGeom, Vt
@@ -824,11 +1123,15 @@ class FluidReplay:
         n = int(head["n"])
         self.pi.GetProtoIndicesAttr().Set(Vt.IntArray([0] * n))
         self.pi.GetVelocitiesAttr().Set(Vt.Vec3fArray([(0.0, 0.0, 0.0)] * n))
-        r = 0.001 * (max(1, int(head["count"])) / max(1, n)) ** (1.0 / 3.0) * 1.15
+        r = 0.001 * (max(1, int(head["count"])) / max(1, n)) ** (1.0 / 3.0) * LIQUID_R_SCALE
+        protos = [stage.GetPrimAtPath(t) for t in self.pi.GetPrototypesRel().GetTargets()]
+        color = _liquid_color(stage, protos[0]) if protos and protos[0] else (0.55, 0.75, 0.95)
         for t in self.pi.GetPrototypesRel().GetTargets():
             sp = stage.GetPrimAtPath(t)
             if sp and sp.IsA(UsdGeom.Sphere):
                 UsdGeom.Sphere(sp).GetRadiusAttr().Set(r)
+            if sp:
+                _liquid_material(stage, sp)
         rel = self.pi.GetPrim().GetRelationship("physxParticle:particleSystem")
         for t in (rel.GetTargets() if rel else []):
             ps = stage.GetPrimAtPath(t)
@@ -836,6 +1139,45 @@ class FluidReplay:
                 ps.CreateAttribute("physxParticleIsosurface:isosurfaceEnabled", Sdf.ValueTypeNames.Bool).Set(False)
         self.info = {"records": int(len(times)), "particles": n, "of": int(head["count"]), "radius_m": round(r, 4),
                      "t": [round(float(times[0]), 2), round(float(times[-1]), 2)]}
+        self.surf = None
+        if LIQUID_MODE == "mesh":
+            try:
+                self.surf = LiquidSurface(stage, self.pi, r, color)
+                UsdGeom.Imageable(self.pi).MakeInvisible()
+            except Exception as ex:  # noqa: BLE001 - the beads stay
+                print(f"[render_replay] liquid surface unavailable, beads kept: {type(ex).__name__}: {ex}", flush=True)
+                self.surf = None
+        self.info["mode"] = "mesh" if self.surf else "spheres"
+        self.info["color"] = [round(c, 3) for c in color]
+
+    def side_camera(self, stage, base_pos) -> str:
+        """a fixed camera beside where the liquid ends up (median of the last record = inside the receiver), square to
+        the robot's line to it, a little above the rim: the follow and head views look at the pour from behind the
+        source container and the arm, and never show the stream (12-14)"""
+        import numpy as np
+        from pxr import Gf, UsdGeom
+        M = np.array(UsdGeom.Xformable(self.pi).ComputeLocalToWorldTransform(0.0), float)   # row vectors
+        land = np.median(np.asarray(self.pos[-1], float), axis=0)
+        aim = (np.append(land, 1.0) @ M)[:3] + np.array([0.0, 0.0, 0.05])
+        d = aim[:2] - np.asarray(base_pos, float)[:2]
+        d /= max(1e-6, float(np.linalg.norm(d)))
+        side = np.array([-d[1], d[0], 0.0])
+        eye = aim + side * LIQUID_CAM_DIST + np.array([0.0, 0.0, 0.17])
+        z = eye - aim
+        z /= np.linalg.norm(z)
+        x = np.cross([0.0, 0.0, 1.0], z)
+        x /= np.linalg.norm(x)
+        y = np.cross(z, x)
+        T = np.eye(4)
+        T[0, :3], T[1, :3], T[2, :3], T[3, :3] = x, y, z, eye
+        cam = UsdGeom.Camera.Define(stage, "/bmkgen_liquid_cam")
+        cam.CreateFocalLengthAttr(24.0)
+        cam.CreateClippingRangeAttr(Gf.Vec2f(0.01, 100.0))
+        xf = UsdGeom.Xformable(cam)
+        xf.ClearXformOpOrder()
+        xf.AddTransformOp().Set(Gf.Matrix4d(*[float(v) for v in T.ravel()]))
+        self.info["camera"] = {"eye": [round(float(v), 3) for v in eye], "aim": [round(float(v), 3) for v in aim]}
+        return "/bmkgen_liquid_cam"
 
     @classmethod
     def setup(cls, stage, hook):
@@ -856,10 +1198,17 @@ class FluidReplay:
     def apply(self, t: float) -> None:
         import numpy as np
         from pxr import Vt
-        k = int(np.clip(np.searchsorted(self.times, t + 1e-6) - 1, 0, len(self.times) - 1))
-        if k != self.k:
-            self.pi.GetPositionsAttr().Set(Vt.Vec3fArray.FromNumpy(np.ascontiguousarray(self.pos[k], np.float32)))
-            self.k = k
+        k = int(np.clip(np.searchsorted(self.times, t + 1e-6) - 1, 0, len(self.times) - 2))
+        t0, t1 = float(self.times[k]), float(self.times[k + 1])
+        # a particle keeps its slot in every record, so the two records around t can simply be mixed
+        w = 0.0 if t1 <= t0 else float(np.clip((t - t0) / (t1 - t0), 0.0, 1.0))
+        key = (k, round(w, 3))
+        if key != self.k:
+            P = self.pos[k] if w <= 0.0 else self.pos[k] * (1.0 - w) + self.pos[k + 1] * w
+            self.pi.GetPositionsAttr().Set(Vt.Vec3fArray.FromNumpy(np.ascontiguousarray(P, np.float32)))
+            if self.surf is not None and self.surf.mesh.GetPrim().GetAttribute("visibility").Get() != "invisible":
+                self.surf.update(P)
+            self.k = key
 
 
 class ClothReplay:
@@ -937,13 +1286,19 @@ def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
            "sim_s": round(frames[-1]["t"] - frames[0]["t"], 2), "success": res.get("success"),
            "end_reason": res.get("end_reason"), "inputs": inputs, "read_s": round(time.time() - t0, 1)}
     from isaacsim import SimulationApp
-    app = SimulationApp({"headless": True, "renderer": "RaytracedLighting", "width": size[0], "height": size[1]})
+    app_cfg = {"headless": True, "renderer": "RaytracedLighting", "width": size[0], "height": size[1]}
+    if os.environ.get("BMKGEN_GPU", "").isdigit():      # one GPU of a shared multi-GPU host, like physics_tests
+        g = int(os.environ["BMKGEN_GPU"])
+        app_cfg.update(active_gpu=g, physics_gpu=g, multi_gpu=False)
+    app = SimulationApp(app_cfg)
     enc = None
     try:
         from isaacsim.core.utils.extensions import enable_extension
         enable_extension("omni.replicator.core")
         import carb
         carb.settings.get_settings().set_int("/rtx/post/aa/op", int(ep.get("aa", VIDEO_AA)))
+        if LIQUID_MODE == "mesh" and (Path(ep["hook"]) / "fluid_particles.json").exists():
+            liquid_render_settings(LIQUID_RENDER)
         app.update()
         rp = Replay(inputs, meta, frames[0], size, hook=hook)
         rec.update(views=list(rp.views), missing_objects=rp.missing, articulations=list(rp.arts), root_setup=rp.root_setup,
