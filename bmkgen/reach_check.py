@@ -329,6 +329,55 @@ class HostPlanner:
             Q, alive = self.march(Q, alive, p0, p1, R, T=T)
         return Q, alive
 
+    def _rrt_pick(self, gstep, stance0, q0, Qpre, cost):
+        """primitives._plan_block's rescue pass: pick(alive) -> mask of the rows, in cost order, whose approach
+        q0 -> pre-grasp has a searched joint path (bmkgen/jrrt.py) under the same frame checks (elbow keep-out 5 cm
+        slack, posture, open gripper vs the object / its container, wrist vs the scene); searches stop at the first
+        success or after jrrt.MAX_ROWS searches (eager: all rows of the budget, for the lazy carry path)"""
+        np, PR, T = self.np, self.PR, self.T
+        from . import jrrt, rules
+        keep, ckeep = PR.object_keepout(gstep, stance0), PR.container_keepout(gstep, stance0)
+        pa = self.posture(self.side)
+        thr = rules.APPROACH_AXIS_SCENE_CLEAR_M
+        lo = T.lo[T.arm_idx] + T.margin
+        hi = T.hi[T.arm_idx] - T.margin
+
+        def found(r) -> bool:
+            qp = Qpre[r, T.arm_idx]
+            up = np.maximum(pa.hand_up(q0[None])[0], pa.hand_up(qp[None])[0]) if pa is not None else None
+
+            def frames_ok(F7):
+                if np.any(T.keepout_values(T.full(F7)) < -0.05):
+                    return False
+                if pa is not None and not pa.ok(F7, up).all():
+                    return False
+                L = list(self.link_points(self.side, F7))
+                if max(PR.approach_object_intrusion(L, keep), PR.approach_object_intrusion(L, ckeep)) > 0:
+                    return False
+                if self.scene is not None and PR.approach_clearance(L, stance0, scene=self.scene, cap=thr + 0.05) < thr:
+                    return False
+                return True
+
+            return jrrt.plan(q0, qp, lo, hi, frames_ok) is not None
+
+        def pick(alive, eager=False):
+            m = np.zeros(len(alive), bool)
+            n = 0
+            for r in np.argsort(cost, kind="stable"):
+                if n >= jrrt.MAX_ROWS:
+                    break
+                if not (np.isfinite(cost[r]) and alive[r]):
+                    continue
+                n += 1
+                if found(r):
+                    m[r] = True
+                    self._rrt_n = getattr(self, "_rrt_n", 0) + 1
+                    if not eager:
+                        break
+            return m
+
+        return pick
+
     def _hover_routes(self, gstep, stance0, q0, Qpre, alive, idx, appr, PRE, R):
         """primitives._approach_route for the rows idx: rows whose joint-space approach (appr: list of (len(idx), 7))
         puts the open gripper into the target object get the hover route (APPROACH_HOVER_M above the pre-grasp,
@@ -936,6 +985,8 @@ class HostPlanner:
         cost = np.full(len(Q), np.inf)
         dq = np.abs(Qpre[idx][:, T.arm_idx] - q0[None]).max(axis=1)
         cost[idx] = dq + self.posture_cost(Qpre[idx][:, T.arm_idx], Qg[idx][:, T.arm_idx])
+        pre_appr = alive.copy()                 # rows alive before the approach checks (rrt rescue candidates)
+        rescue = PR.approach_rrt_on()          # primitives._plan_block's rrt rescue: see need / _rrt_pick below
         # ---- joint-space approach q0 -> pre: elbow slack 5 cm (Arm.interp, max_dq 0.06) + posture (Arm.interp)
         n = max(1, int(np.ceil(dq.max() / 0.06)))
         appr = []
@@ -953,7 +1004,7 @@ class HostPlanner:
         # ---- approach vs the target object (primitives._approach_route): a joint path whose open gripper enters the
         # object's cylinder is replaced by the hover route (joint-space above the pre-grasp, then straight down)
         hover = self._hover_routes(gstep, stance0, q0, Qpre, alive, idx, appr, PRE, R)
-        if not alive.any():
+        if not alive.any() and not rescue:
             return {"ok": False, "kind": "approach", "error": f"approach of {gstep.get('obj')}: every grasp branch "
                     "sweeps the open gripper through the object and no hover route works"}
         if self.scene is not None:      # approach sweep vs the static scene (primitives._try_block, side reach class)
@@ -966,16 +1017,36 @@ class HostPlanner:
                     Lr = hover[idx[r_]] if idx[r_] in hover else L[j]
                     if self.PR.approach_clearance(Lr, stance0, scene=self.scene, cap=thr + 0.05) < thr:
                         alive[idx[r_]] = False
-            if not alive.any():
+            if not alive.any() and not rescue:
                 return {"ok": False, "kind": "approach", "error": f"approach of {gstep.get('obj')}: every grasp branch "
                         f"sweeps the wrist / gripper within {thr} m of the scene"}
         carrying = any(x["op"] == "navigate" for x in block) and g0["op"] == "grasp"
+        # rrt rescue: rows whose straight / hover approach failed stay in; the rest of the block runs on all of
+        # them and only rows that complete it get the approach search (_rrt_pick), plain rows always first
+        need = (pre_appr & ~alive) if rescue else None
+        if need is not None and not need.any():
+            need = None
+        if need is not None:
+            alive = pre_appr.copy()
+            pick = self._rrt_pick(gstep, stance0, q0, Qpre, cost)
         if self.scene is not None and carrying and self.lazy_carry:
+            if need is not None:    # the lazy carry path picks its own row: plain rows, else the searched ones
+                plain = alive & ~need
+                alive = plain if plain.any() else alive & pick(alive, eager=True)
+                if not alive.any():
+                    return {"ok": False, "kind": "approach", "error": f"approach of {gstep.get('obj')}: no straight, "
+                            "hover or searched (rrt) approach within the checks"}
             return self._block_lazy(block, g0, gstep, Qg, alive, cost, G, R, stance0, idx)
         r = self._rest(block, g0, gstep, Qg, alive, G, R, stance0, carrying)
         if r.get("fail"):
             return r["fail"]
         alive, clear_fail, Q, stance, err, best_cl = r["alive"], r["clear_fail"], r["Q"], r["stance"], r["err"], r["best_cl"]
+        if need is not None:    # rows that complete the rest: plain ones first, else the cheapest with a searched approach
+            plain = alive & ~need
+            alive = plain if plain.any() else alive & pick(alive)
+            clear_fail = clear_fail & ~need
+            if not alive.any():
+                err = "approach: no straight, hover or searched (rrt) approach for a branch that completes the block"
         sites = [x.get("site") for x in block if x["op"] == "navigate"]
         if self.scene is not None and carrying:
             # primitives._plan_block strict pass: branches in cost order, the first that completes wins; it gives up

@@ -510,3 +510,7 @@ POSTURE_RULES = {
 # FRC twisting assets (tools/frc_assets.py, 12-04): articulated cap / lid / screw on a vertical revolute joint with a
 # static friction effort (PhysX has no threads). s0 accepts them as articulated and looks for no door handle.
 TWIST_ART_KEYS = ("twist_bottle", "jam_jar", "screw_board")
+
+# joint-space RRT-Connect rescue of the approach to the pre-grasp (bmkgen/jrrt.py): when every straight / detour /
+# hover route of the cheapest branches fails a frame check. primitives._plan_block and reach_check.HostPlanner.
+APPROACH_RRT = True

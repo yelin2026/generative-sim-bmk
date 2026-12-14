@@ -3297,6 +3297,22 @@ def _plan_block(arm, block, stance0, q0, home, log):
                     n_clear += 1
                     if n_clear >= rules.CARRY_STRICT_BRANCHES:
                         break
+    if approach_rrt_on():
+        # rescue pass (bmkgen/jrrt.py): branches in cost order with a searched approach instead of the straight /
+        # detour / hover routes, searched for at most jrrt.MAX_ROWS branches whose rest completes; HostPlanner the same
+        from . import jrrt
+        budget = [jrrt.MAX_ROWS]          # searches, spent only on branches whose rest of the block completes
+        for strict in ((True, False) if SCENE is not None and carrying else (False,)):
+            for cost, g, Rc, pre, path in cands:
+                if budget[0] <= 0:
+                    break
+                try:
+                    out, stance, q = _try_block(arm, block, stance0, q0, g, Rc, pre, path, gstep, strict=strict,
+                                                log=log, rrt=budget)
+                    log(f"[primitives] block {g0.get('obj')}: branch cost {cost:.2f} ok with the rrt approach")
+                    return out, stance, q
+                except PlanError as e:
+                    errs.append(("rrt " + str(e))[:90])
     from collections import Counter
     kinds = Counter(e.split(" @")[0].split(":")[0][:40] for e in errs)
     raise PlanError(f"{len(cands)} grasp branches, none completes the block: " + "; ".join(errs[:3])
@@ -3462,12 +3478,61 @@ def pour_shift(arm, traj, d_hand):
     return out
 
 
-def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log=print):
+def approach_rrt_on() -> bool:
+    """rules.APPROACH_RRT, env BMKGEN_APPROACH_RRT=0/1 overrides (A/B)"""
+    e = os.environ.get("BMKGEN_APPROACH_RRT")
+    return bool(getattr(rules, "APPROACH_RRT", True)) if e is None else e not in ("0", "false", "")
+
+
+def rrt_approach(arm, q, q_pre, gstep, stance):
+    """joint-space approach q -> q_pre (14-joint postures) found by bmkgen/jrrt.py, every frame held to the checks the
+    straight route has to pass: elbow keep-out (5 cm slack), keep-out slab, posture, open gripper vs the target object
+    and its container, the other arm, the wrist vs the static scene. Frames after q, ending at q_pre; PlanError if none"""
+    import numpy as np
+    from . import jrrt
+    q, q_pre = np.asarray(q, float), np.asarray(q_pre, float)
+    sl = arm.sl
+    keep, ckeep = object_keepout(gstep, stance), container_keepout(gstep, stance)
+    pair = arm_pair(arm)
+    up = float(arm.posture.hand_up(np.array([q[sl], q_pre[sl]])).max()) if arm.posture is not None else None
+
+    def full(F7):
+        Q = np.repeat(q[None], len(F7), 0)
+        Q[:, sl] = F7
+        return Q
+
+    def frames_ok(F7) -> bool:
+        Q = full(F7)
+        if any(arm.elbow_out(x) < -0.05 for x in Q) or arm.hits_keepout(list(Q)):
+            return False
+        if arm.posture is not None and arm.posture_error(Q, up):
+            return False
+        L = [arm.link_points(x) for x in Q]
+        if max(approach_object_intrusion(L, keep), approach_object_intrusion(L, ckeep)) > 0:
+            return False
+        if arms_gap(pair, Q, stride=1)[0] < rules.ARM_ARM_CLEAR_M:
+            return False
+        if SCENE is not None and approach_clearance(L, stance, cap=rules.APPROACH_AXIS_SCENE_CLEAR_M + 0.05) \
+                < rules.APPROACH_AXIS_SCENE_CLEAR_M:
+            return False
+        return True
+
+    wp = jrrt.plan(q[sl], q_pre[sl], arm.lo + JOINT_MARGIN, arm.hi - JOINT_MARGIN, frames_ok)
+    if wp is None:
+        raise PlanError("approach rrt: no joint path within the checks")
+    return [x for x in full(np.asarray(jrrt.densify(wp)))]
+
+
+def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log=print, rrt=False):
     import numpy as np
     out = []
-    approach = _approach_route(arm, q, path, pre, Rc, object_keepout(gstep, stance), log=log,
-                               ckeep=container_keepout(gstep, stance))
-    if SCENE is not None:              # the open gripper must not sweep through the table on the way (side reach class)
+    q_start, stance_grasp = q, stance
+    if rrt:                            # rescue pass of _plan_block: the approach is searched (bmkgen/jrrt.py) only once
+        approach = [np.asarray(path[0], float)]     # the rest of the block completes; placeholder until then
+    else:
+        approach = _approach_route(arm, q, path, pre, Rc, object_keepout(gstep, stance), log=log,
+                                   ckeep=container_keepout(gstep, stance))
+    if SCENE is not None and not rrt:  # the open gripper must not sweep through the table on the way (side reach class)
         cl = approach_clearance([arm.link_points(x) for x in approach], stance, cap=rules.APPROACH_AXIS_SCENE_CLEAR_M + 0.05)
         if cl < rules.APPROACH_AXIS_SCENE_CLEAR_M:
             raise PlanError(f"approach: wrist / gripper {cl:.3f} m from the scene < {rules.APPROACH_AXIS_SCENE_CLEAR_M}")
@@ -3475,7 +3540,8 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
     if gstep.get("preshape_w"):        # jaws pre-closed to this opening (handle beside a body: the open jaw hits it)
         out.append(_grip(jaw_q(gstep["preshape_w"]), 3))
     out.append(_jt(approach, "approach"))
-    alt = _hover_alt(arm, q, path, pre, Rc, object_keepout(gstep, stance), approach, stance)
+    i_appr = len(out) - 1
+    alt = None if rrt else _hover_alt(arm, q, path, pre, Rc, object_keepout(gstep, stance), approach, stance)
     if alt is not None:                # executor: taken when the approach stalls (back along the executed part first)
         out[-1]["alt"] = [list(map(float, x)) for x in alt]
     out.append(_jt(path, "descend", slow=True, fix={"pre": list(pre), "g": list(g), "R": Rc.as_quat().tolist(),
@@ -3768,6 +3834,11 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
             if str(e).startswith(op):
                 raise
             raise PlanError(f"{op}: {e}") from None
+    if rrt:
+        if rrt[0] <= 0:
+            raise PlanError("approach rrt: search budget spent")
+        rrt[0] -= 1
+        out[i_appr] = _jt(rrt_approach(arm, q_start, path[0], gstep, stance_grasp), "approach")
     return out, stance, q
 
 
