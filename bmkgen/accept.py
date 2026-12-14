@@ -407,6 +407,12 @@ class Accept:
     def _since(self) -> Optional[float]:
         return self.status.get("t0") if self._keep_on() else None
 
+    def _fresh(self) -> Optional[float]:
+        """results of THIS acceptance only, whether passed layouts are kept or not. With --no-keep-passed every layout
+        reruns, but bmk_pick / summarize read every s8 summary on disk when since is None: 12-14 LIQ-3 ran L0-L2 under
+        new (water) physics, L0 failed, and the pick filled the third slot with L3s paste-physics pass of 12-11."""
+        return self.status.get("t0")
+
     def keep(self):
         """layouts that passed before (ledger) are not run again; the batch gets the rest (see the module doc, step k)"""
         if not self._keep_on():
@@ -535,7 +541,7 @@ class Accept:
             code = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout.strip()
             led = update_ledger(self.out, since, (self.status.get("sim_version") or {}).get("id"), self.dir.name, code)
             self.log(f"ledger {LEDGER}: {led['added']} passed layouts recorded, {led['removed']} failed ones removed")
-        picks = bmk_pick(self.out, n, since)
+        picks = bmk_pick(self.out, n, self._fresh())
         self.status["bmk_pick"] = picks
         self.save()
         short = {t: v for t, v in picks.items() if len(v) < n}
@@ -646,7 +652,7 @@ class Accept:
         return self.sh([sys.executable, "-m", "bmkgen.cli", "run", self.project, "--only", "s10_variants", "s11_freeze", "--yes"])
 
     def summary(self):
-        s = summarize(self.out, self._since())
+        s = summarize(self.out, self._fresh())
         st = {k: v.get("rc") for k, v in self.status["steps"].items()}
         bsum = {}
         if self.status.get("batch_dir") and Path(self.status["batch_dir"], "summary.json").exists():

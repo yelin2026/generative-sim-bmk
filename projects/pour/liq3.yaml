@@ -55,7 +55,7 @@ tasks:
 style_variants:              # tools/pour_style.py: L1 / L2 = the solved L0 positions with these containers
   - {obj: glass_s2, container: bowl_s2, fluid_template: "{assets_root}/objects/behavior1k_dec/water_glass/evaida/usd/evaida_fluid_tpl.usda"}
   - {obj: glass_s3, container: bowl_s3, fluid_template: "{assets_root}/objects/behavior1k_dec/water_glass/lvqgvn/usd/lvqgvn_fluid_tpl.usda"}
-layout: {host: gpu4, per_task: 3, min_layouts: 1, n_try: 3000}
+layout: {host: gpu4, per_task: 5, min_layouts: 1, n_try: 3000}  # 12-14: L0 grasp fails (fingers hit the table), 2 reserves
 physics: {host: gpu8b}
 accept: {oracle: {port_base: 21900}}
 llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
