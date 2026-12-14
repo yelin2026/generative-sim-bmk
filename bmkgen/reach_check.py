@@ -113,6 +113,9 @@ def verify(plans: Dict[str, dict], work_dir: Path, path_map=None, procs: int = E
 
 
 # ----------------------------------------------------------------------------- host: expand emulation (kin)
+BIM2_OPS = ("handover", "hold_steady")           # ops planned by bmkgen/bim2.py (two arms, different jobs)
+
+
 class HostPlanner:
     """host replica of primitives.expand on bmkgen.kin (no genie): the same grasp candidates (primitives
     _grasp_candidates), the same 240 random IK seeds per candidate, the same keyframes and 2 cm marching
@@ -443,6 +446,70 @@ class HostPlanner:
         return {"ok": False, "error": f"push {s.get('obj')}: no IK branch for the push line (host, twists "
                                       f"{list(PR.PUSH_TWIST_DEG)})", "kind": "ik"}
 
+
+    def _push_line(self, T, pre, a0, a1, post, q0) -> dict:
+        """branches at the contact start marched up to the pre point, joint-space approach, the push line with the
+        hand free to turn about the vertical (PUSH_TWIST_DEG), up to the post point (the body of self.push)"""
+        np, PR = self.np, self.PR
+        from scipy.spatial.transform import Rotation as Rot
+        d = (a1 - a0)[:2] / max(1e-9, float(np.linalg.norm((a1 - a0)[:2])))
+        cands = [(a0, PR.frame([0, 0, -1.0], [float(x[0]), float(x[1]), 0.0]), pre)
+                 for x in (d, -d, np.array([-d[1], d[0]]), np.array([d[1], -d[0]]))]
+        Qg, Qpre, alive, cid, G, R = self.branches(T, cands, q0, self.n_seeds)
+        idx = np.nonzero(alive)[0]
+        if idx.size:
+            alive[idx] &= self.interp_ok(T, np.repeat(np.asarray(q0, float)[None], idx.size, 0), Qpre[idx][:, T.arm_idx])
+        if not alive.any():
+            return {"ok": False, "error": "no IK branch at the contact start", "kind": "ik"}
+        N = len(Qg)
+        A0, A1, PO = (np.repeat(v[None], N, 0) for v in (a0, a1, post))
+        for tw in PR.PUSH_TWIST_DEG:
+            R1 = np.einsum("ij,njk->nik", Rot.from_euler("z", tw, degrees=True).as_matrix(), R)
+            Qm, al = self._slerp_march(T, Qg, alive.copy(), A0, A1, R, R1, slack=self.fix_slack())
+            Qu, al = self.march(Qm, al, A1, PO, R1, T=T, slack=self.fix_slack())
+            if al.any():
+                r_ = int(np.nonzero(al)[0][0])
+                return {"ok": True, "q": Qu[r_, T.arm_idx]}
+        return {"ok": False, "error": f"no IK branch for the push line (host, twists {list(PR.PUSH_TWIST_DEG)})",
+                "kind": "ik"}
+
+    def push_pose(self, s, stance, q0) -> dict:
+        """primitives._plan_push_pose on the host: the stroke sequence of the pusher-slider model
+        (bmkgen/pushing.py) from the planned pose, every stroke planned like self.push. The executor re-plans its
+        strokes from the measured pose, so this only answers "can this layout be pushed into pose at all"."""
+        import math
+        np, PR = self.np, self.PR
+        spec = PR.push_pose_spec(s, stance)
+        pose, q = list(spec["nominal"]), np.asarray(q0, float)
+        for k in range(int(s.get("max_strokes") or PR.PUSH_POSE_BUDGET)):
+            if PR.push_pose_done(spec, pose):
+                return {"ok": True, "q": q}
+            opts = PR.stroke_options(spec, pose)
+            if not opts:
+                dp, dth = PR.push_pose_err(spec, pose)
+                return {"ok": False, "kind": "ik",
+                        "error": f"push_pose {s.get('obj')}: stroke {k}: no stroke gets closer "
+                                 f"({dp * 100:.1f} cm, {math.degrees(dth):.0f} deg off)"}
+            got = None
+            for q0 in (q, self.home.copy()):   # as the executor: from here, else from the home posture
+                for st_ in opts:               # ... the best stroke the arm can actually run
+                    pts = [np.asarray(v, float) for v in PR.stroke_points(spec, st_)]
+                    r = self._push_line(self.T, pts[0], pts[1], pts[2], pts[3], q0)
+                    if r["ok"]:
+                        got = (r, st_)
+                        break
+                if got is not None:
+                    break
+            if got is None:
+                return {"ok": False, "kind": "ik",
+                        "error": f"push_pose {s.get('obj')}: stroke {k}: none of the {len(opts)} options has an "
+                                 f"IK branch ({r['error']})"}
+            r, st_ = got
+            q, pose = r["q"], list(st_["pose_after"])
+        dp, dth = PR.push_pose_err(spec, pose)
+        return {"ok": False, "kind": "ik",
+                "error": f"push_pose {s.get('obj')}: {dp * 100:.1f} cm / {math.degrees(dth):.0f} deg left after "
+                         f"the stroke budget"}
     def cloth_fold(self, s, stance, q0) -> dict:
         """primitives._plan_cloth (fold) on the host: per hand a top-down branch (finger yaw in CLOTH_YAWS) solved at
         the first phase point, joint-space approach (elbow slack), straight lines through every phase point; a hand
@@ -681,6 +748,8 @@ class HostPlanner:
         for T, _ in self._trackers.values():          # same retry perturbations for every plan (deterministic)
             T.rng = np.random.default_rng(0)
         steps = plan["steps"]
+        if any(x["op"] in BIM2_OPS for x in steps):   # two-arm assist blocks: no vectorised replica (bmkgen/bim2.py)
+            return self.exact(plan)
         stance = list(plan["start"])
         q = self.home.copy()
         self.drives = []
@@ -688,6 +757,13 @@ class HostPlanner:
         while i < len(steps):
             s = steps[i]
             if s["op"] == "answer":
+                i += 1
+                continue
+            if s["op"] == "push_pose":           # NPH push to a pose: the model's strokes, each one's IK (12-11)
+                r = self.push_pose(s, stance, q)
+                if not r["ok"]:
+                    return r
+                q = r["q"]
                 i += 1
                 continue
             if s["op"] == "push" or (s["op"] == "cloth" and s.get("mode") == "fold" and not s.get("phases")):
@@ -738,6 +814,19 @@ class HostPlanner:
             return {"ok": False, "error": f"primitive {s['op']} outside a grasp..release block is not supported",
                     "kind": "unsupported"}
         return {"ok": True, "error": "", "drives": self.drives}
+
+    def exact(self, plan) -> dict:
+        """two-arm assist plans (bmkgen/bim2.py): the planner itself decides, no vectorised replica. Slower (seconds
+        a layout), fine for the fixed-stance BIM tasks whose layouts differ only in the assets."""
+        try:
+            self.PR.expand(plan, log=lambda *a, **k: None)
+        except self.PR.PlanError as e:
+            return {"ok": False, "error": str(e)[:300], "kind": "ik", "drives": []}
+        except ImportError:
+            return {"ok": True, "error": "", "drives": []}    # no genie IK here (host sampling): verify_expand decides
+        except Exception as e:                        # noqa: BLE001  (a build error in the plan itself)
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"[:300], "kind": "build", "drives": []}
+        return {"ok": True, "error": "", "drives": []}
 
     def block(self, block, stance0, q0) -> dict:
         """grasp .. release block; an IK failure where the posture filter killed branches is reported as kind
@@ -1073,6 +1162,8 @@ class HostPlanner:
             elif op == "transit":
                 t = np.array(PR._yaw_to_base(stance, s["target"]))
                 dst = np.column_stack([np.full(len(hand), t[0]), np.full(len(hand), t[1]), hand[:, 2]])
+                if s.get("obj_center"):         # primitives.expand: the held item, not the hand, over the site (nest_in)
+                    dst[:, :2] += off[:, :2]
                 Q, alive = self.chain_pts(Q, alive, [hand, dst], R)
                 hand = dst
                 err = "transit: IK / limits"

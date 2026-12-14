@@ -185,6 +185,11 @@ def _ingest_usd(ctx, aid, src: Path, d: Path) -> AssetMeta:
         rsrc = bodies[0]
     xc = UsdGeom.XformCache()
     M = geom.gf2np(xc.GetLocalToWorldTransform(rsrc)) @ N
+    sc = float(entry.get("scale") or 1.0)
+    if abs(sc - 1.0) > 1e-9:     # project asset `scale` (12-10 fine nest: BEHAVIOR mixing bowls 29 cm -> 22 cm, a desk fit)
+        import numpy as _np
+        M = M @ _np.diag([sc, sc, sc, 1.0])
+        notes.append(f"scale {sc:g} (project asset scale)")
     name = geom.safe_name(aid)
     out = d / "asset.usda"
     st, root = _new_stage(out, name)

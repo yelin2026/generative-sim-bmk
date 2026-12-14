@@ -1,0 +1,67 @@
+# 工具清扫 TSW-1 L1（12-11）：用手扫帚把桌上的 5 枚筹码扫进固定的簸箕里（手不碰筹码）。机器人不动，工作台 S12。
+# 三个 layout 位置相同、只换资产（L1 黄扫帚 + 黄簸箕 + 筹码 / L2 BEHAVIOR 木柄扫帚 + 铁簸箕 + 方糖 / L3 白板擦 + 蓝簸箕 + 骰子）。
+name: tsw1_l2
+out: "{assets_root}/bmkgen_out/20261211_push/tsw1_l2"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/table_only/background.usda"
+  genie_scene_dir: background/sandbox/table_only
+  genie_scene_usd: background/sandbox/table_only/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/background/sandbox/table_only/scene_meta.json"}
+assets:
+  # RoboDojo 手扫帚 25 cm（抓柄）和塑料簸箕 28 × 18 cm（固定不动，口朝机器人右手一侧）
+  # BEHAVIOR 木柄扫帚 0.27 m / 铁皮簸箕 0.29 m（本来就是躺平的）/ 方糖 2 cm
+  - {id: broom, path: "{assets_root}/objects/push_sweep/broom_flat/asset.usda", keep_colliders: true,
+     provided: {annotation: {category: tool, name_zh: 扫帚, aliases: [broom, brush]}}}
+  - {id: pan, path: "{assets_root}/objects/robodojo/rigid/broom_shovel/robodojo_broom_shovel_00000/Aligned.usda", keep_colliders: true,
+     provided: {annotation: {category: container, name_zh: 簸箕, aliases: [dustpan], mass_kg: 1.0,
+                             container_inner: {lo: [-0.085, -0.13, -0.028], hi: [0.085, 0.13, 0.04]}}}}
+  - {id: chip, path: "{assets_root}/objects/behavior1k_dec/sugar_cube/xqhxqy/usd/xqhxqy.usd",
+     provided: {annotation: {category: other, name_zh: 方糖, aliases: [sugar cube, cube]}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - id: tsw1_sweep_chips
+      template: tool_sweep
+      src: S01
+      bind:
+        tool: broom
+        pan: pan
+        objs: [chip, chip, chip]
+        n_required: 2
+        gap_m: 0.02
+        pan_goal: [-0.08, 0.0]     # 目标点：簸箕中心往机器人方向 10 cm（口沿里一点）
+        fixed:
+          stance: [-0.81, -2.22, -90.0]
+          at:
+            broom: [0.58, -0.315, 90.0]     # 长轴横放：抓得到，扫头朝筹码
+            pan: [0.74, -0.06, 90.0]       # 簸箕在桌子远端、口朝机器人：从近往远扫，手一直留在可达带里
+            chip: [[0.55, -0.12, 0.0], [0.56, -0.06, 0.0], [0.55, 0.00, 0.0]]   # 这把扫帚更长，筹码位置左移 3 cm   # 同一资产的三份：位姿列表
+      name_zh: "TSW-1 把筹码扫进簸箕"
+      zh: ["用扫帚把桌上的方糖扫进簸箕里，不要用手去拿方糖"]
+      en: ["Sweep the sugar cubes on the table into the dustpan with the broom. Do not pick the cubes up by hand."]
+layout: {per_task: 1, min_layouts: 1, n_try: 6, irm: false, oriented_place: true}
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 24090}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "TSW-1 扫进簸箕（L2 木柄扫帚 + 铁簸箕 + 方糖）"}

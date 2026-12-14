@@ -1137,7 +1137,9 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
             except Exception:  # noqa: BLE001 - unreadable asset: the hook applies the API as before
                 pass
         fo = (layout.params.get("floor_objects") or {}).get(pl.prim) or {}
-        if fo.get("fixed"):            # fixed floor object (fridge, person): not checked for a start drop (s7)
+        if fo.get("fixed") or pl.prim in (layout.params.get("pinned") or ()):
+            # fixed floor object (fridge, person), or a pinned table-top one (12-11 push BMKs: the target pad, the
+            # frame the object is pushed into, the dustpan being swept into - they must not slide away themselves)
             objs[-1]["fixed"] = True
             # articulated (fridge): heavy root link; plain rigid body (person): kinematic
             objs[-1]["fixed_link"] = root_link(ctx.local(usd))
