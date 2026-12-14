@@ -41,6 +41,8 @@ from typing import Dict, List, Optional
 
 import yaml
 
+from bmkgen import failure_stage
+
 REPO = Path(__file__).resolve().parents[1]
 OUT_SUB = "exec_doctor"
 STALL_JERR = 0.03            # rad: a jt step that ends with this tracking error did not reach its last point
@@ -312,7 +314,15 @@ def ik_branch_evidence(ev: dict) -> Optional[dict]:
 
 
 def classify(ev: dict) -> dict:
-    """failure type + phase from the evidence (deterministic)"""
+    """failure type + phase from the evidence (deterministic).
+
+    Every return also carries the stage fields of bmkgen/failure_stage.py (decided_at / catchable_at /
+    stage_gap): WHAT broke is only half of it, and the stage that could have refused it is where a gate
+    belongs."""
+    return failure_stage.annotate(_classify(ev))
+
+
+def _classify(ev: dict) -> dict:
     facts: List[str] = []
     res = ev.get("result") or {}
     tags = set(res.get("failure_tags") or [])
