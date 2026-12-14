@@ -2057,9 +2057,9 @@ def _open_leaf_quads(w: World, L: Layout, n: int = 8):
     hinge_l = ctr_l + float(hv @ f) * f + (-1.0 if v_lat >= 0 else 1.0) * half_lat * lat
     yaw = math.radians(float(pl.yaw_deg))
     R = _rot(yaw)
-    ctr = np.asarray(pl.xyz[:2], float)
-    hinge = ctr + R @ (hinge_l - ctr_l)
-    hand = ctr + R @ hv
+    org = np.asarray(pl.xyz[:2], float)        # the asset ORIGIN: lo / hi / handle are all relative to it
+    hinge = org + R @ hinge_l
+    hand = org + R @ np.asarray(a.handle, float)[:2]
     v = hand - hinge
     W = float(np.linalg.norm(v))
     if W < 0.05:
@@ -2731,6 +2731,14 @@ def _run(ctx) -> dict:
         st = states[t.task_id]
         acc, rej, tries = st["acc"], st["rej"], st["tries"]
         tdir = out / t.task_id
+        # variant copies a previous round saved come back through _previous: drop them and derive them again from
+        # this round's base layout, or every repair round added one more full set (12-14 review)
+        old_var = [L for L in acc if (L.params or {}).get("asset_variant")]
+        if old_var:
+            acc = st["acc"] = [L for L in acc if not (L.params or {}).get("asset_variant")]
+            for L in old_var:
+                if L.name:
+                    (tdir / f"{L.name}.json").unlink(missing_ok=True)
         used = {L.name for L in acc if L.name}
         free = (f"L{k}" for k in range(100) if f"L{k}" not in used)
         for L in acc:                        # kept layouts keep their name (downstream reuses their results)

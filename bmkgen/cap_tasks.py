@@ -886,7 +886,7 @@ def _s_nest(S, tp):
         raise S5.SampleError("nest_in needs bind.fixed {stance, at}")
     st = fixed_stance(S, src, fx)
     cprim = S.uprim(cid)
-    plc = fixed_placements(S, src, st, fx, prims={cid: cprim})
+    plc = fixed_placements(S, src, st, fx, prims={cid: cprim}, centre=bool(fx.get("centre", False)))
     free = w.free_region(src, removed)
 
     def fp(p):          # nested items are round: their circle, not the circumscribed circle of the bbox (sqrt 2 larger)
@@ -919,7 +919,10 @@ def _s_nest(S, tp):
     # put it (12-10 ST-1 L0: the mid bowl settled 1.5 cm off the big bowl's axis, the small bowl landed on its wall)
     prim_of = {p.asset_id: p.prim for p in plc}
     L.params["nest_ref"] = {c["child"]: {"obj": prim_of[c["parent"]].rsplit("/", 1)[-1], "xy": c["parent_xy"],
-                                         "release_dz": c["release_dz"],
+                                         # release over the rim only when the fingers need it: a 0 here
+                                         # replaced the default 3 cm release height AND the drop (12-14 review)
+                                         **({"release_dz": c["release_dz"]} if c["release_dz"] > 0 else {}),
+                                         "min_gap_m": c["rest"]["min_gap_m"],     # s6 nest gate axis tolerance
                                          "held": prim_of[c["child"]].rsplit("/", 1)[-1], "held_xy": c["child_xy"]}
                             for c in chain}
     # lift, per item: its bottom clears the top of the stack it goes onto (the container's rim, then the items nested
@@ -2986,8 +2989,10 @@ def fixed_xy(st, v):
     return (st[0] + c * float(v[0]) - s_ * float(v[1]), st[1] + s_ * float(v[0]) + c * float(v[1]))
 
 
-def fixed_placements(S, src, st, fx: dict, prims: dict = None):
-    """bind.fixed.at: {asset id: [forward, left, yaw_deg]} in the stance frame -> Placements on src"""
+def fixed_placements(S, src, st, fx: dict, prims: dict = None, centre: bool = True):
+    """bind.fixed.at: {asset id: [forward, left, yaw_deg]} in the stance frame -> Placements on src.
+    centre: the pose is the footprint centre (12-12 push_pose); False = the asset origin, which is what the nest
+    projects were tuned against before that change (bind.fixed.centre: true opts a nest project in)"""
     S5 = _S5()
     out = []
     sink = set(fx.get("sink") or ())        # flat markers: top flush with the table, so nothing catches on the lip
@@ -2998,7 +3003,7 @@ def fixed_placements(S, src, st, fx: dict, prims: dict = None):
             xy = fixed_xy(st, q)
             yaw = math.degrees(st[2]) + (float(q[2]) if len(q) > 2 else 0.0)
             cx, cy = float(a.lo[0] + a.hi[0]) / 2, float(a.lo[1] + a.hi[1]) / 2
-            if abs(cx) > 1e-6 or abs(cy) > 1e-6:      # the pose is the object's footprint centre, not its origin
+            if centre and (abs(cx) > 1e-6 or abs(cy) > 1e-6):   # the pose is the footprint centre, not the origin
                 cc, ss = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
                 xy = (xy[0] - (cc * cx - ss * cy), xy[1] - (ss * cx + cc * cy))
             z = S.w.plane_z(src, xy) - (a.hi[2] - 0.0005 if aid in sink else a.lo[2] - 0.002)
@@ -3078,7 +3083,9 @@ def push_reach_box(S, src, st, z):
     while f <= f_hi + 1e-9:
         lat = l_lo
         while lat <= l_hi + 1e-9:
-            if S5.reach(S.w.card, [f, lat, float(z)], "top").get("ok"):
+            # reach() works in the base frame (z above base_link for the kin model) and with the planning arm(s):
+            # the world z without base_z probed a whole chassis height off (12-14 review)
+            if S5.reach(S.w.card, [f, lat, float(z) - float(S.w.base_z)], "top", arms=S.w.plan_arms).get("ok"):
                 good.append((f, lat))
             lat += step
         f += step

@@ -105,7 +105,7 @@ def check(ctx, manifest: list) -> List[str]:
             axis_p = _rot(pyaw) @ np.asarray(pp["c"]) + pxy
             axis_c = _rot(cyaw) @ np.asarray(cp["c"]) + tgt[:2]
             d = float(np.linalg.norm(axis_c - axis_p))
-            gap = float((s.get("rest") or {}).get("min_gap_m") or 0.0)
+            gap = float((s.get("rest") or {}).get("min_gap_m") or ref.get("min_gap_m") or 0.0)
             if d > max(AXIS_TOL_M, gap):
                 out.append(f"{tag}: lands {d*100:.1f} cm off {pname}'s bore axis (radial gap {gap*100:.1f} cm): "
                            f"it would hit the rim and shove the container")
@@ -113,7 +113,7 @@ def check(ctx, manifest: list) -> List[str]:
             lo, hi = geo.get(f"nest_lo_{i}"), geo.get(f"nest_hi_{i}")
             if lo and hi:
                 dbb = _rot(cyaw - pyaw) @ (np.asarray(cp.get("bb") or cp["c"]) - np.asarray(cp["c"]))
-                q = _rot(-pyaw) @ (axis_c + dbb - pxy)
+                q = _rot(-pyaw) @ (axis_c - pxy) + dbb      # dbb is already in the parent frame
                 qz = float(tgt[2]) - cp["z0"] + (cp["z1"] + cp["z0"]) / 2.0 - pz
                 m = min(q[0] - lo[0], hi[0] - q[0], q[1] - lo[1], hi[1] - q[1], qz - lo[2], hi[2] - qz)
                 if m < JUDGE_MARGIN_M:

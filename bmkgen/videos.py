@@ -36,6 +36,8 @@ from typing import List, Optional
 REPO = Path(__file__).resolve().parents[1]
 VIDEO = "bmkgen_video.mp4"
 
+_GPU_ORDER: dict = {}     # (host, gpus) -> GPU order for the slots of this run (read once, see the slot pick below)
+
 
 def _t(base: int) -> int:
     """ssh / scp budget, stretched by BMKGEN_LINK_SLOW when the workstation's WAN link is crawling (12-13)"""
@@ -145,12 +147,17 @@ def _hostenv_cmd(ctx, jf: Path, stamp: str, log=print, slot: int = 0):
                    check=True, timeout=_t(600))    # robots/: robot plugin submodules (bmkgen/robot_api.py)
     subprocess.run(["scp", "-q", str(jf), f"{h['ssh']}:{rj}"], check=True, timeout=_t(120))
     gpus = [str(g) for g in h.get("gpus") or [0] if str(g) not in {str(x) for x in h.get("forbidden_gpus") or []}]
-    q = subprocess.run(["ssh", h["ssh"], "nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits"],
-                       capture_output=True, text=True, timeout=_t(120))
-    used = {ln.split(",")[0].strip(): float(ln.split(",")[1]) for ln in q.stdout.splitlines() if "," in ln}
     # job `slot` takes the slot-th least used GPU (round robin): the usage is read before the jobs load, so a plain
-    # min() put every parallel job on the same GPU (12-10 rd_tabletop: 4 jobs on gpu4 GPU 3, 3 hit the 3600 s timeout)
-    order = sorted(gpus, key=lambda g: used.get(g, 1e9))
+    # min() put every parallel job on the same GPU (12-10 rd_tabletop: 4 jobs on gpu4 GPU 3, 3 hit the 3600 s timeout).
+    # The order is read ONCE per host and run: re-sorted per job, the GPUs the earlier jobs had just loaded moved to the
+    # back and a later slot landed on them again (12-14 review)
+    ok_ = (h["ssh"], tuple(gpus))
+    if ok_ not in _GPU_ORDER:
+        q = subprocess.run(["ssh", h["ssh"], "nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits"],
+                           capture_output=True, text=True, timeout=_t(120))
+        used = {ln.split(",")[0].strip(): float(ln.split(",")[1]) for ln in q.stdout.splitlines() if "," in ln}
+        _GPU_ORDER[ok_] = sorted(gpus, key=lambda g: used.get(g, 1e9))
+    order = _GPU_ORDER[ok_]
     gpu = order[slot % len(order)] if order else "0"
     genie = f"{h['genie_versions']}/{vid}"
     log(f"videos: {name} (hostenv) GPU {gpu}, genie {genie}")

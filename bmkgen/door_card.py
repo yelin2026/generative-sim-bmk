@@ -184,7 +184,11 @@ def check(usd: str, joint: Optional[str] = None, item_h_m: Optional[float] = Non
         why.append("cavity could not be measured (a single collision mesh over the shell?): write bind.inner by hand")
     else:
         bind["inner_measured"] = cav
-        bind["inner"] = {"z": cav["floor_z"], "front": round(abs(cav["mouth"]), 4),
+        # the shape _s_art_put_close reads: x / y ranges of the cavity (asset frame), the floor, and "front" = the
+        # mouth's coordinate ALONG the outward front axis (signed: abs() flipped it for a door facing -x / -y)
+        ax = int(cav["front_axis"])
+        bind["inner"] = {"x": [cav["lo"][0], cav["hi"][0]], "y": [cav["lo"][1], cav["hi"][1]], "z": cav["floor_z"],
+                         "front": round(float(cav["mouth"]) * (1.0 if float(front[ax]) >= 0 else -1.0), 4),
                          "headroom": cav["headroom_m"]}
         if item_h_m is not None:
             need = round(item_h_m + HAND_ABOVE_M, 3)
