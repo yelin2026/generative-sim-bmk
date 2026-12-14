@@ -893,6 +893,14 @@ CLOTH_RETREAT_UP_M = 0.30     # fold: hands this high above the table before goi
 CLOTH_HIGH_MAX_Z = 1.02
 CLOTH_HIGH_MIN_ABOVE_M = 0.05
 CLOTH_YAWS = (0.0, 90.0, 45.0, -45.0, 135.0)   # top-down hand: finger axis in the base frame
+# s5 verify only (reach_check.expand_batch sets SEARCH_CAP): a plan genie rejects tries every branch, which is most of
+# verify's time. 12-14, 177 plans of 6 projects (cloth_in, liq1/2/3, grs, frc1): a block that completes did so by
+# branch 75 at the latest (most at 0) while rejected ones ran 17-285; a cloth arm found its first branch within 14
+# distinct IK branches, rejected ones ran 18-79. s8 (oracle_server) keeps the full search, and a plan verify passes
+# finds the same branch there (the cap only cuts searches that found nothing yet).
+SEARCH_CAP = None
+VERIFY_BLOCK_BRANCHES = 120      # _plan_block: grasp branches tried per pass
+VERIFY_CLOTH_BRANCHES = 40       # _plan_cloth: distinct IK branches tried per arm before the first one through the phases
 CLOTH_ARM_CANDS = 6     # two-arm cloth fold: branches kept per arm, paired cheapest first under rules.ARM_ARM_CLEAR_M
 
 
@@ -998,9 +1006,9 @@ def _plan_cloth(plan: dict, s: dict, stance, q0, home, log):
         arm = Arm(sd, waist, plan["ik_cfg"], plan.get("posture"))     # project robot.posture (false: filter off) like every other planner
         arms[sd] = arm
         P = [np.array(_yaw_to_base(stance, ph["pts"][sd])) for ph in phases]
-        found = []
+        found, tried, capped = [], 0, False
         for yd in CLOTH_YAWS:
-            if len(found) >= CLOTH_ARM_CANDS:
+            if len(found) >= CLOTH_ARM_CANDS or capped:
                 break
             Rc = frame([0, 0, -1], [math.cos(math.radians(yd)), math.sin(math.radians(yd)), 0])
             seen = set()
@@ -1018,6 +1026,11 @@ def _plan_cloth(plan: dict, s: dict, stance, q0, home, log):
                 if key in seen or not arm.ok(q):
                     continue
                 seen.add(key)
+                tried += 1
+                if SEARCH_CAP and not found and tried > VERIFY_CLOTH_BRANCHES:
+                    capped = True
+                    errs.append(f"{sd}: search capped after {VERIFY_CLOTH_BRANCHES} branches (s5 verify)")
+                    break
                 try:
                     app = _detour(arm, arms_all, q0, q)
                     segs, qq, Rk = [], q, Rc
@@ -3285,7 +3298,10 @@ def _plan_block(arm, block, stance0, q0, home, log):
     carrying = any(s["op"] == "navigate" for s in block) and g0["op"] == "grasp"
     for strict in ((True, False) if SCENE is not None and carrying else (False,)):
         n_clear = 0                       # strict pass: give up after this many branches failed on scene clearance
-        for cost, g, Rc, pre, path in cands:
+        for ci, (cost, g, Rc, pre, path) in enumerate(cands):
+            if SEARCH_CAP and ci >= VERIFY_BLOCK_BRANCHES:
+                errs.append(f"search capped after {ci} of {len(cands)} branches (s5 verify)")
+                break
             try:
                 out, stance, q = _try_block(arm, block, stance0, q0, g, Rc, pre, path, gstep, strict=strict, log=log)
                 log(f"[primitives] block {g0.get('obj')}: branch cost {cost:.2f} of {len(cands)} ok"

@@ -29,6 +29,7 @@ def main():
     ap.add_argument("--work", default="")
     ap.add_argument("--procs", type=int, default=8)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--genie-from", default="", help="take the genie verdicts from an earlier --out (same layouts: the draws are seeded)")
     a = ap.parse_args()
     import numpy as np
     from bmkgen import reach_check
@@ -78,7 +79,11 @@ def main():
     scene = ((getattr(p, "raw", None) or {}).get("scene") or {}).get("usd") if w.cfg.get("drive_clearance") else None
     work = Path(a.work) if a.work else out / f"tmp_agree_{int(time.time())}"
     t0 = time.time()
-    res = reach_check.verify(plans, work, p.path_map, procs=a.procs, scene=scene, plan_timeout=w.cfg.get("plan_timeout_s"))
+    if a.genie_from:
+        res = {r["key"]: {"ok": r["genie_ok"], "error": r["genie_error"], "sec": r["genie_s"]}
+               for r in json.loads(Path(a.genie_from).read_text())["rows"]}
+    else:
+        res = reach_check.verify(plans, work, p.path_map, procs=a.procs, scene=scene, plan_timeout=w.cfg.get("plan_timeout_s"))
     g_s = time.time() - t0
     for r in rows:
         g = res.get(r["key"]) or {}

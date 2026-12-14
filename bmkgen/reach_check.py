@@ -1397,6 +1397,9 @@ def _expand_one(item) -> tuple:
 
 def expand_batch(items: List[dict], procs: int = EXPAND_PROCS, scene: Optional[str] = None) -> Dict[str, dict]:
     """expand in worker processes; scene: load primitives.SCENE (SceneCloud + distance field) once before forking"""
+    from . import primitives as PR
+    if os.environ.get("BMKGEN_VERIFY_CAP", "1") != "0":   # s5 verify: rejected plans stop early (primitives.SEARCH_CAP)
+        PR.SEARCH_CAP = True
     if scene:
         from . import primitives as PR
         try:
