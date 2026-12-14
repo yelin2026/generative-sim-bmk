@@ -517,6 +517,14 @@ def write_scene(d: Path, objs: List[dict], overrides: Optional[str], note: str, 
 
 
 FIXED_ART_ROOT_KG = 120.0     # root link of a fixed floor-standing articulated object (fridge body)
+PINNED_ART_ROOT_KG = 1200.0    # root link of a pinned tabletop appliance (layout.params.fixed_prims): bolted down.
+                              # Every hinged container is pinned: a door cannot be worked at all if operating it
+                              # pushes the body away (12-10 microwave shoved 0.21 m by the door push, 12-12 the
+                              # same microwave shoved 0.15 m while the door was being shut at 200 kg).
+                              # bind.fix_kg raises it further. The oak cupboard that went NaN did so unpinned too,
+                              # so that was the asset, not the mass ratio.
+                              # 120 kg was not enough - the position-controlled fingertip door push still slid the
+                              # microwave 8-12 cm (12-11 BMK-1); a push drives through whatever it contacts.
 
 
 def root_link(usd: str) -> Optional[dict]:
@@ -590,7 +598,7 @@ def _weld(layer, obj_path: str, ob: dict):
     sp = Sdf.CreatePrimInLayer(layer, obj_path if fl["path"] in (".", "") else f"{obj_path}/{fl['path']}")
     if sp.specifier != Sdf.SpecifierDef:
         sp.specifier = Sdf.SpecifierOver
-    Sdf.AttributeSpec(sp, "physics:mass", Sdf.ValueTypeNames.Float).default = FIXED_ART_ROOT_KG
+    Sdf.AttributeSpec(sp, "physics:mass", Sdf.ValueTypeNames.Float).default = float(ob.get("fixed_kg") or FIXED_ART_ROOT_KG)
     # no self-collision between the links of the fixed articulated object: BEHAVIOR-1K drawers (nightstand kanola, 12-04)
     # have convex collision parts overlapping the carcass, PhysX pushed the drawer out 13 cm before the first frame
     # (joint 0.13 m at t = 0, half the card's checkpoints true for every policy); OmniGibson filters these pairs too
@@ -1137,12 +1145,16 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
             except Exception:  # noqa: BLE001 - unreadable asset: the hook applies the API as before
                 pass
         fo = (layout.params.get("floor_objects") or {}).get(pl.prim) or {}
-        if fo.get("fixed") or pl.prim in (layout.params.get("pinned") or ()):
-            # fixed floor object (fridge, person), or a pinned table-top one (12-11 push BMKs: the target pad, the
-            # frame the object is pushed into, the dustpan being swept into - they must not slide away themselves)
+        # a placed object pinned where it stands: the target pad, the frame an object is pushed into, the dustpan
+        # being swept into (12-11 push BMKs), or a tabletop appliance -- a real 13 kg microwave does not slide when
+        # its door is pushed, and box-collider friction does not hold it against a fingertip (12-10 BMK-1: 0.21 m)
+        pinned = pl.prim in (layout.params.get("pinned") or ()) or pl.prim in (layout.params.get("fixed_prims") or [])
+        if fo.get("fixed") or pinned:   # not checked for a start drop (s7)
             objs[-1]["fixed"] = True
             # articulated (fridge): heavy root link; plain rigid body (person): kinematic
             objs[-1]["fixed_link"] = root_link(ctx.local(usd))
+            if pinned:   # layout.params.fixed_kg (bind.fix_kg) raises it where a push still shifts the body
+                objs[-1]["fixed_kg"] = float(layout.params.get("fixed_kg") or PINNED_ART_ROOT_KG)
         if pl.support == "floor":      # s5 spawns floor objects rules.FLOOR_SPAWN_CLEAR_M up: s7 expects that drop
             objs[-1]["spawn_clear_m"] = float(rules.FLOOR_SPAWN_CLEAR_M)
         phys = (layout.params.get("physics") or {}).get(obj_name(pl.prim))
