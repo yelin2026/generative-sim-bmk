@@ -574,23 +574,7 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             hid = b.get(args[1])
             src_pl, dst_pl = placement_for(layout, aid, k), placement_for(layout, hid)
             mode = (b.get("fluid") or {}).get("grasp", "side")
-            desc_fill, onset = None, None
-            fc = b.get("fluid") or {}
-            if mode == "body" and fc.get("template") and aid in assets:
-                try:
-                    from . import fluid as _fl
-                    from .genie_task import fluid_cavity, fluid_template
-                    if _fl.PBD_PRESETS.get(_fl.PBD_PRESET):         # a runny liquid (water), not the template's paste
-                        onset = flow_onset_deg(fluid_template(fc)["local"], fluid_cavity(assets[aid].usd))
-                        if fc.get("descend_deg") is not None:
-                            desc_fill = float(fc["descend_deg"])
-                        elif onset - POUR_ONSET_MARGIN_DEG < POUR_BODY_DESCEND_DEG:
-                            desc_fill = max(POUR_MIN_DESCEND_DEG, onset - POUR_ONSET_MARGIN_DEG)
-                except Exception as e:  # noqa: BLE001 - the default descend
-                    print(f"[plan] pour flow onset unknown: {type(e).__name__}: {e}", flush=True)
-            steps.append(pour_step(aid, hid, src_pl, dst_pl, assets, mode, desc_fill))
-            if onset is not None:
-                steps[-1]["flow_onset_deg"] = round(onset, 1)
+            steps.append(pour_step(aid, hid, src_pl, dst_pl, assets, mode))
             hp = (b.get("fluid") or {}).get("hold_pts")   # tasks.pour.hold_pts: slow pourers (carafe: ~5 %/s at full tilt)
             if hp:
                 steps[-1]["hold_pts"] = int(hp)
@@ -924,7 +908,7 @@ def _r_out(ra, hid, assets) -> float:
 
 
 def pour_clearance(H: float, mouth_h: float, r_out: float, r_src: float = 0.0, r_lip: float = 0.0,
-                   r_in: float = 0.0, desc: float = None):
+                   r_in: float = 0.0):
     """(clear, pre_up, pre_back, descend) for a source H tall (rim = lip) pouring into a receiver of outer radius
     r_out whose mouth is mouth_h above the table.
 
@@ -939,7 +923,7 @@ def pour_clearance(H: float, mouth_h: float, r_out: float, r_src: float = 0.0, r
         (states.jsonl: contacts ['Cup','Target'] unbroken through the pour) and shoved the bowl 4.4 cm. Pouring
         from 6 cm over the rim instead of 2 cm is what a hand does with a wide cup, and it is the only way up.
     """
-    desc = POUR_BODY_DESCEND_DEG if desc is None else float(desc)
+    desc = POUR_BODY_DESCEND_DEG
     pre_back = max(POUR_PRE_BACK_M, r_out + POUR_RIM_CLEAR_M + max(0.0, r_src - r_lip))
 
     # Only the END of the descend is judged against the rim, where the model is sound: the lip is over the mouth
@@ -960,24 +944,7 @@ def pour_clearance(H: float, mouth_h: float, r_out: float, r_src: float = 0.0, r
     return round(clear, 4), round(max(0.0, pre_up), 4), round(pre_back, 4), desc
 
 
-POUR_ONSET_MARGIN_DEG = 15.0   # the lip reaches the mouth centre this much before the liquid can first leave
-POUR_MIN_DESCEND_DEG = 20.0
-
-
-def flow_onset_deg(local_pts, cav: dict) -> float:
-    """tilt at which the liquid surface first reaches the rim of an upright round source: fill height h above the
-    cavity floor, cavity H tall, rim radius r -> atan((H - h) / r). Paste (genie's PBD values) only left at large
-    tilts, so the descend could end at 60 deg; water leaves at the onset, and the 12-14 LIQ-2 L0 probe's first gush
-    (5 % of the cup) landed on the table while the lip was still sliding in over the bowl."""
-    import numpy as np
-    z = np.asarray(local_pts, float)[:, 2]
-    h = float(np.percentile(z, 98)) - float(cav["floor"])
-    H = float(cav["top"]) - float(cav["floor"])
-    r = float(cav.get("r_in") or cav.get("r_ring") or 0.04)
-    return math.degrees(math.atan2(max(0.0, H - h), max(1e-3, r)))
-
-
-def pour_step(aid, hid, src_pl, dst_pl, assets, mode: str = "side", descend_deg: float = None) -> dict:
+def pour_step(aid, hid, src_pl, dst_pl, assets, mode: str = "side") -> dict:
     """plan step of pour(obj, container): receiver mouth centre (world), spout lip in the source's frame (the rim point
     farthest from its grasp, at its top), source yaw. Cavities from the assets' Wall_* colliders (bmkgen/fluid.py),
     the bounding box when there are none."""
@@ -1030,7 +997,7 @@ def pour_step(aid, hid, src_pl, dst_pl, assets, mode: str = "side", descend_deg:
         r_src = max(sa.size_m[0], sa.size_m[1]) / 2 if sa else 0.05
         clear, pre_up, pre_back, desc = pour_clearance(hi[2] - lo[2], dst_pl.xyz[2] + mouth - (src_pl.xyz[2] + lo[2]),
                                                        _r_out(ra, hid, assets), r_src, math.hypot(lip[0], lip[1]),
-                                                       float((rc_ or {}).get("r_in") or 0.0), descend_deg)
+                                                       float((rc_ or {}).get("r_in") or 0.0))
     return {"op": "pour", "obj": aid, "container": hid, "mouth": [c[0], c[1], dst_pl.xyz[2] + mouth],
             "lip_local": [round(v, 4) for v in lip], "spout_local": [round(d[0], 4), round(d[1], 4)],
             "obj_yaw": src_pl.yaw_deg, "obj_xyz": list(src_pl.xyz), "tilt_deg": POUR_TILT_DEG,

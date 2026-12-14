@@ -422,20 +422,16 @@ class FluidSignals:
             print(f"[bmkgen] fluid signals off: {self.err}", flush=True)
 
 
-DENSE_REC_N = int(os.environ.get("BMKGEN_FLUID_REC_N", "4000"))
+DENSE_REC_N = int(os.environ.get("BMKGEN_FLUID_REC_N", "6000"))
 DENSE_REC_HZ = float(os.environ.get("BMKGEN_FLUID_REC_HZ", "10"))
 REC_STILL_M = float(os.environ.get("BMKGEN_FLUID_REC_STILL_M", "0.001"))   # skip a frame nothing moved this far in
 REC_BEAT_S = 2.0                                                             # ... but keep one every this many s
-REC_FLOW_MPS = 0.3      # a particle this fast is in the stream (falls at 1-2 m/s; a carried cup moves 0.1-0.2 m/s)
-REC_FLOW_FRAC = 0.01    # this share of them that fast: pouring -> every frame (DENSE_REC_HZ)
-REC_SLOW_HZ = 2.0       # carried / sloshing but not pouring
 
 
 def tune_native_recorder() -> None:
-    """the evaluation repository's FluidRecorder (bmk/fluid.py: 2000 particles at 5 Hz) records 4000 at 10 Hz, so the
-    replay can rebuild a smooth liquid surface (render_replay LiquidSurface); a frame in which 95 % of the recorded particles
-    moved less than REC_STILL_M since the last record is skipped (PBD water jitters: the max never rests), and while nothing pours (1 % of the particles faster than
-    REC_FLOW_MPS) a moving liquid is kept at REC_SLOW_HZ (one kept every REC_BEAT_S), which keeps resting / carried-
+    """the evaluation repository's FluidRecorder (bmk/fluid.py: 2000 particles at 5 Hz) records 6000 at 10 Hz, so the
+    replay can rebuild a smooth liquid surface (render_replay LiquidSurface); a frame in which no recorded particle
+    moved REC_STILL_M since the last record is skipped (one kept every REC_BEAT_S), which keeps resting / carried-
     but-calm liquid from filling the sync (12-14). The replay interpolates linearly between records, any spacing."""
     import numpy as np
     import bmk.fluid as bf
@@ -446,14 +442,9 @@ def tune_native_recorder() -> None:
 
     def add(self, t, P):
         prev = getattr(self, "_bmkgen_prev", None)
-        if prev is not None and self.idx is not None and self.last is not None and len(P) > self.idx[-1]:
-            dt = t - self.last
-            if dt < REC_BEAT_S:
-                d = np.linalg.norm(P[self.idx] - prev, axis=1)
-                flowing = float(np.mean(d > REC_FLOW_MPS * max(dt, 1e-3))) >= REC_FLOW_FRAC
-                moving = float(np.percentile(d, 95)) >= REC_STILL_M
-                if not flowing and not (moving and dt >= 1.0 / REC_SLOW_HZ - 1e-6):
-                    return
+        if (prev is not None and self.idx is not None and self.last is not None and len(P) > self.idx[-1]
+                and t - self.last < REC_BEAT_S and float(np.abs(P[self.idx] - prev).max()) < REC_STILL_M):
+            return
         last = self.last
         add0(self, t, P)
         if self.last != last and self.idx is not None and len(P) > self.idx[-1]:
