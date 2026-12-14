@@ -204,8 +204,9 @@ def evidence(out: Path, pmap: list, task_id: str, layout: str) -> dict:
     ev["physics"] = phys
     ev["overrides_now"] = (_jl(art / "repair" / "oracle_overrides" / task_id / f"{layout}.json") or {}).get("overrides")
     # the task's template, so the field notes handed to the agent are the ones this task is about
-    for d in (_jl(art / "s4_tasks" / "tasks.json") or {}).get("tasks") or []:
-        if d.get("task_id") == task_id:
+    tj = _jl(art / "s4_tasks" / "tasks.json") or []
+    for d in (tj.get("tasks") or [] if isinstance(tj, dict) else tj):   # s4 writes a plain list
+        if isinstance(d, dict) and d.get("task_id") == task_id:
             ev["template"] = d.get("template")
             break
     return ev
@@ -430,8 +431,7 @@ def agent_prompt(ev: dict, cls: dict, tried: List[dict], per_round: int) -> str:
 
 def agent_patches(ask, ev, cls, tried, per_round) -> dict:
     from . import playbook
-    pb = playbook.text(playbook.family_of(((ev.get("task_spec") or {}).get("template"))
-                                          or (ev.get("task") or {}).get("template")))
+    pb = playbook.text(playbook.family_of(ev.get("template")))     # evidence() stores it at the top level
     ans = ask(AGENT_SYSTEM, "PLAYBOOK (measured on earlier BMKs; say which measurement you override if you go "
               "against one):\n" + pb + "\n\n" + agent_prompt(ev, cls, tried, per_round), AGENT_SCHEMA) or {}
     out = []

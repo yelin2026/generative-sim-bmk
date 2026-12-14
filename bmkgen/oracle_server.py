@@ -16,6 +16,7 @@ Policies:
   python3 bmkgen/oracle_server.py --plan <plan.json> --check          # IK only: expand the plan, print, exit 0/1
 """
 import argparse
+import copy
 import json
 import math
 import os
@@ -83,6 +84,7 @@ def log(**kw):
 
 
 STEPS = []
+STEPS0 = []          # the plan as built; every episode starts from a copy of it
 STEPS_BY_EP = None
 ARM_IK = None
 HOME_ARM = None
@@ -123,6 +125,9 @@ if a.policy == "oracle" or a.check:
         kinds=[s["kind"] + (":" + s["name"] if s["kind"] == "jt" else "") for s in STEPS])
     if a.steps_out:
         json.dump(STEPS, open(a.steps_out, "w"))
+    # push_pose splices re-planned strokes into STEPS in place: every episode starts from the pristine plan, or
+    # episode 2/3 of a runs: 3 acceptance replay episode 1's strokes (12-14 review)
+    STEPS0 = copy.deepcopy(STEPS)
     if a.check:
         sys.exit(0)
 
@@ -457,7 +462,9 @@ def step(req):
             EP_N[0] += 1
             if STEPS_BY_EP:                  # --steps-in: the k-th oracle episode runs the k-th scripted list
                 k = sum(episode_policy(a.episode_policies, i, a.policy) == "oracle" for i in range(EP_N[0]))
-                STEPS = STEPS_BY_EP[min(k, len(STEPS_BY_EP) - 1)]
+                STEPS = copy.deepcopy(STEPS_BY_EP[min(k, len(STEPS_BY_EP) - 1)])
+            else:
+                STEPS = copy.deepcopy(STEPS0)
             st = new_state()
             log(event="episode", idx=ep, policy=cur_policy())
         EPISODE[0] = ep

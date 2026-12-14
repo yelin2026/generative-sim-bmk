@@ -637,7 +637,10 @@ def run(ctx) -> dict:
         agree = ok and len({r["end_reason"] for r in runs}) == 1 and (max(steps) - min(steps) <= 0.1 * max(steps) if steps else True)
         hz = float(e.get("control_hz", 30.0))
         n_ok = sum(bool(r["success"]) for r in runs)
-        rel = {"ok": n_ok, "ran": len(runs), "of": n_runs, "flaky": bool(n_ok and n_ok < len(runs))}
+        # an episode that never reported (Isaac died / was stopped: end_reason no_result) says nothing about how
+        # reliable the reference solution is; counting it made an infrastructure failure read as "flaky" (12-14)
+        real = [r for r in runs if r.get("end_reason") != "no_result"]
+        rel = {"ok": n_ok, "ran": len(real), "of": n_runs, "flaky": bool(n_ok and n_ok < len(real))}
         summ = {"ok": bool(ok and agree), "reliability": rel, "task": e["task"], "layout": e["layout"], "runs": runs, "agree": agree,
                 "reuse_key": e["_key"], "sim_version": sim_version.short(sim_version.describe(ctx.p.raw, ctx.local)),
                 "duration_s": round(max(steps) / hz, 1) if steps else None, "steps_used": steps}

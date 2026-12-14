@@ -57,7 +57,8 @@ for d in w_*; do
   [ -n "$jp" ] && [ -d "/proc/$jp" ] || continue          # only live worker processes hold a slot
   cur=0; ls "$d"/cur/*.job >/dev/null 2>&1 && cur=1       # a unit is running in it: never a zombie
   slot=$(tr ' ' , < "$d/slot" 2>/dev/null || echo waiting)
-  age=$(( $(date +%s) - $(stat -c %Y "$d/job.pid") ))
+  hb="$d/job.pid"; [ -e "$d/driver_hb" ] && hb="$d/driver_hb"     # idle = since the driver last polled, not since start
+  age=$(( $(date +%s) - $(stat -c %Y "$hb") ))
   printf 'W\t%s\t%s\t%s\t%s\t%s\n' "$d" "$jp" "$cur" "$slot" "$age"
 done
 '''

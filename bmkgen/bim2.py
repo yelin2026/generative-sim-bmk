@@ -87,13 +87,23 @@ def _pick_steps(g0, stance, size, frac=HO_PICK_FRAC):
     off = [0.0, 0.0, 0.0]
     if i is not None:
         off[i] = sgn * d                 # the picking hand takes the end on the robot's own side (item frame)
+    # the jaws close across the item's SHORT horizontal axis (item frame): closing along x on an item that is long
+    # in x asked the jaws to span its whole length (12-14 review)
+    short = 1 if size[0] >= size[1] else 0
+    clo_top = [1.0, 0.0, 0.0] if short == 0 else [0.0, 1.0, 0.0]
     out = [dict(g0, op="grasp", grasps=[{"pos": [off[0], off[1], 0.0], "approach": [0.0, 0.0, -1.0],
-                                         "closing": [1.0, 0.0, 0.0], "kind": "top", "score": 1.0,
-                                         "width_m": float(min(size[0], size[1]))}])]
+                                         "closing": clo_top, "kind": "top", "score": 1.0,
+                                         "width_m": float(size[short])}])]
+    # the level grasps below are read in the BASE frame (yaw = stance yaw): the item-frame end offset and the
+    # item-frame widths have to be turned into it first (12-14 review: with the item yawed 90 deg to the base the
+    # offset pointed across the item and the hand closed on air)
+    psi = math.radians(float(g0.get("yaw", 0.0)) - float(stance[2]))
+    ex = (math.cos(psi), math.sin(psi))                       # item x in the base frame
+    off_b = [off[0] * ex[0] - off[1] * ex[1], off[0] * ex[1] + off[1] * ex[0]]
     for app, clo in HO_PICK_GRASPS:
-        w = float(size[1] if abs(clo[1]) > 0.5 else size[0])
+        w = float(size[0] if abs(clo[0] * ex[0] + clo[1] * ex[1]) > 0.5 else size[1])
         out.append(dict(g0, yaw=float(stance[2]), round=False, lie=None, shelf=None, side_fwd=None, grasp_pref=None,
-                        grasps=[{"pos": [off[0], off[1], -bo + frac * float(size[2])], "approach": list(app),
+                        grasps=[{"pos": [off_b[0], off_b[1], -bo + frac * float(size[2])], "approach": list(app),
                                  "closing": list(clo), "kind": "side", "score": 1.0, "width_m": w}]))
     return out
 
@@ -114,7 +124,10 @@ def _recv_steps(g0, ho_w, stance, size, pstep, pick_h, frac=HO_RECV_FRAC):
     gr = pstep["grasps"][0] if pstep.get("grasps") else {"approach": [0.0, 0.0, -1.0], "closing": [1.0, 0.0, 0.0]}
     app, clo = list(gr["approach"]), list(gr["closing"])
     bo, h = float(g0["bottom_offset"]), float(size[2])
-    w = float(size[1] if abs(float(clo[1])) > 0.5 else size[0])
+    # clo is read in the picking step's frame (the item's for the top grasp, the base's for the level ones); size
+    # is item frame, so measure clo against the item's x axis as seen from that frame
+    psi = math.radians(float(g0.get("yaw", 0.0)) - float(pstep.get("yaw", g0.get("yaw", 0.0))))
+    w = float(size[0] if abs(float(clo[0]) * math.cos(psi) + float(clo[1]) * math.sin(psi)) > 0.5 else size[1])
 
     def step(a, up, kind, off=(0.0, 0.0)):
         return dict(g0, xyz=[float(v) for v in ho_w], yaw=float(stance[2]), bottom_offset=None, round=False,

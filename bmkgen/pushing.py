@@ -103,7 +103,7 @@ def footprint(usd_path: str, scale=1.0, z_lo: Optional[float] = None, z_hi: Opti
             continue
         M = np.asarray(xc.GetLocalToWorldTransform(prim), float).T
         v = np.asarray(p, float)
-        v = (M[:3, :3] @ v.T).T + M[:3, 3]
+        v = ((M[:3, :3] @ v.T).T + M[:3, 3]) * float(scale)     # the triangles get the same scale as the points
         pts.append(v)
         cnt, idx = mesh.GetFaceVertexCountsAttr().Get(), mesh.GetFaceVertexIndicesAttr().Get()
         if cnt and idx:
@@ -115,7 +115,7 @@ def footprint(usd_path: str, scale=1.0, z_lo: Optional[float] = None, z_hi: Opti
                     tris.append(v[[f[0], f[j], f[j + 1]]])
     if not pts:
         raise ValueError(f"no mesh points in {usd_path}")
-    V = np.concatenate(pts) * float(scale)
+    V = np.concatenate(pts)
     if len(V) > max_pts:
         V = V[:: max(1, len(V) // max_pts)]
     lo, hi = float(V[:, 2].min()), float(V[:, 2].max())
@@ -151,7 +151,10 @@ def outline(tris, simplify: float = 0.002) -> Optional[List[List[float]]]:
     if u.is_empty:
         return None
     g = max(u.geoms, key=lambda q: q.area) if hasattr(u, "geoms") else u
-    ring = list(g.simplify(simplify).exterior.coords)[:-1]
+    from shapely.geometry.polygon import orient
+    # counterclockwise like hull_xy: _edges takes the inward normal as the left of each edge, and GEOS hands back a
+    # clockwise shell (measured 12-14), which turned every push direction outward
+    ring = list(orient(g.simplify(simplify), 1.0).exterior.coords)[:-1]
     return [[float(x), float(y)] for x, y in ring] if len(ring) >= 3 else None
 
 

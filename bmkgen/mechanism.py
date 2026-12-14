@@ -203,7 +203,7 @@ def families() -> Dict[str, Family]:
         f["templates"].append(name)
         if v.get("sampler"):
             f["samplers"].append(v["sampler"])
-        f["caps"] |= set(v.get("caps") or [])
+        f["caps"] |= set(v.get("caps") or v.get("capabilities") or [])   # templates.py says "capabilities"
     kn = _knobs()
     for card, f in out.items():
         meta = FAMILY_META.get(card, {})
@@ -577,8 +577,9 @@ def write(out: Path, res: dict, kind: str) -> Path:
 
 
 # ------------------------------------------------- the gate the ring uses --
-CAP_PHYSICS = [("DFM", "deformable"), ("LIQ", "fluid"), ("FLU", "fluid"), ("ART", "articulated"),
-               ("NAV", "none"), ("MOB", "none")]
+# NAV / MOB say how the robot moves, not what the objects are made of: a mobile pick is rigid physics. Mapping them
+# to "none" (no family declares it) made the default gate veto every mobile task as a "physics mismatch" (12-14 review)
+CAP_PHYSICS = [("DFM", "deformable"), ("LIQ", "fluid"), ("FLU", "fluid"), ("ART", "articulated")]
 
 
 def task_physics(task: dict) -> str:

@@ -1277,6 +1277,9 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
         pl = placement_for(layout, bnd["obj"])
         fl = {"tpl": fluid_template(fc), "xyz": list(pl.xyz), "yaw": pl.yaw_deg}
         app = {"enable_gpu_dynamics": True}     # PBD particles only simulate on the GPU (rate: project robot.physics_step)
+    # before the first shared file is written: write_task_files checks too, but by then this project had already
+    # overwritten the other project's llm_task scene (12-14 review)
+    check_owner(gs / f"benchmark/config/eval_tasks/{name}.json", scene_usd)
     files = write_scene(gs / "benchmark/config/llm_task" / name / "0", objs, ctx.local(ov) if ov else None,
                         f"bmkgen {p.name} {task.task_id} {layout.name}", f"{slug(p.name)}_{name}", fluid=fl)
     oid = bnd.get("obj") or bnd.get("art") or bnd.get("cart") or (bnd.get("objs") or [""])[0]

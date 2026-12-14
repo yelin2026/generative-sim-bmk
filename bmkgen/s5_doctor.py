@@ -393,7 +393,9 @@ def probe(proj: dict, proj_path: Path, src_out: Path, task: str, patch: dict, ru
     p["layout"] = lay
     y = run_dir / "probe.yaml"
     y.write_text(yaml.safe_dump(p, allow_unicode=True, sort_keys=False))
-    stages = ["s4_tasks", "s5_layout"] if patch.get("task") else ["s5_layout"]
+    # design knobs other than arm edit the capability bind, which s5 only sees through s4's tasks.json
+    redo_s4 = patch.get("task") or (set((patch.get("design") or {}).keys()) - {"arm"})
+    stages = ["s4_tasks", "s5_layout"] if redo_s4 else ["s5_layout"]
     env = {**os.environ, "BMKGEN_S5_TASKS": task, "BMKGEN_S5_DIAG": str(run_dir / "diag.jsonl")}
     t0 = time.time()
     try:
@@ -572,7 +574,7 @@ def run_doctor(proj: dict, proj_path: Path, src_out: Path, task: str, ask: Calla
             ev["plan_failures"] = diag_evidence(diag_lines)
         for rnd in range(1, rounds + 1):
             from . import field_notes, playbook   # both priors: the playbook's rules and the measured notes
-            notes = field_notes.for_task((task or {}).get("template") or "" if isinstance(task, dict) else "")
+            notes = field_notes.for_task((ev.get("task_spec") or {}).get("template") or "")
             pb = playbook.text(playbook.family_of((ev.get("task_spec") or {}).get("template")))
             prompt = ("PLAYBOOK (measured on earlier BMKs; say which measurement you override if you go against "
                       "one):\n" + pb + "\n\n"

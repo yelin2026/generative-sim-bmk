@@ -859,7 +859,7 @@ def _nest_selfcheck(S, chain, plc, geo, lc, table):
         lo, hi = geo.get(f"nest_lo_{i}"), geo.get(f"nest_hi_{i}")
         if lo and hi:
             dbb = S5._rot(math.radians(pl[ch].yaw_deg - pl[par].yaw_deg)) @ (np.asarray(cp.get("bb") or cp["c"]) - np.asarray(cp["c"]))
-            q = S5._rot(-math.radians(pl[par].yaw_deg)) @ (axis_c + dbb - pxy)
+            q = S5._rot(-math.radians(pl[par].yaw_deg)) @ (axis_c - pxy) + dbb      # dbb is already in the parent frame
             qz = pp["z0"] + float(c["rest"]["bottom_dz"]) + (cp["z1"] - cp["z0"]) / 2.0
             m = min(q[0] - lo[0], hi[0] - q[0], q[1] - lo[1], hi[1] - q[1], qz - lo[2], hi[2] - qz)
             if m < 0.002:
@@ -2593,14 +2593,14 @@ def _art_card_stance(S, b, pl_a, tg_h, center, hw, n, hs, z, src):
             L_ = S._layout(st_, [vpl], [{"stance": S5._st(st_), "targets": [vtg]}], {"front": [float(n[0]), float(n[1])]}, primary=center)
             L_.params["door"] = {"joint": b.get("joint") if vid == b["art"] else (b.get("variant_joints") or {}).get(vid, b.get("joint")),
                                  "hinge_side": -vhs, "front_local": [float(v) for v in f_loc], "full": True}
-            L_.params["open_deg"] = (float(b.get("open_deg", ART_PUT_OPEN_DEG)) if not b.get("push_open", True)
+            L_.params["open_deg"] = (float(b.get("open_deg", ART_PUT_OPEN_DEG)) if not b.get("push_open", False)
                                      else float(b.get("pull_deg", ART_PUT_PULL_DEG)))
             return L_
         # door-only task on that asset (the card layout holds the door asset only: the full task would not build)
         task = _door_task(S.t, vid, b.get("joint") if vid == b["art"] else (b.get("variant_joints") or {}).get(vid, b.get("joint")))
         z_rel = float(vz + h[2] - w.meta.floor_z)
         key = HC.card_key(w, vid, str(task.bindings.get("joint")), z_rel,
-                          float(b.get("open_deg", ART_PUT_OPEN_DEG)) if not b.get("push_open", True)
+                          float(b.get("open_deg", ART_PUT_OPEN_DEG)) if not b.get("push_open", False)
                           else float(b.get("pull_deg", ART_PUT_PULL_DEG)))
         c = w.hinge_cards().get(key, lambda: HC.build_card(w, task, make, h_w, fwd, left, yaw_r))
         cards.append((c, h_w))

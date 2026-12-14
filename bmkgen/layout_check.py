@@ -85,7 +85,7 @@ def check(project: str, task: Optional[str] = None) -> dict:
     open_deg = float(b.get("open_deg", 60.0))
     out = {"task": cap.get("id"), "art": b["art"], "obj": b["obj"], "open_deg": open_deg}
 
-    arm = (w.ctx.p.robot or {}).get("arm") if hasattr(w.ctx.p, "robot") else None
+    arm = ((w.ctx.p.robot or {}).get("arm") if hasattr(w.ctx.p, "robot") else None) or (w.rc or {}).get("arm")
 
     # ---- the door sweep: does the item stand in it?
     hinge_xy = center + R @ np.asarray(_hinge_local(w, a, b.get("joint")) or [0.0, 0.0], float)[:2]
@@ -107,13 +107,20 @@ def check(project: str, task: Optional[str] = None) -> dict:
     # which arm, and how far this door can be swung: measured, not assumed (both are cached hinge cards)
     grid = {}
     arm0, plan0 = w.rc.get("arm"), list(getattr(w, "plan_arms", []) or [])
+    def _reset_planners():
+        # HingeCards / World cache a HostPlanner built for whichever arm asked first: without this every arm's
+        # card was planned with the first arm and cached under the other arm's key
+        w._planner = None
+        w.hinge_cards()._planner = None
     for arm_ in (ARMS if not arm else [arm] + [x for x in ARMS if x != arm]):
         w.rc["arm"] = arm_
+        _reset_planners()
         if plan0:
-            w.plan_arms = [arm_]
+            w.plan_arms = [a_.name for a_ in w.card.arms if a_.name.lower().startswith(arm_[0])] or plan0
         for deg in sorted({open_deg, *ANGLES}, reverse=True):
             grid[(arm_, deg)] = len(_card_cells(w, task_d, b, a, center, h_w, fwd, left, yaw_r, z, deg, quick=True))
     w.rc["arm"] = arm0
+    _reset_planners()
     if plan0:
         w.plan_arms = plan0
     out["stances_by_arm_angle"] = {f"{k[0]}@{k[1]:.0f}": v for k, v in sorted(grid.items())}
