@@ -63,20 +63,6 @@ for d in w_*; do
 done
 '''
 
-KILL = r'''
-for jp in $PIDS; do
-  [ -d "/proc/$jp" ] || continue
-  pkill -TERM -P "$jp" 2>/dev/null
-  kill -TERM "$jp" 2>/dev/null
-done
-sleep 4
-for jp in $PIDS; do
-  [ -d "/proc/$jp" ] || continue
-  pkill -KILL -P "$jp" 2>/dev/null
-  kill -KILL "$jp" 2>/dev/null
-done
-'''
-
 
 def driver_gone(owner: str, me: str) -> tuple[bool, str]:
     """(the driver of this batch is gone, why). Unknown owner / another machine -> (False, reason)."""
@@ -151,9 +137,21 @@ def main(argv=None) -> int:
             mark = "ZOMBIE" if row["zombie"] else ("busy" if row["busy"] else "keep")
             print(f"{mark:7s} {row['worker']} pid {row['pid']} slot {row['slot']} age {row['age_s']}s  {row['verdict']}")
     if a.kill and zombies:
-        pids = " ".join(z["pid"] for z in zombies)
-        subprocess.run(["ssh", "-o", "BatchMode=yes", tgt, f"PIDS='{pids}' bash -s"], input=KILL,
-                       capture_output=True, text=True, timeout=600)
+        # a worker can take a unit between the scan and now: look again, and leave any that did
+        ids = " ".join(z["worker"] for z in zombies)
+        r2 = subprocess.run(["ssh", "-o", "BatchMode=yes", tgt,
+                             f"for d in {ids}; do ls {sim}/bmkgen/runs/$d/cur/*.job >/dev/null 2>&1 || echo $d; done"],
+                            capture_output=True, text=True, timeout=600)
+        idle = set(r2.stdout.split())
+        zombies = [z for z in zombies if z["worker"] in idle]
+    if a.kill and zombies:
+        # sim_host_run.sh --stop is the one safe kill: it checks the pid is this run's job.sh (cmdline + cwd, so a
+        # reused pid is never hit), stops the ctr container's whole pid namespace (the container init ignores
+        # SIGTERM and is not a child of job.sh) and then job.sh's own process group. pkill -P <job.sh> left the
+        # container running on ctr hosts while freeing its slot lock (12-14 review)
+        e = dict(os.environ, BMKGEN_SIMHOST=a.host)
+        subprocess.run([str(HERE / "sim_host_run.sh"), "--stop", *[z["worker"] for z in zombies]], env=e,
+                       capture_output=True, text=True, timeout=900)
         print(f"ended {len(zombies)} worker(s) on {a.host}: {', '.join(z['worker'] for z in zombies)}")
     elif zombies:
         print(f"{len(zombies)} zombie worker(s) on {a.host} (run with --kill to end them)")
