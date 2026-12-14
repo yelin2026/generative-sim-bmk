@@ -6,7 +6,8 @@ through up to repair.MAX_ROUNDS rounds of full oracle episodes before it is drop
 disk ended that way on 12-13, and the question was which cheap signal separates them in advance. Three were
 measured and reported with tools/preflight_replay.py; all three are here so nobody re-derives them:
 
-  s1b grasp tests (bmkgen/grasp_gate.py)   1 caught, 0 false positives - safe, and almost nothing
+  s1b grasp tests (bmkgen/grasp_gate.py)   1 caught, 0 false positives on 166 tasks; on all 534 (12-14)
+                                           13 caught, 10 FALSE POSITIVES - a warning, not a gate
   s5 layout yield (accepted <= 1)          24 caught, 54 FALSE POSITIVES - nest_in and push_pose also yield
                                            one layout and never die. Low yield means fewer shots, not
                                            infeasibility.
@@ -33,9 +34,19 @@ import os
 from pathlib import Path
 
 
+def summaries(root: Path):
+    """every s8 summary on disk: projects sit both directly under bmkgen_out and one batch dir down (until 12-14
+    only the second were read, which left 76 of 217 projects out). yl_* dirs are experiment copies of other
+    projects and would count their tasks twice."""
+    out = []
+    for pat in ("*/artifacts/s8_oracle/*/*_summary.json", "*/*/artifacts/s8_oracle/*/*_summary.json"):
+        out += [f for f in root.glob(pat) if not any(x.startswith("yl_") for x in f.relative_to(root).parts[:2])]
+    return sorted(out)
+
+
 def survey(root: Path):
     tasks = collections.defaultdict(lambda: {"ok": 0, "fail": 0, "eps": 0})
-    for f in sorted(root.glob("*/*/artifacts/s8_oracle/*/*_summary.json")):
+    for f in summaries(root):
         try:
             d = json.loads(f.read_text())
         except Exception:

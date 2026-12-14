@@ -24,6 +24,11 @@ failures had one, and the doctor's rule_patch already switches to it (a pen that
 can be grasped standing, so a redraw still fixes it). An asset s1b never tested is kept: silence is not a
 verdict. The gate therefore catches 1 of the 32 tasks on disk that never produced a passing layout. It is worth
 having because it is free and provably safe, not because it is the answer to those 32.
+
+12-14, the same replay over all 534 tasks on disk (the 12-13 one read only projects one batch dir down, 166
+tasks): 23 refused, 13 dead, 10 FALSE POSITIVES. The measuring jug and the screwdriver failed both kinds in s1b
+and passed in the oracle; the very same screwdriver s1b data is dead in feas3_fine and passes in feas3_fine_grip,
+where the fix was in the planner. So the verdict is a warning (bmkgen/preflight.py), not a gate.
 """
 from __future__ import annotations
 
@@ -77,6 +82,5 @@ def verdict(art, bindings: Dict[str, Any]) -> Optional[dict]:
         if gh is None or gh["held"] or len(gh["failed"]) < MIN_FAILED_KINDS:
             continue
         return {"asset_id": aid, "binding": key, "failed_kinds": gh["failed"],
-                "why": f"s1b: no grasp kind held {aid} (tried {', '.join(gh['failed'])}); "
-                       f"no layout or oracle knob can give the gripper a grip it does not have"}
+                "why": f"s1b: no grasp kind held {aid} (tried {', '.join(gh['failed'])})"}
     return None

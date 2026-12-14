@@ -26,12 +26,13 @@ from pathlib import Path
 from .. import rules
 from ..schema import AssetMeta, RobotCard, SceneMeta, TaskSpec
 from . import s1b_physics
+from .. import preflight as PF
 from ..templates import TEMPLATES
 
 needs_isaac = False
 USES_LLM = True
 PROJECT_KEYS = ["tasks"]
-CODE_DEPS = ["templates.py", "schema.py", "cap_tasks.py"]
+CODE_DEPS = ["templates.py", "schema.py", "cap_tasks.py", "preflight.py", "grasp_gate.py"]
 
 MOBILE_DIST_M = 1.2          # sites further apart than this need the base to move (one stance cannot reach both)
 IRM_PROBE_SPOTS = 8          # random object spots per (object, surface) probed for an IRM stance
@@ -639,6 +640,34 @@ class IRMProbe:
 STANCE_PROBE_DRAWS = 16      # s5 sampler draws per candidate in the no-IRM prefilter (a draw is ~2 ms)
 
 
+def sampler_probe(world, c) -> str:
+    """'' when one of STANCE_PROBE_DRAWS draws of the s5 sampler gives a layout candidate, else the commonest reason"""
+    import numpy as np
+    spec = TaskSpec(task_id="probe", template=c["template"], name_zh="", instructions_zh=[], instructions_en=[],
+                    bindings=dict(c["bindings"], geo_keys=GEO_KEYS[c["template"]]),
+                    skills=list(TEMPLATES[c["template"]]["skills"]), capabilities=[], requires_mobile=c["mobile"])
+    why = {}
+    for seed in range(STANCE_PROBE_DRAWS):
+        try:
+            world.S5.Sampler(world, spec, np.random.default_rng(seed)).sample()
+            return ""
+        except world.S5.SampleError as e:
+            k = str(e).split(" on ")[0].split(" for ")[0]
+            why[k] = why.get(k, 0) + 1
+        except KeyError as e:
+            why[f"binding {e}"] = 1
+            break
+    return f"s5 sampler: {max(why, key=why.get)} ({STANCE_PROBE_DRAWS} draws)" if why else ""
+
+
+# IRMProbe.check covers the grasp AND the place of these; for the other templates it checks the grasp site only, and
+# s5 then spent its whole budget drawing (12-14 replay, 128 template-path tasks on disk: put_in_container 14 of 14 and
+# push_then_load 40 of 60 failed all 16 probe draws, none of them ever got a layout in s5; open_articulated 0 of 33
+# dropped). pour is left out: 8 of 21 failed the probe and 7 of those 8 went on to get layouts - the jug + receiver
+# stance is found late in its draw stream.
+SAMPLER_PROBE_TEMPLATES = ("put_in_container", "push_then_load", "open_articulated", "open_then_pick")
+
+
 def stance_prefilter(ctx, cands, scene, world=None) -> dict:
     """without an IRM (robots other than the G2): drop a candidate whose source or destination surface has no base
     stance on the main walkable region, or for which STANCE_PROBE_DRAWS draws of the s5 sampler all fail (no stance
@@ -663,23 +692,9 @@ def stance_prefilter(ctx, cands, scene, world=None) -> dict:
                 c["irm"] = f"no stance at {key} {s.name}"
                 break
         if not c.get("irm"):
-            spec = TaskSpec(task_id="probe", template=c["template"], name_zh="", instructions_zh=[], instructions_en=[],
-                            bindings=dict(c["bindings"], geo_keys=GEO_KEYS[c["template"]]),
-                            skills=list(TEMPLATES[c["template"]]["skills"]), capabilities=[], requires_mobile=c["mobile"])
-            why = {}
-            for seed in range(STANCE_PROBE_DRAWS):
-                try:
-                    world.S5.Sampler(world, spec, np.random.default_rng(seed)).sample()
-                    why = None
-                    break
-                except world.S5.SampleError as e:
-                    k = str(e).split(" on ")[0].split(" for ")[0]
-                    why[k] = why.get(k, 0) + 1
-                except KeyError as e:
-                    why[f"binding {e}"] = 1
-                    break
+            why = sampler_probe(world, c)
             if why:
-                c["irm"] = f"s5 sampler: {max(why, key=why.get)} ({STANCE_PROBE_DRAWS} draws)"
+                c["irm"] = why
         if c.get("irm"):
             dropped[c["template"]] = dropped.get(c["template"], 0) + 1
     ctx.log(f"[s4] stance prefilter: dropped {sum(dropped.values())}/{len(cands)} candidates {dropped}")
@@ -699,8 +714,11 @@ def irm_prefilter(ctx, cands, scene) -> dict:
         ctx.log("[s4] IRM prefilter off (no planner model / IRM)")
         return stance_prefilter(ctx, cands, scene, pr.w)
     dropped = {}
+    pr.w.S5 = pr.S5
     for c in cands:
         why = pr.check(c, scene)
+        if not why and c["template"] in SAMPLER_PROBE_TEMPLATES:
+            why = sampler_probe(pr.w, c)
         if why:
             c["irm"] = why
             dropped[c["template"]] = dropped.get(c["template"], 0) + 1
@@ -819,6 +837,26 @@ def container_not_hollow(template: str, b: dict, assets: dict) -> list:
     return out
 
 
+def preflight_candidates(ctx, cands, assets) -> dict:
+    """template path: the blocking checks of the preflight registry on every candidate still standing; a refused
+    candidate is marked like an IRM drop (c["irm"] = "preflight: <check>") and never selected. Overrides are the
+    project's physics.<key> as on the capability path. Returns {template: dropped count}."""
+    phys = (getattr(ctx.p, "raw", None) or {}).get("physics") or {}
+    dropped = {}
+    for c in cands:
+        if c.get("irm"):
+            continue
+        tp = TEMPLATES[c["template"]]
+        for chk, _f in PF.run(ctx.art, c["template"], tp, c["bindings"], assets):
+            if chk.blocking and not (chk.override and phys.get(chk.override)):
+                c["irm"] = f"preflight: {chk.name}"
+                dropped[c["template"]] = dropped.get(c["template"], 0) + 1
+                break
+    if dropped:
+        ctx.log(f"[s4] preflight: dropped {sum(dropped.values())}/{len(cands)} candidates {dropped}")
+    return dropped
+
+
 def run_capability(ctx, assets, scene, card, cfg) -> dict:
     """capability templates (bmkgen/cap_tasks.py): the project lists the tasks explicitly (tasks.capability)"""
     from .. import cap_tasks as C
@@ -844,47 +882,11 @@ def run_capability(ctx, assets, scene, card, cfg) -> dict:
             problems.append(f"{t}: assets {missing} not annotated (s1)")
             ctx.review.add(f"s4.cap.{ci}.assets", "s4_tasks", f"{t}: assets {missing} missing from s1", blocking=False)
             continue
-        bad = grasp_unverified(ctx, list(tp["skills"]), b)
-        rid_g = f"s4.cap.{ci}.grasp_unverified"
-        if not bad and rid_g in ctx.review.items and not ctx.review.decided(rid_g):
-            ctx.review.items.pop(rid_g)
-        if bad and not ctx.review.decided(rid_g) and not (ctx.p.raw.get("physics") or {}).get("allow_unverified_grasp"):
-            problems.append(f"{t}: s1b grasp_hold failed for {bad}")
-            ctx.review.add(rid_g, "s4_tasks", f"{t}: the grasped asset(s) {bad} did not hold in "
-                           "the s1b grasp test (no grasp held + carried); task dropped. Fix the asset / grasps, or set "
-                           "physics.allow_unverified_grasp: true to keep it", source="code", blocking=True,
-                           evidence={aid: _grasp_evidence(ctx, aid) for aid in bad})
+        # every task-level check in one registry (bmkgen/preflight.py), replayed over the BMKs on disk
+        refused = PF.apply(ctx, f"s4.cap.{ci}", t, tp, b, assets)
+        if refused:
+            problems.append(f"{t}: refused by {refused}")
             continue
-        low = grasp_too_low(tp, b, assets)
-        rid_l = f"s4.cap.{ci}.grasp_too_low"
-        if low and not ctx.review.decided(rid_l):
-            problems.append(f"{t}: {[a for a, _ in low]} too low to grasp where this task starts them")
-            ctx.review.add(rid_l, "s4_tasks", f"{t}: " + "; ".join(
-                f"{a} is {h * 100:.1f} cm high where this task starts it" for a, h in low)
-                + f" - under the {rules.TOP_GRASP_MIN_HEIGHT_M * 100:.1f} cm the jaw needs to take anything off a "
-                  "surface, so the lift drops it. Start it standing instead: bind a stand (bind.stand, as "
-                  "projects/nine_fine.yaml does for its pen) and use place_in, or pick a taller object",
-                source="code", blocking=True, evidence={a: {"start_height_m": h} for a, h in low})
-            continue
-        wedged = stand_too_small(b, assets)
-        rid_s = f"s4.cap.{ci}.stand_too_small"
-        if wedged and not ctx.review.decided(rid_s):
-            problems.append(f"{t}: {[a for a, _, _, _ in wedged]} do not fit the stand they start in")
-            ctx.review.add(rid_s, "s4_tasks", f"{t}: " + "; ".join(
-                f"{a} is {f[0]*100:.1f} x {f[1]*100:.1f} cm across and the {s} opening is "
-                f"{o[0]*100:.1f} x {o[1]*100:.1f} cm" for a, s, f, o in wedged)
-                + " - it cannot be standing in it, so the arm grasps it where it lies across the mouth and never "
-                  "lifts it free. Bind a stand it fits, or an item that fits this stand",
-                source="code", blocking=True,
-                evidence={a: {"footprint_m": f, "stand": s, "opening_m": o} for a, s, f, o in wedged})
-            continue
-        flat = container_not_hollow(t, b, assets)
-        rid_c = f"s4.cap.{ci}.container_not_hollow"
-        if flat and not ctx.review.decided(rid_c):
-            ctx.review.add(rid_c, "s4_tasks", f"{t}: s1 found no cavity in {flat}, so the place aims at the top of "
-                           "the bounding box and the judge box is the whole asset plus 10 cm: the item resting on "
-                           "top passes and the insertion is never tested. Give the asset container_inner in the "
-                           "project, or bind a container that has one", source="code", blocking=False)
         if tp["sampler"] == "cart":
             src = e.get("src") if e.get("src") not in (None, "auto") else max([s for s in usable if s.kind == "table"] or usable,
                                                                                 key=lambda s: _area(s.free_polygon or s.polygon)).name
@@ -955,6 +957,7 @@ def run(ctx) -> dict:
     for c in cands:
         n_enum[c["template"]] = n_enum.get(c["template"], 0) + 1
     irm_drop = irm_prefilter(ctx, cands, scene) if cfg.get("irm_prefilter", True) else {}
+    pf_drop = preflight_candidates(ctx, cands, assets) if cfg.get("preflight", True) else {}
     out_dir = ctx.art / "s4_tasks"
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "candidates.json").write_text(json.dumps(cands, ensure_ascii=False, indent=1))
@@ -1030,7 +1033,7 @@ def run(ctx) -> dict:
         by_t[s.template] = by_t.get(s.template, 0) + 1
     ctx.log(f"[s4] {len(cands)} candidates -> {len(specs)} tasks ({mob} mobile) {by_t}, language by {lang_src}")
     return {"ok": True, "candidates": len(cands), "tasks": len(specs), "mobile": mob, "by_template": by_t, "language": lang_src,
-            "enumerated": n_enum, "irm_dropped": irm_drop}
+            "enumerated": n_enum, "irm_dropped": irm_drop, "preflight_dropped": pf_drop}
 
 
 def load_tasks(ctx):
