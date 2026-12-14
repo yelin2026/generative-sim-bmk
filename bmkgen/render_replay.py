@@ -73,6 +73,14 @@ BLANK_RETRIES = 4            # extra renders when a view still comes back empty 
 FOLLOW_BACK, FOLLOW_SIDE, FOLLOW_UP = 2.3, 0.7, 1.9   # m behind / to the side / above the base
 FOLLOW_AHEAD, FOLLOW_LOOK_Z = 0.7, 0.85                # look at a point this far in front of the base, at this height
 FOLLOW_SMOOTH_S = 0.8        # time constant of the follow camera (s)
+# Hold the camera still until the base really goes somewhere. 12-14, measured over a hinge episode: 77% of its
+# frames are the robot standing at the door, and in those the base yaw still wanders (p95 0.07 deg a frame,
+# 0.47 max, 5.8 deg over the episode). Smoothing alone cannot remove that - it is drift, not noise - and the
+# camera turned it into a slow pan of the whole room. Past the deadband the anchor moves and the smoothing
+# glides the camera there, so driving still looks continuous. Measured on that episode with the real class:
+# total camera rotation 42.7 deg -> 6.9 deg, median per-frame turn 1.7 m-deg -> 0, worst single frame 0.11 -> 0.19 deg.
+FOLLOW_DEADBAND_M = 0.05
+FOLLOW_DEADBAND_DEG = 3.0
 FOLLOW_PLACES = [(2.3, 0.7, 1.9), (2.3, -0.7, 1.9), (1.8, 0.35, 2.1), (1.8, -0.35, 2.1), (2.6, 0.0, 2.5),
                  (1.3, 0.0, 2.3), (1.0, 0.5, 2.0), (1.0, -0.5, 2.0)]   # (back, side, up) tried in order
 
@@ -480,6 +488,8 @@ class FollowCam:
 
     def __init__(self, occ=None):
         self.p = None
+        self.anchor = None
+        self.held = 0
         self.occ = [o for o in (occ if isinstance(occ, (list, tuple)) else [occ]) if o is not None and len(o)]
         self.place = 0
         self.eye = None
@@ -498,6 +508,13 @@ class FollowCam:
         return [px + FOLLOW_AHEAD * c, py + FOLLOW_AHEAD * s, FOLLOW_LOOK_Z]
 
     def update(self, x, y, yaw_deg, dt):
+        a_ = self.anchor
+        if (a_ is None or math.hypot(x - a_[0], y - a_[1]) > FOLLOW_DEADBAND_M
+                or abs((yaw_deg - a_[2] + 180) % 360 - 180) > FOLLOW_DEADBAND_DEG):
+            self.anchor = [x, y, yaw_deg]
+        else:
+            self.held += 1
+        x, y, yaw_deg = self.anchor
         if self.p is None:
             self.p = [x, y, math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))]
             a = 1.0
@@ -974,7 +991,8 @@ def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
         rp.apply(frames[0], period)
         rp.render(WARMUP_RENDERS)
         nv = len(rp.views)
-        enc = Encoder(out, size[0] * nv, size[1] + 44, fps)
+        bar = bool(ep.get("title_bar", True))   # the delivered video is watched, not debugged: --no-title-bar
+        enc = Encoder(out, size[0] * nv, size[1] + (44 if bar else 0), fps)
         verdict = {True: ("SUCCESS", (90, 220, 90)), False: (f"FAIL ({res.get('end_reason') or '?'})", (90, 90, 240))}
         vtxt, vcol = verdict.get(res.get("success"), ("no verdict", (200, 200, 200)))
         title = ep.get("title") or task
@@ -987,7 +1005,7 @@ def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
             grip = " ".join(f"{h[0].upper()}:{'closed' if c else 'open'}" for h, c in sorted(fr["closed"].items()))
             enc.write(title_bar(img, [(title[:150], (235, 235, 235)),
                                       (f"t={fr['t']:6.1f}s  x{speed:g}  {grip}   result: {vtxt}   views: {' | '.join(rp.views)}",
-                                       vcol)]))
+                                       vcol)]) if bar else img)
         enc.close()
         enc = None
         rec.update(renders_per_frame=round((rp.renders - WARMUP_RENDERS) / max(1, rp.frames_rendered - 1), 2),

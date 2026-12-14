@@ -284,6 +284,12 @@ def null_step(q):
 
 
 TOUCHDOWN_DZ_M = 0.003     # place 'down' with touchdown: the held item rose this much relative to the hand -> stop
+JOINT_TRACK_GAP_DEG = 5.0      # the fingertips may press this far INTO the leaf, and no further.
+                               # It is also the push: the executor tracks positions, so the lead IS the force. At
+                               # 3 deg (1.8 cm at the handle radius) the fingertips rested on the leaf and moved it
+                               # 0.4 deg in a whole sweep; the hinge needs 1.5 N.m to break away (12-12)
+JOINT_TRACK_MOVE_DEG = 0.5     # door movement that counts as progress
+JOINT_TRACK_STALL = 60         # calls without door movement before the sweep gives up
 
 
 def obj_hand_dist(tg, obj):
@@ -420,6 +426,11 @@ def step(req):
         st["obj0"] = {k: bp + Rb @ np.array(v, float) for k, v in tg["objects"].items()}
     st["n"] += 1
     info = {}
+    # articulated joints on every waypoint, drives included: which step moved the door. 12-12: logging them only on
+    # arm waypoints put the blame on the fold back to home, when the drive before it had already swept the door
+    arts = {k: v for k, v in (tg.get("joints") or {}).items() if not k.startswith("robot.") and ".joint" not in k}
+    if arts:
+        info["art"] = arts
     if w["kind"] == "drive":
         goal = list(w["goal"])
         fo = w.get("follow")
@@ -480,7 +491,7 @@ def step(req):
         if w["grip"] != "closed":
             st["held_obj"], st["away"] = None, 0            # releasing on purpose
             st["miss"].disarm()
-        elif not w.get("both") and st["grasp_obj"]:
+        elif not w.get("both") and st["grasp_obj"] and not w.get("no_grasp"):
             st["miss"].arm(st["grasp_obj"], st["grasp_off"])  # from here on an empty hand cuts the plan (abort-on-miss)
         elif adv and st["held_obj"] is None and st["grasp_obj"] in (info["touching"] or []):
             d = obj_hand_dist(tg, st["grasp_obj"])
@@ -528,7 +539,36 @@ def step(req):
                     info["lift_skip"] = skip
         traj = st["traj"]
         per = a.slow_pts if w["slow"] else a.pts_per_call
-        nxt = traj[st["k"]:st["k"] + per]
+        # joint_track (primitives door_push close): the sweep is paced against the door's own angle - the hand may run
+        # JOINT_TRACK_GAP_DEG ahead of the leaf and no further, so a coarse, fast arc cannot drive the
+        # fingertips into the door (12-12: a 15 deg open-loop sweep shoved the 1200 kg pinned microwave 9 cm)
+        jtk, kcap = w.get("joint_track"), len(traj)
+        if jtk:
+            jvals = tg.get("joints") or {}
+            cur = jvals.get(jtk["joint"])
+            if cur is None and jtk.get("alt") in jvals:     # contract declared no "door" part: DOF 0, in radians
+                cur = math.degrees(float(jvals[jtk["alt"]]))
+            if cur is not None:
+                cur = float(cur)
+                if st.get("jt_i") != st["i"]:                 # a new sweep
+                    st["jt_i"], st["jt_from"] = st["i"], None
+                if st.get("jt_from") is None:
+                    st["jt_from"], st["jt_ref"], st["jt_n0"] = cur, cur, st["n"]
+                # pace by ANGLE: the hand may stand JOINT_TRACK_GAP_DEG ahead of the door along the planned arc and
+                # no further. A fraction of the arc will not do: the arc starts where the door was PLANNED to be,
+                # and 12-12 the door sat 15 deg inside that, further than the lead - the hand stopped short of the
+                # leaf, the door never moved, and the sweep gave up without ever touching it
+                a0, a1 = float(jtk["a0"]), float(jtk["a1"])
+                d = -1.0 if a1 < a0 else 1.0
+                # phi: the fingertips ride clear of the leaf plane, which is itself an angle about the hinge, so the
+                # arc angle that puts them ON the leaf is cur - phi. The lead is measured from there (12-12: without
+                # phi an 8 deg lead landed the fingers 0.3 deg off the leaf and the sweep pushed nothing)
+                a_hit = cur - float(jtk.get("phi", 0.0))
+                a_allow = a_hit + d * float(jtk.get("gap", JOINT_TRACK_GAP_DEG))
+                f = (a_allow - a0) / (a1 - a0) if abs(a1 - a0) > 1e-6 else 1.0
+                kcap = int(round(min(1.0, max(0.0, f)) * len(traj)))
+                st["jt_cur"] = cur
+        nxt = traj[st["k"]:min(st["k"] + per, max(st["k"], kcap))]
         st["k"] += len(nxt)
         if nxt:
             st["jhold"] = np.array(nxt[-1], float)
@@ -546,6 +586,18 @@ def step(req):
             st["traj"], st["k"], st["n"], st["alt_used"] = done + w["alt"], 0, 1, True
             log(event="approach_stall", i=st["i"], jerr=jerr, back=len(done), alt=len(w["alt"]))
             adv = False
+        if jtk:
+            cur, tol = st.get("jt_cur"), float(jtk.get("tol", 3.0))
+            to_, frm = float(jtk["to"]), (st.get("jt_from") if st.get("jt_from") is not None else 1e9)
+            reached = cur is not None and ((cur <= to_ + tol) if to_ < frm else (cur >= to_ - tol))
+            if cur is not None and abs(cur - float(st.get("jt_ref", cur))) > JOINT_TRACK_MOVE_DEG:
+                st["jt_ref"], st["jt_n0"] = cur, st["n"]
+            stalled = st["n"] - int(st.get("jt_n0", 0)) > JOINT_TRACK_STALL
+            adv = bool(reached) or stalled or (st["k"] >= len(traj) and jerr < float(w.get("tol") or 0.03))
+            if adv:
+                st["jhold"] = np.array(q, float) if len(q) == 14 else st["jhold"]
+                st["k"], st["push_stopped"] = len(traj), True   # the retreat lifts from here, not the planned arc end
+                log(event="joint_track", i=st["i"], n=st["n"], deg=cur, reached=bool(reached), stalled=bool(stalled))
         ps = w.get("push_stop")
         if ps and not adv:
             o = (tg.get("objects") or {}).get(ps.get("obj"))

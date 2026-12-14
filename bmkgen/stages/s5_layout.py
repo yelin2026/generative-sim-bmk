@@ -182,7 +182,7 @@ PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported"
                  "plan_prior_min_acc": 3, "plan_prior_share": 0.75,
                  "feas_prior": True, "feas_warm": False, "feas_q": 0.5, "feas_eps": 0.15, "feas_min_pos": 3,
                  "feas_min_n": 100, "feas_refit": 25, "feas_l2": 1.0, "feas_loo": 0.8,
-                 "plan_precheck": True, "cand_prefilter": True, "fit_retries": 8,
+                 "plan_precheck": True, "cand_prefilter": True, "fit_retries": 8, "hinge_card": False,
                  "constraint_gen": True, "constraint_raw_share": 0.15, "ik_backend": "cpu",
                  "ik_seed_lib": None, "ik_seed_rand": 0, "ik_seed_gate_m": 0.0}
 IK_SEED_LIB_G2 = 96              # layout.ik_seed_lib None = this on a G2 card, 0 on any other robot. 12-12, 13 projects
@@ -385,6 +385,7 @@ class World:
         self._planner = None
         self._scene = None
         self._irm = None
+        self._hinge_cards = None
         self.plan_model = "g2"
         if self.card is not None and self._plugin() is not None:
             # robot plugin (robots/<repo>: Unitree G1, Galaxea R1 Pro + Wuji ...): its plan model (reference-solution IK), stance ring and
@@ -465,6 +466,13 @@ class World:
                 self.ctx.log(f"[s5] scene cloud of {usd} unavailable ({type(e).__name__}: {e}); drive clearance off")
                 self.cfg["drive_clearance"] = False
         return self._scene
+
+    def hinge_cards(self):
+        """bmkgen.hinge_card.HingeCards of this world (layout.hinge_card)"""
+        if self._hinge_cards is None:
+            from .. import hinge_card
+            self._hinge_cards = hinge_card.HingeCards(self)
+        return self._hinge_cards
 
     def irm_map(self):
         """bmkgen.irm.IRM of the planner's arm (built once per robot card, ~12 min CPU) or None (off / no planner)"""
@@ -1545,7 +1553,44 @@ class Sampler:
         yaw_r = math.atan2(-n[1], -n[0])
         fwd, left = -n, np.array([-math.sin(yaw_r), math.cos(yaw_r)])
         h_w = center + hw
-        if self.w.cfg.get("door_handle_window", True) and hs > 0:
+        z = float(P[2, 3]) if in_place else self.w.plane_z(s, center) - a.lo[2] + 0.002
+        prim = prims[0] if prims else f"/World/Objects/{_name(aid)}"
+        plc = [Placement(prim, aid, (round(center[0], 4), round(center[1], 4), round(z, 4)), round(math.degrees(yaw), 2), s.name)]
+        tg = [{"kind": "handle", "obj": prim, "local": [float(v) for v in h], "approach": [float(-f_loc[0]), float(-f_loc[1]), 0.0],
+               **({"grip_d": round(a.grip_d, 4)} if a.grip_d else {})}]
+        geo = {"front": [round(n[0], 4), round(n[1], 4)], "furniture": [s.polygon]}
+
+        def make(st_):
+            start_ = self.start_for(st_[:2]) if self.t.requires_mobile else st_     # mobile: drive to the stance first
+            L_ = self._layout(start_, plc, [{"stance": _st(st_), "targets": tg}], geo, removed=prims, primary=center)
+            L_.params["door"] = {"joint": self.b.get("joint"), "hinge_side": -hs, "front_local": list(map(float, f_loc))}
+            return L_
+
+        card = None
+        if self.w.cfg.get("hinge_card") and self.w.cfg.get("plan_check") and self.w.rc is not None:
+            # layout.hinge_card: the handle offset in the base frame comes from the asset's hinge card
+            # (bmkgen/hinge_card.py, scene-free door block feasibility on a grid, built once per asset / height)
+            from .. import hinge_card as HC
+
+            def make_card_layout(st_):
+                L_ = self._layout(st_, plc, [{"stance": _st(st_), "targets": tg}], geo, removed=prims, primary=center)
+                L_.params["door"] = {"joint": self.b.get("joint"), "hinge_side": -hs, "front_local": list(map(float, f_loc))}
+                return L_
+            z_rel = float(z + (h[2] if len(h) > 2 else 0.0) - self.w.meta.floor_z)
+            key = HC.card_key(self.w, aid, str(self.b.get("joint")), z_rel, float(self.w.cfg.get("open_deg") or 70.0))
+            card = self.w.hinge_cards().get(key, lambda: HC.build_card(self.w, self.t, make_card_layout, h_w, fwd, left, yaw_r))
+            if not card.get("ok"):
+                self.w.hinge_cards().stats["empty"] += 1
+                raise SampleError(f"hinge card: no feasible handle cell for {aid} {card.get('kinds')}")
+        if card is not None:
+            self.w.hinge_cards().stats["draws"] += 1
+            for _ in range(12):
+                xb, yb = HC.draw(card, self.rng)
+                sxy = h_w - fwd * xb - left * yb
+                if self.w.grid.rect_clearance(sxy, yaw_r, self.w.fp) >= rules.ROBOT_START_CLEARANCE_M:
+                    st = (float(sxy[0]), float(sxy[1]), yaw_r)
+                    break
+        elif self.w.cfg.get("door_handle_window", True) and hs > 0:
             # handle right of the hinge (as seen by the robot): the right arm's door window of the floor fridges (sub-test
             # T1b 12-01). The centre-distance rule put the handle at base y -0.11: the 70 deg arc then crossed the body
             # (hand at base x 0.38, y +0.11), the arm lagged 0.56 rad, slid up the bar and dragged the microwave (12-04 L0/L2)
@@ -1566,21 +1611,12 @@ class Sampler:
                     break
         if st is None:
             raise SampleError(f"no stance in front of {aid}")
-        z = float(P[2, 3]) if in_place else self.w.plane_z(s, center) - a.lo[2] + 0.002
         region = self.w.free_region(s, prims)
         # tolerance: the free polygon is a union of ray cells, an edge not along x / y is a staircase up to one cell inside
         # the real edge (SimReady office counter at 13.5 deg 12-08: 9 of 77 placements fitted with 1e-6)
         if not in_place and not region.buffer(0.75 * rules.SURFACE_RAY_GRID_M).contains(rect_poly(center, yaw, a.lo, a.hi).buffer(0.01)):
             raise SampleError(f"{aid} does not fit on {s.name}")
-        prim = prims[0] if prims else f"/World/Objects/{_name(aid)}"
-        plc = [Placement(prim, aid, (round(center[0], 4), round(center[1], 4), round(z, 4)), round(math.degrees(yaw), 2), s.name)]
-        tg = [{"kind": "handle", "obj": prim, "local": [float(v) for v in h], "approach": [float(-f_loc[0]), float(-f_loc[1]), 0.0],
-               **({"grip_d": round(a.grip_d, 4)} if a.grip_d else {})}]
-        geo = {"front": [round(n[0], 4), round(n[1], 4)], "furniture": [s.polygon]}
-        start = self.start_for(st[:2]) if self.t.requires_mobile else st      # mobile: drive to the stance first
-        L = self._layout(start, plc, [{"stance": _st(st), "targets": tg}], geo, removed=prims, primary=center)
-        L.params["door"] = {"joint": self.b.get("joint"), "hinge_side": -hs, "front_local": list(map(float, f_loc))}
-        return L
+        return make(st)
 
     def _open_floor_art(self, aid, a):
         """a floor-standing articulated object (fridge, display fridge): on free floor with its back near a wall, the
@@ -1893,7 +1929,7 @@ def plan_check(w: World, task: TaskSpec, L: Layout, prior: Optional[dict] = None
         if ok and task.requires_mobile and (nd["first_leg_m"] or 0.0) < rules.MIN_NAV_DISTANCE_M:
             ok, kind = False, "drive"
     return {"ok": bool(ok), "detail": {"model": "host_expand", "plannable": bool(r["ok"]), "kind": kind,
-                                       "unsupported": unsupported, "error": r.get("error", "")[:300],
+                                       "unsupported": unsupported, "error": r.get("error", "")[:1600],
                                        "drives": r.get("drives") or [], "replans": replans, "secs": secs,
                                        "prior": bool(prior)}}
 
@@ -1962,6 +1998,86 @@ def _obstacle_grid(w: World, L: Layout):
     return w.grid.with_obstacles(rects) if rects else w.grid
 
 
+_LEAF_WARNED = set()
+
+
+def _leaf_none(why: str):
+    """the open leaf could not be built: say so once. A silent [] here is a nav grid that thinks the door is shut,
+    which is exactly the bug this function exists to fix (12-13)."""
+    if why not in _LEAF_WARNED:
+        _LEAF_WARNED.add(why)
+        print(f"[s5] open leaf NOT added to the nav grid: {why}")
+    return []
+
+
+OPEN_LEAF_MARGIN_M = 0.04      # padding on the swept leaf before the base is allowed near it
+
+
+def _open_leaf_quads(w: World, L: Layout, n: int = 8):
+    """The floor wedge the leaf sweeps while the door is open, as quads for NavGrid.with_obstacles.
+
+    why: the nav grid carries the appliance's CLOSED footprint, so the drive from the loading stance to the
+    shutting stance was planned straight through the open door. 12-13 L2: arm_home took the leaf from 44 to 76
+    deg and this drive took it from 76 to its 106 deg stop, after which the close sweep had nothing to push.
+    """
+    P = L.params
+    d = P.get("door") or {}
+    if not d.get("full"):
+        return _leaf_none("params.door.full is not set")
+    tgh = next((t for s in (P.get("sites") or []) for t in (s.get("targets") or []) if t.get("kind") == "handle"), None)
+    if not tgh or not tgh.get("obj") or not tgh.get("approach"):
+        return _leaf_none(f"no handle target with obj+approach ({tgh})")
+    pl = next((q for q in L.placements if q.prim == tgh["obj"]), None)
+    if pl is None:
+        return _leaf_none(f"no placement for {tgh['obj']} ({[q.prim for q in L.placements]})")
+    a = None
+    for get in (lambda: w.assets[pl.asset_id], lambda: w.asset(pl.asset_id)):
+        try:
+            a = get()
+            break
+        except Exception:  # noqa: BLE001
+            continue
+    if a is None or getattr(a, "handle", None) is None:
+        return _leaf_none(f"asset {pl.asset_id} has no handle in the s5 world")
+    # the hinge from the bbox and the handle, not from the USD joint: s5's AssetInfo carries no usd path, so
+    # reading the revolute anchor there always came back None and the leaf was silently never added (12-13).
+    # The hinge is the door's other lateral edge, in the same front plane as the handle.
+    f = np.asarray(a.front, float)[:2]
+    f = f / max(1e-9, float(np.linalg.norm(f)))
+    lat = np.array([-f[1], f[0]])
+    ctr_l = (np.asarray(a.lo, float)[:2] + np.asarray(a.hi, float)[:2]) / 2
+    hv = np.asarray(a.handle, float)[:2] - ctr_l
+    half_lat = abs(lat[0]) * (a.hi[0] - a.lo[0]) / 2 + abs(lat[1]) * (a.hi[1] - a.lo[1]) / 2
+    v_lat = float(hv @ lat)
+    hinge_l = ctr_l + float(hv @ f) * f + (-1.0 if v_lat >= 0 else 1.0) * half_lat * lat
+    yaw = math.radians(float(pl.yaw_deg))
+    R = _rot(yaw)
+    ctr = np.asarray(pl.xyz[:2], float)
+    hinge = ctr + R @ (hinge_l - ctr_l)
+    hand = ctr + R @ hv
+    v = hand - hinge
+    W = float(np.linalg.norm(v))
+    if W < 0.05:
+        return _leaf_none(f"hinge and handle are {W:.3f} m apart")
+    u0 = v / W
+    # which way the leaf swings: the one that carries it OUT along the door's outward normal (approach points at
+    # the door from the robot), derived instead of taken from hinge_side so a mirrored asset cannot block the
+    # free side of the appliance and make every drive unplannable
+    n_out = -(R @ np.asarray(tgh["approach"], float)[:2])   # approach is in the ASSET frame: rotate it to world
+    sign = 1.0 if float(np.array([-u0[1], u0[0]]) @ n_out) > 0 else -1.0
+    deg = float(P.get("push_deg") or P.get("open_deg") or 60.0)
+    W += OPEN_LEAF_MARGIN_M
+    quads, prev = [], hinge + W * u0
+    for k in range(1, n + 1):
+        ang = math.radians(sign * deg * k / n)
+        c_, s_ = math.cos(ang), math.sin(ang)
+        u = np.array([c_ * u0[0] - s_ * u0[1], s_ * u0[0] + c_ * u0[1]])
+        q = hinge + W * u
+        quads.append(np.array([hinge, prev, q, hinge]))
+        prev = q
+    return quads
+
+
 def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
     P = L.params
     plc = {p.prim: p for p in L.placements}
@@ -1980,9 +2096,12 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
         st = (s["stance"][0], s["stance"][1], math.radians(s["stance"][2]))
         for tg in s["targets"]:
             p = _target_xyz(tg, plc, floor, stance=st)
-            if getattr(w, "plan_model", "g2") != "g2":     # G1 / plugin robots: their plan check (oracle IK) decides reach
+            if getattr(w, "plan_model", "g2") != "g2" or L.params.get("reach_by_plan"):
+                # G1 / plugin robots: their plan check (oracle IK) decides reach; reach_by_plan: the template already
+                # host-planned the whole chain from this stance (art_put_close), the IRM prefilter has no side-grasp
+                # classes for a level grasp into a cavity
                 det.append({"site": si, "kind": tg["kind"], "obj": tg.get("obj"), "xyz": [round(v, 3) for v in p],
-                            "ok": True, "model": f"{w.plan_model}: plan check"})
+                            "ok": True, "model": "template chain: plan check" if L.params.get("reach_by_plan") else f"{w.plan_model}: plan check"})
                 continue
             r = _reach_tg(w, tg, plc, floor, st, p, None, rules.REACH_MARGIN_M, gcls)
             det.append({"site": si, "kind": tg["kind"], "obj": tg.get("obj"), "xyz": [round(v, 3) for v in p], **r})
@@ -1991,6 +2110,8 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
 
     # ---------------- nav
     legs, ok = [], True
+    leaf = _open_leaf_quads(w, L)          # art_put_close: every leg after the door site drives past an open leaf
+    g_open = g_obs.with_obstacles(leaf) if leaf else g_obs
     pts = [(L.robot_xy[0], L.robot_xy[1], math.radians(L.robot_yaw_deg))] + \
           [(s["stance"][0], s["stance"][1], math.radians(s["stance"][2])) for s in sites]
     held = next((f for f in floor.values() if f.get("held")), None)
@@ -1999,8 +2120,10 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
         if math.hypot(a[0] - b[0], a[1] - b[1]) < 0.05:
             legs.append({"from": k, "to": k + 1, "length": 0.0, "ok": True})
             continue
-        path, length = nav.astar(g_obs, a[:2], b[:2], w.nav_radius)
-        leg = {"from": k, "to": k + 1, "length": round(length, 3) if path else None, "ok": path is not None}
+        g_leg = g_open if (leaf and k >= 1) else g_obs     # the door is open from the moment the robot leaves it
+        path, length = nav.astar(g_leg, a[:2], b[:2], w.nav_radius)
+        leg = {"from": k, "to": k + 1, "length": round(length, 3) if path else None, "ok": path is not None,
+               **({"past_open_door": True} if g_leg is g_open and leaf else {})}
         if path is not None and held is not None and sites[k].get("push"):
             cfp, _ = rect_fp(held["lo"], held["hi"])
             comb = nav.cart_push_footprint(fp, cfp.front + cfp.back, cfp.half_width, CART_GAP_M)
@@ -2064,8 +2187,21 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
             continue
         region = w.free_region(s, moved)
         poly = rect_poly(p.xyz[:2], math.radians(p.yaw_deg), a.lo, a.hi) if a.handle is not None or a.size[0] > 0.2 or w.cfg.get("oriented_place") else _pt(p.xyz[:2]).buffer(a.radius)   # oriented_place: its rectangle (the circle failed every edge-near price tag, 12-10)
-        inside = region.buffer(1e-6).contains(poly.buffer(rules.PLACE_EDGE_MARGIN_M if a.radius < 0.15 else 0.01))
-        cl[f"place:{p.prim}"] = bool(inside)
+        mg = rules.PLACE_EDGE_MARGIN_M if a.radius < 0.15 else 0.01
+        inside = region.buffer(1e-6).contains(poly.buffer(mg))
+        # a bare False says the item is not on its surface but not by how much or on which side, and the two fixes
+        # (move it 5 cm / pick a smaller asset / the asset's origin is not its centre) look nothing alike (12-13)
+        if inside:
+            cl[f"place:{p.prim}"] = True
+        else:
+            out_ = poly.buffer(mg).difference(region)
+            ib, fb = poly.bounds, region.bounds
+            cl[f"place:{p.prim}"] = ("off {} by {:.3f} m2 over x[{:.2f},{:.2f}] y[{:.2f},{:.2f}]; "
+                                     "item x[{:.2f},{:.2f}] y[{:.2f},{:.2f}] (+{:.3f} margin); "
+                                     "free x[{:.2f},{:.2f}] y[{:.2f},{:.2f}]").format(
+                p.support, out_.area, *(lambda ob: (ob[0], ob[2], ob[1], ob[3]))(
+                    out_.bounds if not out_.is_empty else (0.0, 0.0, 0.0, 0.0)),
+                ib[0], ib[2], ib[1], ib[3], mg, fb[0], fb[2], fb[1], fb[3])
         ok &= inside
         surf_fp.append((p.prim, poly))
     gaps = []
@@ -2103,7 +2239,7 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
             for si, s in enumerate(sites):
                 st = (s["stance"][0], s["stance"][1], math.radians(s["stance"][2]))
                 for tg in s["targets"]:
-                    if tg.get("obj") != prim or getattr(w, "plan_model", "g2") != "g2":   # plan check jitter
+                    if tg.get("obj") != prim or getattr(w, "plan_model", "g2") != "g2" or L.params.get("reach_by_plan"):   # plan check jitter
                         continue
                     n += 1
                     p = _target_xyz(tg, plc, floor, (prim, np.array([px, py]), pyaw), stance=st)
@@ -2369,6 +2505,40 @@ SHORT_HINTS = [
 ]
 
 
+def check_why(c: str, checks: dict) -> str:
+    """the failed check's own numbers: which field failed, by how much, against what it needed
+
+    Why: the rejection histogram names the check ("clearance x60") but not the field or the margin, and the fixes
+    differ completely - a stance 2 cm too close to the table, an item placed over the surface edge, and a door
+    sweep blocked by a second object all land in the same bucket. 12-13: a day of probes on a bucket name.
+    """
+    d = (checks.get(c) or {}).get("detail") or {}
+    if not isinstance(d, dict):
+        return ""
+    need = rules.ROBOT_START_CLEARANCE_M
+    worst, parts = None, []
+    for k, v in d.items():
+        if isinstance(v, bool):
+            if not v:
+                parts.append(f"{k}=false")
+        elif isinstance(v, (int, float)):
+            thr = rules.OBJECT_GAP_M if k == "min_object_gap" else need
+            if v < thr and (worst is None or v - thr < worst[1] - worst[2]):
+                worst = (k, float(v), float(thr))
+        elif isinstance(v, str):
+            parts.append(f"{k}={v}")
+        elif isinstance(v, list) and v:
+            parts.append(f"{k}={v[:3]}")
+    if worst:
+        parts.insert(0, "%s %+.3f m (need %+.3f)" % (worst[0], worst[1], worst[2]))
+    for k in ("kind", "error"):
+        if d.get(k):
+            parts.append(f"{k}={str(d[k])[:120]}")
+    if not parts:                       # never return nothing: a silent bucket is what this whole change is against
+        parts = [f"detail={ {k: v for k, v in list(d.items())[:6]} }"]
+    return "; ".join(parts[:4])
+
+
 def short_hint(rej: dict, tries: int):
     """(reason, count, hint) for the most frequent rejection of a task that came up short; None without rejections"""
     rs = {k: v for k, v in (rej or {}).items() if k != "duplicate" and not k.startswith("any:")}
@@ -2476,7 +2646,10 @@ def _run(ctx) -> dict:
                                        "tries": tries, "rejected": rej,
                                        "first_leg_m": [a.checks["nav"]["detail"]["first_leg_m"] for a in acc],
                                        "plan_unsupported": unsup}
-        ctx.log(f"[s5] {t.task_id}: {len(acc)}/{rules.LAYOUTS_PER_TASK} layouts in {tries} tries; rejected {rej}")
+        whys = {k: v for k, v in (st.get("why") or {}).items() if v}
+        ctx.log(f"[s5] {t.task_id}: {len(acc)}/{rules.LAYOUTS_PER_TASK} layouts in {tries} tries; rejected {rej}"
+                + (f"; first example of each: {whys}" if whys else ""))
+        summary["tasks"][t.task_id]["why"] = whys
         if acc:
             first_ok[t.task_id] = (t, acc[0])
         if unsup:
@@ -2747,7 +2920,7 @@ def _draw(w: World, t: TaskSpec, seed: int, skip, acc_keys=None, prior=None, fea
     L.checks = checks
     bad = [c for c in CHECK_ORDER if not checks[c]["ok"]]
     if bad:
-        return {"kind": "bad", "bad": bad}
+        return {"kind": "bad", "bad": bad, "why": check_why(bad[0], checks)}
     if acc_keys and any(_similar_keys(_sim_key(L), k) for k in acc_keys):
         return {"kind": "ok", "L": L, "dup": True}
     if w.cfg.get("plan_check"):          # computed even if the fold finds a duplicate drawn later (then unused)
@@ -2785,6 +2958,7 @@ def _fold(w: World, st: dict, d: dict):
         bump("repair_rejected")
     elif kind == "bad":
         bump(d["bad"][0])
+        st.setdefault("why", {}).setdefault(d["bad"][0], d.get("why") or "")
         for c in d["bad"]:
             bump(f"any:{c}")
     else:
@@ -2811,7 +2985,12 @@ def _fold(w: World, st: dict, d: dict):
         if w.cfg.get("plan_check"):
             if not L.checks["plan"]["ok"]:
                 bump("plan")
-                bump(f"plan:{L.checks['plan']['detail'].get('kind') or 'other'}")
+                k_ = f"plan:{L.checks['plan']['detail'].get('kind') or 'other'}"
+                bump(k_)
+                # the plan check had no example either: 'plan:ik x118' says the reference solution does not plan
+                # but not which motion or by how much, which is the same blind alley the other buckets were in
+                d_ = L.checks["plan"]["detail"]
+                st.setdefault("why", {}).setdefault(k_, str(d_.get("why") or d_.get("error") or d_.get("step") or d_)[:220])
                 return
             if L.checks["plan"]["detail"].get("replans"):
                 bump("replanned")
@@ -2997,11 +3176,11 @@ def _verify_rounds(ctx, w: World, states: Dict[str, dict]) -> List[dict]:
         n_bad = 0
         for key, (tid, L) in where.items():
             r = res.get(key) or {"ok": False, "error": "no result"}
-            L.checks["verify"] = {"ok": bool(r["ok"]), "detail": {"model": "genie_expand", "error": r.get("error", "")[:300],
+            L.checks["verify"] = {"ok": bool(r["ok"]), "detail": {"model": "genie_expand", "error": r.get("error", "")[:1600],
                                                                   "sec": r.get("sec"), "kind": r.get("kind", "")}}
             if not r["ok"]:
                 n_bad += 1
-                err = str(r.get("error") or "")[:400]
+                err = str(r.get("error") or "")[:1600]
                 ctx.log(f"[s5] verify {tid} {L.name}: {err}")
                 st = states[tid]
                 st["acc"].remove(L)
