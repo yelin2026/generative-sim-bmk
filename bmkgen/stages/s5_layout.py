@@ -210,6 +210,7 @@ PLAN_ATTEMPTS_MAX = 8            # plan_check: host-expand attempts per draw (1 
 PLAN_CARRY_REPLANS_MAX = 3       # (12-06 diag, 23 projects: accepted draws needed <= 7 attempts / <= 3 carry replans;
                                  # failed carry draws ran 8-11 attempts -> grs3 -46 %, plc3 -9 % plan time, none lost)
 VERIFY_RESERVE = 1               # with verify_expand: sample per_task + this many, verify all in one round, keep per_task
+VERIFY_BATCH_MAX = 8             # verify refill: at most this many layouts per task per round (layout.verify_batch)
                                  # (12-04: grs3 / fine / liq3 / dfm2 needed 2-3 verify rounds of 70-250 s each)
 
 # FALLBACK reach model, used only while bmkgen/kin.py has no `reachable` (another stage writes it); same interface.
@@ -2971,6 +2972,28 @@ def want_layouts(w: World) -> int:
     return rules.LAYOUTS_PER_TASK + max(0, res)
 
 
+def verify_refill_want(w: World, states: Dict[str, dict], st: dict) -> int:
+    """layouts a task holds after a verify refill: the passing ones plus enough new draws that, at the task's genie
+    pass rate so far, the missing ones are likely all found in the next round. Sampling a draw costs ~10 ms of host
+    planning, a verify round ~40 s (fixed cost + the slowest plan, which is a rejected one) whatever its size (48+
+    procs), and the old refill drew only the missing count: 12-10 dt_cloth_in s5 doctor probes needed up to 11
+    rounds at ~50 % pass. Rate: the task's (pass, verified) with a prior of 2 pseudo-draws at the pooled rate of all
+    tasks; floor 0.15. Capped at layout.verify_batch (VERIFY_BATCH_MAX) new layouts; 0 = the old refill."""
+    per = rules.LAYOUTS_PER_TASK
+    have = len(st["acc"])
+    miss = max(0, per - have)
+    if not miss:
+        return have
+    ok_all = sum((x.get("vstat") or [0, 0])[0] for x in states.values())
+    n_all = sum((x.get("vstat") or [0, 0])[1] for x in states.values())
+    prior = (ok_all + 1) / (n_all + 2)
+    ok, n = st.get("vstat") or [0, 0]
+    rate = max(0.15, (ok + 2 * prior) / (n + 2))
+    cap = w.cfg.get("verify_batch")
+    cap = VERIFY_BATCH_MAX if cap is None else int(cap)          # 0: only the missing ones (before 12-14)
+    return have + max(miss, min(cap, math.ceil(miss / rate)))
+
+
 def give_up_any(w: World, n_try: int) -> Optional[int]:
     """draws without an accepted layout after which any task is given up (layout.give_up_any; 0 = never)"""
     g = w.cfg.get("give_up_any")
@@ -3303,10 +3326,16 @@ def _verify_rounds(ctx, w: World, states: Dict[str, dict]) -> List[dict]:
                     st["rej"]["verify_expand:posture"] = st["rej"].get("verify_expand:posture", 0) + 1
                 if len(st["acc"]) < rules.LAYOUTS_PER_TASK:   # the verify reserve covers the rest (want_layouts)
                     refill.add(tid)
+            vs = states[tid].setdefault("vstat", [0, 0])
+            vs[0] += int(bool(r["ok"])); vs[1] += 1
         log.append({"round": rnd, "verified": len(where), "failed": n_bad})
         ctx.log(f"[s5] verify round {rnd}: {len(where) - n_bad}/{len(where)} plannable in genie; resampling {len(refill)} tasks")
         if not refill:
             break
+        for tid in refill:
+            states[tid]["want"] = verify_refill_want(w, states, states[tid])
+        ctx.log("[s5] verify refill: " + ", ".join(f"{tid} {len(states[tid]['acc'])}->{states[tid]['want']}"
+                                                   for tid in sorted(refill)))
         _fill_all(w, states, sorted(refill), n_workers(w), ctx.log, ctx=ctx)
     else:
         # the last round's refills were never verified (12-10 sr33 DFM-2: two such layouts went to s8 and failed the

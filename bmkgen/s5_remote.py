@@ -258,6 +258,10 @@ def encode_states(states: Dict[str, dict], ids: List[str]) -> dict:
                     "tries": st["tries"], "done": st["done"], "skip": st.get("skip") or {},
                     "tries_cap": st.get("tries_cap"), "rng": st["rng"].bit_generator.state,
                     "seed_buf": list(st.get("seed_buf") or [])}
+        if st.get("want") is not None:          # s5 verify refill target (verify_refill_want) and its genie stats
+            out[tid]["want"] = int(st["want"])
+        if st.get("vstat"):
+            out[tid]["vstat"] = list(st["vstat"])
         for k in ("feas", "feas_new"):          # layout.feas_prior labelled draws (the gate data travels along)
             if st.get(k):
                 out[tid][k] = list(st[k])
@@ -274,6 +278,10 @@ def decode_state(d: dict) -> dict:
           "seed_buf": list(d.get("seed_buf") or [])}
     if d.get("tries_cap"):
         st["tries_cap"] = d["tries_cap"]
+    if d.get("want") is not None:
+        st["want"] = int(d["want"])
+    if d.get("vstat"):
+        st["vstat"] = [int(x) for x in d["vstat"]]
     if d.get("feas"):
         st["feas"] = [(f, int(y)) for f, y in d["feas"]]
     if d.get("feas_new"):
