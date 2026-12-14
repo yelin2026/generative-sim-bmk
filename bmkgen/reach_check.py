@@ -113,6 +113,12 @@ def verify(plans: Dict[str, dict], work_dir: Path, path_map=None, procs: int = E
 
 
 # ----------------------------------------------------------------------------- host: expand emulation (kin)
+# upper-bound experiment only (tools/ub_freepath_ab.sh, 12-14): the joint-space moves between keyframes (approach to the
+# pre-grasp, hover route, joint interpolations) are not checked frame by frame - as if a perfect motion planner always
+# found a collision-free, posture-clean path between two valid keyframes. Endpoints are still checked. Never on in
+# production: it measures how many layouts a real planner (cuRobo MotionGen ...) could add at most.
+UB_FREEPATH = os.environ.get("BMKGEN_UB_FREEPATH") == "1"
+
 class HostPlanner:
     """host replica of primitives.expand on bmkgen.kin (no genie): the same grasp candidates (primitives
     _grasp_candidates), the same 240 random IK seeds per candidate, the same keyframes and 2 cm marching
@@ -376,7 +382,7 @@ class HostPlanner:
         np = self.np
         n = max(1, int(np.ceil(np.abs(qb - qa).max() / max_dq))) if len(qa) else 1
         ok = np.ones(len(qa), bool)
-        for k in range(1, n + 1):
+        for k in range(n if UB_FREEPATH else 1, n + 1):
             ok &= np.all(T.keepout_values(T.full(qa + (qb - qa) * (k / n))) >= -slack, axis=1)
         return ok
 
@@ -939,6 +945,9 @@ class HostPlanner:
         up = np.maximum(pa.hand_up(q0[None])[0], pa.hand_up(Qpre[idx][:, T.arm_idx])) if pa is not None else None
         for k in range(1, n + 1):
             qa = q0[None] + (Qpre[idx][:, T.arm_idx] - q0[None]) * (k / n)
+            if UB_FREEPATH and k < n:               # upper-bound experiment: a perfect planner finds the in-between
+                appr.append(qa)
+                continue
             bad = np.any(T.keepout_values(T.full(qa)) < -0.05, axis=1)
             if pa is not None:
                 pb = ~pa.ok(qa, up)
@@ -948,11 +957,11 @@ class HostPlanner:
             appr.append(qa)
         # ---- approach vs the target object (primitives._approach_route): a joint path whose open gripper enters the
         # object's cylinder is replaced by the hover route (joint-space above the pre-grasp, then straight down)
-        hover = self._hover_routes(gstep, stance0, q0, Qpre, alive, idx, appr, PRE, R)
+        hover = {} if UB_FREEPATH else self._hover_routes(gstep, stance0, q0, Qpre, alive, idx, appr, PRE, R)
         if not alive.any():
             return {"ok": False, "kind": "approach", "error": f"approach of {gstep.get('obj')}: every grasp branch "
                     "sweeps the open gripper through the object and no hover route works"}
-        if self.scene is not None:      # approach sweep vs the static scene (primitives._try_block, side reach class)
+        if self.scene is not None and not UB_FREEPATH:   # approach sweep vs the static scene (primitives._try_block, side reach class)
             from . import rules
             thr = rules.APPROACH_AXIS_SCENE_CLEAR_M
             live = np.nonzero(alive[idx])[0]
