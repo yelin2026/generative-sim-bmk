@@ -289,6 +289,21 @@ assets:
 - `layout.art_in_place: true`：场景自带的铰接体留在原位（扫描 / 3DGS 场景里它就在那儿），layout 只变机器人站位和起点。
 - `tasks.force_mobile: true`：所有任务都从别处开过去（open_articulated 原来永远不移动；微波炉固定时 layout 几乎相同，全被判重复）；台面上的铰接体移动任务也会按 `start_for` 选起点了。
 
+### 7.2 RoboDojo 物体库的输入（2026-12-10）
+
+rax 用的 RoboDojo 资产库（`Assets/Object/RoboDojo/<Rigid|Geometry|Articulation|Clutter>/<类别>/<编号>/`，每个实例一份 `object.usdz` + `metadata.json` + `description.json`）。USD 本身是 Z 轴朝上、米制、原点在中心，但没有质量，名称和物理参数在旁边的 JSON 里，目录结构也和 genie_sim 资产库不同。`bmkgen/robodojo.py` 一次性转换成 bmkgen 的物体条目：
+
+```bash
+.venv/bin/python -m bmkgen.robodojo import --src <RoboDojo 资产库>/Assets/Object/RoboDojo \
+    --dest ~/codes/genie_sim_assets/objects/robodojo --kinds Rigid,Geometry,Articulation,Clutter
+```
+
+- 每个条目 `objects/robodojo/<kind>/<类别>/robodojo_<类别>_<编号>/`：复制的 `object.usd[z]`、`Aligned.usda`（`/World/entity` 引用它，补上库里的质量和摩擦）、`bmk_provided.json`（类别、英文名、质量、摩擦，s1 不再问大模型）。
+- `index.json` 每行一个条目：路径、尺寸、质量、名称、刚体 / 碰撞 / 关节数，`check` = `ok` | `axes`（尺寸一样、轴的顺序不同）| `scale`（USD 和库里的尺寸对不上，先别用）。12-10 转换 737 个：ok 699、axes 7、scale 30（相框、部分工具）。
+- 项目里直接写 `path: "{assets_root}/objects/robodojo/rigid/bottle/robodojo_bottle_00000/Aligned.usda"`；用到的条目要同步到 devbox 的 CPFS 资产目录。
+- RoboDojo 的 Room 只是空房间（没有家具），不转换；物体放进已有的 genie 场景。例子：`projects/rd_tabletop.yaml`（Kosmo 茶室：可乐放进收纳筐、果汁盒换桌）。
+- 太大的碗（16 cm）超出 G2 夹爪、也没有识别出内腔，不适合作被抓物体。
+
 ## 8. 评测：交给 evaluate_sim_bmk 跑
 
 建 BMK（本仓库）和评测 BMK（[evaluate_sim_bmk](https://github.com/yelin2026/evaluate_sim_bmk)）分在两个仓库，用的是同一套判定和同一个仿真：

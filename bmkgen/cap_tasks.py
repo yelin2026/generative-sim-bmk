@@ -201,7 +201,10 @@ CAP_TEMPLATES: Dict[str, dict] = {
                          "skills": ["navigate(src)", "for o in objs: grasp(o), lift(o), upright(o, container), release(o)"],
                          "lie": True, "end_upright_deg": 30.0,
                          "desc": "the item lies on the table: pick it up, turn it upright and insert it into the container "
-                                 "standing (item axis vs world up < end_upright_deg at the end)"},
+                                 "standing (item axis vs world up < end_upright_deg at the end). ONLY for an item whose "
+                                 "smaller cross-section is at least rules.TOP_GRASP_MIN_HEIGHT_M: lying is how the jaw "
+                                 "sees it, and a pen-shaped item lying flat is 1-2 cm, under what the pads can hold - "
+                                 "use place_in with bind.stand (the item starts standing in a stand) instead"},
     # ---- 商超 A 轨第二批（12-02，《商超具身 BMK 任务设计》逐行）
     "nav_point": {"caps": ["MOB"], "sampler": "goto", "card": "goto_point", "t_max": 120, "null": ["never_reached"],
                   "mobile": True, "skills": ["navigate(goal)"], "point": True,

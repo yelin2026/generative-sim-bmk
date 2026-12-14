@@ -196,7 +196,10 @@ def offline_null(ctx, e: dict, policy: str):
 
 
 def _nulls_key(ctx, tid: str, target: dict, nulls: list, cfg: dict, card: str) -> dict:
-    """what a null-phase result was computed from (all must match for the final s9 run to reuse it)"""
+    """what a null-phase result was computed from (all must match for the final s9 run to reuse it). The policy list
+    is part of it only as a record: the final run reuses the policies the file holds, one by one, and computes the
+    rest - an early null phase runs the policies that need the simulator before the layout's s7 frames exist, and
+    leaves the offline ones (OFFLINE_NULLS) to the final run (12-11: the flail episode alone was 12 of 43 min)"""
     try:
         sha = hashlib.sha256(Path(card).read_bytes()).hexdigest()[:16]
     except OSError:
@@ -231,10 +234,12 @@ def _reuse_nulls(ctx, key: dict):
         d = json.loads(f.read_text())
     except (OSError, ValueError):
         return None
-    if d.get("key") != key or not isinstance(d.get("results"), dict):
+    k0 = dict(d.get("key") or {})
+    pol = k0.pop("policies", None)
+    if k0 != {k: v for k, v in key.items() if k != "policies"} or not isinstance(d.get("results"), dict):
         ctx.log(f"[s9] null phase result of {key['task_id']} not reused: key differs ({d.get('key')} vs {key})")
         return None
-    return d
+    return dict(d, results={k: v for k, v in d["results"].items() if k in key["policies"]}, policies=pol)
 
 
 def _s8_ran(ctx, tid: str, layout: str) -> bool:
@@ -286,10 +291,14 @@ def run(ctx) -> dict:
         if target is not None:
             prev = _reuse_nulls(ctx, _nulls_key(ctx, tid, target, nulls, cfg, card))
             if prev is not None:
-                nres = prev["results"]
-                rep["null_phase"] = {"reused": True, "target": target["layout"], "wall_s": prev.get("wall_s"),
-                                     "finished": prev.get("finished")}
-                ctx.log(f"[s9] {tid}: null policies from the null phase ({target['layout']}, {prev.get('wall_s')} s)")
+                nres = dict(prev["results"])
+                rest = [p for p in nulls if p not in nres]
+                rep["null_phase"] = {"reused": sorted(nres), "target": target["layout"], "wall_s": prev.get("wall_s"),
+                                     "finished": prev.get("finished"), "here": rest}
+                ctx.log(f"[s9] {tid}: null policies from the null phase ({target['layout']}, {prev.get('wall_s')} s): "
+                        f"{', '.join(sorted(nres)) or 'none'}" + (f"; here: {', '.join(rest)}" if rest else ""))
+                if rest:
+                    nres.update(_null_results(ctx, e0, target, rest, cfg))
             else:
                 nres = _null_results(ctx, e0, target, nulls, cfg)
         rep["null_policies"] = nres

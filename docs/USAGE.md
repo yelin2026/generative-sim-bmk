@@ -292,6 +292,12 @@ tools/run_in_isaac.sh -m bmkgen.cli run <项目> --only s8_oracle --yes
 - s1b 的物理测试按通用抓法测，对这两个容器的 `grasp_hold` 不过，会进阻塞审核项；参考解实际用的是把手侧捏。
 - 布料模板没做：genie_sim 的 FEM 布料只有夹取控制器（`cloth_pin.py`）和判定（`folded*.py`），没有任务实例，也没有 T 恤 FEM 资产；libuipc 布料任务只支持 wuji 灵巧手加固定底座。等有布料资产再接；判定谓词 `cloth_*` 已经预留。
 
+## 4b. 两个 doctor 的经验库（2026-12-12）
+
+积累下来的实测经验写在 `bmkgen/data/field_notes.md`，由 `bmkgen/field_notes.py` 按模板筛选后喂给两个 doctor
+（s5_doctor、exec_doctor），这样 agent 不会再用一个仿真轮次去重新发现一个已经付过代价的数字。往这个文件里加
+东西时只加带数字的实测结论。注意里面提到的 `preflight` / `fit` / `plan_check` 随各自的分支合入，main 上还没有。
+
 ## 5. 扩展
 
 - **新模板**：在 `bmkgen/templates.py` 加一条（绑定、技能序列、指令模式、判定卡类型）；`stages/s4_tasks.py` 的 `build_card` 加对应判定卡；需要新动作时在 `primitives.py` 加原语。

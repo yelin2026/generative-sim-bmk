@@ -203,10 +203,37 @@ def evidence(out: Path, pmap: list, task_id: str, layout: str) -> dict:
                                      for i, r in enumerate(res)]}
     ev["physics"] = phys
     ev["overrides_now"] = (_jl(art / "repair" / "oracle_overrides" / task_id / f"{layout}.json") or {}).get("overrides")
+    # the task's template, so the field notes handed to the agent are the ones this task is about
+    for d in (_jl(art / "s4_tasks" / "tasks.json") or {}).get("tasks") or []:
+        if d.get("task_id") == task_id:
+            ev["template"] = d.get("template")
+            break
     return ev
 
 
 # ----------------------------------------------------------------------------------------------------- 2. classify
+def fetch_recording(hook: Path, stem: str) -> Optional[Path]:
+    """<stem>.bin of a hook dir, fetched from the sim host when it is not here.
+
+    A unit's sync back leaves the recordings on the sim host (they are large and only wanted when something asks
+    for them) and writes the run dir's SIM_LOCATION note. Returns None when there is no note or the copy fails."""
+    f = hook / f"{stem}.bin"
+    if f.exists():
+        return f
+    note = hook.parent.parent / "SIM_LOCATION"
+    if not note.exists():
+        return None
+    where = note.read_text().rsplit(": ", 1)[-1].strip()
+    if not where:
+        return None
+    try:
+        subprocess.run(["rsync", "-t", "--timeout=120", "-e", "ssh -o BatchMode=yes -o ConnectTimeout=20",
+                        f"{where}/hook/{hook.name}/{stem}.bin", str(f)], check=True, capture_output=True, timeout=600)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    return f if f.exists() else None
+
+
 def fluid_follow(run_dir: Optional[str]) -> Optional[dict]:
     """water vs container from the judge hook's particle record (hook/*/fluid_particles.{json,bin}, 5 Hz): how far
     the median particle moved and the share of particles that ended > 6 cm from it. None without a record."""
@@ -219,7 +246,10 @@ def fluid_follow(run_dir: Optional[str]) -> Optional[dict]:
         import numpy as np
         meta = json.loads(js[-1].read_text())
         n, o = int(meta["n"]), np.asarray(meta["origin"], float)
-        raw = (js[-1].parent / "fluid_particles.bin").read_bytes()
+        bin_f = fetch_recording(js[-1].parent, "fluid_particles")
+        if bin_f is None:
+            return None
+        raw = bin_f.read_bytes()
         rec = 4 + n * 6
         k = len(raw) // rec
         if k < 2:
@@ -375,7 +405,10 @@ def agent_prompt(ev: dict, cls: dict, tried: List[dict], per_round: int) -> str:
                                   "planner", "overrides_now")}
     slim["segments"] = [{k: s.get(k) for k in ("name", "kind", "calls", "max_jerr", "last_jerr", "hand_start",
                                               "hand_end", "done", "stalled", "grip")} for s in ev.get("segments") or []]
-    return (f"Knob catalogue (patch JSON keys; objects.<asset_id>.<knob> for per-object knobs):\n"
+    from . import field_notes
+    notes = field_notes.for_task(ev.get("template") or "")
+    return ((f"Field notes, measured on earlier runs of this generator:\n{notes}\n\n" if notes else "")
+            + f"Knob catalogue (patch JSON keys; objects.<asset_id>.<knob> for per-object knobs):\n"
             f"{json.dumps(RP.KNOBS, ensure_ascii=False)}\n\n"
             f"Failure classification (code): {json.dumps(cls, ensure_ascii=False)}\n\n"
             f"Evidence: {json.dumps(slim, ensure_ascii=False)[:14000]}\n\n"
@@ -616,8 +649,13 @@ def make_ask(proj: dict, out: Path, log=print):
     return lambda s, p, sch: llm.ask(s, p, schema=sch, tag="exec_doctor", max_tokens=16000)
 
 
-def failed_tasks(out: Path, since: Optional[float] = None) -> Dict[str, str]:
-    """{task: first failed layout} for tasks whose oracle ran (s8 summaries, written after `since`) and never passed"""
+def failed_tasks(out: Path, since: Optional[float] = None, flaky: Optional[dict] = None) -> Dict[str, str]:
+    """{task: first failed layout} for tasks whose oracle ran (s8 summaries, written after `since`) and never passed.
+
+    A task whose every failed layout is flaky (s8 reliability: some episodes of the layout passed, some did not) is
+    left out and collected in `flaky` instead. The doctor searches for a patch that makes the reference solution
+    work; when the same plan on the same scene already works some of the time, there is nothing for a patch to
+    change, and the search is the most expensive thing the pipeline does."""
     res = {}
     root = out / "artifacts" / "s8_oracle"
     for d in sorted(p for p in root.glob("*") if p.is_dir()) if root.exists() else []:
@@ -629,6 +667,11 @@ def failed_tasks(out: Path, since: Optional[float] = None) -> Dict[str, str]:
                 continue
             rows.append((f.name.split("_summary")[0], bool(s.get("ok")), s))
         if rows and not any(ok for _, ok, _ in rows) and any(s.get("runs") for _, _, s in rows):
+            ran = [(lay, s) for lay, ok, s in rows if s.get("runs")]
+            if ran and all((s.get("reliability") or {}).get("flaky") for _, s in ran):
+                if flaky is not None:
+                    flaky[d.name] = {lay: s["reliability"] for lay, s in ran}
+                continue
             res[d.name] = rows[0][0]
     return res
 
@@ -644,10 +687,15 @@ def doctor_failed(project: Path, host: str, slots: int, cfg: Optional[dict] = No
     exp = sitecfg.expand_project(copy.deepcopy(proj))
     pmap = exp.get("path_map") or []
     out = Path(to_local(exp["out"], pmap))
-    todo = failed_tasks(out, since)
+    flaky: dict = {}
+    todo = failed_tasks(out, since, flaky)
+    for t, lays in flaky.items():
+        log(f"[doctor] {t}: not doctored, the reference solution is flaky "
+            + ", ".join(f"{lay} {r['ok']}/{r['ran']}" for lay, r in lays.items())
+            + " - the same plan on the same scene, so there is no patch to find")
     if not todo:
-        log("[doctor] no task failed every layout")
-        return {}
+        log("[doctor] no task failed every layout" + (f" ({len(flaky)} flaky)" if flaky else ""))
+        return {t: {"flaky": lays} for t, lays in flaky.items()}
     if len(todo) > int(c["max_tasks"]):
         log(f"[doctor] {len(todo)} failed tasks, doctoring the first {c['max_tasks']} (accept.doctor.max_tasks)")
     ask = make_ask(proj, out, log) if c.get("llm") else None
@@ -662,6 +710,8 @@ def doctor_failed(project: Path, host: str, slots: int, cfg: Optional[dict] = No
             res[t] = {"layout": lay, "error": f"{type(e).__name__}: {e}"[:300]}
     log("[doctor] " + "; ".join(f"{t} {v.get('type', 'error')} -> {'fixed' if v.get('solved') else 'not fixed'}"
                                 for t, v in res.items()))
+    for t, lays in flaky.items():
+        res.setdefault(t, {"flaky": lays})
     return res
 
 
