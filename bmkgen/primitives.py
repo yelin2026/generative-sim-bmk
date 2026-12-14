@@ -1904,12 +1904,16 @@ def _grasp_candidates(step, stance):
         size = step.get("size") or [0.05, 0.05, 0.1]
         from . import dexhand
         hmin = dexhand.top_min_height()
+        why = "the fingertips would hit the support before the pads reach this object"
+        if hmin is None:   # parallel jaw: the pads cannot cover rules.PAD_MIN_ENGAGE_M of an object this low
+            hmin = rules.TOP_GRASP_MIN_HEIGHT_M
+            why = "the pads would hold its top edge only and it slides out of the jaw while the arm lifts"
         if hmin is not None and sup is not None and float(size[2]) < hmin:
-            # dexterous hand: the fingertips would hit the support before the pads reach this object -> its best
-            # level (side) grasp instead (callers take candidates of grasps[0] only)
+            # the hand cannot take this object from above -> its best level (side) grasp instead
+            # (callers take candidates of grasps[0] only)
             side = [x for x in (step.get("grasps") or []) if abs(float(x["approach"][2])) < 0.3]
             if not side:
-                raise PlanError(f"object {size[2]:.3f} m high < {hmin:.3f} m: no top grasp with this hand, no side grasp")
+                raise PlanError(f"object {size[2]:.3f} m high < {hmin:.3f} m: {why}, and it has no side grasp")
             best = max(side, key=lambda x: x.get("score", 0.0))
             return _grasp_candidates(dict(step, grasps=[best], round=False), stance)
         # round-object handling (forward shift, extra yaws, sphere height) only for a grasp at the object's axis: an
