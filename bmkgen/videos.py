@@ -152,7 +152,10 @@ def _hostenv_cmd(ctx, jf: Path, stamp: str, log=print):
 
 def _fetch_back(h: dict, rows: List[dict], log=print) -> int:
     """copy the videos (+ receipts) a hostenv job wrote under the host's assets root back to the workstation run dirs"""
-    n = 0
+    # one file per rsync, several at once: the cloud -> workstation direction is per-flow limited (12-14: 12.5 KB/s
+    # on one stream, 106 KB/s on eight), so a batch of videos comes back about as many times faster as there are
+    # files. A single large .mp4 is still one stream - rsync cannot split a file. --partial so a timeout resumes.
+    pairs = []
     for r in rows:
         ws = str(r["video"])
         remote = next((hp + ws[len(wp):] for wp, hp in (h.get("path_map") or []) if ws.startswith(wp)), None)
@@ -161,8 +164,21 @@ def _fetch_back(h: dict, rows: List[dict], log=print) -> int:
         for suf in (".mp4", ".json"):
             src, dst = remote[: -len(".mp4")] + suf, ws[: -len(".mp4")] + suf
             Path(dst).parent.mkdir(parents=True, exist_ok=True)
-            rc = subprocess.run(["rsync", "-a", f"{h['ssh']}:{src}", dst], capture_output=True, text=True, timeout=600).returncode
-            n += int(rc == 0 and suf == ".mp4")
+            pairs.append((src, dst, suf))
+
+    def one(pair):
+        src, dst, suf = pair
+        rc = subprocess.run(["rsync", "-a", "--partial", "--timeout=600", f"{h['ssh']}:{src}", dst],
+                            capture_output=True, text=True, timeout=1800).returncode
+        return int(rc == 0 and suf == ".mp4")
+
+    streams = max(1, int(os.environ.get("BMKGEN_RSYNC_STREAMS") or 4))
+    if pairs and streams > 1:
+        import concurrent.futures as _cf
+        with _cf.ThreadPoolExecutor(max_workers=min(streams, len(pairs))) as ex:
+            n = sum(ex.map(one, pairs))
+    else:
+        n = sum(one(x) for x in pairs)
     log(f"videos: fetched {n}/{len(rows)} video(s) back from {h.get('ssh')}")
     return n
 

@@ -71,6 +71,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures as cf
 import fcntl
+import itertools
 import json
 import os
 import re
@@ -120,6 +121,8 @@ def infra_run(r: dict) -> bool:
 CM_PATH = "/tmp/bmkgen_cm_%u_%r@%h:%p"
 SSH_BASE = ["-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=8", "-o", "ConnectTimeout=20"]
 SSH_OPTS = [*SSH_BASE, "-o", "ControlMaster=no", "-o", f"ControlPath={CM_PATH}"]
+RSYNC_STREAMS = 4          # parallel rsyncs per transfer (BMKGEN_RSYNC_STREAMS; 1 = one stream)
+_RSYNC_SEQ = itertools.count()
 HEAVY = ["--exclude=states.jsonl", "--exclude=snapshots.jsonl"]
 # sim hosts and their GPUs from the site (bmkgen/sitecfg.py hosts.<name>.gpus; defaults 8-GPU host "0 2 3 6 7", its 1/4/5
 # are other people's = forbidden_gpus; 4-GPU devbox "0 1 2 3")
@@ -297,35 +300,54 @@ class Remote:
             time.sleep(5 + 10 * k)
         return 255, ""
 
-    def rsync_up(self, src_root: Path, rels: list, dst_root: str) -> int:
-        """rsync the relative files src_root/<rel> (local) -> dst_root/<rel> on the host; -u: never replaces a newer
-        file there; owned by the container user on the 8-GPU host"""
-        lst = Path(src_root) / f".bmkgen_rsync_up_{os.getpid()}_{time.time_ns()}.txt"
+    def _rsync(self, lst_dir, rels: list, argv_for, ok=(0,), tries: int = 1) -> int:
+        """one rsync over `rels` through a --files-from list in `lst_dir`, retried `tries` times with a growing sleep"""
+        lst = Path(lst_dir) / f".bmkgen_rsync_{os.getpid()}_{time.time_ns()}_{next(_RSYNC_SEQ)}.txt"
         lst.write_text("\n".join(rels) + "\n")
         try:
-            r = subprocess.run(["rsync", "-rlt", "-u", "-z", "--timeout=120", *([f"--chown={self.chown}"] if self.chown else []),
-                                "-e", "ssh " + " ".join(SSH_OPTS), f"--files-from={lst}", f"{src_root}/", f"{self.target}:{dst_root}/"],
-                               capture_output=True, text=True, timeout=600)
-            return r.returncode
+            r = None
+            for k in range(tries):
+                r = subprocess.run(argv_for(lst), capture_output=True, text=True, timeout=1800)
+                if r.returncode in ok:
+                    return 0
+                if k + 1 < tries:
+                    time.sleep(10 + 10 * k)
+            return r.returncode if r else 1
         finally:
             lst.unlink(missing_ok=True)
 
+    def _fan_out(self, lst_dir, rels: list, argv_for, ok=(0,), tries: int = 1) -> int:
+        """the same transfer as several rsyncs over disjoint slices of `rels`, run at once.
+
+        Loss, not bandwidth, is what limits this link: measured 12-14 on a quiet link, one stream carries
+        12.5 KB/s down from mm-dev4 and 14.6 KB/s from mm-dev8, while the workstation pulls 3.1 MB/s from the
+        public internet and pushes 1.34 MB/s back up at the same 230 ms - and 8 streams carried 106 KB/s, 8.5x.
+        Each stream's congestion window collapses on its own, so n of them carry about n times as much.
+        Round-robin, because the sizes are unknown. BMKGEN_RSYNC_STREAMS=1 turns it off."""
+        n = max(1, int(os.environ.get("BMKGEN_RSYNC_STREAMS") or RSYNC_STREAMS))
+        if n == 1 or len(rels) < 2:
+            return self._rsync(lst_dir, rels, argv_for, ok, tries)
+        parts = [rels[i::n] for i in range(min(n, len(rels)))]
+        with cf.ThreadPoolExecutor(max_workers=len(parts)) as ex:
+            rcs = list(ex.map(lambda s: self._rsync(lst_dir, s, argv_for, ok, tries), parts))
+        return next((rc for rc in rcs if rc), 0)
+
+    def rsync_up(self, src_root: Path, rels: list, dst_root: str) -> int:
+        """rsync the relative files src_root/<rel> (local) -> dst_root/<rel> on the host; -u: never replaces a newer
+        file there; owned by the container user on the 8-GPU host"""
+        def argv(lst):
+            return ["rsync", "-rlt", "-u", "-z", "--timeout=120", *([f"--chown={self.chown}"] if self.chown else []),
+                    "-e", "ssh " + " ".join(SSH_OPTS), f"--files-from={lst}", f"{src_root}/", f"{self.target}:{dst_root}/"]
+        return self._fan_out(Path(src_root), rels, argv)
+
     def rsync_back(self, src_root: str, rels: list, dst_root: Path, extra=()) -> int:
         """rsync the relative paths (files or dirs) src_root/<rel> -> dst_root/<rel>; missing ones are fine"""
-        lst = dst_root / f".bmkgen_rsync_{os.getpid()}_{time.time_ns()}.txt"
         dst_root.mkdir(parents=True, exist_ok=True)
-        lst.write_text("\n".join(rels) + "\n")
-        try:
-            for k in range(4):
-                r = subprocess.run(["rsync", "-rlt", "-z", "--timeout=120", "--partial", *extra, "-e", "ssh " + " ".join(SSH_OPTS),
-                                    f"--files-from={lst}", f"{self.target}:{src_root}/", f"{dst_root}/"],
-                                   capture_output=True, text=True, timeout=1800)
-                if r.returncode in (0, 23, 24):      # 23: some listed paths do not exist (yet): fine
-                    return 0
-                time.sleep(10 + 10 * k)
-            return r.returncode
-        finally:
-            lst.unlink(missing_ok=True)
+
+        def argv(lst):
+            return ["rsync", "-rlt", "-z", "--timeout=120", "--partial", *extra, "-e", "ssh " + " ".join(SSH_OPTS),
+                    f"--files-from={lst}", f"{self.target}:{src_root}/", f"{dst_root}/"]
+        return self._fan_out(dst_root, rels, argv, ok=(0, 23, 24), tries=4)   # 23: listed paths not there (yet): fine
 
 
 class WorkerPool:

@@ -111,6 +111,29 @@ ssh -o BatchMode=yes -o "ControlPath=$CM_PATH" -O check "$P" > /dev/null 2>&1 ||
 # the link to 8-GPU host is sometimes lossy (2026-11-26: 66 % packet loss for minutes): retry every transfer
 retry() { local n=0; until "$@"; do n=$((n + 1)); [ $n -lt ${BMKGEN_SIM_RETRIES:-6} ] || return 1; echo "[simhost] retry $n: ${*:1:2}..." >&2; sleep 20; done; }
 RSYNC=(retry rsync -z --timeout=120 --partial)
+
+# one transfer as several rsyncs over disjoint slices of a --files-from list. The link is loss-limited, not
+# bandwidth-limited (230 ms to the cloud hosts; measured 12-14 on a quiet link: one stream 12.5 KB/s down from
+# mm-dev4, 8 streams 106 KB/s, while the same link pushes 1.34 MB/s up), so one TCP stream collapses while n of
+# them carry about n times as much; see Remote._fan_out in tools/sim_batch.py. BMKGEN_RSYNC_STREAMS=1 = one.
+rsync_par() {   # $1 = list file, rest = rsync arguments ending in source and destination
+  local lst=$1; shift
+  local n=${BMKGEN_RSYNC_STREAMS:-4} total rc=0 d f p
+  total=$(wc -l < "$lst")
+  if [ "$n" -le 1 ] || [ "$total" -lt 2 ]; then
+    "${RSYNC[@]}" --files-from="$lst" "$@"
+    return
+  fi
+  d=$(mktemp -d)
+  awk -v n="$n" -v d="$d" 'NF {print > (d "/part" (NR % n))}' "$lst"
+  local pids=()
+  for f in "$d"/part*; do
+    "${RSYNC[@]}" --files-from="$f" "$@" & pids+=($!)
+  done
+  for p in "${pids[@]}"; do wait "$p" || rc=$?; done
+  rm -rf "$d"
+  return $rc
+}
 ID=$(date +%Y%m%d_%H%M%S)_$$
 T_START=$(date +%s)
 log() { echo "[simhost $ID] $*" >&2; }
@@ -576,7 +599,7 @@ if [ "${BMKGEN_SIM_NO_SYNC:-0}" != 1 ]; then
     log "selective sync (${SEL_INFO:-}): $(wc -l < "/tmp/bmkgen_sel_$ID.txt") out-dir entries"
     # -u: a newer file on the 8-GPU host (written there by a concurrent run, e.g. an s8 summary) is not replaced by an older
     # workstation copy (it would come back with the next sync-back)
-    "${RSYNC[@]}" -a -r -u ${CHOWN:+--chown=$CHOWN} -e "$RSH" --files-from="/tmp/bmkgen_sel_$ID.txt" "$WS_OUT/" "$P:$P_OUT/"
+    rsync_par "/tmp/bmkgen_sel_$ID.txt" -a -r -u ${CHOWN:+--chown=$CHOWN} -e "$RSH" "$WS_OUT/" "$P:$P_OUT/"
     rm -f "/tmp/bmkgen_sel_$ID.txt"
   else
     "${RSYNC[@]}" -a -u ${CHOWN:+--chown=$CHOWN} -e "$RSH" "${LATER[@]}" --exclude=/runs --exclude=/llm_cache --exclude=/cache --exclude='/tmp_*' --exclude=/pipeline.log \
@@ -605,7 +628,7 @@ if [ "${BMKGEN_SIM_NO_SYNC:-0}" != 1 ]; then
     for root in $(printf '%s\n' "$MDL_GROUPS" | cut -f1 | sort -u); do
       proot=$(printf '%s\n' "$MDL_GROUPS" | awk -F'\t' -v r="$root" '$1 == r && !n++ {print $2}')
       printf '%s\n' "$MDL_GROUPS" | awk -F'\t' -v r="$root" '$1 == r {print $3}' > "/tmp/bmkgen_mdl_$ID.txt"
-      "${RSYNC[@]}" -a -u -e "$RSH" --files-from="/tmp/bmkgen_mdl_$ID.txt" "$root/" "$P:$proot/"
+      rsync_par "/tmp/bmkgen_mdl_$ID.txt" -a -u -e "$RSH" "$root/" "$P:$proot/"
       log "synced $(wc -l < "/tmp/bmkgen_mdl_$ID.txt") OmniGibson MDL / towel asset files $root -> $proot"
       rm -f "/tmp/bmkgen_mdl_$ID.txt"
     done
@@ -617,7 +640,7 @@ if [ "${BMKGEN_SIM_NO_SYNC:-0}" != 1 ]; then
       # the whole sync died with rc 141 once the list outgrew the pipe buffer (185 manifest entries, 11-28)
       proot=$(printf '%s\n' "$GENIE_GROUPS" | awk -F'\t' -v r="$root" '$1 == r && !n++ {print $2}')
       printf '%s\n' "$GENIE_GROUPS" | awk -F'\t' -v r="$root" '$1 == r {print $3}' > "/tmp/bmkgen_files_$ID.txt"
-      "${RSYNC[@]}" -a $SHARED_U -e "$RSH" --files-from="/tmp/bmkgen_files_$ID.txt" "$root/" "$P:$proot/"
+      rsync_par "/tmp/bmkgen_files_$ID.txt" -a $SHARED_U -e "$RSH" "$root/" "$P:$proot/"
       log "synced $(wc -l < "/tmp/bmkgen_files_$ID.txt") genie files $root -> $proot"
       rm -f "/tmp/bmkgen_files_$ID.txt"
     done
