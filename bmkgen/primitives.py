@@ -363,6 +363,9 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
         if rp.get("grasp_kind"):            # repair: this grasp kind first (the planner takes grasps[0])
             grasps = [g for g in grasps if g.get("kind") == rp["grasp_kind"]] + \
                      [g for g in grasps if g.get("kind") != rp["grasp_kind"]]
+        if rp.get("grasp_flip") and grasps:  # repair: same jaw grasp, hand turned 180 deg about the approach axis
+            from .traj_check import flip_grasp   # frees a wrist that sits at its limit (the jaws are symmetric)
+            grasps = [flip_grasp(g) for g in grasps]
         if rp.get("grasp_offset_m") and grasps:   # repair: shift the grasp point (object frame)
             grasps = [dict(grasps[0], pos=[float(a) + float(b) for a, b in zip(grasps[0]["pos"], rp["grasp_offset_m"])])] + grasps[1:]
         out = {"obj": obj_name(pl.prim), "asset_id": aid, "xyz": xyz, "yaw": yaw, "size": size,
