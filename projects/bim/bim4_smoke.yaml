@@ -1,0 +1,42 @@
+# BIM-4 交接模板冒烟工程（12-11）：会议室会议桌，右手拿起 -> 空中交给左手 -> 左手放进容器
+name: bim4_smoke
+out: "{assets_root}/bmkgen_out/20261211_bim/bim4_smoke"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/kosmo/5_meeting_room/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/kosmo/5_meeting_room/bmk/genie_g2
+  genie_scene_usd: simready/scenes/kosmo/5_meeting_room/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+assets:
+  - {id: pen_white, path: "{assets_root}/simready/objects/real2sim/real2sim_330a3d7a2ffb43c0a677a37199f23bce/generated/asset.usda"}
+  - {id: paper_cup, path: "{assets_root}/simready/objects/real2sim/real2sim_31d1e7d1350f4d53a5c8ca807b34ada2/asset.usda"}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: bim4_pen_cup, template: bim_handover, src: S03, bind: {obj: pen_white, container: paper_cup},
+       name_zh: "BIM-4 会议室：白笔左右手交接放进纸杯", zh: ["用右手拿起白色的笔，在空中交到左手，再用左手把它放进左边的纸杯里"],
+       en: ["Pick up the white pen with your right hand, pass it to your left hand in the air, then put it into the paper cup on the left."]}
+layout: {host: gpu8b, per_task: 2, min_layouts: 1, n_try: 3000}
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 25320}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "BIM-4 交接冒烟"}

@@ -1,0 +1,74 @@
+# 非抓握推转入角 PSH-3 L1（12-12）：把三角尺推进由两根三棱尺围成的直角里（两条直角边都贴住尺子）。
+# 机器人不动，工作台 S12。三个 layout 位置相同、只换资产（L1 绿色 30-60 三角尺 + 三棱尺 L 角 / L2 木纹三角尺 + 木茶盘框 / L3 BEHAVIOR 三角尺）。
+name: psh3_l2
+out: "{assets_root}/bmkgen_out/20261211_push/psh3_l2"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/sandbox/table_only/background.usda"
+  genie_scene_dir: background/sandbox/table_only
+  genie_scene_usd: background/sandbox/table_only/background.usda
+  enable_collisions: true
+  freeze_props: true
+  sim_support: false
+  provided: {scene_meta: "{assets_root}/background/sandbox/table_only/scene_meta.json"}
+assets:
+  # 程序化 30-60 三角尺 0.225 × 0.13 × 0.006 m（库里只有一款三角尺，见方案页）
+  - {id: tri, path: "{assets_root}/objects/push_sweep/tri_xs_wood/asset.usda", keep_colliders: true}
+  # 两根 BEHAVIOR 三棱尺当挡边（固定不动）
+  - {id: wall_a, path: "{assets_root}/objects/push_sweep/wall_bar_l/asset.usda", keep_colliders: true}
+  - {id: wall_b, path: "{assets_root}/objects/push_sweep/wall_bar_s/asset.usda", keep_colliders: true}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - id: psh3_push_corner
+      template: push_pose
+      src: S01
+      bind:
+        obj: tri
+        frame: wall_a
+        fixed:
+          stance: [-0.81, -2.22, -90.0]
+          at:
+            tri: [0.585, -0.27, 110.0]     # 起点：离角约 8 cm，比目标朝向转了 20°
+            wall_a: [0.668, -0.28, 90.0]   # 远侧挡边（长轴横放），内侧面在 0.64
+            wall_b: [0.58, -0.414, 0.0]  # 右侧挡边（长轴朝前，短尺），内侧面在 -0.40
+        goal: [0.623, -0.344, 90.0]       # 坐进右后角：直角顶点贴住两根尺子
+        gap_m: 0.005      # 两根尺子在角上是挨着的
+        tol_m: 0.03
+        plan_tol_m: 0.05     # 规划只要推到角附近，最后一笔沿角平分线把它压进去（seat）
+        seat: [0.50, -0.87]  # 收尾推向：目标位姿 -> 角点
+        plan_tol_deg: 15.0
+        tol_deg: 8.0
+        max_strokes: 10
+        bounds: [[0.52, -0.42], [0.65, -0.12]]     # 三角尺中心允许到的范围：不许被推过角点（推过去就拉不回来）
+        reach_box: [[0.40, -0.50], [0.70, 0.00]]   # 实测：fwd 0.70 还有一半方向能推，0.75 完全不行
+        corner:
+          local: [-0.06, -0.035]          # 直角顶点（资产坐标系）
+          at: [0.658, -0.404]             # 角点（站位系）：两根尺子的内侧面交点
+          tol_m: 0.035
+      t_max: 900          # 闭环推动：每一笔都要重新规划，默认 420 s 不够
+      name_zh: "PSH-3 把三角尺推进直角里"
+      zh: ["把三角尺推进两根尺子围成的直角里，让它贴住尺子（只要贴住两把尺子中的一把即可，不必同时贴住两把），不要把它拿起来"]
+      en: ["Push the set square into the right angle formed by the two rulers so that it lies against them. Touching one of the two rulers is enough; it need not touch both. Do not pick it up."]
+layout: {per_task: 1, min_layouts: 1, n_try: 6, irm: false, oriented_place: true}
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 24110}}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "PSH-3 三角尺推转入角（L2 木纹三角尺 + 三棱尺挡边）"}

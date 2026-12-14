@@ -28,6 +28,7 @@ segments that move and turn at once (wheels_to does both concurrently at unplann
 """
 from __future__ import annotations
 
+import copy
 import math
 import os
 import re
@@ -447,8 +448,19 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             if tg is None:
                 raise ValueError(f"layout {layout.name}: no push target {args[1]!r} (params.targets)")
             s.update(op="push", goal=[float(v) for v in tg], support_z=float(s["xyz"][2]) - float(s["bottom_offset"]))
+            if P.get("tool_clear_m") is not None:          # sweeping: the tool runs just above the table
+                s["tool_clear_m"] = float(P["tool_clear_m"])
             steps.append(s)
             moved[(aid, k)] = {"xyz": [tg[0], tg[1], s["xyz"][2]], "yaw": s["yaw"]}
+        elif prim == "push_pose":           # NPH push to a POSE (PSH-2 / PSH-3): goal = xy + yaw, closed loop
+            aid, k = obj_ref(args[0])
+            s = obj_step(aid, k)
+            pp = dict(((P.get("push_pose") or {}).get(args[1]) or {}))
+            if not pp:
+                raise ValueError(f"layout {layout.name}: no push_pose goal {args[1]!r} (params.push_pose)")
+            s.update(op="push_pose", support_z=float(s["xyz"][2]) - float(s["bottom_offset"]), **pp)
+            steps.append(s)
+            moved[(aid, k)] = {"xyz": [pp["goal"][0], pp["goal"][1], s["xyz"][2]], "yaw": float(pp["goal_yaw"])}
         elif prim == "grasp":
             if args[0] == "handle":
                 art = b.get("art")
@@ -470,13 +482,54 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                     if hl is not None:
                         lp = rot(hl)
                         h["hinge_xy"] = [s["xyz"][0] + lp[0], s["xyz"][1] + lp[1]]
+                if P.get("bar_top_grasp") and (h.get("grip_d") or s.get("grip_d")) \
+                        and abs(float(h.get("closing", [0, 0, 1])[2])) > 0.7:
+                    # opt-in (layout.params.bar_top_grasp): on the G2 this reaches no feasible stance at all on a
+                    # 1.25 m fridge bar (12-12 scan: 0 stances at every angle), so the side grasp stays the default
+                    # horizontal pull bar: come down on it and close front-to-back along the pull, so the finger
+                    # behind the bar carries the pull (above / below it, only pad friction does - 12-12 fridge)
+                    ap0 = list(h["approach"])
+                    h["approach"] = [0.0, 0.0, -1.0]
+                    h["closing"] = [float(ap0[0]), float(ap0[1]), 0.0]
+                    h["bar_top"] = True
+                    h["grip_d"] = 0.0
+                    s["grip_d"] = 0.0
                 if "sign" not in h:
                     h["sign"] = float((P.get("door") or {}).get("hinge_side", 1.0))
+                fl_ = (P.get("door") or {}).get("front_local")
+                if fl_ is not None and h.get("hinge_xy") is not None and h.get("pos") is not None:
+                    # opening turns the handle outwards: take the direction from the hinge itself, not from which
+                    # side of the asset centre the handle sits on. A handle in the middle of the door (recessed
+                    # grip: 12-11 mini fridge, handle x = -0.008 of a 0.43 m door) made that test pick the wrong way
+                    nw = rot([float(fl_[0]), float(fl_[1]), 0.0])
+                    vx, vy = h["pos"][0] - h["hinge_xy"][0], h["pos"][1] - h["hinge_xy"][1]
+                    h["sign"] = 1.0 if (-vy * nw[0] + vx * nw[1]) > 0 else -1.0
                 if jt is not None and jt.kind == "prismatic" and "slide_dir" not in h:   # drawer: pull along the joint axis
                     d = rot([float(jt.axis[0]), float(jt.axis[1]), 0.0])
                     n_ = math.hypot(d[0], d[1]) or 1.0
                     h["slide_dir"] = [d[0] / n_, d[1] / n_, 0.0]
                 s.update(op="grasp_handle", handle=h, joint=(jt.to_dict() if jt else None))
+                steps.append(s)
+            elif args[0] == "handle_open":
+                # art_put_close: re-grasp the handle where the opening arc left it (the door rotated by sign x open_deg
+                # about the hinge); the closing arc then turns it back (handle sign flipped)
+                g0 = next((x for x in steps if x["op"] == "grasp_handle"), None)
+                if g0 is None:
+                    raise ValueError("grasp(handle_open) before grasp(handle)")
+                s = copy.deepcopy(g0)
+                h = s["handle"]
+                fj = next((x for x in steps if x["op"] == "follow_joint"), {})
+                a = math.radians(float(h.get("sign", 1.0)) * float(fj.get("open_deg", P.get("open_deg", 70.0))))
+                c_, s_ = math.cos(a), math.sin(a)
+                hx, hy = h["hinge_xy"]
+                rz = lambda v: [c_ * v[0] - s_ * v[1], s_ * v[0] + c_ * v[1], v[2]]
+                p = h["pos"]
+                h["pos"] = [hx + c_ * (p[0] - hx) - s_ * (p[1] - hy), hy + s_ * (p[0] - hx) + c_ * (p[1] - hy), p[2]]
+                h["approach"] = rz(h["approach"])
+                h["closing"] = rz(h["closing"])
+                h["sign"] = -float(h.get("sign", 1.0))
+                h["reopen"] = True
+                s["yaw"] = float(s.get("yaw", 0.0)) + math.degrees(a)
                 steps.append(s)
             else:
                 aid, k = obj_ref(args[0])
@@ -499,6 +552,9 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             st = {"op": "lift", "dz": round(float(dz), 4), "carry": [-CARRY_BACK_M, 0.0, max(CARRY_UP_M, round(float(dz), 4))]}
             if g.get("container"):
                 st["keep_up"] = True
+            lc = (P.get("lift_carry") or {}).get(g.get("asset_id"))
+            if lc:                           # nest_in (12-10): tabletop, no drive - lift just over the stack it goes onto
+                st = {"op": "lift", "dz": float(lc["dz"]), "carry": [float(v) for v in lc["carry"]]}   # and carry there
             if g.get("lie") is not None and P.get("turn_upright"):
                 # lying item to be put down upright with a level hand (cart_to_surface bind.lie): turn it about the
                 # closing axis while carrying, the hand ends level along the base +x (turn_frame)
@@ -515,6 +571,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             pl = placement_for(layout, hid) if isinstance(hid, str) and any(p.asset_id == hid for p in layout.placements) else None
             tgt = list(pl.xyz) if pl else site_target(layout, scene, b, site)
             steps.append({"op": "transit", "target": tgt})
+            if P.get("transit_obj_center"):    # nest_in (12-10): the held item's origin, not the hand, goes over the
+                steps[-1]["obj_center"] = True   # site (a rim pinch holds a bowl 6-14 cm off its centre)
         elif prim in ("place", "place_in"):
             aid, k = obj_ref(args[0])
             am = assets.get(aid)
@@ -524,7 +582,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                 if (P.get("targets") or {}).get(site) is None:
                     tgt[2] = surface(scene, b[site]).top_z
             elif (layout.params.get("targets") or {}).get(site) is not None:     # s5 put a target under this site key
-                tgt = list(layout.params["targets"][site])
+                tgt = layout.params["targets"][site]
+                tgt = list(tgt[aid] if isinstance(tgt, dict) else tgt)       # per item (nest_in: each its own rest height)
             elif (P.get("targets") or {}).get("container") is not None or (P.get("targets") or {}).get("load") is not None:
                 tgt = list((P["targets"].get("container") or P["targets"]["load"]))       # s5 drop point (parked cart)
             else:
@@ -539,6 +598,11 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             steps.append({"op": prim, "obj": aid, "target": tgt, "bottom_offset": am.bottom_offset_m if am else 0.0,
                           "release_dz": RELEASE_DZ_M if prim == "place" else float(b.get("release_dz", 0.03)),
                           "drop": PLACE_DROP_M, "above": PLACE_ABOVE_M})
+            if prim == "place_in" and (P.get("nest_ref") or {}).get(aid):     # nest_in: oracle place fix reference
+                steps[-1]["ref"] = dict(P["nest_ref"][aid])
+                if steps[-1]["ref"].get("release_dz") is not None:   # let go over the rim: the fingers holding the
+                    steps[-1]["release_dz"] = float(steps[-1]["ref"].pop("release_dz"))   # child's rim cannot follow
+                    steps[-1]["drop"] = 0.0                          # it down into the parent (2.5 mm radial gap)
             if prim == "place" and P.get("place_shelf"):     # onto a shelf layer: lower in front, cross in level
                 steps[-1]["shelf"] = dict(P["place_shelf"])
             elif prim == "place" and P.get("place_front"):   # top hand onto a shelf layer: line up, then straight in
@@ -637,6 +701,57 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             steps.append({"op": "follow_joint", "joint": b.get("joint"), "to": args[1] if len(args) > 1 else "open",
                           "open_deg": float(P.get("open_deg", 70.0)),
                           **({"open_m": float(P["open_m"])} if P.get("open_m") is not None else {})})
+            if (P.get("door") or {}).get("full"):   # art_put_close: the whole arc (the close re-grasp is planned there)
+                steps[-1]["min_deg"] = float(P.get("open_deg", 70.0))
+        elif prim == "push_joint" and (P.get("door") or {}).get("no_push") \
+                and not (P.get("close_push") and (args[1] if len(args) > 1 else "open") != "open"):
+            # bind.push_open false: the door has a real handle and enough room for the hand, so it is swung by the
+            # handle (as the open-door BMKs always did) instead of swept with the fingertips. Opening is then one
+            # arc in the follow_joint above and this step only closes it: re-grasp the handle where the arc left it.
+            to = args[1] if len(args) > 1 else "open"
+            if to != "open":
+                g0 = next((x for x in steps if x["op"] == "grasp_handle"), None)
+                if g0 is None:
+                    raise ValueError("push_joint(close) before grasp(handle)")
+                s_ = copy.deepcopy(g0)
+                h = s_["handle"]
+                fj = next((x for x in steps if x["op"] == "follow_joint"), {})
+                ang = math.radians(float(h.get("sign", 1.0)) * float(fj.get("open_deg", P.get("open_deg", 70.0))))
+                c_, sn_ = math.cos(ang), math.sin(ang)
+                hx, hy = h["hinge_xy"]
+                rz = lambda v: [c_ * v[0] - sn_ * v[1], sn_ * v[0] + c_ * v[1], v[2]]   # noqa: E731
+                px, py = h["pos"][0], h["pos"][1]
+                h["pos"] = [hx + c_ * (px - hx) - sn_ * (py - hy), hy + sn_ * (px - hx) + c_ * (py - hy), h["pos"][2]]
+                h["approach"] = rz(h["approach"])
+                h["closing"] = rz(h["closing"])
+                h["sign"] = -float(h.get("sign", 1.0))
+                h["reopen"] = True
+                steps.append(s_)
+                steps.append({"op": "follow_joint", "joint": b.get("joint"), "to": "close",
+                              "open_deg": float(P.get("open_deg", 70.0)), "min_deg": float(P.get("open_deg", 70.0))})
+                steps.append({"op": "release", "retreat": HANDLE_RELEASE_RETREAT_M})
+        elif prim == "push_joint":
+            # art_put_close: swing a hinged door with the closed fingertips (no grasp): open = from the pulled angle
+            # (follow_joint open_deg) on to push_deg against the inner face; close = from push_deg back past 0 against
+            # the outer face. The handle step of the plan gives hinge / handle / sign.
+            g0 = next((x for x in steps if x["op"] == "grasp_handle"), None)
+            if g0 is None:
+                raise ValueError("push_joint before grasp(handle)")
+            to = args[1] if len(args) > 1 else "open"
+            pull = float(P.get("open_deg", 35.0))
+            push = float(P.get("push_deg", 85.0))
+            top = float(g0["xyz"][2]) - float(g0["bottom_offset"]) + float(g0["size"][2])
+            steps.append({"op": "door_push", "to": to, "obj": g0.get("obj"), "handle": copy.deepcopy(g0["handle"]),
+                          "top_z": top, "bottom_z": float(g0["xyz"][2]) - float(g0["bottom_offset"]), "from_deg": pull if to == "open" else push,
+                          "to_deg": push if to == "open" else 0.0,
+                          "on_handle": bool(P.get("close_on_handle", True)),
+                          "close_margins": ([float(P["close_margin_deg"])] if P.get("close_margin_deg") is not None
+                                            else list(DOOR_CLOSE_START_MARGIN_DEG)),
+                          # lead angle of the close sweep = atan(face / hinge->handle): the fingertips ride this
+                          # far outside the leaf plane so they push it instead of grazing it. A wider door turns
+                          # the same offset into a smaller angle (12-13: 8.3 deg closed mw_hall, 7.0 deg did not
+                          # close the 0.457 m mw_black), so it is per BMK.
+                          "face_m": float(P.get("door_push_face_m", DOOR_PUSH_FACE_M))})
         elif prim == "hold":
             aid = b.get(args[0], args[0])
             s = obj_step(aid, 0)
@@ -670,6 +785,56 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                                    "yaw": g0["yaw"] + (cur_yaw[0] - held[1])}
         elif prim == "release2":
             steps.append({"op": "release2", "retreat": BIM_RETREAT_M})
+        elif prim == "handover":            # BIM-4: the right hand picks it up, the left takes it in the air (bim2)
+            aid, k = obj_ref(args[0])
+            s = obj_step(aid, k)
+            s.update(op="handover")
+            steps.append(s)
+            held[0], held[1] = (aid, k), cur_yaw[0]
+        elif prim == "place_in2":           # ... and sets it into a container on its own side
+            aid, k = obj_ref(args[0])
+            site = args[1] if len(args) > 1 else "container"
+            tg = (P.get("targets") or {}).get(site)
+            if tg is None:
+                raise ValueError(f"layout {layout.name}: no place_in2 target {site!r} (params.targets)")
+            rim = (P.get("targets") or {}).get(site + "_rim")
+            steps.append({"op": "place_in2", "obj": aid, "target": [float(v) for v in tg],
+                          "release_dz": float(b.get("release_dz", RELEASE_DZ_M)),
+                          **({"rim": float(rim[2])} if rim else {})})
+        elif prim == "release_hand":
+            steps.append({"op": "release_hand"})
+        elif prim == "hold_pan":            # BIM-2: the left hand holds the dustpan outside the table edge (bim2)
+            aid, k = obj_ref(args[0])
+            s = obj_step(aid, k)
+            am = assets.get(aid)
+            hold = (P.get("pan_hold") or {})
+            s.update(op="hold_pan", inner=dict((am.container_inner if am else None) or {}),
+                     handle=[float(v) for v in (hold.get("handle") or P.get("pan_handle") or [0.0, 0.09, 0.018])])
+            if hold:                 # carried to a hold pose of its own (held out past the table edge)
+                s.update(hold=[float(v) for v in hold["xyz"]], hold_yaw=float(hold["yaw"]))
+                steps.append(s)
+                moved[(aid, k)] = {"xyz": [float(v) for v in hold["xyz"]], "yaw": float(s["yaw"])}
+            else:                    # held flat where it stands: the grip itself is the job (12-13), nothing moves
+                s.update(flat=True, hold=[float(v) for v in s["xyz"]], hold_yaw=float(s["yaw"]))
+                steps.append(s)
+        elif prim == "hold_steady":         # BIM-1 / BIM-3: the left hand holds the receiver (bim2.plan_assist)
+            aid, k = obj_ref(args[0])
+            s = obj_step(aid, k)
+            am = assets.get(aid)
+            s.update(op="hold_steady", inner=dict((am.container_inner if am else None) or {}),
+                     mode=str(b.get("assist_mode") or "insert"))
+            if b.get("hold_lift_m") is not None:
+                s["lift"] = float(b["hold_lift_m"])
+            steps.append(s)
+        elif prim == "put_on":              # ... while the right hand lowers this item into / onto it
+            aid, k = obj_ref(args[0])
+            s = obj_step(aid, k)
+            s.update(op="put_on")
+            if b.get("release_dz") is not None:
+                s["release_dz"] = float(b["release_dz"])
+            steps.append(s)
+        elif prim == "release_assist":
+            steps.append({"op": "release_assist"})
         elif prim in ("cloth_carry", "cloth_fold"):   # FEM towel (bmkgen/cloth.py): pinned by the closed gripper
             aid, k = obj_ref(args[0])
             cpl = placement_for(layout, aid, k)
@@ -1246,6 +1411,8 @@ class Arm:
             pe = self.posture_error(q[None], up, prev=qp)
             if pe:
                 raise PlanError(f"{pe} @{k}/{n}")
+            if self.hits_keepout([q]):
+                raise PlanError(f"crosses the open door @{k}/{n}")
             out.append(q.copy())
         return out
 
@@ -1280,11 +1447,42 @@ class Arm:
         out.sort(key=lambda v: v[0])
         return [p for _, p in out]
 
+    def hits_keepout(self, qs) -> bool:
+        """does any arm link cross the keep-out slab (an open door leaf) on this route? The hand alone is not
+        enough: 12-12 a route that carried the hand 6 cm over the door's top edge still swept the leaf from 42 deg
+        to its 105 deg stop with the forearm."""
+        k = getattr(self, "keepout", None)
+        if not k:
+            return False
+        np = self.np
+        h, u0, sg, W, z0, z1, m, amax = k["h"], k["u0"], k["sign"], k["W"], k["z0"], k["z1"], k["m"], k["a_max"]
+        v0 = np.array([-u0[1], u0[0]])
+        qs = list(qs)
+        for q in qs[::1 if len(qs) <= 120 else 2]:
+            L = self.link_points(q)
+            for a, b in zip(L[:-1], L[1:]):
+                for t in np.linspace(0.0, 1.0, 7):
+                    pt = a + (b - a) * t
+                    if not (z0 - m <= pt[2] <= z1 + m):
+                        continue
+                    d = pt[:2] - h
+                    r = float(np.linalg.norm(d))
+                    if r > W + m:
+                        continue
+                    # the door is somewhere in [0, a_max]: keep out of the whole wedge it may be in
+                    ang = sg * math.degrees(math.atan2(float(d @ v0), float(d @ u0)))
+                    dd = math.degrees(m / max(r, 0.05))
+                    if -dd <= ang <= amax + dd:
+                        return True
+        return False
+
     def interp(self, q0, q1, max_dq=0.06):
         np = self.np
         q0, q1 = np.asarray(q0, float), np.asarray(q1, float)
         n = max(1, int(np.ceil(np.abs(q1 - q0).max() / max_dq)))
         out = [q0 + (q1 - q0) * k / n for k in range(1, n + 1)]
+        if self.hits_keepout([q0] + out):
+            raise PlanError("joint interpolation crosses the open door")
         for q in out:
             if self.elbow_out(q) < -0.05:            # 5 cm slack on the way (still outside the torso)
                 raise PlanError(f"joint interpolation: elbow {self.elbow_out(q):.3f}")
@@ -1844,6 +2042,11 @@ def _grasp_candidates(step, stance):
         body = sorted([x for x in step["grasps"] if x.get("source") == "code:body_com"],
                       key=lambda x: -float(rot(x["approach"])[0]))
         return [c for x in body for c in _grasp_candidates(dict(step, grasps=[x]), stance)]
+    if gr.get("source") == "code:nest.rim_grasps" and len(step.get("grasps") or []) > 1:
+        # rim pinches around a bowl / cup (nest_in, 12-10): every one is a candidate, the rim side nearest the robot
+        # first (carried over a container further out, a far-side pinch put the hand 6 cm beyond reach)
+        rims = sorted(step["grasps"], key=lambda x: float(rot(x["pos"])[0]))
+        return [c for x in rims for c in _grasp_candidates(dict(step, grasps=[x]), stance)]
     if step.get("grasp_pref") == "pour" and step.get("grasps"):
         # pour (G2 90d gripper: the approach is normal to the wrist roll j7, so the tilt needs a grasp whose j7 axis is
         # near the tilt axis; the block planner tries every candidate): the handle pinched from the front (horizontal
@@ -1994,6 +2197,9 @@ def _grasp_candidates(step, stance):
 PUSH_CLEAR_M = 0.04          # fingertip / tool edge starts this far behind the object's face
 PUSH_STOP_M = 0.012          # ... and stops this far short of the goal (the object keeps sliding a little)
 PUSH_ABOVE_M = 0.10          # pre-push / post-push height above the contact line
+PUSH_STOP_MIN_M = 0.006      # a stroke needs at least this much predicted travel to get a push_stop
+BOUNDS_SLACK_M = 0.012       # how far past spec.bounds a single stroke may still take the object
+TOOL_CLEAR_M = 0.008         # held tool: its bottom runs this high over the support (layout.params.tool_clear_m)
 
 
 def _ext_along(size, yaw_rad, d):
@@ -2049,7 +2255,9 @@ def push_points(s, stance, tool=None, hand=None):
         org = np.asarray(hand, float) - np.asarray(tool["off"], float)          # tool origin (base frame)
         lead_pt = org[:2] + d * _ext_along(tool["size"], math.radians(tool["yaw_b"]), d)
         lead = lead_pt - np.asarray(hand, float)[:2]
-        z = sup + 0.008 + float(tool["off"][2]) + float(tool["bottom_offset"])
+        # how high the tool's bottom runs over the support: 8 mm is right for pushing a box along, but a broom
+        # sweeping 3 mm chips has to touch the table (12-12 TSW-1: the broom passed over every chip)
+        z = sup + float(s.get("tool_clear_m", TOOL_CLEAR_M)) + float(tool["off"][2]) + float(tool["bottom_offset"])
     a0 = np.array([c0[0] - lead[0], c0[1] - lead[1], z])
     a1 = np.array([c1[0] - lead[0], c1[1] - lead[1], z])
     return a0 + [0, 0, PUSH_ABOVE_M], a0, a1, a1 + [0, 0, PUSH_ABOVE_M]
@@ -2130,9 +2338,570 @@ def _plan_push(arm, s, stance, q, log=print):
                   pj["push_stop"] = push_stop_spec(s, stance)
                   uj["lift_from_here"] = float(post[2] - a1[2])
               log(f"[primitives] push {s.get('obj')}: overshoot {ov:.2f} m (closed-loop stop: {ov > 0})")
-              return ([_grip("closed", 4), _jt(approach, "approach"), _jt(path, "push_down", slow=True),
+              return ([_grip("closed", 4, no_grasp=True), _jt(approach, "approach"), _jt(path, "push_down", slow=True),
                        pj, uj, _grip("open", 2)], up[-1])
     raise PlanError(f"push {s.get('obj')}: no IK branch for the push line " + "; ".join(errs[:3]))
+
+
+# ---------------------------------------------------------------------- push to a POSE (PSH-2 / PSH-3, 12-11)
+# Non-prehensile push with an orientation goal. The plan carries ONE "push_pose" work item (footprint, goal pose,
+# stroke budget); oracle_server plans one stroke from the MEASURED object pose (bmkgen/pushing.py), lets the
+# executor run it and comes back to the item - a hand-made open-loop stroke list misses by 10-20 cm, the pusher-
+# slider model is only right in the small. The strokes are also planned here (and in reach_check.push_pose, the
+# host replica) so a layout whose strokes have no IK branch is dropped at s5, not at the reference solution.
+PUSH_POSE_BUDGET = 10
+PUSH_POSE_TRIES = 14       # stroke options the model ranks per re-plan; the first with an IK branch runs
+
+
+def pose_goal_b(s, stance):
+    """goal pose (x, y, yaw rad) of a push_pose step in the stance's base frame"""
+    g = _yaw_to_base(stance, [s["goal"][0], s["goal"][1], s["xyz"][2]])
+    return [float(g[0]), float(g[1]), math.radians(float(s["goal_yaw"]) - float(stance[2]))]
+
+
+def pose_now_b(s, stance):
+    """the object's planned pose in that frame; the hull is relative to the object's AABB centre (what the judge
+    hook measures), so the centre offset of the asset frame is rotated in here"""
+    o = _yaw_to_base(stance, s["xyz"])
+    c = s.get("center_xy") or [0.0, 0.0]
+    yaw = math.radians(float(s["yaw"]) - float(stance[2]))
+    return [float(o[0] + math.cos(yaw) * c[0] - math.sin(yaw) * c[1]),
+            float(o[1] + math.sin(yaw) * c[0] + math.cos(yaw) * c[1]), yaw]
+
+
+def push_pose_spec(s, stance) -> dict:
+    """the work item the executor re-plans from (base frame of `stance`, which it carries for the base drift)"""
+    z = float(s["support_z"]) - BASE_Z_M + min(0.5 * float(s["size"][2]), 0.03) + FINGER_TIP_M
+    return {"obj": s.get("obj"), "goal": pose_goal_b(s, stance), "hull": s["hull"], "poly": s.get("poly") or s["hull"],
+            "centroid": s.get("centroid") or [0.0, 0.0], "c2": float(s["c2"]),
+            "sym_deg": float(s.get("sym_deg") or 360.0), "tol_m": float(s.get("tol_m") or 0.02),
+            "tol_deg": float(s.get("tol_deg") or 8.0), "z": z, "clear": PUSH_CLEAR_M, "above": PUSH_ABOVE_M,
+            "bounds": s.get("bounds"), "reach_box": s.get("reach_box"), "seat": s.get("seat"),
+            "max_stroke_m": s.get("max_stroke_m"), "min_stroke_m": s.get("min_stroke_m"),
+            "nominal": pose_now_b(s, stance),
+            "stance": [float(stance[0]), float(stance[1]), float(stance[2])]}
+
+
+def stroke_stop(spec, stroke):
+    """oracle_server push_stop for one stroke: the object's PREDICTED centre and the push direction, in world.
+
+    Without it the stroke runs its full planned length and the object slides on (12-12 PSH-2: the model's 6 cm
+    stroke moved the block 12 cm, it ended 10 cm past the goal and no contact was reachable any more)."""
+    import numpy as np
+    st = spec.get("stance")
+    if not st or not stroke.get("pose_after"):
+        return None
+    yaw = math.radians(float(st[2]))
+    c, s_ = math.cos(yaw), math.sin(yaw)
+    g = np.asarray(stroke["pose_after"], float)[:2]
+    d = np.asarray(stroke["dir"], float)[:2]
+    d = d / max(1e-9, float(np.linalg.norm(d)))
+    now = np.asarray(stroke.get("pose_before") or [0.0, 0.0, 0.0], float)[:2]
+    if float(np.dot(np.asarray(g, float) - now, d)) < PUSH_STOP_MIN_M:
+        return None          # the stroke mostly turns the object: let it run its planned length
+    return {"obj": spec.get("obj"),
+            "goal": [float(st[0] + c * g[0] - s_ * g[1]), float(st[1] + s_ * g[0] + c * g[1])],
+            "dir": [float(c * d[0] - s_ * d[1]), float(s_ * d[0] + c * d[1])],
+            "tol": PUSH_GOAL_TOL_M}
+
+
+def stroke_points(spec, stroke):
+    """hand points (pre, contact start, contact end, post) of one stroke, base frame"""
+    import numpy as np
+    c = np.asarray(stroke["contact"], float)
+    d = np.asarray(stroke["dir"], float)
+    d = d / max(1e-9, float(np.linalg.norm(d)))
+    z = float(spec["z"])
+    a0 = np.array([c[0] - d[0] * float(spec["clear"]), c[1] - d[1] * float(spec["clear"]), z])
+    a1 = np.array([c[0] + d[0] * float(stroke["len"]), c[1] + d[1] * float(stroke["len"]), z])
+    up = np.array([0.0, 0.0, float(spec["above"])])
+    return a0 + up, a0, a1, a1 + up
+
+
+def plan_strokes(spec, pose_b, n=1):
+    """the next n strokes from pose_b (base frame) with the limit-surface model (bmkgen/pushing.py)"""
+    from . import pushing
+    return pushing.plan(pose_b, spec["goal"], spec.get("poly") or spec["hull"], spec["c2"], spec["centroid"], sym_deg=spec["sym_deg"],
+                        tol_m=spec["tol_m"], tol_deg=spec["tol_deg"], max_strokes=int(n), ok=_pose_ok(spec))
+
+
+def _pose_ok(spec, pose=None):
+    """where the object may end up (spec.bounds, stance frame). Measured as a violation rather than a yes/no, so
+    that an object that has already overshot the box (the real push slides further than the model says) can still
+    be pushed back instead of leaving the planner with no candidate at all."""
+    bb = spec.get("bounds")
+    if not bb:
+        return None
+
+    def viol(p):
+        return (max(0.0, bb[0][0] - p[0], p[0] - bb[1][0]) + max(0.0, bb[0][1] - p[1], p[1] - bb[1][1]))
+    v0 = viol(pose) if pose is not None else 0.0
+    slack = float(spec.get("bounds_slack_m") or BOUNDS_SLACK_M)
+    return lambda p: viol(p) <= v0 + slack
+
+
+def stroke_options(spec, pose_b, n=PUSH_POSE_TRIES):
+    """the n most promising strokes from pose_b, best first (the caller takes the first one its arm can run).
+
+    Strokes whose contact line leaves spec.reach_box (where s5 found the closed fingertips can be put down on this
+    surface) are dropped first: without that the model kept proposing contacts behind the object, out of reach."""
+    from . import pushing
+    lim = pushing.max_useful_len(pose_b, spec["goal"], spec["c2"], spec["sym_deg"])
+    if spec.get("max_stroke_m"):
+        lim = min(lim, float(spec["max_stroke_m"]))
+    opts = pushing.best_strokes(pose_b, spec["goal"], spec.get("poly") or spec["hull"], spec["c2"], spec["centroid"],
+                                sym_deg=spec["sym_deg"], n=int(n) * 3, ok=_pose_ok(spec, pose_b), max_len=lim)
+    rb = spec.get("reach_box")
+    if rb:
+        def inside(xy):
+            return rb[0][0] <= xy[0] <= rb[1][0] and rb[0][1] <= xy[1] <= rb[1][1]
+        keep = []
+        for o in opts:
+            pre, a0, a1, post = stroke_points(spec, o)
+            if inside(a0[:2]) and inside(a1[:2]):
+                keep.append(o)
+        # the box is where s5 measured the fingertips can push; if the object has drifted to where none of its
+        # contacts are inside it, hand the unfiltered list to the IK rather than giving up (12-12 PSH-2)
+        opts = keep or opts
+    if spec.get("min_stroke_m"):      # the seating stroke: press it in, do not nudge it
+        long = [o for o in opts if float(o["len"]) >= float(spec["min_stroke_m"]) - 1e-9]
+        opts = long or opts
+    return opts[:int(n)]
+
+
+def turn_gain(pred, pose, gain: float = 1.0, lo: float = 0.3, hi: float = 4.0):
+    """update the planner's turn gain from one stroke: how many times the model's predicted turn the object
+    actually made. Only a stroke that was meant to turn it says anything, so small predictions are skipped."""
+    try:
+        pb = [float(v) for v in (pred[0] or [])]          # pose before the stroke
+        pa = [float(v) for v in (pred[1] or [])]          # pose the model predicted after it
+    except (TypeError, IndexError, ValueError):
+        return None
+    if len(pb) < 3 or len(pa) < 3 or len(pose) < 3:
+        return None
+    w = lambda d: (d + math.pi) % (2 * math.pi) - math.pi
+    want, got = w(pa[2] - pb[2]), w(float(pose[2]) - pb[2])
+    if abs(want) < math.radians(2.0):
+        return None
+    k = max(lo, min(hi, abs(got) / abs(want)))
+    k = max(lo, min(hi, 0.5 * float(gain) + 0.5 * k))      # half a step at a time: the measurement is noisy
+    return k if abs(k - float(gain)) > 0.02 else None
+
+
+def push_pose_err(spec, pose_b):
+    from . import pushing
+    return pushing.err(pose_b, spec["goal"], spec["sym_deg"])
+
+
+def push_pose_done(spec, pose_b) -> bool:
+    dp, dth = push_pose_err(spec, pose_b)
+    return dp <= float(spec["tol_m"]) and dth <= math.radians(float(spec["tol_deg"]))
+
+
+SEAT_PUSH_M = 0.08           # the stroke that presses the object into the corner (bind.seat)
+
+
+def plan_seat_stroke(arm, spec, q, pose_b, log=print, home=None):
+    """PSH-3: once the strokes have brought the object near the corner, press it in along bind.seat (a unit
+    direction in the stance frame). The walls do the last centimetres and the alignment; the planner's own
+    tolerance is deliberately looser than the judge's."""
+    import numpy as np
+    d = spec.get("seat")
+    if not d:
+        return None
+    d = np.asarray(d, float)[:2]
+    d = d / max(1e-9, float(np.linalg.norm(d)))
+    goal = [float(pose_b[0]) + d[0] * SEAT_PUSH_M, float(pose_b[1]) + d[1] * SEAT_PUSH_M, float(pose_b[2])]
+    sub = dict(spec, goal=goal, tol_m=0.005, tol_deg=2.0, bounds=None, no_stop=True,
+               min_stroke_m=float(spec.get("seat_len_m") or 0.05))
+    log(f"[primitives] push_pose {spec.get('obj')}: seating stroke along {d.round(2).tolist()}")
+    return plan_one_stroke(arm, sub, q, pose_b, log=log, home=home)
+
+
+def plan_one_stroke(arm, spec, q, pose_b, log=print, home=None):
+    """(executor items, arm joints at the end, the stroke) of the next stroke from pose_b; None at the goal.
+
+    The model ranks the strokes; this takes the best one the arm can actually run — behind the object may be out
+    of reach while beside it is not, and giving up on the first stroke would strand the push."""
+    import numpy as np
+    from scipy.spatial.transform import Rotation as R
+    if push_pose_done(spec, pose_b):
+        return None
+    dp, dth = push_pose_err(spec, pose_b)
+    opts = stroke_options(spec, pose_b)
+    if not opts:
+        raise PlanError(f"push_pose {spec.get('obj')}: no stroke gets closer "
+                        f"(off by {dp * 100:.1f} cm, {math.degrees(dth):.0f} deg)")
+    errs = []
+    starts = [(np.asarray(q, float), [])]
+    if home is not None and float(np.abs(np.asarray(home, float) - np.asarray(q, float)).max()) > 1e-6:
+        starts.append((np.asarray(home, float), ["home"]))     # the detour is planned only if a stroke needs it
+    for q0, pre_steps in starts:
+        for oi, stroke in enumerate(opts):
+            pre, a0, a1, post = stroke_points(spec, stroke)
+            d = (a1 - a0)[:2] / max(1e-9, float(np.linalg.norm((a1 - a0)[:2])))
+            for xdir in (d, -d, np.array([-d[1], d[0]]), np.array([d[1], -d[0]])):
+                Rc = frame([0, 0, -1.0], [float(xdir[0]), float(xdir[1]), 0.0])
+                for path in arm.branches(a0, Rc, [pre], q0)[:12]:
+                    try:
+                        approach = arm.interp(q0, path[0])
+                    except PlanError as e:
+                        errs.append(str(e)[:70])
+                        continue
+                    for tw in PUSH_TWIST_DEG:
+                        R1 = R.from_euler("z", tw, degrees=True) * Rc
+                        try:
+                            mv = arm.chain(path[-1], [a0, a1], R1, R0=Rc)
+                            up = arm.chain(mv[-1], [a1, post], R1)
+                        except PlanError as e:
+                            errs.append(f"twist {tw:+.0f}: {e}"[:80])
+                            continue
+                        head = []
+                        if pre_steps:          # back to the home posture first (and only then)
+                            try:
+                                head = [_jt(_detour(arm, arm_pair(arm), np.asarray(q, float), q0), "arm_home")]
+                            except PlanError as e:
+                                errs.append(f"home: {e}"[:70])
+                                continue
+                        log(f"[primitives] push_pose {spec.get('obj')}: stroke {float(stroke['len']):.3f} m "
+                            f"(option {oi + 1}/{len(opts)}{' via home' if pre_steps else ''}; off by "
+                            f"{dp * 100:.1f} cm, {math.degrees(dth):.0f} deg)")
+                        pj, uj = _jt(mv, "push", slow=True), _jt(up, "push_up", slow=True)
+                        stop = None if spec.get("no_stop") else stroke_stop(spec, stroke)
+                        if stop:         # closed loop inside the stroke: stop when the object is where the model
+                            pj["push_stop"] = stop               # says it should be, and lift from there
+                            uj["lift_from_here"] = float(post[2] - a1[2])
+                        return (head + [_jt(approach, "approach"), _jt(path, "push_down", slow=True),
+                                        pj, uj], up[-1], stroke)
+    raise PlanError(f"push_pose {spec.get('obj')}: none of the {len(opts)} stroke options has an IK branch "
+                    + "; ".join(errs[:3]))
+
+
+def _plan_push_pose(arm, s, stance, q, log=print, home=None):
+    """op push_pose -> [grip closed, push_pose item, grip open]. The strokes planned here only prove the layout
+    is feasible (every stroke has an IK branch); the executor plans its own from the measured pose."""
+    spec = push_pose_spec(s, stance)
+    budget = int(s.get("max_strokes") or PUSH_POSE_BUDGET)
+    pose, qq, n = list(spec["nominal"]), q, 0
+    for _ in range(budget):
+        got = plan_one_stroke(arm, spec, qq, pose, log=log, home=home)
+        if got is None:
+            break
+        _, qq, stroke = got
+        pose, n = list(stroke["pose_after"]), n + 1
+    if spec.get("seat"):            # the IK of the seating stroke is part of the layout's feasibility
+        got = plan_seat_stroke(arm, spec, qq, pose, log=log, home=home)
+        if got is not None:
+            _, qq, _ = got
+            n += 1
+    if n == 0 and not push_pose_done(spec, spec["nominal"]):
+        raise PlanError(f"push_pose {s.get('obj')}: no stroke planned")
+    dp, dth = push_pose_err(spec, pose)
+    log(f"[primitives] push_pose {s.get('obj')}: {n} strokes, model leaves {dp * 100:.1f} cm / "
+        f"{math.degrees(dth):.0f} deg (closed loop re-plans each stroke)")
+    return ([_grip("closed", 4), {"kind": "push_pose", "spec": spec, "left": budget, "planned": n},
+             _grip("open", 2)], qq)
+DOOR_PUSH_GAP_DEG = 8.0       # the fingertips start this far (about the hinge) off the door face
+DOOR_PUSH_R = (0.85, 0.65)    # contact radius along the leaf, fraction of hinge->handle: start -> end of the sweep
+DOOR_PUSH_TOP_M = 0.05        # fingertips this far below the door top (the hand stays above the door / cabinet)
+DOOR_PUSH_FACE_M = 0.012      # fingertip half thickness: contact line this far off the face
+DOOR_PUSH_OVER_DEG = 3.0      # close: least sweep past closed (the door seats against its stop); see door_push_points
+JOINT_TRACK_LEAD_SLACK_DEG = 5.0   # mirrors oracle_server.JOINT_TRACK_GAP_DEG: how far the hand may lead the leaf
+# Close: start the arc this far OUTSIDE where the door was planned to be. The executor paces the sweep against the
+# door's measured angle (oracle_server joint_track) and stops on contact, so a lead-in costs nothing when the door
+# is where it was planned - but without it the arc starts exactly at the planned angle, and a door that opened any
+# further sits behind the whole arc and is never touched. 12-13: planned 45 deg + 8 deg gap = arc from 53, and the
+# door had swung to 53.0 - the close spent 2500 s of episode time and never moved it.
+# tried largest first: the lead-in is free when the arm can reach it, and 0 is the old behaviour, so a door the
+# arm can only just reach still plans (12-13: a flat 15 deg made every one of 118 draws fail plan:ik)
+# off by default again. It was added on 12-13 to reach a door that had been knocked to its 106 deg stop, which
+# was the robot's own arm and base hitting the leaf - that is fixed at the source now (s5 nav leaf, arm_home
+# raises), and with the door where the plan put it the lead-in only made the close sweep stall: L3 closed to
+# -0.0 deg before it and stalled at 49 deg after. bind.close_margin_deg still sets one for a door that really
+# does swing past its planned angle.
+DOOR_CLOSE_START_MARGIN_DEG = (0.0,)
+DOOR_PUSH_STEP_DEG = 15.0     # the sweep is a push against a pinned body: coarse steps are enough, and at
+                              # 5 deg with slow pacing a 45 deg sweep cost ~300 s of episode (12-12)
+DOOR_PUSH_UP_M = 0.12
+DOOR_PUSH_BACK_M = 0.03
+
+
+DOOR_CLOSE_TOL_DEG = 3.0      # close: the sweep stops once the door is this near shut (judge: joint_le 5 deg)
+DOOR_PUSH_DZ = (0.0, -0.10, -0.20)    # push heights tried below the handle: a tall door (fridge handle 1.25 m) is
+                                      # easier to sweep lower down, and the arm may not reach the handle height at all
+
+
+def door_push_points(s, stance, dz: float = 0.0):
+    """base-frame hand points of a door push: (pre, start, [arc...], post). The door leaf is modelled as the plane
+    through the hinge axis along hinge->handle; the inner face lies on the axis line, the outer face (handle
+    protrusion - 2 cm) in front of it. open: the fingertips sweep the inner side from from_deg - gap to to_deg; close:
+    the outer side from from_deg + gap to -over."""
+    import numpy as np
+    h = s["handle"]
+    hinge = np.asarray(h["hinge_xy"][:2], float)
+    p = np.asarray(h["pos"][:2], float)
+    sign = float(h.get("sign", 1.0))
+    n = -np.asarray(h["approach"][:2], float)
+    n = n / max(1e-9, float(np.linalg.norm(n)))                    # outward normal of the closed door (world)
+    v = p - hinge
+    bn = float(v @ n)
+    u = v - bn * n
+    W = float(np.linalg.norm(u))
+    if W < 0.1:
+        raise PlanError(f"door push: hinge->handle {W:.2f} m")
+    u = u / W
+    # sign convention of _arc: the hand turns by sign x deg about +z; opening must move the leaf along +n
+    t = np.array([-u[1], u[0]]) * sign
+    if float(t @ n) < 0:
+        raise PlanError("door push: hinge sign does not open the door outwards")
+    t_out = max(0.015, bn - 0.02)
+    face = float(s.get("face_m") or DOOR_PUSH_FACE_M)   # close only: opening already works at the default
+    on_handle = False
+    if s["to"] == "open":
+        off = -DOOR_PUSH_FACE_M
+        a0, a1 = float(s["from_deg"]) - DOOR_PUSH_GAP_DEG, float(s["to_deg"])
+    else:
+        off = t_out + face
+        margin = float(s.get("close_margin_deg", 0.0))
+        on_handle = bool(s.get("on_handle"))
+        # how far past shut the sweep has to end. The executor paces the hand so it never runs more than
+        # JOINT_TRACK_GAP_DEG past the door's MEASURED angle, and the hand leads the leaf by phi, so a hand that
+        # stops at a1 leaves the door at about a1 + phi + gap: with a fixed 3 deg overshoot that floor was 10.5
+        # deg and the arc could not shut the door however long it ran (12-13 L1: door_push 38.6 -> 10.5, not
+        # stalled, and the judge needs 5). Derive it from phi instead of writing one number for every door.
+        r_end_ = W if on_handle else W * DOOR_PUSH_R[1]
+        phi_ = math.degrees(math.atan2(abs(off), max(0.05, r_end_)))
+        over = float(s.get("close_over_deg") or DOOR_PUSH_OVER_DEG)
+        a0, a1 = float(s["from_deg"]) + DOOR_PUSH_GAP_DEG + margin, float(s["to_deg"]) - over
+    # push at the handle height (where a person pushes), never nearer the top of the door than DOOR_PUSH_TOP_M:
+    # a fixed offset below the top is fine on a 0.24 m microwave door but out of reach on a 0.5 m fridge door
+    zc = min(float(h["pos"][2]) + dz, float(s["top_z"]) - DOOR_PUSH_TOP_M) + FINGER_TIP_M
+    if zc < float(s.get("bottom_z", -1e9)) + DOOR_PUSH_TOP_M:
+        raise PlanError(f"door push: {dz:+.2f} m is below the door")
+    k = max(2, int(math.ceil(abs(a1 - a0) / DOOR_PUSH_STEP_DEG)))
+    pts = []
+    for i in range(k + 1):
+        f = i / k
+        ang = math.radians(sign * (a0 + (a1 - a0) * f))
+        c_, s_ = math.cos(ang), math.sin(ang)
+        # closing on the handle: stay out at the handle radius, which is the part of the outer side that sticks
+        # out and can be reached without going around the door (12-12)
+        r = W if on_handle else W * (DOOR_PUSH_R[0] + (DOOR_PUSH_R[1] - DOOR_PUSH_R[0]) * f)
+        q = r * u + off * n
+        w = hinge + np.array([c_ * q[0] - s_ * q[1], s_ * q[0] + c_ * q[1]])
+        pts.append(np.array(_yaw_to_base(stance, [float(w[0]), float(w[1]), zc])))
+    d = pts[-1][:2] - pts[-2][:2]
+    d = d / max(1e-9, float(np.linalg.norm(d)))
+    back = pts[-1] - np.r_[d * DOOR_PUSH_BACK_M, 0.0]
+    post = back + [0, 0, DOOR_PUSH_UP_M]
+    pre = pts[0] + [0, 0, DOOR_PUSH_UP_M]
+    # the fingertips ride `off` clear of the leaf plane, which is itself an angle about the hinge: at the handle
+    # radius this microwave's 4.95 cm offset is 8.3 deg. Without it the executor paces the hand onto the arc angle
+    # the leaf is at and the fingers only graze it (12-12: a whole sweep moved the door 0.4 deg)
+    r_end = W if on_handle else W * DOOR_PUSH_R[1]
+    phi = math.degrees(math.atan2(abs(off), max(0.05, r_end))) * (1.0 if s["to"] != "open" else -1.0)
+    return pre, pts, back, post, (a0, a1, phi)
+
+
+def door_push_dirs(pts):
+    """finger-axis candidates of a door push: along the first sweep segment, against it, across it"""
+    import numpy as np
+    d = pts[1][:2] - pts[0][:2]
+    d = d / max(1e-9, float(np.linalg.norm(d)))
+    return [d, -d, np.array([-d[1], d[0]]), np.array([d[1], -d[0]])]
+
+
+DOOR_CLEAR_M = (0.08, 0.16, 0.24)   # heights above the open leaf's top edge tried for the fold back to home
+
+
+def door_slab(s, stance, deg, margin=0.055):
+    """the leaf's swept wedge as a keep-out volume in the base frame. The door is somewhere in [0, deg] - the arc
+    the handle pull actually achieved varies run to run (12-12: 31, 42, 43 deg on the same plan) - so the arm must
+    stay out of the whole wedge, not just the plane at the planned angle."""
+    import numpy as np
+    h = s["handle"]
+    hinge = np.asarray(h["hinge_xy"][:2], float)
+    pos = np.asarray(h["pos"][:2], float)
+    n = -np.asarray(h["approach"][:2], float)
+    n = n / max(1e-9, float(np.linalg.norm(n)))
+    v = pos - hinge
+    u0 = v - float(v @ n) * n
+    W = float(np.linalg.norm(u0))
+    u0 = u0 / max(1e-9, W)
+    hb = _yaw_to_base(stance, [float(hinge[0]), float(hinge[1]), 0.0])[:2]
+    yaw = math.radians(float(stance[2]))
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    ub = np.array([cy * u0[0] + sy * u0[1], -sy * u0[0] + cy * u0[1]])      # closed direction, base frame
+    z1 = _yaw_to_base(stance, [0.0, 0.0, float(s["top_z"])])[2]
+    z0 = _yaw_to_base(stance, [0.0, 0.0, float(s.get("bottom_z", s["top_z"] - 0.30))])[2]
+    return {"h": np.asarray(hb, float), "u0": ub, "sign": float(h.get("sign", 1.0)),
+            "W": W, "z0": z0, "z1": z1, "m": float(margin), "a_max": float(deg)}
+
+
+def _wedge_front_x(slab, n=13):
+    """the keep-out wedge's nearest edge to the robot (smallest base x it occupies)"""
+    import numpy as np
+    h, u0, sg, W = slab["h"], slab["u0"], slab["sign"], slab["W"]
+    xs = [float(h[0])]
+    for k in range(n + 1):
+        a = math.radians(sg * slab["a_max"] * k / n)
+        c, sn = math.cos(a), math.sin(a)
+        u = np.array([c * u0[0] - sn * u0[1], sn * u0[0] + c * u0[1]])
+        xs.append(float(h[0] + W * u[0]))
+    return min(xs)
+
+
+def _wedge_y_span(slab, n=13):
+    """the keep-out wedge's base-y extent (min, max): the lateral analogue of _wedge_front_x"""
+    import numpy as np
+    h, u0, sg, W = slab["h"], slab["u0"], slab["sign"], slab["W"]
+    ys = [float(h[1])]
+    for k in range(n + 1):
+        a = math.radians(sg * slab["a_max"] * k / n)
+        c, sn = math.cos(a), math.sin(a)
+        u = np.array([c * u0[0] - sn * u0[1], sn * u0[0] + c * u0[1]])
+        ys.append(float(h[1] + W * u[1]))
+    return min(ys), max(ys)
+
+
+DOOR_SIDE_CLEAR_M = 0.10            # lateral standoff beyond the wedge's y extent
+DOOR_FRONT_CLEAR_M = (0.12, 0.20)   # standoff in front of the leaf's nearest edge, tried in order
+DOOR_FRONT_X_MIN = 0.22             # never pull the hand nearer the torso than this
+
+
+def _home_over_door(arm, s, stance, q, home, log=print):
+    """fold the arm back to home WITHOUT crossing the open leaf. Two shapes of route, in order: around the FRONT of
+    the door (back off to a standoff plane nearer the robot than the leaf's free edge, traverse there, then in to
+    home) and OVER its top edge. Every candidate is checked link by link against the swept wedge (Arm.hits_keepout),
+    because a route that cleared the hand still swept the leaf with the forearm (12-12)."""
+    import numpy as np
+    p0, R0 = arm.fk(q)
+    p1, _ = arm.fk(np.asarray(home, float))
+    slab = door_slab(s, stance, float(s["from_deg"]))
+    arm.keepout = slab
+    errs = []
+    try:
+        if arm.hits_keepout([np.asarray(q, float)]):
+            log("[primitives] arm_home: the arm starts inside the door's wedge (it must back out first)")
+        if arm.hits_keepout([np.asarray(home, float)]):
+            log("[primitives] arm_home: HOME itself is inside the door's wedge - no fold can clear it")
+        xf = _wedge_front_x(slab)
+        for d in DOOR_FRONT_CLEAR_M:                  # around the front of the leaf
+            xs = max(DOOR_FRONT_X_MIN, xf - d)
+            pts = [np.asarray(p0, float), np.array([xs, p0[1], p0[2]]),
+                   np.array([xs, p1[1], p1[2]]), np.asarray(p1, float)]
+            try:
+                route = arm.chain(q, pts, R0)
+                out = _jt(route + arm.interp(route[-1], home), "arm_home")
+                log(f"[primitives] arm_home: around the front of the door at x {xs:.2f} m")
+                return out
+            except PlanError as e:
+                errs.append(f"front {xs:.2f}: {e}"[:90])
+        z_top = _yaw_to_base(stance, [0.0, 0.0, float(s["top_z"])])[2]
+        for dz in DOOR_CLEAR_M:                       # over the top edge
+            zt = z_top + dz
+            pts = [np.asarray(p0, float)]
+            if float(p0[2]) < zt:
+                pts.append(np.array([p0[0], p0[1], zt]))
+            pts.append(np.array([p1[0], p1[1], max(zt, float(p1[2]))]))
+            try:
+                route = arm.chain(q, pts, R0)
+                out = _jt(route + arm.interp(route[-1], home), "arm_home")
+                log(f"[primitives] arm_home: over the door, +{dz:.2f} m above its top edge")
+                return out
+            except PlanError as e:
+                errs.append(f"over +{dz:.2f}: {e}"[:90])
+        # 3) retract, THEN fold. The two routes above walk the hand to home's POSITION keeping the current wrist
+        # orientation and turn it there, and that turn is a joint-space move at full stretch: 12-13 L2 failed every
+        # over-the-top height with "joint interpolation crosses the open door", not on the arc itself. Folding from
+        # the retracted pose instead never puts the hand next to the leaf while the elbow swings.
+        for xs in sorted({max(DOOR_FRONT_X_MIN, xf - d) for d in DOOR_FRONT_CLEAR_M}):
+            pts = [np.asarray(p0, float), np.array([xs, p0[1], p0[2]])]
+            try:
+                route = arm.chain(q, pts, R0)
+                out = _jt(route + arm.interp(route[-1], home), "arm_home")
+                log(f"[primitives] arm_home: retract to x {xs:.2f} m, then fold")
+                return out
+            except PlanError as e:
+                errs.append(f"retract {xs:.2f}: {e}"[:90])
+        # 4) around the hinge side: the lateral analogue of route 1, for a leaf that blocks the way back but
+        # leaves the other side of the appliance free
+        y0_, y1_ = _wedge_y_span(slab)
+        for ys_ in sorted({y0_ - DOOR_SIDE_CLEAR_M, y1_ + DOOR_SIDE_CLEAR_M},
+                          key=lambda v: abs(v - float(p1[1]))):
+            pts = [np.asarray(p0, float), np.array([p0[0], ys_, p0[2]]),
+                   np.array([p1[0], ys_, p1[2]]), np.asarray(p1, float)]
+            try:
+                route = arm.chain(q, pts, R0)
+                out = _jt(route + arm.interp(route[-1], home), "arm_home")
+                log(f"[primitives] arm_home: around the hinge side at y {ys_:.2f} m")
+                return out
+            except PlanError as e:
+                errs.append(f"side {ys_:.2f}: {e}"[:90])
+        try:
+            out = _jt(arm.interp(q, home), "arm_home")
+            log("[primitives] arm_home: the plain fold clears the open door")
+            return out
+        except PlanError as e:
+            errs.append(f"plain: {e}"[:90])
+    finally:
+        arm.keepout = None
+    # folding through the leaf anyway was the old behaviour and it produced reference solutions that knocked the
+    # door open and then could not close it: 12-13 L2 arm_home 44 -> 76 deg and the drive to the shut stance
+    # 76 -> 106 (its 110 deg stop), after which the close swept 62 calls at the planned 45 deg and never touched
+    # the door. A layout whose fold cannot clear the open door is not a layout - let s5 reject it and draw another.
+    raise PlanError("arm home: no route clears the open door (" + "; ".join(errs[:9]) + ")")
+
+
+def _plan_door_push(arm, s, stance, q, log=print):
+    """closed fingertips down beside the door, swept along the door arc, backed off and lifted"""
+    from scipy.spatial.transform import Rotation as R
+    errs = []
+    # the close lead-in, widest first: starting the arc outside where the door was planned to be is free when
+    # the arm can reach it, and the executor's angle pacing then closes in on wherever the door actually is
+    # (lead-in, overshoot): the derived overshoot first, the old fixed one as a fallback so a door whose longer
+    # sweep has no IK still plans (it just cannot be shut as far)
+    _tries = ([(float(m), None) for m in (s.get("close_margins") or [0.0])]
+              if s["to"] != "open" else [(0.0, None)])
+    for _m, _ov in _tries:
+     s_ = dict(s, close_margin_deg=float(_m), **({} if _ov is None else {"close_over_deg": float(_ov)}))
+     for dz in DOOR_PUSH_DZ:
+       try:
+         pre, pts, back, post, (_a0, _a1, _phi) = door_push_points(s_, stance, dz)
+       except PlanError as e:
+         errs.append(str(e)[:80])
+         continue
+       for xdir in door_push_dirs(pts):
+         Rc = frame([0, 0, -1.0], [float(xdir[0]), float(xdir[1]), 0.0])
+         for path in arm.branches(pts[0], Rc, [pre], q)[:24]:
+                   try:
+                       approach = arm.interp(q, path[0])
+                   except PlanError as e:
+                       errs.append(str(e)[:80])
+                       continue
+                   for tw in PUSH_TWIST_DEG:
+                       R1 = R.from_euler("z", tw, degrees=True) * Rc
+                       try:
+                           mv = arm.chain(path[-1], pts, R1, R0=Rc)
+                           up = arm.chain(mv[-1], [pts[-1], back, post], R1)
+                       except PlanError as e:
+                           errs.append(f"twist {tw:+.0f}: {e}"[:90])
+                           continue
+                       log(f"[primitives] door push {s['to']} {dz:+.2f} m: {s['from_deg']:.0f} -> {s['to_deg']:.0f} deg, twist {tw:+.0f}")
+                       dpj = _jt(mv, "door_push")
+                       if s["to"] != "open" and s.get("obj"):
+                           # closed loop (oracle_server joint_track): the sweep is paced against the door's own angle
+                           # and stops when it is shut. Open loop, the arc either overshot into the leaf or stopped
+                           # short of the judged 5 deg, because the door does not follow the planned angle (12-12)
+                           dpj["joint_track"] = {"joint": f"{s['obj']}.door", "alt": f"{s['obj']}.joint0",
+                                                 "a0": _a0, "a1": _a1, "phi": _phi,
+                                                 "to": float(s["to_deg"]), "tol": DOOR_CLOSE_TOL_DEG}
+                       uj = _jt(up, "push_up")
+                       if dpj.get("joint_track"):     # the sweep may stop anywhere along the arc: retreat from there
+                           uj["lift_from_here"] = DOOR_PUSH_UP_M
+                       return ([_grip("closed", 4, no_grasp=True), _jt(approach, "approach"), _jt(path, "push_down", slow=True),
+                                dpj, uj, _grip("open", 2)], up[-1])
+    raise PlanError(f"door push {s['to']}: no IK branch for the door sweep: " + "; ".join(errs[:3]))
 
 
 def expand(plan: dict, log=print) -> List[dict]:
@@ -2155,13 +2924,40 @@ def expand(plan: dict, log=print) -> List[dict]:
     while i < len(steps):
         s = steps[i]
         if s["op"] == "navigate":
+            # art_put_close: fold the arm in BEFORE driving back to the door. 12-12: the arm was carried to the
+            # shut stance still stretched out over the table from the load, and it swept the open door from 41 deg
+            # to its 105 deg stop on the way - the closing step then had nothing left to push
+            nxt = next((x for x in steps[i + 1:] if x["op"] not in ("grip", "release")), None)
+            # door_push OR grasp_handle: both are how the chain shuts the door, so both mean the leaf is open on
+            # this drive. 12-13: with close_push false the next op is grasp_handle, the fold was skipped, and the
+            # arm was carried stretched out to the shut stance - drive 34 -> 105 deg, the door's stop, again
+            if nxt is not None and nxt["op"] in ("door_push", "grasp_handle") and np.abs(q - home).max() > 1e-3:
+                out.append(_home_over_door(arm, nxt, stance, q, home, log))
+                q = home.copy()
             out += [_drive(w, 0.03) for w in s["path"]]
             out[-1]["tol"] = 0.015
             stance = list(s["path"][-1])
             i += 1
             continue
+        if s["op"] == "door_push":            # art_put_close: fingertip door swing (no grasp)
+            # arm home before and after: the joint move from the door / cavity posture straight to the next target
+            # swept the arm through the open door and knocked the microwave off (12-10 BMK-1 L2 sim, L1 stalled)
+            if np.abs(q - home).max() > 1e-3:
+                out.append(_home_over_door(arm, s, stance, q, home, log))
+                q = home.copy()
+            block, q = _plan_door_push(arm, s, stance, q, log)
+            out += block
+            out.append(_jt(arm.interp(q, home), "arm_home"))     # the door is shut now: nothing to clear
+            q = home.copy()
+            i += 1
+            continue
         if s["op"] == "push":                 # capability templates: closed-gripper fingertip push (no grasp)
             block, q = _plan_push(arm, s, stance, q, log)
+            out += block
+            i += 1
+            continue
+        if s["op"] == "push_pose":            # NPH push to a pose: closed loop, one stroke per re-plan (12-11)
+            block, q = _plan_push_pose(arm, s, stance, q, log, home=home)
             out += block
             i += 1
             continue
@@ -2173,6 +2969,26 @@ def expand(plan: dict, log=print) -> List[dict]:
             block, stance, q = _plan_cloth(plan, s, stance, q, home, log)
             out += block
             i += 1
+            continue
+        if s["op"] == "hold_pan":             # BIM-2: the left hand lifts the pan out past the table edge and
+            from .bim2 import plan_hold_pan   # holds it there; every step after this one is a right-arm step
+            block, q = plan_hold_pan(plan, s, stance, q, home, log)
+            out += block
+            i += 1
+            continue
+        if s["op"] == "hold_steady":          # BIM-1 / BIM-3: one hand holds, the other inserts / caps (bim2)
+            j = next((k for k in range(i + 1, len(steps)) if steps[k]["op"] == "release_assist"), len(steps) - 1)
+            from .bim2 import plan_assist
+            block, stance, q = plan_assist(plan, steps[i:j + 1], stance, q, home, log)
+            out += block
+            i = j + 1
+            continue
+        if s["op"] == "handover":             # BIM-4: right hand -> left hand -> container (bim2.plan_handover)
+            j = next((k for k in range(i + 1, len(steps)) if steps[k]["op"] == "release_hand"), len(steps) - 1)
+            from .bim2 import plan_handover
+            block, stance, q = plan_handover(plan, steps[i:j + 1], stance, q, home, log)
+            out += block
+            i = j + 1
             continue
         if s["op"] == "grasp2":               # BIM box: both hands pinch, lift, strafe, lower, release (_plan_bimanual)
             j = next((k for k in range(i + 1, len(steps)) if steps[k]["op"] == "release2"), len(steps) - 1)
@@ -2219,8 +3035,12 @@ def _jt(traj, name, slow=False, fix=None, tol=None):
     return d
 
 
-def _grip(g, n):
-    return {"kind": "grip", "grip": g, "n": n}
+def _grip(g, n, no_grasp: bool = False):
+    """no_grasp: the hand closes on purpose while holding nothing (a fingertip push). The oracle arms its
+    abort-on-miss watcher on any closed gripper while a grasp object is set, so without this flag a push
+    that follows a grasp cuts the plan - which is what ended every close of BMK-1 on 12-12, three
+    checkpoints in."""
+    return {"kind": "grip", "grip": g, "n": n, **({"no_grasp": True} if no_grasp else {})}
 
 
 def _hand_side(cands, size, sup):
@@ -2581,6 +3401,8 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
             elif op == "transit":
                 t = np.array(_yaw_to_base(stance, s["target"]))
                 dst = np.array([t[0], t[1], hand[2]])
+                if s.get("obj_center"):
+                    dst[:2] += np.asarray(off, float)[:2]
                 seg = arm.chain(q, [hand, dst], Rc)
                 out.append(_jt(seg, "transit", slow=True))
                 q, hand = seg[-1], dst
@@ -2694,6 +3516,13 @@ def _try_block(arm, block, stance, q, g, Rc, pre, path, gstep, strict=False, log
                 seg = arm.chain(q, pts, Rc)
                 down = arm.chain(seg[-1], [above, gd], Rc)
                 out += [_jt(seg, "above", slow=True), _jt(down, "down", slow=True)]
+                if s.get("ref"):            # oracle_server place_fix: shifted by the reference object's measured offset
+                    rq = Rc.as_quat().tolist()
+                    rf = {"obj": s["ref"]["obj"], "xy": [float(v) for v in s["ref"]["xy"]], "R": rq}
+                    if s["ref"].get("held"):    # the held item's own in-hand shift too (12-10 ST-1 L3: 4 cm, on the rim)
+                        rf.update(held=s["ref"]["held"], held_xy=[float(v) for v in s["ref"]["held_xy"]])
+                    out[-2]["place_fix"] = dict(rf, pts=[[float(v) for v in p] for p in pts], keep_first=True)
+                    out[-1]["place_fix"] = dict(rf, pts=[[float(v) for v in above], [float(v) for v in gd]], keep_first=False)
                 from . import dexhand
                 if dexhand.ACTIVE not in (None, "gripper"):
                     # oracle_server: stop lowering when the item touches down (2-point pinch: it pivots when pressed)

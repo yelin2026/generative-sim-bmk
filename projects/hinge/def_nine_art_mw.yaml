@@ -1,0 +1,41 @@
+# 9 类 x 3 BMK（12-04），铰链类 ART-2：打开微波炉门（Kosmo 茶室 + Kosmo 微波炉，门角 >= 60 deg），5 个 layout
+name: def_nine_art_mw
+out: "{assets_root}/bmkgen_out/20261210_hinge/def_nine_art_mw"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/background/kosmo_appliances/scene.usda"
+  collision_usd: "{assets_root}/background/kosmo_appliances/collision.usdc"
+  genie_scene_dir: background/kosmo_appliances/genie_g2
+  provided: {scene_meta: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s2_scene/scene_meta.json"}
+assets:
+  - {id: microwave, path: "{assets_root}/background/kosmo_appliances/assets/microwave/asset.usda",
+     provided: {annotation: {category: microwave, name_zh: 微波炉, aliases: [microwave, microwave oven]}}}
+  - {id: orange, path: "{assets_root}/background/kosmo_appliances/assets/fruit/orange/orange.usd"}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+  # left arm: the hinge is left of the handle, the door swings towards the robot's left; the right arm cannot turn the
+  # hand with the door (s5 sweep 12-05: 0 of 45 stances), the left arm can with the handle ahead of the base centre
+  arm: left
+tasks:
+  templates: [open_articulated]
+  require_mobile_share: 0.0
+  max_tasks: 1
+layout: {per_task: 6, min_layouts: 5, n_try: 1500}
+physics: {host: gpu8b}
+accept: {oracle: {port_base: 22100}}
+llm: {enabled: true, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "ART-2 开微波炉"}    # BMK code + name in the bmk-report (the task card has none)

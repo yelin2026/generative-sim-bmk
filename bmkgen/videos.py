@@ -37,6 +37,11 @@ REPO = Path(__file__).resolve().parents[1]
 VIDEO = "bmkgen_video.mp4"
 
 
+def _t(base: int) -> int:
+    """ssh / scp budget, stretched by BMKGEN_LINK_SLOW when the workstation's WAN link is crawling (12-13)"""
+    return int(base * float(os.environ.get('BMKGEN_LINK_SLOW') or 1))
+
+
 def _runs(summary: dict) -> list:
     r = summary.get("runs") or []
     if isinstance(r, str):
@@ -134,14 +139,14 @@ def _hostenv_cmd(ctx, jf: Path, stamp: str, log=print, slot: int = 0):
     tag = re.sub(r"[^A-Za-z0-9_-]", "_", str(ctx.p.name))
     code = f"{h['tmp_root']}/bmkgen_videos_{stamp}_{tag}_{os.getpid()}"
     rj = f"{code}/{jf.name}"
-    subprocess.run(["ssh", h["ssh"], f"mkdir -p {code}"], check=True, timeout=120)
+    subprocess.run(["ssh", h["ssh"], f"mkdir -p {code}"], check=True, timeout=_t(120))
     subprocess.run(["rsync", "-a", "--exclude", "__pycache__", "--exclude", ".git", str(REPO / "bmkgen"), str(REPO / "tools")]
                    + ([str(REPO / "robots")] if (REPO / "robots").is_dir() else []) + [f"{h['ssh']}:{code}/"],
-                   check=True, timeout=600)    # robots/: robot plugin submodules (bmkgen/robot_api.py)
-    subprocess.run(["scp", "-q", str(jf), f"{h['ssh']}:{rj}"], check=True, timeout=120)
+                   check=True, timeout=_t(600))    # robots/: robot plugin submodules (bmkgen/robot_api.py)
+    subprocess.run(["scp", "-q", str(jf), f"{h['ssh']}:{rj}"], check=True, timeout=_t(120))
     gpus = [str(g) for g in h.get("gpus") or [0] if str(g) not in {str(x) for x in h.get("forbidden_gpus") or []}]
     q = subprocess.run(["ssh", h["ssh"], "nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits"],
-                       capture_output=True, text=True, timeout=120)
+                       capture_output=True, text=True, timeout=_t(120))
     used = {ln.split(",")[0].strip(): float(ln.split(",")[1]) for ln in q.stdout.splitlines() if "," in ln}
     # job `slot` takes the slot-th least used GPU (round robin): the usage is read before the jobs load, so a plain
     # min() put every parallel job on the same GPU (12-10 rd_tabletop: 4 jobs on gpu4 GPU 3, 3 hit the 3600 s timeout)
@@ -149,13 +154,19 @@ def _hostenv_cmd(ctx, jf: Path, stamp: str, log=print, slot: int = 0):
     gpu = order[slot % len(order)] if order else "0"
     genie = f"{h['genie_versions']}/{vid}"
     log(f"videos: {name} (hostenv) GPU {gpu}, genie {genie}")
-    return ["ssh", h["ssh"], f"cd {code} && BMKGEN_GENIE_ROOT={genie} CUDA_VISIBLE_DEVICES={gpu} "
+    views = os.environ.get("BMKGEN_VIDEO_VIEWS") or ""
+    vpre = f"BMKGEN_VIDEO_VIEWS={views} " if views else ""      # forwarded to the host job (12-13)
+    return ["ssh", h["ssh"], f"cd {code} && BMKGEN_GENIE_ROOT={genie} CUDA_VISIBLE_DEVICES={gpu} {vpre}"
                              f"{h['isaac_python']} -m bmkgen.render_replay {rj}"], h
 
 
 def _fetch_back(h: dict, rows: List[dict], log=print) -> int:
     """copy the videos (+ receipts) a hostenv job wrote under the host's assets root back to the workstation run dirs"""
-    n = 0
+    # one file per rsync, several at once: the cloud -> workstation direction is per-flow limited (measured
+    # 12-14 pulling 16 MB from mm-dev4: 21.2 KB/s on one stream, 67.9 on four, 112.1 on eight), so a batch of
+    # videos comes back about as many times faster as there are files. A single large .mp4 is still one
+    # stream - rsync cannot split a file. --partial so a transfer that times out resumes.
+    pairs = []
     for r in rows:
         ws = str(r["video"])
         remote = next((hp + ws[len(wp):] for wp, hp in (h.get("path_map") or []) if ws.startswith(wp)), None)
@@ -164,8 +175,22 @@ def _fetch_back(h: dict, rows: List[dict], log=print) -> int:
         for suf in (".mp4", ".json"):
             src, dst = remote[: -len(".mp4")] + suf, ws[: -len(".mp4")] + suf
             Path(dst).parent.mkdir(parents=True, exist_ok=True)
-            rc = subprocess.run(["rsync", "-a", f"{h['ssh']}:{src}", dst], capture_output=True, text=True, timeout=600).returncode
-            n += int(rc == 0 and suf == ".mp4")
+            pairs.append((src, dst, suf))
+
+    def one(pair):
+        src, dst, suf = pair
+        rc = subprocess.run(["rsync", "-a", "--partial", "--timeout=600", f"{h['ssh']}:{src}", dst],
+                            capture_output=True, text=True,
+                            timeout=int(os.environ.get("BMKGEN_PULL_TIMEOUT") or 1800)).returncode
+        return int(rc == 0 and suf == ".mp4")
+
+    streams = max(1, int(os.environ.get("BMKGEN_RSYNC_STREAMS") or 4))
+    if pairs and streams > 1:
+        import concurrent.futures as _cf
+        with _cf.ThreadPoolExecutor(max_workers=min(streams, len(pairs))) as ex:
+            n = sum(ex.map(one, pairs))
+    else:
+        n = sum(one(x) for x in pairs)
     log(f"videos: fetched {n}/{len(rows)} video(s) back from {h.get('ssh')}")
     return n
 
@@ -198,6 +223,7 @@ def _pull_states(rows: List[dict], log=print) -> int:
 
 
 def render(ctx, rows: List[dict], project_json: Path, speed: float, fps: int, size, parallel: int, force: bool,
+           title_bar: bool = True,
            log=print) -> dict:
     """launch the render jobs (local container / 8-GPU host) and wait for them"""
     jobs_dir = ctx.out / "videos" / "_jobs"
@@ -211,6 +237,7 @@ def render(ctx, rows: List[dict], project_json: Path, speed: float, fps: int, si
             continue
         for k, chunk in enumerate(_chunks(rs, parallel if where == "remote" else 1)):
             job = {"episodes": [{"hook": ctx.ctr(r["hook"]), "out": ctx.ctr(r["video"]), "title": title(r),
+                                 "title_bar": title_bar,
                                  "task": r["genie_task"], "out_root": ctx.ctr(str(ctx.out))} for r in chunk],
                    "speed": speed, "fps": fps, "size": list(size), "force": force}
             jf = jobs_dir / f"{stamp}_{where}_{k}.json"
@@ -310,6 +337,8 @@ def main(argv=None) -> int:
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--pick", help="json file {task: [layout, ...]}: only these layouts (accept: the BMK's layouts)")
     ap.add_argument("--speed", type=float, default=2.0)
+    ap.add_argument("--no-title-bar", dest="title_bar", action="store_false",
+                    help="no debug bar burnt into the frame (the video a person watches)")
     ap.add_argument("--fps", type=int, default=20)
     ap.add_argument("--size", type=int, nargs=2, default=[960, 720])
     ap.add_argument("--parallel", type=int, default=4)
@@ -339,7 +368,7 @@ def main(argv=None) -> int:
         if not pj.exists():          # written by local Isaac stages only; every Isaac stage ran remote (12-01 mk_store)
             pj.write_text(json.dumps(ctx.p.raw, ensure_ascii=False, indent=1, default=str))
             print(f"videos: wrote {pj} (no local Isaac stage had written it)")
-        res = render(ctx, rows, pj, a.speed, a.fps, a.size, a.parallel, a.force)
+        res = render(ctx, rows, pj, a.speed, a.fps, a.size, a.parallel, a.force, a.title_bar)
         print(f"videos: {json.dumps(res)}")
         rc = 0 if all(v == 0 for v in res["jobs"].values()) else 1
     idx = write_index(ctx, rows)

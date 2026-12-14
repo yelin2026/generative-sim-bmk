@@ -912,7 +912,8 @@ def run_capability(ctx, assets, scene, card, cfg) -> dict:
             b["t0_keep"] = C.T0_KEEP[t]
         name_zh = e.get("name_zh") or f"{C.NAME_ZH.get(tp['caps'][0], tp['caps'][0])}：{zh[0]}"
         spec = TaskSpec(task_id=task_id, template=t, name_zh=name_zh, instructions_zh=zh, instructions_en=en, bindings=b,
-                        skills=list(tp["skills"]), capabilities=caps, requires_mobile=mobile, t_max_s=float(tp["t_max"]),
+                        skills=list(tp["skills"]), capabilities=caps, requires_mobile=mobile,
+                        t_max_s=float(e.get("t_max") or tp["t_max"]),
                         t_hold_s=rules.T_HOLD_S,
                         source={"selection": "project (tasks.capability)", "instructions": "project", "card": "code (cap_tasks)",
                                 "t_max": "default (s9 recalibrates from the oracle: x T_MAX_FACTOR)"})
