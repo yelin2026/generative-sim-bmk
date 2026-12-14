@@ -709,7 +709,12 @@ open(f, \"w\").write(txt)
     # -i + a count in the log: an eval-code change that silently fails to reach the sim host (the hook the
     # episodes load lives in this mirror, inside the genie version dir) used to be invisible (12-11:
     # a judge fix stayed on the workstation and the batch ran the old hook)
-    MSENT=$("${RSYNC[@]}" -a $SHARED_DEL --force -i -e "$RSH" --exclude=/out --exclude=/.git --exclude=__pycache__ --exclude='._*' "$WS_MIRROR/" "$P:$P_MIRROR/" | grep -c '^[<>ch]' || true)
+    # rsync's own exit code must stop the run: `| grep -c ... || true` used to swallow a failed mirror sync too
+    MLOG=$(mktemp "${TMPDIR:-/tmp}/bmk_mirror.XXXXXX")
+    "${RSYNC[@]}" -a $SHARED_DEL --force -i -e "$RSH" --exclude=/out --exclude=/.git --exclude=__pycache__ --exclude='._*' "$WS_MIRROR/" "$P:$P_MIRROR/" > "$MLOG" \
+      || { rc=$?; log "bmk mirror sync FAILED (rsync rc $rc)"; rm -f "$MLOG"; exit "$rc"; }
+    MSENT=$(grep -c '^[<>ch]' "$MLOG" || true)
+    rm -f "$MLOG"
     log "bmk mirror -> $P_MIRROR ($MSENT file(s) sent)"
   fi
   # rsync --chown above already writes the out dir as uid 1234: concurrent slots re-syncing the same task dir used to

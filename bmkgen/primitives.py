@@ -2932,6 +2932,15 @@ def expand(plan: dict, log=print) -> List[dict]:
             # this drive. 12-13: with close_push false the next op is grasp_handle, the fold was skipped, and the
             # arm was carried stretched out to the shut stance - drive 34 -> 105 deg, the door's stop, again
             if nxt is not None and nxt["op"] in ("door_push", "grasp_handle") and np.abs(q - home).max() > 1e-3:
+                if nxt["op"] == "grasp_handle":
+                    # a re-grasp step carries no door slab (top_z / from_deg) and its handle is already turned to
+                    # the open angle; door_slab wants the CLOSED handle, so build the slab from the first grasp
+                    # (12-14 review: this branch raised KeyError 'from_deg' on every close_push false plan)
+                    g0 = next((x for x in steps if x["op"] == "grasp_handle" and not x["handle"].get("reopen")), nxt)
+                    fj = next((x for x in steps if x["op"] == "follow_joint"), {})
+                    bz = float(g0["xyz"][2]) - float(g0["bottom_offset"])
+                    nxt = dict(g0, top_z=bz + float(g0["size"][2]), bottom_z=bz,
+                               from_deg=float(fj.get("open_deg", 70.0)))
                 out.append(_home_over_door(arm, nxt, stance, q, home, log))
                 q = home.copy()
             out += [_drive(w, 0.03) for w in s["path"]]
