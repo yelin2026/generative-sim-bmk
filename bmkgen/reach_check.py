@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import fcntl
 import json
 import os
 import subprocess
@@ -32,7 +33,22 @@ PLAN_TIMEOUT_S = float(os.environ.get("BMKGEN_PLAN_TIMEOUT_S") or 300)
                                    # recheck: median 8 s, max 143 s over 211 plans, one plan ran > 8 min (a layout the
                                    # oracle would also spend that long planning in s8); 0 = no limit. Project
                                    # layout.plan_timeout_s / env BMKGEN_PLAN_TIMEOUT_S / --plan-timeout override it
-LAZY_CARRY = os.environ.get("BMKGEN_LAZY_CARRY", "1") != "0"   # HostPlanner: strict carry pass evaluated lazily in cost order (_block_lazy)
+LAZY_CARRY = os.environ.get("BMKGEN_LAZY_CARRY", "1") != "0"
+SEED_CALIB = os.environ.get("BMKGEN_SEED_CALIB") or ""
+SEED_LIB_N = 30000                # layout.ik_seed_lib: FK sample library of one arm (irm._library; ~1 s to build)
+SEED_RAND = int(os.environ.get("BMKGEN_IK_SEED_RAND") or 0)   # uniform random seeds kept alongside the library ones.
+# Measured on kosmo_teahouse (235 accepted layouts + 563 rejected draws, 12-12), against the 240 random seeds:
+#   lib 96            verdicts 786/798, 4 accept->reject, 8 reject->accept, plan-check CPU 1314 -> 713 s (x1.8)
+#   lib 96 + rand 48  verdicts 789/798, 2 accept->reject, 7 reject->accept, plan-check CPU 1314 -> 1044 s (x1.3)
+# The random seeds buy two of the four back for half the saving, so they are off; raise ik_seed_rand where a layout
+# that s5 accepts is expensive to lose (the flips are a different branch set, not a different judgement).
+SEED_GATE_M = 0.0                 # ... and an optional gate on the nearest library pose (0 = off): a grasp candidate
+                                  # with no library configuration within this (position [m] + 0.15 x approach /
+                                  # x-axis, the irm._feature metric) would be out of the arm's workspace. Measured
+                                  # 12-12 on nine_art_mw: the metric barely separates (reachable candidates
+                                  # 0.065-0.136, unreachable 0.058-0.163 at SEED_LIB_N), so a safe gate (0.15) drops
+                                  # only 8 % of the unreachable ones and buys no measurable time - off by default.
+                                  # bmkgen/irm.py (a real reachability map, built per card) is the tool for that job   # HostPlanner: strict carry pass evaluated lazily in cost order (_block_lazy)
 
 
 # ----------------------------------------------------------------------------- host: plans
@@ -112,7 +128,7 @@ class HostPlanner:
     the oracle's strict pass would find a branch (fewer than CARRY_STRICT_BRANCHES clearance failures before it)."""
 
     def __init__(self, card, arm: str, body_state, init_arm, n_seeds: int = 240, scene=None, lazy_carry: bool = LAZY_CARRY,
-                 precheck: bool = False):
+                 precheck: bool = False, seed_lib: int = 0, seed_gate_m: float = SEED_GATE_M, seed_rand: int = SEED_RAND):
         import numpy as np
         from . import kin, primitives as PR, rules
         self.np, self.PR = np, PR
@@ -122,6 +138,14 @@ class HostPlanner:
         self._trackers = {}
         self.T, self.home = self.tracker(side)
         self.n_seeds = n_seeds
+        # layout.ik_seed_lib: k nearest configurations of an FK sample library instead of n_seeds uniform random
+        # seeds per grasp candidate (bmkgen/irm.py builds the IRM the same way), and the unreachable-target gate
+        # that comes free with the same query (see lib_seeds)
+        self.seed_lib = int(seed_lib or 0)
+        self.seed_gate = float(seed_gate_m)
+        self.seed_rand = int(seed_rand)
+        self._seed_libs = {}
+        self.seed_stats = {"targets": 0, "gated": 0, "rows": 0, "rows_random": 0}
         # drive clearance (s5, arm-aware nav): scene = primitives.SceneCloud of the static colliders. Every drive leg
         # sweeps base box + both arms (+ the held object) along primitives.drive_poses: empty legs at the current
         # posture, carry legs at the carry pose primitives._try_block would pick (its strict pass, emulated per branch)
@@ -223,6 +247,56 @@ class HostPlanner:
             T = kin.PoseTracker(ch, a.arm_joints, body, margin=PR.JOINT_MARGIN, keepout=[ko])
             self._trackers[side] = (T, self.init_arm[7:14] if side == "right" else self.init_arm[0:7])
         return self._trackers[side]
+
+    # ------------------------------------------------------------------ seed library (layout.ik_seed_lib)
+    def seed_tree(self, side: str):
+        """(library configurations (m, chain.n), cKDTree of their pose features) of one arm - built once per process
+        (~1 s for SEED_LIB_N rows); build it before a worker pool forks and the children share it copy-on-write"""
+        if side not in self._seed_libs:
+            from scipy.spatial import cKDTree
+            from .irm import _library
+            T, _ = self.tracker(side)
+            Q, f = _library(T, SEED_LIB_N, self.np.random.default_rng(0))
+            self._seed_libs[side] = (Q, cKDTree(f))
+        return self._seed_libs[side]
+
+    def lib_seeds(self, side, G, R, k: int):
+        """nearest library configurations as IK seeds for the targets (G (n,3), R (n,3,3)) of one arm.
+        -> (Q0 (m, chain.n) full chain rows, tid (m,) target of each row, reach (n,) bool, d0 (n,) nearest feature
+        distance). reach is the free unreachable-target gate: no library configuration within seed_gate of the
+        target pose means the arm cannot be there at all, so its rows are dropped before the IK runs."""
+        np = self.np
+        Q, tree = self.seed_tree(side)
+        feat = np.concatenate([np.asarray(G, float), 0.15 * R[:, :, 2], 0.15 * R[:, :, 0]], 1)
+        d, nn = tree.query(feat, k=k)
+        d = np.atleast_2d(d.reshape(len(feat), -1))
+        nn = np.atleast_2d(nn.reshape(len(feat), -1))
+        d0 = d[:, 0]
+        reach = d0 <= self.seed_gate if self.seed_gate > 0 else np.ones(len(d0), bool)
+        self.seed_stats["targets"] += len(feat)
+        self.seed_stats["gated"] += int((~reach).sum())
+        tid = np.repeat(np.nonzero(reach)[0], k)
+        Q0 = Q[nn[reach].reshape(-1)] if reach.any() else np.zeros((0, Q.shape[1]))
+        self.seed_stats["rows"] += len(Q0)
+        return Q0, tid, reach, d0
+
+    def _calib(self, cands, cid, alive):
+        """BMKGEN_SEED_CALIB=<file>: one json line per grasp candidate with its nearest library distance and whether
+        the planner's own random seeds found a branch there - the data the seed gate is set from"""
+        np = self.np
+        try:
+            G = np.asarray([c[0] for c in cands], float)
+            R = np.asarray([c[1].as_matrix() for c in cands], float)
+            _, _, _, d0 = self.lib_seeds(self.side, G, R, 1)
+            ok = np.zeros(len(cands), bool)
+            for r in np.nonzero(alive)[0]:
+                ok[cid[r]] = True
+            with open(SEED_CALIB, "a") as fh:
+                fcntl.flock(fh, fcntl.LOCK_EX)
+                for i in range(len(cands)):
+                    fh.write(json.dumps({"d0": round(float(d0[i]), 5), "ok": bool(ok[i])}) + "\n")
+        except Exception:  # noqa: BLE001
+            pass
 
     # ------------------------------------------------------------------ batched marching
     def march(self, Q, alive, p0, p1, R, step=0.02, T=None, slack=0.0):
@@ -334,6 +408,57 @@ class HostPlanner:
             alive[idx[~good]] = False
         return Q, alive
 
+    def door_push(self, s, stance, q0) -> dict:
+        """primitives._plan_door_push on the host: top-down closed hand at the sweep start, joint-space approach, the
+        door arc (hand turning about the vertical, PUSH_TWIST_DEG), back-off and lift"""
+        np, PR, T = self.np, self.PR, self.T
+        from scipy.spatial.transform import Rotation as Rot
+        last = {"ok": False, "error": f"door push {s['to']}: no height works", "kind": "ik"}
+        for dz in getattr(PR, "DOOR_PUSH_DZ", (0.0,)):
+            r = self._door_push_at(s, stance, q0, dz)
+            if r["ok"]:
+                return r
+            last = r
+        return last
+
+    def _door_push_at(self, s, stance, q0, dz) -> dict:
+        np, PR, T = self.np, self.PR, self.T
+        from scipy.spatial.transform import Rotation as Rot
+        try:
+            pre, pts, back, post, _arc = PR.door_push_points(s, stance, dz)
+        except PR.PlanError as e:
+            return {"ok": False, "error": str(e)[:300], "kind": "ik"}
+        pts = [np.asarray(v, float) for v in pts]
+        cands = [(pts[0], PR.frame([0, 0, -1.0], [float(x[0]), float(x[1]), 0.0]), np.asarray(pre, float))
+                 for x in PR.door_push_dirs(pts)]
+        Qg, Qpre, alive, cid, G, R = self.branches(T, cands, q0, self.n_seeds)
+        idx = np.nonzero(alive)[0]
+        if idx.size:
+            alive[idx] &= self.interp_ok(T, np.repeat(np.asarray(q0, float)[None], idx.size, 0), Qpre[idx][:, T.arm_idx])
+        if not alive.any():
+            return {"ok": False, "error": f"door push {s['to']}: no IK branch at the sweep start", "kind": "ik"}
+        N = len(Qg)
+        for tw in PR.PUSH_TWIST_DEG:
+            R1 = np.einsum("ij,njk->nik", Rot.from_euler("z", tw, degrees=True).as_matrix(), R)
+            Qm, al = Qg, alive.copy()
+            for k in range(1, len(pts)):
+                A, B = np.repeat(pts[k - 1][None], N, 0), np.repeat(pts[k][None], N, 0)
+                if k == 1:
+                    Qm, al = self._slerp_march(T, Qm, al, A, B, R, R1, slack=self.fix_slack())
+                else:
+                    Qm, al = self.march(Qm, al, A, B, R1, T=T, slack=self.fix_slack())
+                if not al.any():
+                    break
+            if not al.any():
+                continue
+            for A_, B_ in ((pts[-1], np.asarray(back, float)), (np.asarray(back, float), np.asarray(post, float))):
+                Qm, al = self.march(Qm, al, np.repeat(A_[None], N, 0), np.repeat(B_[None], N, 0), R1, T=T,
+                                    slack=self.fix_slack())
+            if al.any():
+                r_ = int(np.nonzero(al)[0][0])
+                return {"ok": True, "q": Qm[r_, T.arm_idx]}
+        return {"ok": False, "error": f"door push {s['to']}: no IK branch for the door sweep (host)", "kind": "ik"}
+
     def push(self, s, stance, q0) -> dict:
         """primitives._plan_push on the host: top-down closed hand, finger axis along / against / across the push,
         branches solved at the contact start and marched up to the pre point, joint-space approach (elbow slack), the
@@ -369,13 +494,78 @@ class HostPlanner:
         return {"ok": False, "error": f"push {s.get('obj')}: no IK branch for the push line (host, twists "
                                       f"{list(PR.PUSH_TWIST_DEG)})", "kind": "ik"}
 
+
+    def _push_line(self, T, pre, a0, a1, post, q0) -> dict:
+        """branches at the contact start marched up to the pre point, joint-space approach, the push line with the
+        hand free to turn about the vertical (PUSH_TWIST_DEG), up to the post point (the body of self.push)"""
+        np, PR = self.np, self.PR
+        from scipy.spatial.transform import Rotation as Rot
+        d = (a1 - a0)[:2] / max(1e-9, float(np.linalg.norm((a1 - a0)[:2])))
+        cands = [(a0, PR.frame([0, 0, -1.0], [float(x[0]), float(x[1]), 0.0]), pre)
+                 for x in (d, -d, np.array([-d[1], d[0]]), np.array([d[1], -d[0]]))]
+        Qg, Qpre, alive, cid, G, R = self.branches(T, cands, q0, self.n_seeds)
+        idx = np.nonzero(alive)[0]
+        if idx.size:
+            alive[idx] &= self.interp_ok(T, np.repeat(np.asarray(q0, float)[None], idx.size, 0), Qpre[idx][:, T.arm_idx])
+        if not alive.any():
+            return {"ok": False, "error": "no IK branch at the contact start", "kind": "ik"}
+        N = len(Qg)
+        A0, A1, PO = (np.repeat(v[None], N, 0) for v in (a0, a1, post))
+        for tw in PR.PUSH_TWIST_DEG:
+            R1 = np.einsum("ij,njk->nik", Rot.from_euler("z", tw, degrees=True).as_matrix(), R)
+            Qm, al = self._slerp_march(T, Qg, alive.copy(), A0, A1, R, R1, slack=self.fix_slack())
+            Qu, al = self.march(Qm, al, A1, PO, R1, T=T, slack=self.fix_slack())
+            if al.any():
+                r_ = int(np.nonzero(al)[0][0])
+                return {"ok": True, "q": Qu[r_, T.arm_idx]}
+        return {"ok": False, "error": f"no IK branch for the push line (host, twists {list(PR.PUSH_TWIST_DEG)})",
+                "kind": "ik"}
+
+    def push_pose(self, s, stance, q0) -> dict:
+        """primitives._plan_push_pose on the host: the stroke sequence of the pusher-slider model
+        (bmkgen/pushing.py) from the planned pose, every stroke planned like self.push. The executor re-plans its
+        strokes from the measured pose, so this only answers "can this layout be pushed into pose at all"."""
+        import math
+        np, PR = self.np, self.PR
+        spec = PR.push_pose_spec(s, stance)
+        pose, q = list(spec["nominal"]), np.asarray(q0, float)
+        for k in range(int(s.get("max_strokes") or PR.PUSH_POSE_BUDGET)):
+            if PR.push_pose_done(spec, pose):
+                return {"ok": True, "q": q}
+            opts = PR.stroke_options(spec, pose)
+            if not opts:
+                dp, dth = PR.push_pose_err(spec, pose)
+                return {"ok": False, "kind": "ik",
+                        "error": f"push_pose {s.get('obj')}: stroke {k}: no stroke gets closer "
+                                 f"({dp * 100:.1f} cm, {math.degrees(dth):.0f} deg off)"}
+            got = None
+            for q0 in (q, self.home.copy()):   # as the executor: from here, else from the home posture
+                for st_ in opts:               # ... the best stroke the arm can actually run
+                    pts = [np.asarray(v, float) for v in PR.stroke_points(spec, st_)]
+                    r = self._push_line(self.T, pts[0], pts[1], pts[2], pts[3], q0)
+                    if r["ok"]:
+                        got = (r, st_)
+                        break
+                if got is not None:
+                    break
+            if got is None:
+                return {"ok": False, "kind": "ik",
+                        "error": f"push_pose {s.get('obj')}: stroke {k}: none of the {len(opts)} options has an "
+                                 f"IK branch ({r['error']})"}
+            r, st_ = got
+            q, pose = r["q"], list(st_["pose_after"])
+        dp, dth = PR.push_pose_err(spec, pose)
+        return {"ok": False, "kind": "ik",
+                "error": f"push_pose {s.get('obj')}: {dp * 100:.1f} cm / {math.degrees(dth):.0f} deg left after "
+                         f"the stroke budget"}
     def cloth_fold(self, s, stance, q0) -> dict:
         """primitives._plan_cloth (fold) on the host: per hand a top-down branch (finger yaw in CLOTH_YAWS) solved at
         the first phase point, joint-space approach (elbow slack), straight lines through every phase point; a hand
         that cannot keep its yaw on a segment may turn to another CLOTH_YAWS yaw (as the executor does)"""
         np, PR = self.np, self.PR
+        mode = s.get("mode")
         try:
-            phases = PR.cloth_fold_phases(s, stance)
+            phases = s["phases"] if s.get("phases") else PR.cloth_fold_phases(s, stance)   # = primitives._plan_cloth
         except PR.PlanError as e:
             return {"ok": False, "error": str(e)[:300], "kind": "ik"}
         rng = np.random.default_rng(0)
@@ -396,7 +586,7 @@ class HostPlanner:
             if idx.size:
                 alive[idx] &= self.interp_ok(T, np.repeat(qa0[None], idx.size, 0), Q[idx][:, T.arm_idx])
             if not alive.any():
-                return {"ok": False, "error": f"cloth fold: {sd} hand cannot reach {np.round(P[0], 3).tolist()} "
+                return {"ok": False, "error": f"cloth {mode}: {sd} hand cannot reach {np.round(P[0], 3).tolist()} "
                                               f"top-down (host)", "kind": "ik"}
             for a, b in zip(P[:-1], P[1:]):
                 A, B = np.repeat(a[None], len(Q), 0), np.repeat(b[None], len(Q), 0)
@@ -411,7 +601,7 @@ class HostPlanner:
                     Qn[at], R[at], al = Qt[at], R2[at], al | at
                 Q, alive = Qn, al
                 if not alive.any():
-                    return {"ok": False, "error": f"cloth fold: no {sd}-hand branch through the phases (host)",
+                    return {"ok": False, "error": f"cloth {mode}: no {sd}-hand branch through the phases (host)",
                             "kind": "ik"}
         return {"ok": True, "q": q_out}
 
@@ -438,18 +628,46 @@ class HostPlanner:
             ok &= PR.bim_box_intrusion(self.link_points(side, qa + (qb - qa) * (k / n)), step, stance) <= 0.0
         return ok
 
+    def _branch_rows(self, cands, T=None, side=None, n_seeds=None):
+        """IK rows of the grasp candidates [(g, Rc, pre)]: (G, R, PRE, cid, Q0), one row per (candidate, seed).
+        Seeds are n_seeds uniform random configurations per candidate (the planner's Arm.branches) or, with
+        layout.ik_seed_lib = k, the k nearest configurations of the arm's FK library - which also gates out the
+        candidates no library configuration comes near (G is None when that leaves nothing)."""
+        np = self.np
+        T = T or self.T
+        side = side or self._side_of(T)
+        n_seeds = self.n_seeds if n_seeds is None else n_seeds
+        Gc = np.asarray([c[0] for c in cands], float)
+        Rc = np.asarray([c[1].as_matrix() for c in cands], float)
+        Pc = np.asarray([c[2] for c in cands], float)
+        rng = np.random.default_rng(0)
+        lo, hi = T.lo[T.arm_idx], T.hi[T.arm_idx]
+        if self.seed_lib:
+            Q0, tid, reach, _ = self.lib_seeds(side, Gc, Rc, self.seed_lib)
+            if self.seed_rand:             # a few uniform random seeds as well, for branches the library misses
+                r = self.seed_rand
+                keep = np.nonzero(reach)[0]
+                rid = np.repeat(keep, r)
+                QR = T.full(np.tile(rng.uniform(lo, hi, (r, len(lo))), (len(keep), 1)))
+                self.seed_stats["rows_random"] += len(rid)
+                tid, Q0 = np.concatenate([tid, rid]), np.concatenate([Q0, QR])
+            if not len(Q0):
+                return None, None, None, None, None
+            return Gc[tid], Rc[tid], Pc[tid], tid, Q0
+        seeds = rng.uniform(lo, hi, (n_seeds, len(lo)))
+        cid = np.repeat(np.arange(len(cands)), n_seeds)
+        self.seed_stats["rows_random"] += len(cid)
+        return Gc[cid], Rc[cid], Pc[cid], cid, T.full(np.tile(seeds, (len(cands), 1)))
+
     def branches(self, T, cands, q0, n_seeds):
         """Arm.branches for every candidate (g, Rc, pre) at once: rng-0 seeds, solve at g, ok, dedupe, march g->pre.
         returns Qg (at g), Qpre, alive, cid, G, R"""
         np = self.np
-        rng = np.random.default_rng(0)
-        lo, hi = T.lo[T.arm_idx], T.hi[T.arm_idx]
-        seeds = rng.uniform(lo, hi, (n_seeds, len(lo)))
-        G = np.concatenate([np.repeat(np.asarray(c[0], float)[None], n_seeds, 0) for c in cands])
-        R = np.concatenate([np.repeat(c[1].as_matrix()[None], n_seeds, 0) for c in cands])
-        PRE = np.concatenate([np.repeat(np.asarray(c[2], float)[None], n_seeds, 0) for c in cands])
-        cid = np.repeat(np.arange(len(cands)), n_seeds)
-        Q, conv = T.solve(G, R, T.full(np.tile(seeds, (len(cands), 1))))
+        G, R, PRE, cid, Q0 = self._branch_rows(cands, T=T, n_seeds=n_seeds)
+        if G is None:                      # every candidate outside the arm's workspace (seed gate)
+            z = np.zeros((0, T.ch.n))
+            return z, z, np.zeros(0, bool), np.zeros(0, int), np.zeros((0, 3)), np.zeros((0, 3, 3))
+        Q, conv = T.solve(G, R, Q0)
         alive = conv & T.ok(Q)
         seen = set()
         for r in np.nonzero(alive)[0]:
@@ -474,8 +692,8 @@ class HostPlanner:
             T, home = self.tracker(sd)
             qs = q0 if sd == self.side else home
             c = [(g, Rc, pre) for g, Rc, pre, zf in cands[sd]]
-            ZF = np.concatenate([np.repeat(np.asarray(zf, float)[None], 120, 0) for *_, zf in cands[sd]])
             Qg, Qpre, alive, cid, G, R = self.branches(T, c, qs, 120)
+            ZF = np.asarray([zf for *_, zf in cands[sd]], float)[cid]
             idx = np.nonzero(alive)[0]
             alive[idx[~self.interp_ok(T, np.repeat(qs[None], idx.size, 0), Qpre[idx][:, T.arm_idx])]] = False
             idx = np.nonzero(alive)[0]
@@ -518,9 +736,9 @@ class HostPlanner:
             T, home = self.tracker(sd)
             qs = q0 if sd == self.side else home
             c = [(g, Rc, pre) for g, Rc, pre, _ in cands[sd]]
-            GP = np.concatenate([np.repeat(PR.bim_place_point(gw, g0, place, stance1, stance0)[None], n, 0) for *_, gw in cands[sd]])
             Qg, Qpre, alive, cid, G, R = self.branches(T, c, qs, n)
-            PRE = np.concatenate([np.repeat(np.asarray(x[2], float)[None], n, 0) for x in c])
+            GP = np.asarray([PR.bim_place_point(gw, g0, place, stance1, stance0) for *_, gw in cands[sd]], float)[cid]
+            PRE = np.asarray([x[2] for x in c], float)[cid]
             Qh, alive = self.march(Qpre, alive, PRE, PRE + np.array([0.0, 0.0, PR.BIM_HOVER_M]), R, T=T)
             idx = np.nonzero(alive)[0]
             alive[idx[~self.interp_ok(T, np.repeat(qs[None], idx.size, 0), Qh[idx][:, T.arm_idx])]] = False
@@ -530,8 +748,8 @@ class HostPlanner:
             alive[idx[~self.box_clear(sd, np.repeat(qs[None], idx.size, 0), Qh[idx][:, T.arm_idx], g0, stance0)]] = False
             up = G + np.array([0.0, 0.0, lift])
             Ql, alive = self.chain_pts(Qg, alive, [G, up], R, T=T)
-            PREs = np.concatenate([np.repeat(np.asarray(x[2], float)[None], n, 0) for x in c])
-            Gs = np.concatenate([np.repeat(np.asarray(x[0], float)[None], n, 0) for x in c])
+            PREs = PRE
+            Gs = np.asarray([x[0] for x in c], float)[cid]
             back = [GP + [0.0, 0.0, PR.BIM_RETREAT_M]] if not PR.bim_squeeze(g0) else [
                 GP + (PREs - Gs) / np.maximum(np.linalg.norm(PREs - Gs, axis=1, keepdims=True), 1e-9) * PR.BIM_SQUEEZE_BACK_M,
                 GP + (PREs - Gs) / np.maximum(np.linalg.norm(PREs - Gs, axis=1, keepdims=True), 1e-9) * PR.BIM_SQUEEZE_BACK_M
@@ -588,9 +806,28 @@ class HostPlanner:
             if s["op"] == "answer":
                 i += 1
                 continue
-            if s["op"] == "push" or (s["op"] == "cloth" and s.get("mode") == "fold" and not s.get("phases")):
+            if s["op"] == "push_pose":           # NPH push to a pose: the model's strokes, each one's IK (12-11)
+                r = self.push_pose(s, stance, q)
+                if not r["ok"]:
+                    return r
+                q = r["q"]
+                i += 1
+                continue
+            if s["op"] == "door_push":
+                # arm home before and after (primitives.expand): a joint move from the door / cavity posture swept
+                # the arm through the open door (12-10 BMK-1 sim)
+                r = self.door_push(s, stance, self.home.copy())
+                if not r["ok"]:
+                    return r
+                q = self.home.copy()
+                i += 1
+                continue
+            if s["op"] in ("push", "cloth"):
                 # 12-10: these were left to the genie verify alone (2 layouts a round, 3 rounds): push / fold tasks
-                # with a low feasible share ran out of rounds and kept unverified layouts (sr33 FRC-2, DFM-2)
+                # with a low feasible share ran out of rounds and kept unverified layouts (sr33 FRC-2, DFM-2).
+                # 12-14: cloth steps with their own phases (cloth_carry: in / cover) too. They fell through to
+                # "unsupported", which s5 keeps, so only the genie verify judged them: 841 verify rounds, 13.5 h on
+                # the devboxes for dt_cloth_in / dt_pants (12-10..13), 88% of the plans "no arm branch through the phases"
                 r = self.push(s, stance, q) if s["op"] == "push" else self.cloth_fold(s, stance, q)
                 if not r["ok"]:
                     return r
@@ -668,20 +905,17 @@ class HostPlanner:
         else:
             gstep = g0
         cands = PR._grasp_candidates(gstep, stance0)
-        # ---- branches: 240 random seeds per candidate (rng 0 each, as Arm.branches), solve at g, dedupe, ok
-        rng = np.random.default_rng(0)
-        lo, hi = T.lo[T.arm_idx], T.hi[T.arm_idx]
-        seeds = rng.uniform(lo, hi, (self.n_seeds, len(lo)))
-        Gs, Rs, Pre, S, cid = [], [], [], [], []
-        for c, (g, Rc, pre) in enumerate(cands):
-            Gs.append(np.repeat(np.asarray(g, float)[None], self.n_seeds, 0))
-            Rs.append(np.repeat(Rc.as_matrix()[None], self.n_seeds, 0))
-            Pre.append(np.repeat(np.asarray(pre, float)[None], self.n_seeds, 0))
-            S.append(seeds)
-            cid += [c] * self.n_seeds
-        G, R, PRE = np.concatenate(Gs), np.concatenate(Rs), np.concatenate(Pre)
-        Q, conv = T.solve(G, R, T.full(np.concatenate(S)))
+        # ---- branches: n_seeds random seeds per candidate (rng 0 each, as Arm.branches), or layout.ik_seed_lib
+        # nearest library configurations (lib_seeds, which also drops candidates outside the arm's workspace),
+        # solve at g, dedupe, ok
+        G, R, PRE, cid, Q0 = self._branch_rows(cands)
+        if G is None:
+            return {"ok": False, "error": f"no IK branch reaches the grasp of {gstep.get('obj')} "
+                                          f"(every candidate outside the arm's workspace)", "kind": "ik"}
+        Q, conv = T.solve(G, R, Q0)
         alive = conv & T.ok(Q)
+        if SEED_CALIB:                              # tools/ik_prof.py gate calibration (random-seed runs only)
+            self._calib(cands, cid, alive)
         pg = self.posture_ok(T, Q)                  # the grasp posture itself (primitives.Arm.branches)
         self._pk += int((alive & ~pg).sum())
         alive &= pg
@@ -974,6 +1208,8 @@ class HostPlanner:
             elif op == "transit":
                 t = np.array(PR._yaw_to_base(stance, s["target"]))
                 dst = np.column_stack([np.full(len(hand), t[0]), np.full(len(hand), t[1]), hand[:, 2]])
+                if s.get("obj_center"):         # primitives.expand: the held item, not the hand, over the site (nest_in)
+                    dst[:, :2] += off[:, :2]    # (lost in a merge 12-11..14; the oracle still applies it)
                 Q, alive = self.chain_pts(Q, alive, [hand, dst], R)
                 hand = dst
                 err = "transit: IK / limits"
@@ -1161,6 +1397,9 @@ def _expand_one(item) -> tuple:
 
 def expand_batch(items: List[dict], procs: int = EXPAND_PROCS, scene: Optional[str] = None) -> Dict[str, dict]:
     """expand in worker processes; scene: load primitives.SCENE (SceneCloud + distance field) once before forking"""
+    from . import primitives as PR
+    if os.environ.get("BMKGEN_VERIFY_CAP", "1") != "0":   # s5 verify: rejected plans stop early (primitives.SEARCH_CAP)
+        PR.SEARCH_CAP = True
     if scene:
         from . import primitives as PR
         try:

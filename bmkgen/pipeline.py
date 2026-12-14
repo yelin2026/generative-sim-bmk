@@ -115,6 +115,28 @@ def to_container(path: str, path_map: List[List[str]]) -> str:
     return path
 
 
+# Task families whose BMKs are routinely rescued by the agents (bmkgen/s5_doctor.py on a task s5 cannot lay out,
+# bmkgen/exec_doctor.py on a reference solution the simulator fails). A cloth, a liquid or a hinge gives a narrow,
+# coupled feasible set -- the cloth and its container share one shallow strip, a pour couples tilt to spill, a hinge
+# couples the stance to the swept door -- and the knobs that open it are not the ones a default guesses right. Both
+# doctors are LLM-driven, so a project of these families with the LLM off has no repair path at all, and 12-11 found
+# 39 of 190 projects carrying `llm: {enabled: false}` as boilerplate, liquid and hinge ones among them.
+LLM_FAMILIES = {
+    "deformable": lambda caps, tmpl: any(c.startswith("dfm_") for c in caps),
+    "liquid": lambda caps, tmpl: "pour" in tmpl or any(c.startswith("liq_") for c in caps),
+    "articulated": lambda caps, tmpl: bool({"open_articulated", "open_then_pick"} & tmpl)
+    or any(c.startswith("art_") for c in caps),
+}
+
+
+def llm_families(raw: dict) -> list:
+    """the families of LLM_FAMILIES this project's tasks fall in"""
+    t = (raw or {}).get("tasks") or {}
+    tmpl = set(t.get("templates") or [])
+    caps = {str((c or {}).get("template") or "") for c in (t.get("capability") or [])}
+    return sorted(k for k, f in LLM_FAMILIES.items() if f(caps, tmpl))
+
+
 class Ctx:
     """what a stage gets: project, paths, llm, review queue, logger, artifact helpers"""
 
@@ -128,11 +150,17 @@ class Ctx:
         self.logf = open(self.out / "pipeline.log", "a")
         ls = llm_settings(project.llm)          # env > project llm > site llm > backend default (bmkgen/llm.py)
         en = ls.get("enabled", True) if llm_enabled is None else llm_enabled
+        fam = llm_families(project.raw) if (llm_enabled is None and not en) else []
+        if fam:            # only the project file said off, and only these families: --llm off still wins
+            en = True
         self.llm = LLM(self.out / "llm_cache", enabled=en, model=ls["model"], effort=ls.get("effort", "high"),
                        backend=ls["backend"], oauth_token_file=ls.get("oauth_token_file", ""),
                        fallback_models=ls["fallback_models"], gcp=project.llm.get("gcp"), openai=ls.get("openai"),
                        log=self.log,
                        **{k: ls[k] for k in ("max_concurrent", "call_timeout_s", "attempts", "hedge_s", "thinking") if k in ls})
+        if fam:
+            self.log(f"[llm] on for this project although its file says enabled: false: {', '.join(fam)} tasks need "
+                     "the s5 / exec doctors (bmkgen/pipeline.py LLM_FAMILIES). Pass --llm off to force it off.")
         self.review = Review(self.out / "review.json")
         self.state_path = self.out / "state.json"
         self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else {}

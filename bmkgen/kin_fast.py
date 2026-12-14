@@ -17,10 +17,12 @@ from __future__ import annotations
 import ctypes
 import fcntl
 import hashlib
+import json
 import os
 import shutil
 import socket
 import subprocess
+import time
 import sys
 from pathlib import Path
 from typing import Optional
@@ -30,8 +32,14 @@ import numpy as np
 SRC = Path(__file__).with_name("ik_kernel.cu")
 CACHE = Path(os.environ.get("BMKGEN_IK_CACHE", str(Path.home() / ".cache" / "bmkgen" / "ik")))
 BACKENDS = ("numpy", "cpu", "cuda", "auto")
-AUTO_GPU_ROWS = 1024      # auto: rows per call from which the GPU beats the C++ loop (12-08, RTX PRO 6000: ~21 ms
-                          # per call = one row's 200 float64 iterations, 44k rows/s at 960 rows; C++ ~23k rows/s)
+AUTO_GPU_ROWS = 4096      # auto: rows per call from which the GPU beats the C++ loop. 12-12 (tools/bench_ik_kernel.py,
+                          # RTX PRO 6000, G2 right arm, converging targets): C++ 147k rows/s flat, CUDA ~29 ms fixed
+                          # per call + 1.2M rows/s at 100k rows, so they cross at ~4.3k rows (28k rows/s at 480,
+                          # 65k at 1920). s5 never gets there: its biggest call is one grasp block's candidates x
+                          # seeds (480 rows with the planner's random seeds, ~190 with layout.ik_seed_lib), and the
+                          # draws run in parallel worker processes, whose C++ IK together (16 x 147k rows/s) beats
+                          # the one GPU even at 100k-row batches - batching s5's IK across draws onto the GPU would
+                          # be slower, not faster
 NMAX = 16                 # chain joints the kernel holds (ik_kernel.cu NMAX)
 MODES = {"pose": 0, "pos": 1, "axis": 2}
 
@@ -142,6 +150,59 @@ def warm(kind: Optional[str] = None):
         _lib("cuda")
 
 
+# ----------------------------------------------------------------------------- call profile (BMKGEN_IK_PROF)
+# env BMKGEN_IK_PROF=<file>: every solve() call is counted per (caller, rows) and the per-process histogram is
+# appended as one json line at exit (the forked s5 workers each append their own). tools/ik_prof.py sums them.
+_PROF = os.environ.get("BMKGEN_IK_PROF") or ""
+_prof_calls = {}          # (caller, rows) -> [n_calls, seconds]
+_prof_n = [0]
+
+
+def _prof_add(rows: int, sec: float):
+    try:
+        parts = []
+        for d in (3, 4, 5):
+            f = sys._getframe(d)
+            parts.append("%s.%s:%d" % (Path(f.f_code.co_filename).stem, f.f_code.co_name, f.f_lineno))
+        caller = " <- ".join(parts)
+    except Exception:  # noqa: BLE001
+        caller = "?"
+    e = _prof_calls.setdefault((caller, int(rows)), [0, 0.0])
+    e[0] += 1
+    e[1] += sec
+    _prof_n[0] += 1
+    if _prof_n[0] >= int(os.environ.get("BMKGEN_IK_PROF_FLUSH") or 50):        # flush: a pool worker killed with SIGKILL would lose the rest
+        _prof_dump()
+        _prof_calls.clear()
+        _prof_n[0] = 0
+
+
+def _prof_dump():
+    if not _prof_calls:
+        return
+    rec = {"pid": os.getpid(), "backend": _backend,
+           "calls": [{"caller": c, "rows": r, "n": n, "sec": round(t, 4)} for (c, r), (n, t) in _prof_calls.items()]}
+    with open(_PROF, "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        fh.write(json.dumps(rec) + "\n")
+
+
+def _prof_sig(sig, frm):          # pool workers are stopped with SIGTERM, which skips atexit
+    _prof_dump()
+    _prof_calls.clear()
+    os._exit(0)
+
+
+if _PROF:
+    import atexit
+    import signal
+    atexit.register(_prof_dump)
+    try:
+        signal.signal(signal.SIGTERM, _prof_sig)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def consts(chain, mode, active, lo, hi, q_rest, P) -> np.ndarray:
     n = chain.n
     hdr = [n, MODES[mode], P.iters, P.w_rot, P.damping, P.max_step, P.null_gain, P.done_pos,
@@ -180,7 +241,10 @@ def solve(chain, p_t, rot_t, Q0, active, lo, hi, mode, q_rest, P, kind: Optional
         R = np.zeros((N, 0))
     buf = np.ascontiguousarray(np.concatenate([C, np.asarray(p_t, float).reshape(-1), R.reshape(-1), Q0.reshape(-1)]))
     out = np.empty(N * (chain.n + 3))
+    _t0 = time.perf_counter() if _PROF else 0.0
     rc = lib.ik_solve(buf.ctypes.data, len(C), N, R.shape[1], out.ctypes.data)
+    if _PROF:
+        _prof_add(N, time.perf_counter() - _t0)
     if rc != 0:
         _warn(f"ik_solve rc {rc} - numpy IK for this call")
         return None

@@ -147,11 +147,47 @@ def collect(project_paths: List[str]) -> List[dict]:
                              "fails": {k: (v or {}).get("desc", "") for k, v in (card.get("failure_tags") or {}).items()},
                              "violations": [_violation(v) for v in card.get("violations") or []], "nulls": null_results(out, tid),
                              "ref": pk["info"].get("ref_success"), "ref_all": pk["info"].get("ref_success_all_layouts"),
+                             "ref_mode": pk["info"].get("reference_solution", "all"),
                              "commit": (pk["info"].get("generator") or {}).get("commit"),
                              "created": pk["info"].get("created"), "layouts": lays})
+    rows = merge_variants(rows)
     rows.sort(key=lambda r: (ORDER.index(r["code"].split("-")[0]) if r["code"].split("-")[0] in ORDER else 99,
                              int(r["code"].split("-")[1]) if "-" in r["code"] else 0, r["task_id"]))
     return rows
+
+
+def merge_variants(rows: List[dict]) -> List[dict]:
+    """one BMK whose layout variants are separate one-layout projects (psh1_l1 / psh1_l2 / psh1_l3, each with its own
+    assets) is one card with its layouts side by side, not three cards of the same task (12-13, push/sweep batch)."""
+    out, idx = [], {}
+    for r in rows:
+        m = re.search(r"_l(\d+)$", r["project"])
+        tag = f"L{m.group(1)}" if m else None
+        for L in r["layouts"]:
+            L["package_name"] = r["package_name"]
+            L["project"] = r["project"]
+            if tag:
+                L["layout"] = tag if len(r["layouts"]) == 1 else f"{tag}-{L['layout']}"
+        key = (r["code"], r["task_id"]) if (r["code"] and tag) else (r["package_name"], r["task_id"])
+        if key in idx:
+            k = idx[key]
+            k["layouts"] += r["layouts"]
+            k["packages"].append(r["package"])
+            k["projects"].append(r["project"])
+            k["project_yamls"].append(r["project_yaml"])
+            for f, v in (r["nulls"] or {}).items():        # a null is passed only where every variant rejects it
+                k["nulls"][f] = v if k["nulls"].get(f) is None else (k["nulls"][f] and v)
+        else:
+            r["packages"] = [r["package"]]
+            r["projects"] = [r["project"]]
+            r["project_yamls"] = [r["project_yaml"]]
+            idx[key] = r
+            out.append(r)
+    for r in out:
+        if len(r["projects"]) > 1:
+            ok = sum(1 for L in r["layouts"] if L.get("ref_ok"))
+            r["ref"] = r["ref_all"] = f"{ok}/{len(r['layouts'])}"
+    return out
 
 
 # ------------------------------------------------------------------------------------------------ html
@@ -191,7 +227,7 @@ def render(rows: List[dict], dest: Path, title: str, copy_videos: bool = True) -
         for L in r["layouts"]:
             n_lay += 1
             if L["video"] and copy_videos:
-                d = vdir / r["package_name"] / f"{L['layout']}.mp4"
+                d = vdir / (L.get("package_name") or r["package_name"]) / f"{L['layout']}.mp4"
                 d.parent.mkdir(parents=True, exist_ok=True)
                 if not d.exists() or d.stat().st_size != Path(L["video"]).stat().st_size:
                     shutil.copy2(L["video"], d)
@@ -216,7 +252,7 @@ def render(rows: List[dict], dest: Path, title: str, copy_videos: bool = True) -
         nv = sum(1 for L in r["layouts"] if L.get("src"))
         h.append(f"<tr><td><a href='#{_e(r['package_name'])}'>{_e(r['code'] or '—')}</a></td><td>{_e(r['cat'])}</td>"
                  f"<td>{_e(r['name'])}</td><td>{_e((r['instr_zh'] or [''])[0])}</td><td>{len(r['layouts'])}</td>"
-                 f"<td>{_e(r['ref'] or '')}</td><td>{_e(r['t_max'])} s</td>"
+                 f"<td>{_e(_ref_cell(r))}</td><td>{_e(r['t_max'])} s</td>"
                  f"<td class='{'ok' if nv == len(r['layouts']) else 'bad'}'>{nv}/{len(r['layouts'])}</td></tr>")
     h.append("</table>")
     for cat in sorted(by_cat, key=lambda c: (list(CATEGORIES.values()) + ["其他"]).index(c)):
@@ -230,6 +266,20 @@ def render(rows: List[dict], dest: Path, title: str, copy_videos: bool = True) -
     return p
 
 
+def _ref_cell(r: dict) -> str:
+    """overview cell: passing layouts; reference solution off -> what was checked instead"""
+    if r.get("ref_mode") == "off":
+        return f"未跑（便宜检查 {r.get('ref') or ''}）"
+    return r.get("ref") or ""
+
+
+def _ref_line(r: dict) -> str:
+    if r.get("ref_mode") == "off":
+        return (f"参考解：按要求未跑（oracle.reference_solution 关）；layout 只过了可达与碰撞、静置稳定、离线 IK 规划、"
+                f"空策略判失败这几项检查：包内 {r.get('ref')}，全部 layout {r.get('ref_all')}")
+    return f"参考解：包内 {r.get('ref')}，全部 layout {r.get('ref_all')}"
+
+
 def _bmk_html(r: dict) -> str:
     caps = " ".join(f"<span class='tag'>{_e(CAP_ZH.get(c, c))}</span>" for c in r["caps"])
     nulls = r["nulls"]
@@ -241,14 +291,22 @@ def _bmk_html(r: dict) -> str:
     steps = "".join(f"<li><code>{_e(s.get('id'))}</code>{' · 保持 ' + _e(s.get('hold_s')) + ' s' if s.get('hold_s') else ''}"
                     f"<div class='mut small'>{_e(_expr(s.get('expr')))}</div></li>" for s in r["steps"])
     fails = "".join(f"<li><code>{_e(k)}</code> {_e(v)}</li>" for k, v in r["fails"].items())
-    pkg = r["package"]
-    man = f"configs/bmkgen/{r['package_name']}/manifest.json"
-    cmds = (f"# 安装评测包（在 evaluate_sim_bmk 目录里）\nbash tools/bmk.sh install-bmk {pkg}\n"
+    pkgs = r.get("packages") or [r["package"]]
+    names = []
+    for L in r["layouts"]:
+        n = L.get("package_name") or r["package_name"]
+        if n not in names:
+            names.append(n)
+    man = " ".join(f"configs/bmkgen/{n}/manifest.json" for n in names)
+    inst = "\n".join(f"bash tools/bmk.sh install-bmk {q}" for q in pkgs)
+    acc = "\n".join(f"python -m bmkgen.cli accept {y} --detach" for y in (r.get("project_yamls") or [r["project_yaml"]]))
+    cmds = (f"# 安装评测包（在 evaluate_sim_bmk 目录里）\n{inst}\n"
             f"# 运行评测\nMANIFEST={man} bash tools/bmk.sh run \"<deadline>\"\n"
-            f"# 重新生成这个 BMK（create_bmk 目录里）\npython -m bmkgen.cli accept {r['project_yaml']} --detach")
+            f"# 重新生成这个 BMK（create_bmk 目录里）\n{acc}")
     vids = []
     for L in r["layouts"]:
-        cap = f"{_e(L['layout'])} · 参考解 {_e(L['ref_s'])} s" + (f" · 上限 {_e(L['t_max_s'])} s" if L.get("t_max_s") else "")
+        cap = f"{_e(L['layout'])} · " + (f"参考解 {_e(L['ref_s'])} s" if L.get("ref_s") is not None else "未跑参考解") + \
+            (f" · 上限 {_e(L['t_max_s'])} s" if L.get("t_max_s") else "")
         if L.get("src"):
             vids.append(f"<div class='vid'><video controls preload='metadata' src='{_e(L['src'])}'></video><div class='cap'>{cap}</div></div>")
         else:
@@ -261,8 +319,8 @@ def _bmk_html(r: dict) -> str:
             f"时长上限 {_e(r['t_max'])} s）<ul>{steps}</ul>"
             f"<b>判失败的情况</b><ul>{fails}</ul>"
             f"<div class='small'>违规即失败：{_e('、'.join(r['violations']) or '无')}</div></div>"
-            f"<div><b>验收</b><ul><li>参考解：包内 {_e(r['ref'])}，全部 layout {_e(r['ref_all'])}</li>"
-            f"<li>空策略：{nl}</li><li>任务 id <code>{_e(r['task_id'])}</code> · 项目 <code>{_e(r['project'])}</code> · "
+            f"<div><b>验收</b><ul><li>{_e(_ref_line(r))}</li>"
+            f"<li>空策略：{nl}</li><li>任务 id <code>{_e(r['task_id'])}</code> · 项目 <code>{_e('、'.join(r.get('projects') or [r['project']]))}</code> · "
             f"生成代码 <code>{_e(r['commit'])}</code> · 导出 {_e(r['created'])}</li></ul>"
             f"<b>命令</b><pre>{_e(cmds)}</pre></div></div></section>")
 

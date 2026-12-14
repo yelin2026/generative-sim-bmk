@@ -25,12 +25,14 @@ target = centroid of the goal surface's free polygon.
 """
 from __future__ import annotations
 
+import ast
+import builtins
 import json
 import os
 import math
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from . import rules
 from .schema import AssetMeta, Layout, Placement, RobotCard, SceneMeta, TaskSpec
@@ -110,7 +112,17 @@ def yaw_quat(deg: float) -> List[float]:
 
 # ----------------------------------------------------------------------------- geometry for bindings
 def task_bindings(task: TaskSpec, layout: Layout) -> dict:
-    return {**task.bindings, **(layout.params.get("bindings") or {})}
+    b = {**task.bindings, **(layout.params.get("bindings") or {})}
+    swap = (layout.params.get("asset_variant") or {}).get("swap") or {}
+    if swap:                            # s5 asset_variant_layouts: the bound asset ids follow the swapped placements
+        def _sw(v):
+            if isinstance(v, str):
+                return swap.get(v, v)
+            if isinstance(v, list):
+                return [_sw(x) for x in v]
+            return v
+        b = {k: _sw(v) for k, v in b.items()}
+    return b
 
 
 def surface(scene: SceneMeta, name: str):
@@ -517,6 +529,14 @@ def write_scene(d: Path, objs: List[dict], overrides: Optional[str], note: str, 
 
 
 FIXED_ART_ROOT_KG = 120.0     # root link of a fixed floor-standing articulated object (fridge body)
+PINNED_ART_ROOT_KG = 1200.0    # root link of a pinned tabletop appliance (layout.params.fixed_prims): bolted down.
+                              # Every hinged container is pinned: a door cannot be worked at all if operating it
+                              # pushes the body away (12-10 microwave shoved 0.21 m by the door push, 12-12 the
+                              # same microwave shoved 0.15 m while the door was being shut at 200 kg).
+                              # bind.fix_kg raises it further. The oak cupboard that went NaN did so unpinned too,
+                              # so that was the asset, not the mass ratio.
+                              # 120 kg was not enough - the position-controlled fingertip door push still slid the
+                              # microwave 8-12 cm (12-11 BMK-1); a push drives through whatever it contacts.
 
 
 def root_link(usd: str) -> Optional[dict]:
@@ -590,7 +610,7 @@ def _weld(layer, obj_path: str, ob: dict):
     sp = Sdf.CreatePrimInLayer(layer, obj_path if fl["path"] in (".", "") else f"{obj_path}/{fl['path']}")
     if sp.specifier != Sdf.SpecifierDef:
         sp.specifier = Sdf.SpecifierOver
-    Sdf.AttributeSpec(sp, "physics:mass", Sdf.ValueTypeNames.Float).default = FIXED_ART_ROOT_KG
+    Sdf.AttributeSpec(sp, "physics:mass", Sdf.ValueTypeNames.Float).default = float(ob.get("fixed_kg") or FIXED_ART_ROOT_KG)
     # no self-collision between the links of the fixed articulated object: BEHAVIOR-1K drawers (nightstand kanola, 12-04)
     # have convex collision parts overlapping the carcass, PhysX pushed the drawer out 13 cm before the first frame
     # (joint 0.13 m at t = 0, half the card's checkpoints true for every policy); OmniGibson filters these pairs too
@@ -734,6 +754,31 @@ def robot_spawn_z(usd: Optional[str], start) -> float:
     return round(max(0.0, max(h) + ROBOT_SPAWN_CLEAR_M), 4) if h else 0.0
 
 
+def scene_owner(scene_usd: str) -> str:
+    """the out dir (relative to the assets root) a bmkgen task scene belongs to: bmkgen_out/.../<project>/scenes/x.usda
+    -> bmkgen_out/.../<project>; '' for scenes that are not bmkgen task scenes"""
+    s = str(scene_usd or "").replace("/geniesim_assets/", "", 1).lstrip("/")
+    return s.rsplit("/scenes/", 1)[0] if s.startswith("bmkgen_out/") and "/scenes/" in s else ""
+
+
+def check_owner(task_json: Path, scene_usd: str):
+    """genie task files are named after the project (bmkgen_<name>_*), not its out dir: a copy of a project with the same
+    name and another out (12-05 fastpath_test/nine_frg_g2m) overwrote the files of bmkgen_out/20261204/nine_frg_g2m, so
+    its videos and its re-exported package pointed at the copy (fridge missing). Refuse unless
+    BMKGEN_GENIE_TAKEOVER=1 (then the other project's genie files are this project's from now on)."""
+    if not task_json.exists() or os.environ.get("BMKGEN_GENIE_TAKEOVER") == "1":
+        return
+    try:
+        old = scene_owner(json.loads(task_json.read_text())["scene"]["scene_usd"])
+    except (ValueError, KeyError, TypeError):
+        return
+    new = scene_owner(scene_usd)
+    if old and new and old != new:
+        raise RuntimeError(f"genie task {task_json.stem} belongs to {old}, this project writes {new}: two projects with "
+                           f"the same name would overwrite each other's genie files. Rename this project (name:) or set "
+                           f"BMKGEN_GENIE_TAKEOVER=1 to take the task over")
+
+
 def write_task_files(gs: Path, name: str, rc: dict, start, scene_usd: str, scene_dir: str, objs: List[dict],
                      acts: List[tuple], instruction: str, t_max_steps: int, start_z: float = 0.0,
                      app: Optional[dict] = None) -> List[Path]:
@@ -764,6 +809,7 @@ def write_task_files(gs: Path, name: str, rc: dict, start, scene_usd: str, scene
     }
     files = []
     p = gs / f"benchmark/config/eval_tasks/{name}.json"
+    check_owner(p, scene_usd)
     p.write_text(json.dumps(ev, indent=2)); files.append(p)
     p = gs / f"config/{name}.yaml"
     ak = {"physics_step": int(rc["physics_step"]), "enable_rate_limit": True, "enable_ros": False, **(app or {})}
@@ -787,6 +833,28 @@ def write_task_files(gs: Path, name: str, rc: dict, start, scene_usd: str, scene
     return files
 
 
+def unbound_bare_names(src: str) -> List[Tuple[int, str]]:
+    """module-level statements that are nothing but a name the module never binds.
+
+    A line that is just `_base_s1` parses, writes nothing and reads nothing - until genie imports the
+    file, when it raises NameError and takes every task in it down. The cost lands ten seconds into
+    Isaac, in sim.log, far from whatever left it there, which is why three such lines sat in the
+    workstation's robot_init_states.py until 12-14 breaking every run on that host.
+    """
+    tree = ast.parse(src)
+    bound = set(dir(builtins))
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            bound.add(n.id)
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bound.add(n.name)
+        elif isinstance(n, (ast.Import, ast.ImportFrom)):
+            for a in n.names:
+                bound.add((a.asname or a.name).split(".")[0])
+    return [(n.lineno, n.value.id) for n in tree.body
+            if isinstance(n, ast.Expr) and isinstance(n.value, ast.Name) and n.value.id not in bound]
+
+
 def update_init_states(gs: Path, project: str, subs: List[str], rc: dict) -> Path:
     """replace the marked block of this project in robot_init_states.py (idempotent; other lines untouched)"""
     import fcntl
@@ -806,13 +874,24 @@ def update_init_states(gs: Path, project: str, subs: List[str], rc: dict) -> Pat
 def _update_init_states_locked(p: Path, project: str, subs: List[str], rc: dict, os) -> Path:
     s = p.read_text()
     begin, end = f"# >>> bmkgen {project}", f"# <<< bmkgen {project}"
-    s = re.sub(rf"\n?{re.escape(begin)}.*?{re.escape(end)}\n?", "\n", s, flags=re.S).rstrip() + "\n"
+    # whole lines, as export_eval.py matches them: unanchored, `# >>> bmkgen sr33` also matches the start of
+    # `# >>> bmkgen sr33_wh_cap`, and the non-greedy end then lands in a third project's marker, so the
+    # replacement eats the span between two strangers and leaves the halves of their blocks behind.
+    s = re.sub(rf"\n?^{re.escape(begin)}(?=[ \t]|$).*?^{re.escape(end)}$\n?", "\n", s, flags=re.S | re.M).rstrip() + "\n"
     var = f"BMKGEN_{slug(project).upper()}_STATES"
     block = [begin + " (generated by generative-sim-bmk bmkgen/genie_task.py; do not edit)",
              f"{var} = {json.dumps(dict(rc['init_state'], **({'body_state': rc['spawn_body_state']} if rc.get('spawn_body_state') else {})))}",
              "TASK_INFO_DICT.update({"] + [f'    "{x}": {{"{rc["robot_key"]}": {var}}},' for x in subs] + ["})", end]
+    txt = s + "\n" + "\n".join(block) + "\n"
+    bad = unbound_bare_names(txt)
+    if bad:
+        raise RuntimeError(
+            f"{p}: {len(bad)} line(s) are a bare undefined name, so genie's import of this file raises NameError "
+            "and every task in it fails to start: "
+            + ", ".join(f"line {ln}: {nm}" for ln, nm in bad[:5])
+            + ". An earlier splice cut across a block boundary; delete the stray lines (they bind nothing).")
     tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
-    tmp.write_text(s + "\n" + "\n".join(block) + "\n")
+    tmp.write_text(txt)
     os.replace(tmp, p)
     return p
 
@@ -984,6 +1063,62 @@ def plate_mesh(poly, plane, offset: float, thick: float):
     return pts, cnt, idx
 
 
+def plate_boxes(poly, plane, offset: float, thick: float, strip: float = 0.02):
+    """the plate of plate_mesh as convex boxes: horizontal strips `strip` deep, each cut to the x intervals the polygon
+    covers over the whole strip, vertically equal strips merged. Returns [(center xyz, size xyz, quat wxyz)].
+    Deformables need it (12-10 dt_towel, meeting table): the triangle prism of plate_mesh (unshared vertices, sliver
+    triangles) let cloth nodes pass through: 457 of 777 towel nodes fell into a plate-only table, and with the table plane
+    below it a corner caught in the plate and started folded over (dog-ear), so the fold's corner pairs were 7 cm off.
+    The towel on one box lies flat (0.0 mm spread)."""
+    import math as _m
+    from shapely.geometry import LineString
+    a, b, c = plane
+    polys = list(poly.geoms) if poly.geom_type == "MultiPolygon" else [poly]
+    nz = 1.0 / _m.sqrt(a * a + b * b + 1.0)
+    nx, ny = -a * nz, -b * nz
+    ang = _m.acos(max(-1.0, min(1.0, nz)))           # rotation z -> plane normal about axis (-ny, nx, 0)
+    ax_l = _m.hypot(nx, ny)
+    q = (1.0, 0.0, 0.0, 0.0) if ax_l < 1e-9 else (_m.cos(ang / 2), -ny / ax_l * _m.sin(ang / 2), nx / ax_l * _m.sin(ang / 2), 0.0)
+    rows = []
+    for pg in polys:
+        if pg.geom_type != "Polygon" or pg.area < 1e-4:
+            continue
+        x0, y0, x1, y1 = pg.bounds
+        y = y0
+        while y < y1 - 1e-6:
+            ya, yb = y, min(y + strip, y1)
+            ivs = None
+            for yy in (ya + 1e-4, (ya + yb) / 2, yb - 1e-4):
+                g = pg.intersection(LineString([(x0 - 1, yy), (x1 + 1, yy)]))
+                segs = [] if g.is_empty else [list(t.coords) for t in (g.geoms if hasattr(g, "geoms") else [g])
+                                               if t.geom_type == "LineString"]
+                cur = sorted((min(s_[0][0], s_[-1][0]), max(s_[0][0], s_[-1][0])) for s_ in segs)
+                if ivs is None:
+                    ivs = cur
+                else:
+                    ivs = [(max(p0, r0), min(p1, r1)) for p0, p1 in ivs for r0, r1 in cur if min(p1, r1) - max(p0, r0) > 0.01]
+            rows.append((ya, yb, [iv for iv in (ivs or []) if iv[1] - iv[0] > 0.01]))
+            y = yb
+    out, open_ = [], {}
+    for ya, yb, ivs in rows + [(None, None, [])]:
+        keys = {(round(i0, 3), round(i1, 3)) for i0, i1 in ivs}
+        for k in list(open_):
+            if k not in keys or open_[k][1] != ya:
+                y_lo, y_hi = open_.pop(k)
+                out.append((k, y_lo, y_hi))
+        for k in keys:
+            if k in open_:
+                open_[k] = (open_[k][0], yb)
+            else:
+                open_[k] = (ya, yb)
+    boxes = []
+    for (i0, i1), y_lo, y_hi in out:
+        cx, cy = (i0 + i1) / 2, (y_lo + y_hi) / 2
+        top = a * cx + b * cy + c + offset
+        boxes.append(((cx - nx * thick / 2, cy - ny * thick / 2, top - nz * thick / 2), (i1 - i0, y_hi - y_lo, thick), q))
+    return boxes
+
+
 _OFF: Dict[str, List[str]] = {}
 
 
@@ -1067,6 +1202,26 @@ def write_wrapper(ctx, name: str, scene_usd: str, moved: List[str], freeze: Opti
             Sdf.AttributeSpec(root, "xformOpOrder", Sdf.ValueTypeNames.TokenArray, variability=Sdf.VariabilityUniform).default = \
                 Vt.TokenArray(["xformOp:transform"])
         for pt in plates:
+            if pt.get("boxes"):
+                from pxr import Gf
+                nm = re.sub(r'[^A-Za-z0-9_]', '_', pt['name'])
+                grp = Sdf.CreatePrimInLayer(layer, f"/World/BmkFlatSupports/{nm}")
+                grp.specifier = Sdf.SpecifierDef
+                grp.typeName = "Xform"
+                for j, (ctr, size, q) in enumerate(plate_boxes(pt["poly"], pt["plane"], pt["offset"], rules.FLAT_SUPPORT_THICK_M)):
+                    bs = Sdf.CreatePrimInLayer(layer, f"/World/BmkFlatSupports/{nm}/b{j:03d}")
+                    bs.specifier = Sdf.SpecifierDef
+                    bs.typeName = "Cube"
+                    bs.SetInfo("apiSchemas", Sdf.TokenListOp.Create(prependedItems=["PhysicsCollisionAPI"]))
+                    for n, tp, v in (("size", Sdf.ValueTypeNames.Double, 1.0),
+                                     ("xformOp:translate", Sdf.ValueTypeNames.Double3, Gf.Vec3d(*ctr)),
+                                     ("xformOp:orient", Sdf.ValueTypeNames.Quatd, Gf.Quatd(q[0], Gf.Vec3d(*q[1:]))),
+                                     ("xformOp:scale", Sdf.ValueTypeNames.Double3, Gf.Vec3d(*size)),
+                                     ("visibility", Sdf.ValueTypeNames.Token, "invisible")):
+                        Sdf.AttributeSpec(bs, n, tp).default = v
+                    Sdf.AttributeSpec(bs, "xformOpOrder", Sdf.ValueTypeNames.TokenArray, variability=Sdf.VariabilityUniform).default = \
+                        Vt.TokenArray(["xformOp:translate", "xformOp:orient", "xformOp:scale"])
+                continue
             P, C, I = plate_mesh(pt["poly"], pt["plane"], pt["offset"], rules.FLAT_SUPPORT_THICK_M)
             if not C:
                 continue
@@ -1127,10 +1282,18 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
             except Exception:  # noqa: BLE001 - unreadable asset: the hook applies the API as before
                 pass
         fo = (layout.params.get("floor_objects") or {}).get(pl.prim) or {}
-        if fo.get("fixed"):            # fixed floor object (fridge, person): not checked for a start drop (s7)
+        # layout.params.fixed_prims / pinned: a placed object pinned where it stands (a tabletop appliance, or
+        # the 12-11 push BMKs' target pad / frame). A real 13 kg microwave does not slide when its door is
+        # pushed; the box-collider friction of the sim does not hold it against a position-controlled
+        # fingertip push (12-10 BMK-1: the body was shoved 0.21 m).
+        pinned = (pl.prim in (layout.params.get("fixed_prims") or [])
+                  or pl.prim in (layout.params.get("pinned") or ()))
+        if fo.get("fixed") or pinned:   # not checked for a start drop (s7)
             objs[-1]["fixed"] = True
             # articulated (fridge): heavy root link; plain rigid body (person): kinematic
             objs[-1]["fixed_link"] = root_link(ctx.local(usd))
+            if pinned:   # layout.params.fixed_kg (bind.fix_kg) raises it where a push still shifts the body
+                objs[-1]["fixed_kg"] = float(layout.params.get("fixed_kg") or PINNED_ART_ROOT_KG)
         if pl.support == "floor":      # s5 spawns floor objects rules.FLOOR_SPAWN_CLEAR_M up: s7 expects that drop
             objs[-1]["spawn_clear_m"] = float(rules.FLOOR_SPAWN_CLEAR_M)
         phys = (layout.params.get("physics") or {}).get(obj_name(pl.prim))
@@ -1146,6 +1309,10 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
     lock = scene_prop_arts(ctx, scene_usd) if p.scene.get("freeze_props") else {}
     enable = disabled_colliders(ctx, scene_usd) if p.scene.get("enable_collisions") else []
     plates = flat_plates(ctx, scene, moved) if p.scene.get("flat_supports") else []
+    # scene.flat_support_boxes (default: on when the project has a cloth asset): the plates as convex boxes (plate_boxes)
+    if p.scene.get("flat_support_boxes", any(isinstance(x, dict) and x.get("cloth") for x in p.assets)):
+        for pt in plates:
+            pt["boxes"] = True
     if plates:                         # objects on a plated surface start on the plate (s5 placed them on the plane)
         on = {pt["name"]: pt["offset"] for pt in plates}
         for o, pl in zip(objs, layout.placements):
@@ -1161,6 +1328,9 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
         pl = placement_for(layout, bnd["obj"])
         fl = {"tpl": fluid_template(fc), "xyz": list(pl.xyz), "yaw": pl.yaw_deg}
         app = {"enable_gpu_dynamics": True}     # PBD particles only simulate on the GPU (rate: project robot.physics_step)
+    # before the first shared file is written: write_task_files checks too, but by then this project had already
+    # overwritten the other project's llm_task scene (12-14 review)
+    check_owner(gs / f"benchmark/config/eval_tasks/{name}.json", scene_usd)
     files = write_scene(gs / "benchmark/config/llm_task" / name / "0", objs, ctx.local(ov) if ov else None,
                         f"bmkgen {p.name} {task.task_id} {layout.name}", f"{slug(p.name)}_{name}", fluid=fl)
     oid = bnd.get("obj") or bnd.get("art") or bnd.get("cart") or (bnd.get("objs") or [""])[0]

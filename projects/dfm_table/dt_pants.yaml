@@ -1,0 +1,69 @@
+# dfm_table BMK-2 (12-12): fold one trouser leg onto the other, SimReady meeting-room table, G2 fixed stance
+name: dt_pants
+out: "{assets_root}/bmkgen_out/20261210_dfm_table/dt_pants"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/kosmo/5_meeting_room/bare_s03/scene.usda"
+  genie_scene_dir: simready/scenes/kosmo/5_meeting_room/bare_s03/genie_g2
+  genie_scene_usd: simready/scenes/kosmo/5_meeting_room/bare_s03/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  flat_supports: true
+assets:
+  # cloth-local x is the hip width (the fold mirrors across it), y the length. The layout lays the length across the
+  # robot, so the WIDTH is what sits in depth, and BMK-1 measured the far pinch out of reach past ~0.21 m of depth
+  # (dt_towel: 0.32 x 0.24 gave 0 of 1500 plannable layouts). Hence narrow trousers rather than a realistic hip.
+  # 0.38 x 0.21 sat ON that boundary and 2591 of 3000 draws died there: 1231 "no spot" (the placer could not fit the
+  # sheet in the band at all) and 1360 plan:ik (the far pinch unreachable top-down). 0.34 x 0.19 is inside the size
+  # dt_towel plans at, 0.36 x 0.20, on both axes, and still reads as trousers: the two legs and the crotch span are
+  # the shape, not the hip measurement.
+  - {id: pants, path: "{assets_root}/objects/bmkgen_cloth/dt_pants_l1/proxy.usda",
+     cloth: {usd: "{assets_root}/objects/bmkgen_cloth/dt_pants_l1/cloth.usda",
+             spec: {shape: pants, size: [0.34, 0.19], res: 0.012, legs: {crotch: 0.58, gap: 0.22},
+                    color: [0.24, 0.33, 0.52], pattern: plain, density: 260.0, bend: 0.003}},
+     provided: {annotation: {category: towel, name_zh: 牛仔长裤, aliases: [jeans, trousers, pants]},
+                physics: {params: {mass_kg: 0.12, static_friction: 0.8, dynamic_friction: 0.6}}}}
+  # layouts L1 / L2 = L0 with these trousers (layout.asset_variants): same size, other fabric and look
+  - {id: pants_sweat, path: "{assets_root}/objects/bmkgen_cloth/dt_pants_sweat/proxy.usda",
+     cloth: {usd: "{assets_root}/objects/bmkgen_cloth/dt_pants_sweat/cloth.usda",
+             spec: {shape: pants, size: [0.34, 0.19], res: 0.012, legs: {crotch: 0.58, gap: 0.22},
+                    color: [0.42, 0.44, 0.46], pattern: terry, density: 210.0, bend: 0.0022}},
+     provided: {annotation: {category: towel, name_zh: 灰色运动裤, aliases: [sweatpants, joggers, trousers, pants]},
+                physics: {params: {mass_kg: 0.10, static_friction: 0.8, dynamic_friction: 0.6}}}}
+  - {id: pants_pyjama, path: "{assets_root}/objects/bmkgen_cloth/dt_pants_pyjama/proxy.usda",
+     cloth: {usd: "{assets_root}/objects/bmkgen_cloth/dt_pants_pyjama/cloth.usda",
+             spec: {shape: pants, size: [0.34, 0.19], res: 0.012, legs: {crotch: 0.58, gap: 0.22},
+                    color: [0.93, 0.92, 0.88], pattern: stripes, stripe_rgb: [0.62, 0.22, 0.26],
+                    density: 160.0, bend: 0.0015}},
+     provided: {annotation: {category: towel, name_zh: 条纹睡裤, aliases: [pyjama bottoms, trousers, pants]},
+                physics: {params: {mass_kg: 0.07, static_friction: 0.7, dynamic_friction: 0.5}}}}
+robot:
+  id: g2_crsb_90d
+  platform: g2_crsb_90d
+  robot_cfg: G2_crsB_90d_wbc.json
+  urdf: "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf"
+  usd: "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"
+  mobile: true
+  provided: {card: "{assets_root}/bmkgen_out/kosmo_teahouse_g2m/artifacts/s3_robot/robot_card.json"}
+  init_state: {body_state: [-0.6981123166979405, 1.3523379066598955, -0.45, 0.0, 0.0]}   # waist leant forward, as BMK-1
+  posture: false
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - {id: bmk2_fold_pants, template: dfm_cloth_fold, src: S01, bind: {obj: pants}, name_zh: "BMK-2 桌面：裤子对折",
+       zh: ["把桌上的裤子左腿叠到右腿上"], en: ["Fold the trousers on the table, left leg onto the right."]}
+layout: {host: local, per_task: 1, min_layouts: 3, asset_variants: {pants: [pants, pants_sweat, pants_pyjama]}, n_try: 3000, cloth_fwd_max: 0.68, cloth_fold_over_m: 0.035, cloth_fold_fwd: [0.52, 0.72],
+         cloth_fold_hold_n: 10}
+physics: {host: gpu4, local_fallback: true}
+accept: {oracle: {port_base: 26300}, bmk_layouts: 3}
+llm: {enabled: false, backend: gemini, model: gemini-4-argon, fallback_models: [gemini-4-hydrogen], effort: high}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "柔性桌面 BMK-2 裤子对折"}

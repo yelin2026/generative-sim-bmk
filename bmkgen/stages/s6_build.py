@@ -24,7 +24,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from .. import genie_task, rules, sim_version  # noqa: F401
+from .. import genie_task, mirror_guard, rules, sim_version  # noqa: F401
 from .. import provided as _provided_mod
 from ..schema import AssetMeta, Layout, RobotCard, SceneMeta, TaskSpec
 from . import s1b_physics
@@ -110,8 +110,18 @@ def run(ctx) -> dict:
     hold = mark_hold_provided(ctx, man)
     # geometry the plan can be wrong about, decided here rather than after a 40 min episode (bmkgen/plan_check.py)
     from .. import plan_check
-    bad = plan_check.run(ctx, man, assets)
-    if hold or bad:
+    pc_bad = plan_check.run(ctx, man, assets)
+    # geometry gate (bmkgen/stages/nest_gate.py, 12-11): the built reference solution against the judge, here and
+    # not in a 30-minute sim round. Run BEFORE mss_sync: nothing ships while a plan and its judge disagree.
+    from . import nest_gate
+    bad = nest_gate.check(ctx, man)
+    for j, msg in enumerate(bad):
+        ctx.review.add(f"s6.nest_gate.{j}", "s6_build", msg, source="code", blocking=True)
+    if bad:
+        ctx.log(f"[s6] nest gate: {len(bad)} problem(s); nothing shipped")
+        for msg in bad:
+            ctx.log(f"[s6]   {msg}")
+    if hold or pc_bad:
         (ctx.out / "manifest_g2m.json").write_text(json.dumps(man, indent=1, ensure_ascii=False))
     # which genie_sim / G2 control version these tasks are built for (and s7..s9 must run with: sim_batch exports it)
     sv = sim_version.short(sim_version.describe(ctx.p.raw, ctx.local, fresh=True))
@@ -119,14 +129,23 @@ def run(ctx) -> dict:
     # the Isaac stages run as isaac-sim in the container and write into <out>; the runner uses the bmk mirror
     subprocess.run(["chmod", "-R", "a+rwX", str(ctx.out)], check=False)
     repo = ctx.p.external.get("bmk_repo")
-    if repo and Path(repo).exists():
+    if repo and Path(repo).exists() and not bad:      # a failed nest gate ships nothing (12-14: it used to sync first)
         mirror = ctx.p.external.get("bmk_mirror") or ""
-        env = dict(os.environ, MSS_MIRROR=mirror, MSS_CTR=ctx.ctr(mirror)) if mirror else None
-        r = subprocess.run(["bash", "-c", f". {repo}/tools/_env.sh && mss_sync"], capture_output=True, text=True, env=env)
-        ctx.log(f"[s6] mss_sync -> {r.returncode}")
+        # the mirror is shared by every project on this host: an old project's pinned checkout must not roll it back
+        ok, why = mirror_guard.may_sync(repo, mirror) if mirror else (True, "")
+        if not ok:
+            ctx.log(f"[s6] mss_sync skipped: {why}")
+            ctx.review.add("s6.mirror_older", "s6_build", why, source="code")
+        else:
+            env = dict(os.environ, MSS_MIRROR=mirror, MSS_CTR=ctx.ctr(mirror)) if mirror else None
+            r = subprocess.run(["bash", "-c", f". {repo}/tools/_env.sh && mss_sync"], capture_output=True, text=True, env=env)
+            ctx.log(f"[s6] mss_sync -> {r.returncode}")
+            if r.returncode == 0 and mirror:
+                mirror_guard.stamp(repo, mirror)
     for k, v in errors.items():
         ctx.review.add(f"s6.{k}", "s6_build", f"layout not built: {v}", source="code")
     ctx.log(f"[s6] {len(man)} genie tasks for {sum(1 for t in tasks if keep[t.task_id])} specs; {len(errors)} layouts failed")
-    return {"ok": bool(man), "genie_tasks": len(man), "failed": errors, "plan_check": {k: len(v) for k, v in bad.items()},
+    return {"ok": bool(man) and not bad, "nest_gate": bad, "genie_tasks": len(man), "failed": errors,
+            "plan_check": {k: len(v) for k, v in pc_bad.items()},
             "tasks": [m["task"] for m in man], "sim_version": sv}
 

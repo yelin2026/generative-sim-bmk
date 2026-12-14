@@ -16,6 +16,7 @@ Policies:
   python3 bmkgen/oracle_server.py --plan <plan.json> --check          # IK only: expand the plan, print, exit 0/1
 """
 import argparse
+import copy
 import json
 import math
 import os
@@ -56,6 +57,10 @@ ap.add_argument("--flail-s", type=float, default=0.0, help="flail: sweep for thi
 ap.add_argument("--abort-on-miss", action="store_true", help="oracle: the grip closed on the grasp object but the hand "
                 "is empty (no contact, fingers fully closed or the object far from the hand, bmkgen/grasp_miss.py) and no "
                 "later grasp follows -> skip the rest of the plan and hold (lift / drive / place cannot change the outcome)")
+ap.add_argument("--rehearse", action="store_true", help="grasp rehearsal (bmkgen/rehearse.py): execute the plan "
+                "only as far as the lift that follows the first grasp, then hold the grip and idle. The grasp "
+                "failures that decide most dead tasks are settled by then, so this reaches the same verdict in "
+                "seconds instead of a full episode to t_max. A plan with no grasp is run whole.")
 ap.add_argument("--steps-in", default="", help="debug / sub-tests: execute these executor steps instead of planning; json "
                 "{\"episodes\": [[step, ...], ...]}: one list per oracle episode of the process (the last one repeats)")
 ap.add_argument("--episode-policies", default="", help="comma list: policy of the process's 1st, 2nd, ... episode "
@@ -83,8 +88,10 @@ def log(**kw):
 
 
 STEPS = []
+STEPS0 = []          # the plan as built; every episode starts from a copy of it
 STEPS_BY_EP = None
 ARM_IK = None
+HOME_ARM = None
 if (a.policy == "oracle" or a.check) and PLAN.get("error"):
     log(event="plan_error", error="build_plan: " + PLAN["error"])
     sys.exit(2)
@@ -113,14 +120,27 @@ if a.policy == "oracle" or a.check:
             for _s in STEPS:
                 if _s.get("kind") == "jt":
                     _s["slow"] = True
+        if a.rehearse and not a.steps_in:
+            from bmkgen import rehearse as RH
+            short = RH.cut(STEPS)
+            if short is None:
+                log(event="rehearse", msg="no grasp block in this plan: running it whole")
+            else:
+                log(event="rehearse", msg=f"cut {len(STEPS)} steps to {len(short)}: "
+                                          f"through the lift of {RH.grasp_object(STEPS)}")
+                STEPS = short
     except PR.PlanError as e:
         log(event="plan_error", error=str(e))
         sys.exit(2)
     ARM_IK = PR.Arm(ARM, PLAN["init_state"]["body_state"], PLAN["ik_cfg"], PLAN.get("posture"))
+    HOME_ARM = np.array(PLAN["init_state"]["init_arm"], float)
     log(event="plan", sec=round(time.time() - t0, 1), n=len(STEPS),
         kinds=[s["kind"] + (":" + s["name"] if s["kind"] == "jt" else "") for s in STEPS])
     if a.steps_out:
         json.dump(STEPS, open(a.steps_out, "w"))
+    # push_pose splices re-planned strokes into STEPS in place: every episode starts from the pristine plan, or
+    # episode 2/3 of a runs: 3 acceptance replay episode 1's strokes (12-14 review)
+    STEPS0 = copy.deepcopy(STEPS)
     if a.check:
         sys.exit(0)
 
@@ -226,8 +246,44 @@ def obj_world(tg, name, bp, Rb):
     return None
 
 
+def _pred(stroke, pose):
+    """(pose the stroke started from, pose the model expects it to leave) — the turn gain is read from the pair"""
+    after = stroke.get("pose_after")
+    return [list(stroke.get("pose_before") or pose), list(after)] if after else None
+
+
+def obj_pose_in(tg, name, stance, bp, Rb, byaw):
+    """measured pose (x, y, yaw rad) of an object in the frame of the PLANNED stance (push_pose specs are written
+    there, while the hook reports in the current base_link frame: the base drifts by a few cm / degrees)"""
+    if not name or name not in (tg.get("objects") or {}):
+        return None
+    o = np.array(tg["objects"][name], float)
+    Ro = (tg.get("objects_rot") or {}).get(name)
+    yaw_b = math.atan2(float(Ro[1][0]), float(Ro[0][0])) if Ro else 0.0
+    if not stance:
+        return [float(o[0]), float(o[1]), float(yaw_b)]
+    w = bp + Rb @ o                                            # world
+    yaw_w = byaw + yaw_b
+    sx, sy, syaw = float(stance[0]), float(stance[1]), math.radians(float(stance[2]))
+    c, s_ = math.cos(syaw), math.sin(syaw)
+    dx, dy = float(w[0]) - sx, float(w[1]) - sy
+    return [c * dx + s_ * dy, -s_ * dx + c * dy, wrap(yaw_w - syaw)]
+
+
 # ---------------------------------------------------------------- null policies
 FLAIL = [(0, 1.0, 3.0, 0.0), (1, 0.6, 4.1, 1.0), (3, 0.8, 2.3, 0.5), (7, 1.0, 3.4, 2.0), (8, 0.6, 3.7, 0.3), (10, 0.8, 2.9, 1.5)]
+
+
+def flail_over() -> bool:
+    """is the flail sweep over? The sim side writes <idle-file>.stop after --flail-s SIM seconds (sim_launch
+    BMKGEN_FLAIL_S): it is the only side with a clock. The call count below is a backstop for an older sim side,
+    and a loose one - it assumes one control row is one 1/30 s step, while genie may spend several steps on a row
+    (12-12: 1800 rows ran 120 sim-seconds, so a 60 s cap swept 120 s and the flail episode cost twice what it should)."""
+    if a.flail_s <= 0:
+        return False
+    if a.idle_file and os.path.exists(a.idle_file + ".stop"):
+        return True
+    return st["calls"] * a.idle_chunk / 30.0 >= a.flail_s
 
 
 def null_step(q):
@@ -236,12 +292,14 @@ def null_step(q):
     if st["q0"] is None and len(q) == 14:
         st["q0"] = q.copy()
     q0 = st["q0"] if st["q0"] is not None else np.zeros(14)
-    if cur_policy() == "flail" and a.flail_s > 0 and st["calls"] * n / 30.0 >= a.flail_s:
+    if cur_policy() == "flail" and flail_over():
         if st.get("flail_hold") is None:            # the posture of the last sweep step: no jump when the sweep ends
-            r = q0.copy()
-            t = a.flail_s
-            for j, amp, per, ph in FLAIL:
-                r[j] += min(1.0, t / 2.0) * amp * math.sin(2 * math.pi * t / per + ph)
+            r = st.get("flail_last")
+            if r is None:                           # no sweep step yet (cap of 0 s): the posture flail_s would reach
+                r = q0.copy()
+                t = a.flail_s
+                for j, amp, per, ph in FLAIL:
+                    r[j] += min(1.0, t / 2.0) * amp * math.sin(2 * math.pi * t / per + ph)
             st["flail_hold"] = r
         arms(res, [st["flail_hold"]], n)
         signal_idle("flail_done")
@@ -254,6 +312,7 @@ def null_step(q):
                 r[j] += min(1.0, t / 2.0) * amp * math.sin(2 * math.pi * t / per + ph)
             rows.append(r)
         st["grip"] = a.closed if (st["calls"] // 4) % 2 else a.open
+        st["flail_last"] = rows[-1]                 # held as-is when the sweep is cut: no jump
         arms(res, rows, n)
     else:
         if cur_policy() == "declare_done" and not st["claimed"] and a.targets_file:
@@ -269,6 +328,12 @@ def null_step(q):
 
 
 TOUCHDOWN_DZ_M = 0.003     # place 'down' with touchdown: the held item rose this much relative to the hand -> stop
+JOINT_TRACK_GAP_DEG = 5.0      # the fingertips may press this far INTO the leaf, and no further.
+                               # It is also the push: the executor tracks positions, so the lead IS the force. At
+                               # 3 deg (1.8 cm at the handle radius) the fingertips rested on the leaf and moved it
+                               # 0.4 deg in a whole sweep; the hinge needs 1.5 N.m to break away (12-12)
+JOINT_TRACK_MOVE_DEG = 0.5     # door movement that counts as progress
+JOINT_TRACK_STALL = 60         # calls without door movement before the sweep gives up
 
 
 def obj_hand_dist(tg, obj):
@@ -332,6 +397,46 @@ def lift_start(traj, tg) -> int:
     return k
 
 
+PLACE_FIX_MAX_M = 0.06       # larger measured offsets are not a settling / in-hand error: keep the plan
+
+
+def place_fix(w, tg, traj, bp, Rb, byaw):
+    """place keyframes (primitives place_in with a reference, nest_in 12-10): shift the Cartesian above / down points
+    by how far the reference object (the parent bowl) stands from where the plan put it (xy, base frame); the shift
+    of the 'above' segment is reused for 'down' so the two stay joined"""
+    pf = w["place_fix"]
+    if pf.get("keep_first") or st.get("place_d") is None:
+        o = (tg.get("objects") or {}).get(pf["obj"])
+        if o is None:
+            return traj
+        ow = bp + Rb @ np.array(o, float)
+        dw = ow[:2] - np.asarray(pf["xy"], float)              # the parent's settling error
+        h = (tg.get("objects") or {}).get(pf.get("held") or "")
+        if h is not None and pf.get("held_xy") is not None:  # + the held item's in-hand shift: its origin is planned at
+            hw = bp + Rb @ np.array(h, float)                 # held_xy (over the parent) when the segment starts
+            dw = dw + (np.asarray(pf["held_xy"], float) - hw[:2])
+        c, s_ = math.cos(byaw), math.sin(byaw)
+        st["place_d"] = np.array([c * dw[0] + s_ * dw[1], -s_ * dw[0] + c * dw[1], 0.0])
+    d = st["place_d"]
+    n = float(np.linalg.norm(d))
+    if n < 0.002 or n > PLACE_FIX_MAX_M:
+        log(event="place_fix_skip", d_cm=(d * 100).round(2).tolist())
+        return traj
+    from scipy.spatial.transform import Rotation as _Rot
+    pts = [np.asarray(p, float) + (0 if (i == 0 and pf.get("keep_first")) else d) for i, p in enumerate(pf["pts"])]
+    seed = st.get("place_q") if not pf.get("keep_first") and st.get("place_q") is not None else traj[0]
+    try:
+        out = ARM_IK.chain(seed, pts, _Rot.from_quat(pf["R"]))
+    except Exception as e:  # noqa: BLE001
+        log(event="place_fix_fail", error=str(e)[:160])
+        return traj
+    st["place_q"] = out[-1]
+    if not pf.get("keep_first"):
+        st["place_d"], st["place_q"] = None, None
+    log(event="place_fix", seg=w.get("name"), d_cm=(d * 100).round(2).tolist())
+    return out
+
+
 def pour_fix(w, tg, traj):
     """pour trajectories (primitives._pour, step key pour_fix): before the first one, measure how far the held jug sits
     from where the plan put it relative to the hand (hook object point - gripper centre vs plan, horizontal, gripper
@@ -370,7 +475,9 @@ def step(req):
             EP_N[0] += 1
             if STEPS_BY_EP:                  # --steps-in: the k-th oracle episode runs the k-th scripted list
                 k = sum(episode_policy(a.episode_policies, i, a.policy) == "oracle" for i in range(EP_N[0]))
-                STEPS = STEPS_BY_EP[min(k, len(STEPS_BY_EP) - 1)]
+                STEPS = copy.deepcopy(STEPS_BY_EP[min(k, len(STEPS_BY_EP) - 1)])
+            else:
+                STEPS = copy.deepcopy(STEPS0)
             st = new_state()
             log(event="episode", idx=ep, policy=cur_policy())
         EPISODE[0] = ep
@@ -405,6 +512,11 @@ def step(req):
         st["obj0"] = {k: bp + Rb @ np.array(v, float) for k, v in tg["objects"].items()}
     st["n"] += 1
     info = {}
+    # articulated joints on every waypoint, drives included: which step moved the door. 12-12: logging them only on
+    # arm waypoints put the blame on the fold back to home, when the drive before it had already swept the door
+    arts = {k: v for k, v in (tg.get("joints") or {}).items() if not k.startswith("robot.") and ".joint" not in k}
+    if arts:
+        info["art"] = arts
     if w["kind"] == "drive":
         goal = list(w["goal"])
         fo = w.get("follow")
@@ -434,6 +546,62 @@ def step(req):
             info.update(touching=tg.get("gripper_contacts"), grip_q=S.get("gripper_states"))
         if adv:
             st["base_goal"] = goal
+    elif w["kind"] == "push_pose":        # NPH push to a pose (12-11): plan ONE stroke from the measured pose,
+        # splice it into the plan ahead of a copy of this item, and come back when it has run
+        sp = w["spec"]
+        n = a.hold_chunk
+        if st["jhold"] is not None:
+            arms(res, [st["jhold"]], n)
+        base_hold(res, tg, n)
+        adv = True
+        pose = obj_pose_in(tg, sp.get("obj"), sp.get("stance"), bp, Rb, byaw)
+        left = int(w.get("left") or 0)
+        if pose is None:
+            log(event="push_pose_no_object", obj=sp.get("obj"))
+        else:
+            pred = w.get("pred")        # what the last stroke was predicted to leave behind
+            if pred is not None:
+                k = PR.turn_gain(pred, pose, float(w.get("gain") or 1.0))
+                if k is not None:
+                    w = dict(w, gain=k)
+                    sp = dict(sp, c2=float(sp["c2"]) / k)   # reality turns k times as much: a tighter friction radius
+                    log(event="push_pose_gain", gain=round(k, 2))
+            dp, dth = PR.push_pose_err(sp, pose)
+            info.update(dp_cm=round(dp * 100, 1), dyaw_deg=round(math.degrees(dth), 1), left=left,
+                        pose=[round(v, 3) for v in pose])
+            if PR.push_pose_done(sp, pose):
+                seat = sp.get("seat") and int(w.get("seats") or 0) < int(sp.get("seat_tries") or 3)
+                got = None
+                if seat:
+                    try:
+                        got = PR.plan_seat_stroke(ARM_IK, sp, np.asarray(q, float), pose,
+                                                  log=lambda m: log(event="planner", msg=m), home=HOME_ARM)
+                    except PR.PlanError as e:
+                        log(event="push_pose_seat_fail", error=str(e)[:200])
+                if got is not None:
+                    subs, _, stroke = got
+                    STEPS[st["i"] + 1:st["i"] + 1] = list(subs) + [dict(w, left=left, seats=int(w.get("seats") or 0) + 1,
+                                                                        pred=_pred(stroke, pose))]
+                    log(event="push_pose_seat", len_m=round(float(stroke["len"]), 3), dp_cm=round(dp * 100, 1))
+                else:
+                    log(event="push_pose_done", obj=sp.get("obj"), dp_cm=round(dp * 100, 1),
+                        dyaw_deg=round(math.degrees(dth), 1), strokes=int(w.get("planned") or 0) - left)
+            elif left <= 0:
+                log(event="push_pose_budget", obj=sp.get("obj"), dp_cm=round(dp * 100, 1),
+                    dyaw_deg=round(math.degrees(dth), 1))
+            else:
+                try:
+                    got = PR.plan_one_stroke(ARM_IK, sp, np.asarray(q, float), pose,
+                                             log=lambda m: log(event="planner", msg=m))
+                except PR.PlanError as e:
+                    got = None
+                    log(event="push_pose_fail", error=str(e)[:200])
+                if got is not None:
+                    subs, _, stroke = got
+                    STEPS[st["i"] + 1:st["i"] + 1] = list(subs) + [dict(w, left=left - 1,
+                                                                        pred=_pred(stroke, pose))]
+                    log(event="push_pose_stroke", left=left - 1, len_m=round(float(stroke["len"]), 3),
+                        dp_cm=round(dp * 100, 1), dyaw_deg=round(math.degrees(dth), 1))
     elif w["kind"] == "answer":               # capability templates: submit the layout's expected answer, then go on
         if a.targets_file:
             with open(os.path.join(os.path.dirname(a.targets_file), "answers.jsonl"), "a") as f:
@@ -461,11 +629,15 @@ def step(req):
         base_hold(res, tg, n)
         adv = st["n"] >= w["n"]
         info.update(grip=st["grip"], grip_q=S.get("gripper_states"),
-                    touching=(tg.get("gripper_contacts") or {}).get(ARM))
+                    touching=(tg.get("gripper_contacts") or {}).get(ARM),
+                    contacts={k: v for k, v in (tg.get("gripper_contacts") or {}).items()},
+                    # where the objects are (base frame) when a gripper closes: a two-arm handover lives or dies on
+                    # the item being where the plan put it (12-12 BIM-4: the receiving gripper kept closing on air)
+                    objs={k: [round(float(x), 3) for x in v] for k, v in (tg.get("objects") or {}).items()})
         if w["grip"] != "closed":
             st["held_obj"], st["away"] = None, 0            # releasing on purpose
             st["miss"].disarm()
-        elif not w.get("both") and st["grasp_obj"]:
+        elif not w.get("both") and st["grasp_obj"] and not w.get("no_grasp"):
             st["miss"].arm(st["grasp_obj"], st["grasp_off"])  # from here on an empty hand cuts the plan (abort-on-miss)
         elif adv and st["held_obj"] is None and st["grasp_obj"] in (info["touching"] or []):
             d = obj_hand_dist(tg, st["grasp_obj"])
@@ -498,6 +670,8 @@ def step(req):
                             log(event="fix_fail", error=str(e)[:160])
             if w.get("pour_fix") and ARM_IK is not None:
                 st["traj"] = pour_fix(w, tg, st["traj"])
+            if w.get("place_fix") and ARM_IK is not None:
+                st["traj"] = place_fix(w, tg, st["traj"], bp, Rb, byaw)
             if w.get("lift_from_here") and st.get("push_stopped") and ARM_IK is not None and len(q) == 14:
                 # the push stopped early (push_stop): the planned lift starts at the overshoot end -> lift from here
                 try:
@@ -513,7 +687,36 @@ def step(req):
                     info["lift_skip"] = skip
         traj = st["traj"]
         per = a.slow_pts if w["slow"] else a.pts_per_call
-        nxt = traj[st["k"]:st["k"] + per]
+        # joint_track (primitives door_push close): the sweep is paced against the door's own angle - the hand may run
+        # JOINT_TRACK_GAP_DEG ahead of the leaf and no further, so a coarse, fast arc cannot drive the
+        # fingertips into the door (12-12: a 15 deg open-loop sweep shoved the 1200 kg pinned microwave 9 cm)
+        jtk, kcap = w.get("joint_track"), len(traj)
+        if jtk:
+            jvals = tg.get("joints") or {}
+            cur = jvals.get(jtk["joint"])
+            if cur is None and jtk.get("alt") in jvals:     # contract declared no "door" part: DOF 0, in radians
+                cur = math.degrees(float(jvals[jtk["alt"]]))
+            if cur is not None:
+                cur = float(cur)
+                if st.get("jt_i") != st["i"]:                 # a new sweep
+                    st["jt_i"], st["jt_from"] = st["i"], None
+                if st.get("jt_from") is None:
+                    st["jt_from"], st["jt_ref"], st["jt_n0"] = cur, cur, st["n"]
+                # pace by ANGLE: the hand may stand JOINT_TRACK_GAP_DEG ahead of the door along the planned arc and
+                # no further. A fraction of the arc will not do: the arc starts where the door was PLANNED to be,
+                # and 12-12 the door sat 15 deg inside that, further than the lead - the hand stopped short of the
+                # leaf, the door never moved, and the sweep gave up without ever touching it
+                a0, a1 = float(jtk["a0"]), float(jtk["a1"])
+                d = -1.0 if a1 < a0 else 1.0
+                # phi: the fingertips ride clear of the leaf plane, which is itself an angle about the hinge, so the
+                # arc angle that puts them ON the leaf is cur - phi. The lead is measured from there (12-12: without
+                # phi an 8 deg lead landed the fingers 0.3 deg off the leaf and the sweep pushed nothing)
+                a_hit = cur - float(jtk.get("phi", 0.0))
+                a_allow = a_hit + d * float(jtk.get("gap", JOINT_TRACK_GAP_DEG))
+                f = (a_allow - a0) / (a1 - a0) if abs(a1 - a0) > 1e-6 else 1.0
+                kcap = int(round(min(1.0, max(0.0, f)) * len(traj)))
+                st["jt_cur"] = cur
+        nxt = traj[st["k"]:min(st["k"] + per, max(st["k"], kcap))]
         st["k"] += len(nxt)
         if nxt:
             st["jhold"] = np.array(nxt[-1], float)
@@ -531,6 +734,18 @@ def step(req):
             st["traj"], st["k"], st["n"], st["alt_used"] = done + w["alt"], 0, 1, True
             log(event="approach_stall", i=st["i"], jerr=jerr, back=len(done), alt=len(w["alt"]))
             adv = False
+        if jtk:
+            cur, tol = st.get("jt_cur"), float(jtk.get("tol", 3.0))
+            to_, frm = float(jtk["to"]), (st.get("jt_from") if st.get("jt_from") is not None else 1e9)
+            reached = cur is not None and ((cur <= to_ + tol) if to_ < frm else (cur >= to_ - tol))
+            if cur is not None and abs(cur - float(st.get("jt_ref", cur))) > JOINT_TRACK_MOVE_DEG:
+                st["jt_ref"], st["jt_n0"] = cur, st["n"]
+            stalled = st["n"] - int(st.get("jt_n0", 0)) > JOINT_TRACK_STALL
+            adv = bool(reached) or stalled or (st["k"] >= len(traj) and jerr < float(w.get("tol") or 0.03))
+            if adv:
+                st["jhold"] = np.array(q, float) if len(q) == 14 else st["jhold"]
+                st["k"], st["push_stopped"] = len(traj), True   # the retreat lifts from here, not the planned arc end
+                log(event="joint_track", i=st["i"], n=st["n"], deg=cur, reached=bool(reached), stalled=bool(stalled))
         ps = w.get("push_stop")
         if ps and not adv:
             o = (tg.get("objects") or {}).get(ps.get("obj"))

@@ -39,6 +39,7 @@ import copy
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import time
@@ -47,11 +48,16 @@ from typing import Dict, List, Optional
 
 import yaml
 
+from bmkgen import failure_stage
+
 REPO = Path(__file__).resolve().parents[1]
 OUT_SUB = "exec_doctor"
 STALL_JERR = 0.03            # rad: a jt step that ends with this tracking error did not reach its last point
 MOVED_M = 0.03               # an object that moved this far before it was grasped was disturbed
 NEIGHBOR_M = 0.12            # neighbours closer than this to the grasp target are "clutter"
+STUCK_M = 0.01               # a segment whose hand moved less than this never left its start
+IK_RESID_M = 0.05            # a straight-segment residual this large is not ordinary tracking error
+IK_RESID_RE = re.compile(r"IK error ([0-9.]+) m(?:[^\n]*? over ([0-9.]+) m)?")
 
 
 # ----------------------------------------------------------------------------------------------------- helpers
@@ -219,8 +225,14 @@ def evidence(out: Path, pmap: list, task_id: str, layout: str) -> dict:
                                      for i, r in enumerate(res)]}
     ev["physics"] = phys
     ev["fluid_goal"] = _fluid_goal(art, task_id)
-    ev["pour_standoff"] = _pour_standoff(art, task_id, layout, run_dir)
+    ev["pour_standoff"] = _pour_standoff(art, task_id, layout, rd)
     ev["overrides_now"] = (_jl(art / "repair" / "oracle_overrides" / task_id / f"{layout}.json") or {}).get("overrides")
+    # the task's template, so the field notes handed to the agent are the ones this task is about
+    tj = _jl(art / "s4_tasks" / "tasks.json") or []
+    for d in (tj.get("tasks") or [] if isinstance(tj, dict) else tj):   # s4 writes a plain list
+        if isinstance(d, dict) and d.get("task_id") == task_id:
+            ev["template"] = d.get("template")
+            break
     return ev
 
 
@@ -251,6 +263,28 @@ def _pour_standoff(art: Path, task_id: str, layout: str, run_dir) -> Optional[di
 
 
 # ----------------------------------------------------------------------------------------------------- 2. classify
+def fetch_recording(hook: Path, stem: str) -> Optional[Path]:
+    """<stem>.bin of a hook dir, fetched from the sim host when it is not here.
+
+    A unit's sync back leaves the recordings on the sim host (they are large and only wanted when something asks
+    for them) and writes the run dir's SIM_LOCATION note. Returns None when there is no note or the copy fails."""
+    f = hook / f"{stem}.bin"
+    if f.exists():
+        return f
+    note = hook.parent.parent / "SIM_LOCATION"
+    if not note.exists():
+        return None
+    where = note.read_text().rsplit(": ", 1)[-1].strip()
+    if not where:
+        return None
+    try:
+        subprocess.run(["rsync", "-t", "--timeout=120", "-e", "ssh -o BatchMode=yes -o ConnectTimeout=20",
+                        f"{where}/hook/{hook.name}/{stem}.bin", str(f)], check=True, capture_output=True, timeout=600)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    return f if f.exists() else None
+
+
 def _fluid_goal(art: Path, task_id: str) -> dict:
     """the card's fluid thresholds ({min_in, max_spill}), so a recomputation can be held against the judge's verdict"""
     out: dict = {}
@@ -337,7 +371,10 @@ def fluid_follow(run_dir: Optional[str], layout: Optional[dict] = None,
         import numpy as np
         meta = json.loads(js[-1].read_text())
         n, o = int(meta["n"]), np.asarray(meta["origin"], float)
-        raw = (js[-1].parent / "fluid_particles.bin").read_bytes()
+        bin_f = fetch_recording(js[-1].parent, "fluid_particles")
+        if bin_f is None:
+            return None
+        raw = bin_f.read_bytes()
         rec = 4 + n * 6
         k = len(raw) // rec
         if k < 2:
@@ -405,8 +442,55 @@ NOT_EMPTIED_SHARE = 0.08     # this much still in the source at the end = the ti
 NOT_EMPTIED_SPILL = 0.1      # ... as long as no more than this much went anywhere else
 
 
+def ik_branch_evidence(ev: dict) -> Optional[dict]:
+    """keyframes on different IK branches: a clean plan whose arm never moved (bmkgen/traj_check.py)
+
+    Signature, deterministic: the planner reported no error (every keyframe solved, the cost looked perfect), yet a
+    straight segment ends about its own length short - the executor seeds each row from the row before and cannot
+    cross a branch. Either the reference solution says so itself (traj_check.residual_report in the server log) or
+    the hand simply did not move while the joints kept missing their target, with nothing in the way."""
+    from . import traj_check as TC
+    if ev.get("plan_error"):
+        return None
+    hits = []
+    for msg in ev.get("planner") or []:
+        m = IK_RESID_RE.search(msg or "")
+        if not m:
+            continue
+        err = float(m.group(1))
+        span = float(m.group(2)) if m.group(2) else None
+        if err >= IK_RESID_M and (span is None or TC.branch_break(err, span)):
+            hits.append({"msg": (msg or "")[:160], "err_m": err, "span_m": span})
+    stuck = []
+    for sg in ev.get("segments") or []:
+        a, b = sg.get("hand_start"), sg.get("hand_end")
+        if sg.get("done") or not a or not b or len(a) < 3 or len(b) < 3:
+            continue
+        moved = math.dist(list(a)[:3], list(b)[:3])
+        if moved < STUCK_M and float(sg.get("last_jerr") or 0.0) > STALL_JERR:
+            stuck.append({"name": sg.get("name"), "moved_m": round(moved, 4), "jerr": sg.get("last_jerr")})
+    if not hits and not stuck:
+        return None
+    if not hits:
+        # the hand can also stand still because something blocks it: only call it a branch break when nothing did
+        g0 = (ev.get("grasps") or [{}])[0]
+        if any(n.get("dist_m", 1.0) < NEIGHBOR_M for n in g0.get("neighbors") or []):
+            return None
+        if any((v.get("moved_m") or 0.0) > MOVED_M for v in (ev.get("objects") or {}).values()):
+            return None
+    return {"planner_hits": hits, "stuck_segments": stuck}
+
+
 def classify(ev: dict) -> dict:
-    """failure type + phase from the evidence (deterministic)"""
+    """failure type + phase from the evidence (deterministic).
+
+    Every return also carries the stage fields of bmkgen/failure_stage.py (decided_at / catchable_at /
+    stage_gap): WHAT broke is only half of it, and the stage that could have refused it is where a gate
+    belongs."""
+    return failure_stage.annotate(_classify(ev))
+
+
+def _classify(ev: dict) -> dict:
     facts: List[str] = []
     res = ev.get("result") or {}
     tags = set(res.get("failure_tags") or [])
@@ -417,7 +501,28 @@ def classify(ev: dict) -> dict:
         pe = str(ev["plan_error"])
         typ = "plan_joint_limit" if "joints at limit" in pe or "joint limit" in pe else "plan_error"
         return {"type": typ, "phase": "plan", "facts": [pe[:200]]}
+    brk = ik_branch_evidence(ev)
+    if brk:
+        facts.append("the plan solved every keyframe but an arm never left a segment: "
+                     + (f"planner {brk['planner_hits'][0]['msg']}" if brk["planner_hits"] else
+                        f"segment {brk['stuck_segments'][0]['name']} moved the hand "
+                        f"{brk['stuck_segments'][0]['moved_m']} m with tracking error "
+                        f"{brk['stuck_segments'][0]['jerr']} rad, nothing in the way"))
+        facts.append("keyframe reachable != trajectory reachable: the keyframes sit on different IK branches (a wrist "
+                     "at its limit) and the executor, seeding every row from the row before, cannot cross one. Fix in "
+                     "the reach model: walk the chain with bmkgen.traj_check.track_chain and drop the candidate, and "
+                     "offer the hand turned 180 deg about its approach axis (traj_check.equivalent_grasps) - the same "
+                     "parallel-jaw grasp on the other side of the wrist range")
+        return {"type": "ik_branch_discontinuity", "phase": (last.get("name") or "plan"), "facts": facts,
+                "branch": brk, "unmet": sorted(t.split(":", 1)[1] for t in tags if t.startswith("goal_unmet:")),
+                "end_reason": res.get("end_reason")}
     unmet = sorted(t.split(":", 1)[1] for t in tags if t.startswith("goal_unmet:"))
+    # the articulated part never moved: nothing in the grasp knobs opens a door (12-11 BMK-1, nine wasted rounds)
+    if "never_opened" in tags or res.get("first_failed_step") == "opened":
+        return {"type": "joint_never_moved", "phase": phase or "open",
+                "facts": [f"the door never reached the judged angle (tags {sorted(tags)[:4]})"],
+                "target": None, "target_moved_m": None, "failed_kinds": [], "held_kinds": [],
+                "end_reason": res.get("end_reason")}
     first_fail = next((t.split(":", 1)[1] for t in tags if t.startswith("first_fail:")), None)
     all_cps = bool(cps) and all(v is not None for v in cps.values())
     if "spilled" in tags or "too_little" in tags or any(u.startswith("fluid") for u in unmet):
@@ -543,6 +648,10 @@ NO_KNOB_TYPES = {
     "fluid_judge_floor": "judging, not the plan: the water is in the receiver, below the floor fluid.cavity measures. "
                          "Raise bmkgen.fluid.CAVITY_FLOOR_PAD_M (2 cm since 12-12) or fix the receiver's cavity "
                          "measurement, then rebuild (s6) and rerun - no plan knob can help",
+    "joint_never_moved": "the door never opened, which no grasp knob changes. Check the asset first "
+                         "(`bmkgen door-check <usd>`: grip_d 0 means there is no pull bar to hold, and "
+                         "`bmkgen probe colliders <usd> --link door --named pull` shows what is there), then the "
+                         "layout design at s5 (bmkgen.s5_doctor design knobs: open_deg, push_open, arm)",
 }
 
 
@@ -554,6 +663,10 @@ def rule_patch(ev: dict, cls: dict, tried: List[dict]) -> Optional[dict]:
     if g0.get("kind") in cls.get("failed_kinds", []) and cls.get("held_kinds"):
         cands.append(({"objects": {aid: {"grasp_kind": cls["held_kinds"][0]}}},
                       f"grasp kind {g0.get('kind')} failed s1b, {cls['held_kinds'][0]} held"))
+    if cls["type"] in ("ik_branch_discontinuity", "bimanual_no_hold") and aid:
+        cands.append(({"objects": {aid: {"grasp_flip": True}}},
+                      "wrist stuck at its limit / hands never closed on the faces: the same parallel-jaw grasp with "
+                      "the hand turned 180 deg about its approach axis (bmkgen/traj_check.py equivalent_grasps)"))
     if cls["type"] in ("descend_blocked", "knocked_before_grasp") and any(
             n["dist_m"] < NEIGHBOR_M for n in g0.get("neighbors") or []):
         cands.append(({"objects": {aid: {"neighbor_clear_m": 0.015}}},
@@ -627,7 +740,10 @@ def agent_prompt(ev: dict, cls: dict, tried: List[dict], per_round: int) -> str:
     slim["segments"] = [{k: s.get(k) for k in ("name", "kind", "calls", "max_jerr", "last_jerr", "hand_start",
                                               "hand_end", "done", "stalled", "grip")} for s in ev.get("segments") or []]
     family = ("\n" + FLUID_NOTES + "\n\n") if str(cls.get("type", "")).startswith("fluid") else ""
-    return (family + f"Knob catalogue (patch JSON keys; objects.<asset_id>.<knob> for per-object knobs):\n"
+    from . import field_notes
+    notes = field_notes.for_task(ev.get("template") or "")
+    return (family + (f"Field notes, measured on earlier runs of this generator:\n{notes}\n\n" if notes else "")
+            + f"Knob catalogue (patch JSON keys; objects.<asset_id>.<knob> for per-object knobs):\n"
             f"{json.dumps(RP.KNOBS, ensure_ascii=False)}\n\n"
             f"Failure classification (code): {json.dumps(cls, ensure_ascii=False)}\n\n"
             f"Evidence: {json.dumps(slim, ensure_ascii=False)[:14000]}\n\n"
@@ -638,7 +754,10 @@ def agent_prompt(ev: dict, cls: dict, tried: List[dict], per_round: int) -> str:
 
 
 def agent_patches(ask, ev, cls, tried, per_round) -> dict:
-    ans = ask(AGENT_SYSTEM, agent_prompt(ev, cls, tried, per_round), AGENT_SCHEMA) or {}
+    from . import playbook
+    pb = playbook.text(playbook.family_of(ev.get("template")))     # evidence() stores it at the top level
+    ans = ask(AGENT_SYSTEM, "PLAYBOOK (measured on earlier BMKs; say which measurement you override if you go "
+              "against one):\n" + pb + "\n\n" + agent_prompt(ev, cls, tried, per_round), AGENT_SCHEMA) or {}
     out = []
     for p in (ans.get("patches") or [])[:per_round]:
         try:
@@ -868,8 +987,13 @@ def make_ask(proj: dict, out: Path, log=print):
     return lambda s, p, sch: llm.ask(s, p, schema=sch, tag="exec_doctor", max_tokens=16000)
 
 
-def failed_tasks(out: Path, since: Optional[float] = None) -> Dict[str, str]:
-    """{task: first failed layout} for tasks whose oracle ran (s8 summaries, written after `since`) and never passed"""
+def failed_tasks(out: Path, since: Optional[float] = None, flaky: Optional[dict] = None) -> Dict[str, str]:
+    """{task: first failed layout} for tasks whose oracle ran (s8 summaries, written after `since`) and never passed.
+
+    A task whose every failed layout is flaky (s8 reliability: some episodes of the layout passed, some did not) is
+    left out and collected in `flaky` instead. The doctor searches for a patch that makes the reference solution
+    work; when the same plan on the same scene already works some of the time, there is nothing for a patch to
+    change, and the search is the most expensive thing the pipeline does."""
     res = {}
     root = out / "artifacts" / "s8_oracle"
     for d in sorted(p for p in root.glob("*") if p.is_dir()) if root.exists() else []:
@@ -881,6 +1005,11 @@ def failed_tasks(out: Path, since: Optional[float] = None) -> Dict[str, str]:
                 continue
             rows.append((f.name.split("_summary")[0], bool(s.get("ok")), s))
         if rows and not any(ok for _, ok, _ in rows) and any(s.get("runs") for _, _, s in rows):
+            ran = [(lay, s) for lay, ok, s in rows if s.get("runs")]
+            if ran and all((s.get("reliability") or {}).get("flaky") for _, s in ran):
+                if flaky is not None:
+                    flaky[d.name] = {lay: s["reliability"] for lay, s in ran}
+                continue
             res[d.name] = rows[0][0]
     return res
 
@@ -896,10 +1025,15 @@ def doctor_failed(project: Path, host: str, slots: int, cfg: Optional[dict] = No
     exp = sitecfg.expand_project(copy.deepcopy(proj))
     pmap = exp.get("path_map") or []
     out = Path(to_local(exp["out"], pmap))
-    todo = failed_tasks(out, since)
+    flaky: dict = {}
+    todo = failed_tasks(out, since, flaky)
+    for t, lays in flaky.items():
+        log(f"[doctor] {t}: not doctored, the reference solution is flaky "
+            + ", ".join(f"{lay} {r['ok']}/{r['ran']}" for lay, r in lays.items())
+            + " - the same plan on the same scene, so there is no patch to find")
     if not todo:
-        log("[doctor] no task failed every layout")
-        return {}
+        log("[doctor] no task failed every layout" + (f" ({len(flaky)} flaky)" if flaky else ""))
+        return {t: {"flaky": lays} for t, lays in flaky.items()}
     if len(todo) > int(c["max_tasks"]):
         log(f"[doctor] {len(todo)} failed tasks, doctoring the first {c['max_tasks']} (accept.doctor.max_tasks)")
     ask = make_ask(proj, out, log) if c.get("llm") else None
@@ -914,6 +1048,8 @@ def doctor_failed(project: Path, host: str, slots: int, cfg: Optional[dict] = No
             res[t] = {"layout": lay, "error": f"{type(e).__name__}: {e}"[:300]}
     log("[doctor] " + "; ".join(f"{t} {v.get('type', 'error')} -> {'fixed' if v.get('solved') else 'not fixed'}"
                                 for t, v in res.items()))
+    for t, lays in flaky.items():
+        res.setdefault(t, {"flaky": lays})
     return res
 
 

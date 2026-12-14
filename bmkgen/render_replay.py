@@ -28,8 +28,10 @@ articulation re-rooted at <base>/base_link; a frame = set poses / joint position
 physics time is checked to stay constant). Frames after the hook's early stop (bmkgen_early_stop: copies of the last
 state) are cut to HOLD_S.
 
-Views (side by side, title bar on top): "follow" = a camera behind and above the robot base looking past it
-(smoothed, so it does not swing with every base turn) and "head" = the robot's head camera (what a policy sees).
+Views (a 2x2 tile when there are more than two, title bar on top): "follow" = a camera behind and above the robot
+base looking past it
+(smoothed, so it does not swing with every base turn), "head" = the robot's head camera (what a policy sees) and
+"wrist_l" / "wrist_r" = the two hand cameras (WRIST_CAMS), skipped on a robot without them.
 The follow camera keeps clear of the background scene: Occluders (world boxes of the scene's meshes: shelf, plant,
 wall ...) and SplatField (3D Gaussian splat backgrounds, ParticleField3DGaussianSplat: the opacity-weighted gaussian
 density in front of the lens). When its eye sits in / next to one or the near part of its line of sight crosses one,
@@ -55,6 +57,8 @@ GENIE_ROOT = os.environ.get("BMKGEN_GENIE_ROOT", "/workspace")
 ASSETS_ROOT = os.environ.get("BMKGEN_ASSETS_ROOT", "/geniesim_assets")
 GS_REL = "source/geniesim_benchmark/src/geniesim_benchmark"
 HEAD_CAM = "head_link3/head_front_Camera"
+WRIST_CAMS = (("wrist_l", "gripper_l_camera_link/Left_Camera"),      # the two hand cameras, when the robot has them
+              ("wrist_r", "gripper_r_camera_link/Right_Camera"))
 GRIP_LINK = {"left": "gripper_l_center_link", "right": "gripper_r_center_link"}
 HOLD_S = 2.0                 # seconds of the final state kept after the episode's early stop
 WARMUP_RENDERS = 40          # renders before the first frame (shader compile, texture streaming)
@@ -73,6 +77,14 @@ BLANK_RETRIES = 4            # extra renders when a view still comes back empty 
 FOLLOW_BACK, FOLLOW_SIDE, FOLLOW_UP = 2.3, 0.7, 1.9   # m behind / to the side / above the base
 FOLLOW_AHEAD, FOLLOW_LOOK_Z = 0.7, 0.85                # look at a point this far in front of the base, at this height
 FOLLOW_SMOOTH_S = 0.8        # time constant of the follow camera (s)
+# Hold the camera still until the base really goes somewhere. 12-14, measured over a hinge episode: 77% of its
+# frames are the robot standing at the door, and in those the base yaw still wanders (p95 0.07 deg a frame,
+# 0.47 max, 5.8 deg over the episode). Smoothing alone cannot remove that - it is drift, not noise - and the
+# camera turned it into a slow pan of the whole room. Past the deadband the anchor moves and the smoothing
+# glides the camera there, so driving still looks continuous. Measured on that episode with the real class:
+# total camera rotation 42.7 deg -> 6.9 deg, median per-frame turn 1.7 m-deg -> 0, worst single frame 0.11 -> 0.19 deg.
+FOLLOW_DEADBAND_M = 0.05
+FOLLOW_DEADBAND_DEG = 3.0
 FOLLOW_PLACES = [(2.3, 0.7, 1.9), (2.3, -0.7, 1.9), (1.8, 0.35, 2.1), (1.8, -0.35, 2.1), (2.6, 0.0, 2.5),
                  (1.3, 0.0, 2.3), (1.0, 0.5, 2.0), (1.0, -0.5, 2.0)]   # (back, side, up) tried in order
 
@@ -480,6 +492,8 @@ class FollowCam:
 
     def __init__(self, occ=None):
         self.p = None
+        self.anchor = None
+        self.held = 0
         self.occ = [o for o in (occ if isinstance(occ, (list, tuple)) else [occ]) if o is not None and len(o)]
         self.place = 0
         self.eye = None
@@ -498,6 +512,13 @@ class FollowCam:
         return [px + FOLLOW_AHEAD * c, py + FOLLOW_AHEAD * s, FOLLOW_LOOK_Z]
 
     def update(self, x, y, yaw_deg, dt):
+        a_ = self.anchor
+        if (a_ is None or math.hypot(x - a_[0], y - a_[1]) > FOLLOW_DEADBAND_M
+                or abs((yaw_deg - a_[2] + 180) % 360 - 180) > FOLLOW_DEADBAND_DEG):
+            self.anchor = [x, y, yaw_deg]
+        else:
+            self.held += 1
+        x, y, yaw_deg = self.anchor
         if self.p is None:
             self.p = [x, y, math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))]
             a = 1.0
@@ -550,6 +571,21 @@ class FollowCam:
                 self.cuts += 1
         self.jump = False
         return list(self.eye), list(self.tgt)
+
+
+def foreign_refs(inputs: dict, out_root: str) -> List[str]:
+    """bmkgen_out paths in the task's background / scene.usda that belong to another out dir of the same project name
+    (out_root = the run's project out, container path). The genie task files are shared by name: a copy of the project
+    elsewhere rewrites them, and the replay then loads the copy's scene (12-05 ART-1 L1-L4: fridge missing)"""
+    import re
+    rel = str(out_root).replace("/geniesim_assets/", "", 1).strip("/")
+    name = rel.rsplit("/", 1)[-1]
+    txt = str(inputs.get("background") or "")
+    sc = Path(str(inputs.get("scene") or ""))
+    if sc.is_file():
+        txt += "\n" + sc.read_text(errors="replace")
+    refs = set(re.findall(r"bmkgen_out/[^\"'@\s,\]\)]+", txt))
+    return sorted(r for r in refs if f"/{name}/" in f"/{r}" and not (r + "/").startswith(rel + "/"))
 
 
 def task_inputs(task: str, genie_root: str = GENIE_ROOT, assets_root: str = ASSETS_ROOT) -> dict:
@@ -696,10 +732,19 @@ class Replay:
         self.joint_names = list(self.robot.dof_names)
         self.t_phys = self.world.current_time
         w, h = size
+        # BMKGEN_VIDEO_VIEWS: which views the tile shows (default all of them); 12-13 the push / sweep report
+        # only wants "follow,head"
+        want = [v.strip() for v in (os.environ.get("BMKGEN_VIDEO_VIEWS") or "").split(",") if v.strip()]
         self.views = {"follow": "/bmkgen_follow_cam"}
         head = f"{rp}/{HEAD_CAM}"
         if stage.GetPrimAtPath(head).IsValid():
             self.views["head"] = head
+        for _vn, _rel in WRIST_CAMS:
+            _cam = f"{rp}/{_rel}"
+            if stage.GetPrimAtPath(_cam).IsValid():
+                self.views[_vn] = _cam
+        if want:
+            self.views = {k: v for k, v in self.views.items() if k in want} or {"follow": "/bmkgen_follow_cam"}
         self.ann = {}
         for k, cam in self.views.items():
             prod = rep.create.render_product(cam, (w, h))
@@ -933,6 +978,11 @@ def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
         size = LIQUID_MIN_SIZE           # liquid tasks: at 480 x 360 the glass / stream are a few pixels
     frames = read_frames(hook, period, episode_end(result))
     inputs = ep.get("inputs") or task_inputs(task)       # hand-built genie tasks: give background / scene / robot directly
+    if ep.get("out_root") and not ep.get("inputs"):
+        bad = foreign_refs(inputs, ep["out_root"])
+        if bad:
+            raise RuntimeError(f"{task}: its genie task files point into another copy of the project ({bad[0]} ...), not "
+                               f"{ep['out_root']}; rerun s6 of the project, then render again")
     rec = {"hook": str(hook), "out": str(out), "task": task, "frames": len(frames), "speed": speed, "fps": fps,
            "sim_s": round(frames[-1]["t"] - frames[0]["t"], 2), "success": res.get("success"),
            "end_reason": res.get("end_reason"), "inputs": inputs, "read_s": round(time.time() - t0, 1)}
@@ -954,7 +1004,10 @@ def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
         rp.apply(frames[0], period)
         rp.render(WARMUP_RENDERS)
         nv = len(rp.views)
-        enc = Encoder(out, size[0] * nv, size[1] + 44, fps)
+        bar = bool(ep.get("title_bar", True))   # the delivered video is watched, not debugged: --no-title-bar
+        cols = 2 if nv > 2 else nv                      # 3 or 4 views: a 2x2 tile, not one very wide strip
+        rows = (nv + cols - 1) // cols
+        enc = Encoder(out, size[0] * cols, size[1] * rows + (44 if bar else 0), fps)
         verdict = {True: ("SUCCESS", (90, 220, 90)), False: (f"FAIL ({res.get('end_reason') or '?'})", (90, 90, 240))}
         vtxt, vcol = verdict.get(res.get("success"), ("no verdict", (200, 200, 200)))
         title = ep.get("title") or task
@@ -963,11 +1016,14 @@ def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
             errs.append(rp.apply(fr, fr["t"] - prev_t))
             prev_t = fr["t"]
             imgs = rp.render()
-            img = np.hstack([imgs[k] for k in rp.views])
+            tiles = [imgs[k] for k in rp.views]
+            while len(tiles) % cols:
+                tiles.append(np.zeros_like(tiles[0]))
+            img = np.vstack([np.hstack(tiles[i:i + cols]) for i in range(0, len(tiles), cols)])
             grip = " ".join(f"{h[0].upper()}:{'closed' if c else 'open'}" for h, c in sorted(fr["closed"].items()))
             enc.write(title_bar(img, [(title[:150], (235, 235, 235)),
                                       (f"t={fr['t']:6.1f}s  x{speed:g}  {grip}   result: {vtxt}   views: {' | '.join(rp.views)}",
-                                       vcol)]))
+                                       vcol)]) if bar else img)
         enc.close()
         enc = None
         rec.update(renders_per_frame=round((rp.renders - WARMUP_RENDERS) / max(1, rp.frames_rendered - 1), 2),

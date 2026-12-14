@@ -52,6 +52,10 @@ KNOBS = {
         "grip_up_m": {"type": "float", "lo": -0.08, "hi": 0.08,
                       "about": "lying item turned upright: grasp position along its long axis from the centre "
                                "(smaller = less lever while turning, too small = the hand blocks the insertion)"},
+        "grasp_flip": {"type": "bool",
+                       "about": "turn the hand 180 deg about its approach axis: the same parallel-jaw grasp (the "
+                                "jaws are symmetric) with the wrist on the other side of its range - for a wrist "
+                                "stuck at its limit (bmkgen/traj_check.py)"},
         "neighbor_clear_m": {"type": "float", "lo": 0.0, "hi": 0.03,
                              "about": "extra clearance of the open fingers to neighbouring objects (default 0.005)"},
     },

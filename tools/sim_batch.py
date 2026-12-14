@@ -81,6 +81,7 @@ import signal
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -88,12 +89,16 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 from bmkgen import sitecfg  # noqa: E402
+from bmkgen.rules import NULL_POLICIES  # noqa: E402
+from bmkgen.stages.s9_judge import OFFLINE_NULLS  # noqa: E402
 STAGE = {"s7": "s7_physics", "s8": "s8_oracle", "s9": "s9_judge"}
 PER_LAYOUT = ("s7_physics", "s8_oracle")
 # seconds per oracle episode when no earlier s8 summary exists (no_render; 8-GPU host 2026-11-27: ok ~216 s, failed ~468 s)
 TEMPLATE_S = {"pick_place": 330, "fetch_from_shelf": 330, "open_articulated": 250, "put_in_container": 420,
               "open_then_pick": 480, "push_then_load": 520}
 UNIT_OVERHEAD_S = 150          # sync + container start + planning (container mode)
+STUCK_FACTOR = 6.0             # a running unit past this many times its expected wall clock is wedged (see poll)
+STUCK_MIN_S = 3600.0
 WORKER_OVERHEAD_S = 45         # Isaac starts (s7, s8) + offline IK (worker mode)
 S7_S = 120
 S9_S = 400
@@ -120,7 +125,31 @@ def infra_run(r: dict) -> bool:
 CM_PATH = "/tmp/bmkgen_cm_%u_%r@%h:%p"
 SSH_BASE = ["-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=8", "-o", "ConnectTimeout=20"]
 SSH_OPTS = [*SSH_BASE, "-o", "ControlMaster=no", "-o", f"ControlPath={CM_PATH}"]
-HEAVY = ["--exclude=states.jsonl", "--exclude=snapshots.jsonl"]
+# the recordings a unit writes stay on the sim host with states.jsonl: the deformable one is read there (the
+# replay renders on the sim host), the fluid one by exec_doctor, which fetches it when it needs it. 12-12: of a
+# dfm2 batch's 44 MB of run dirs these were 27 MB, and the final judge unit spent 622 s of its 625 s syncing.
+def _list_file(kind: str) -> Path:
+    """a --files-from list, outside every directory this syncs.
+
+    It used to be written into the project out dir, which is itself synced: a concurrent sync listed the file,
+    its owner deleted it before the transfer reached it, and rsync ended 23 ("some files were not transferred")
+    on every one of its retries, which failed the batch. Three runs died that way on 12-12, and the early replay
+    video made it likelier by adding a writer of its own."""
+    fd, name = tempfile.mkstemp(prefix=f"bmkgen_rsync_{kind}_", suffix=".txt")
+    os.close(fd)
+    return Path(name)
+
+
+# parallel rsyncs per transfer (BMKGEN_RSYNC_STREAMS). Default 1: the mechanism is here and tested, but on
+# 12-12 it could not be shown to help. Several streams pay off on a path whose limit is loss, where each stream's
+# congestion window collapses on its own; this path looks capped instead - upload ran at 2.1 MB/s while download
+# ran at 8.5 KB/s, a 250x asymmetry that TCP does not explain. The A/B (8 x 4 MB down, 90 s windows, 1/4/1/4)
+# gave 8.5, 0, 0, 0 KB/s: the link fell to nothing mid-test under the other windows' traffic, so it says nothing
+# about stream count either way. Re-measure on a quiet link before raising this; more connections also take
+# capacity from the other windows.
+RSYNC_STREAMS = 1
+HEAVY = ["--exclude=states.jsonl", "--exclude=snapshots.jsonl", "--exclude=cloth_nodes.bin",
+         "--exclude=fluid_particles.bin"]
 # sim hosts and their GPUs from the site (bmkgen/sitecfg.py hosts.<name>.gpus; defaults 8-GPU host "0 2 3 6 7", its 1/4/5
 # are other people's = forbidden_gpus; 4-GPU devbox "0 1 2 3")
 DEFAULT_GPUS = sitecfg.batch_gpus()
@@ -262,9 +291,25 @@ class Remote:
 
     def __init__(self, code: Path, host: str, env: dict):
         self.code, self.host, self.env = code, host, env
-        r = subprocess.run([str(code / "tools" / "sim_host_run.sh"), "--info"], env=env, capture_output=True, text=True, timeout=int(os.environ.get("SIM_HOST_INFO_TIMEOUT", "600")))   # 12-09: 2.5 min while an asset rsync saturates the link
-        if r.returncode != 0:
-            raise RuntimeError(f"sim_host_run.sh --info failed: {r.stdout}{r.stderr}")
+        # the link to the sim host can stall for minutes (12-09: 2.5 min while an asset rsync saturates the link;
+        # 12-11: --info took 79 s on a healthy link and a 120 s timeout killed a whole accept run), so give it
+        # room and retry
+        timeout_s = int(os.environ.get("SIM_HOST_INFO_TIMEOUT", "600"))
+        r, err = None, ""
+        for attempt in range(3):
+            try:
+                r = subprocess.run([str(code / "tools" / "sim_host_run.sh"), "--info"], env=env,
+                                   capture_output=True, text=True, timeout=timeout_s)
+            except subprocess.TimeoutExpired:
+                r, err = None, f"timed out after {timeout_s} s"
+            else:
+                if r.returncode == 0:
+                    break
+                err = f"{r.stdout}{r.stderr}"
+            if attempt < 2:
+                time.sleep(10)
+        if r is None or r.returncode != 0:
+            raise RuntimeError(f"sim_host_run.sh --info failed: {err}")
         info = dict(ln.split("=", 1) for ln in r.stdout.splitlines() if "=" in ln)
         self.target, self.sim, self.kind = info["P"], info["SIM"], info["KIND"]
         self.chown = info.get("CHOWN", "")
@@ -297,35 +342,55 @@ class Remote:
             time.sleep(5 + 10 * k)
         return 255, ""
 
-    def rsync_up(self, src_root: Path, rels: list, dst_root: str) -> int:
-        """rsync the relative files src_root/<rel> (local) -> dst_root/<rel> on the host; -u: never replaces a newer
-        file there; owned by the container user on the 8-GPU host"""
-        lst = Path(src_root) / f".bmkgen_rsync_up_{os.getpid()}_{time.time_ns()}.txt"
+    def _rsync(self, kind: str, rels: list, argv_for, ok=(0,), tries: int = 1) -> int:
+        """one rsync over `rels` through a --files-from list, retried `tries` times with a growing sleep"""
+        lst = _list_file(kind)
         lst.write_text("\n".join(rels) + "\n")
         try:
-            r = subprocess.run(["rsync", "-rlt", "-u", "-z", "--timeout=120", *([f"--chown={self.chown}"] if self.chown else []),
-                                "-e", "ssh " + " ".join(SSH_OPTS), f"--files-from={lst}", f"{src_root}/", f"{self.target}:{dst_root}/"],
-                               capture_output=True, text=True, timeout=600)
-            return r.returncode
+            r = None
+            for k in range(tries):
+                r = subprocess.run(argv_for(lst), capture_output=True, text=True, timeout=1800)
+                if r.returncode in ok:
+                    return 0
+                if k + 1 < tries:
+                    time.sleep(10 + 10 * k)
+            return r.returncode if r else 1
         finally:
             lst.unlink(missing_ok=True)
 
+    def _fan_out(self, kind: str, rels: list, argv_for, ok=(0,), tries: int = 1) -> int:
+        """the same transfer as several rsyncs over disjoint slices of `rels`, run at once.
+
+        Loss, not bandwidth, is what limits this link: 216 ms to the cloud host and ~1 % loss, with cubic at both
+        ends, so one TCP stream collapses to tens of KB/s (12-12: 16 MB down did not finish in 12 minutes, and the
+        whole link was moving 37 KB/s). Each stream's congestion window collapses on its own, so n of them carry
+        about n times as much. Round-robin, because the sizes are unknown. BMKGEN_RSYNC_STREAMS=1 turns it off."""
+        n = max(1, int(os.environ.get("BMKGEN_RSYNC_STREAMS") or RSYNC_STREAMS))
+        if n == 1 or len(rels) < 2:
+            return self._rsync(kind, rels, argv_for, ok, tries)
+        parts = [rels[i::n] for i in range(min(n, len(rels)))]
+        with cf.ThreadPoolExecutor(max_workers=len(parts)) as ex:
+            rcs = list(ex.map(lambda s: self._rsync(kind, s, argv_for, ok, tries), parts))
+        return next((rc for rc in rcs if rc), 0)
+
+    def rsync_up(self, src_root: Path, rels: list, dst_root: str) -> int:
+        """rsync the relative files src_root/<rel> (local) -> dst_root/<rel> on the host; -u: never replaces a newer
+        file there; owned by the container user on the 8-GPU host"""
+        # --timeout 600 (not 120) + --partial: the link stalls for minutes when several windows sync at once,
+        # and a restart from zero costs more than the wait (tools/sim_host_run.sh says what this was measured on)
+        def argv(lst):
+            return ["rsync", "-rlt", "-u", "-z", "--timeout=600", "--partial", *([f"--chown={self.chown}"] if self.chown else []),
+                    "-e", "ssh " + " ".join(SSH_OPTS), f"--files-from={lst}", f"{src_root}/", f"{self.target}:{dst_root}/"]
+        return self._fan_out("up", rels, argv)
+
     def rsync_back(self, src_root: str, rels: list, dst_root: Path, extra=()) -> int:
         """rsync the relative paths (files or dirs) src_root/<rel> -> dst_root/<rel>; missing ones are fine"""
-        lst = dst_root / f".bmkgen_rsync_{os.getpid()}_{time.time_ns()}.txt"
         dst_root.mkdir(parents=True, exist_ok=True)
-        lst.write_text("\n".join(rels) + "\n")
-        try:
-            for k in range(4):
-                r = subprocess.run(["rsync", "-rlt", "-z", "--timeout=120", "--partial", *extra, "-e", "ssh " + " ".join(SSH_OPTS),
-                                    f"--files-from={lst}", f"{self.target}:{src_root}/", f"{dst_root}/"],
-                                   capture_output=True, text=True, timeout=1800)
-                if r.returncode in (0, 23, 24):      # 23: some listed paths do not exist (yet): fine
-                    return 0
-                time.sleep(10 + 10 * k)
-            return r.returncode
-        finally:
-            lst.unlink(missing_ok=True)
+
+        def argv(lst):
+            return ["rsync", "-rlt", "-z", "--timeout=600", "--partial", *extra, "-e", "ssh " + " ".join(SSH_OPTS),
+                    f"--files-from={lst}", f"{self.target}:{src_root}/", f"{dst_root}/"]
+        return self._fan_out("back", rels, argv, ok=(0, 23, 24), tries=4)   # 23: listed paths not there (yet): fine
 
 
 class WorkerPool:
@@ -805,19 +870,42 @@ class Batch:
         return cap > 0 and any(x is u for x in queued[:cap])
 
     def n_ready(self, u) -> bool:
-        """null phase of task t: once the task has an oracle success and its s9 target layout's L unit ended"""
+        """null phase of task t: once the task has an oracle success and its s9 target layout's L unit ended - or,
+        on an otherwise idle worker, beside the layout that is running (see n_early)"""
         ls = [x for x in self.units.values() if x["kind"] == "L" and x["task"] == u["task"]]
         fin = [x for x in ls if x["state"] in ("done", "failed")]
         if not any(x.get("verdict", verdict(self.out, x)) == "success" for x in fin):
-            return False
-        if all(x["state"] in ("done", "failed", "skipped") for x in ls):
-            return False               # gate() skips it: T runs the nulls itself
-        tg = self.s9_target(u["task"])
-        if tg is None or tg["state"] not in ("done", "failed"):
-            return False
+            tg = self.n_early(u, ls)
+            if tg is None:
+                return False
+        else:
+            if all(x["state"] in ("done", "failed", "skipped") for x in ls):
+                return False           # gate() skips it: T runs the nulls itself
+            tg = self.s9_target(u["task"])
+            if tg is None or tg["state"] not in ("done", "failed"):
+                return False
+            u.pop("sim_only", None)
         u["pick"] = [tg["pick"][0]]
         u["gtasks"] = [tg.get("gtask")]
         return True
+
+    def n_early(self, u, ls):
+        """the layout a null phase may start on before the task has a success: the one layout that is running, on a
+        worker nothing else wants. Waiting for the success puts the whole null phase after the last layout, and with
+        one layout per task that is a full t_max episode alone on the critical path (12-11 dfm2: 12 of 43 min).
+        Only the policies that need the simulator run then - the offline ones (s9_judge.OFFLINE_NULLS) are judged
+        from the layout's s7 frames, which it is still writing; the final s9 run does those."""
+        if not getattr(self.a, "s9_early_parallel", True) or len(ls) != 1:
+            return None
+        run = [x for x in ls if x["state"] in ("running", "syncing")]
+        if not run or any(x["kind"] == "L" and x["state"] == "queued" and self.ready(x) for x in self.units.values()):
+            return None                # a layout is waiting for a worker: it goes first
+        sim_only = [p for p in (self.p.get("oracle") or {}).get("null_policies", list(NULL_POLICIES))
+                    if p not in OFFLINE_NULLS]
+        if not sim_only:
+            return None
+        u["sim_only"] = sim_only
+        return run[0]
 
     def is_probe(self, u) -> bool:
         return self.probe_first and u["kind"] == "L" and self.task_gate(u["task"])[0] == "probing"
@@ -842,7 +930,10 @@ class Batch:
         """oracle overrides of an s9 unit: the null phase (N) and the token the final run (T) reuses it by"""
         nu = self.units.get(f"N__{u['task']}") if u["kind"] in ("N", "T") else None
         if u["kind"] == "N":
-            return {"s9_phase": "nulls", "s9_nulls_token": u["token"]}
+            o = {"s9_phase": "nulls", "s9_nulls_token": u["token"]}
+            if u.get("sim_only"):      # started beside the layout: only the policies that need the simulator
+                o["null_policies"] = list(u["sim_only"])
+            return o
         if u["kind"] == "T" and nu and nu["state"] == "done":
             return {"s9_nulls_token": nu["token"]}
         return {}
@@ -918,6 +1009,31 @@ class Batch:
         except (OSError, ValueError):
             return "?"
 
+    def videos_early(self, u):
+        """render the replay video of a layout that just passed, while the rest of the batch runs. The video needs
+        only that episode, so waiting for the accept run's videos step (after select) leaves it on the tail of the
+        critical path. Only when the task has no other layout left to run, so this is the layout the BMK will pick"""
+        if not getattr(self.a, "videos_early", True) or self.stopping:
+            return
+        t = u["task"]
+        if any(x["kind"] == "L" and x["task"] == t and x is not u and x["state"] not in ("done", "failed", "skipped")
+               for x in self.units.values()):
+            return                     # another layout of the task may yet become the pick
+        d = self.dir / "videos_early"
+        d.mkdir(exist_ok=True)
+        pick = d / f"{t}.pick.json"
+        pick.write_text(json.dumps({t: [u["pick"][0][1]]}, ensure_ascii=False))
+        log = d / f"{t}.log"
+        try:
+            self._vearly = getattr(self, "_vearly", [])
+            self._vearly.append(subprocess.Popen(
+                [sys.executable, "-m", "bmkgen.cli", "videos", self.a.project, "--pick", str(pick),
+                 "--no-failures", "--per-task", "1"], cwd=self.code, env=self.base_env(u.get("host")),
+                stdout=open(log, "w"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True))
+            self.log(f"videos of {u['name']} started in the background, log {log}")
+        except OSError as e:           # noqa: BLE001 - the accept run's videos step renders it instead
+            self.log(f"early videos of {u['name']} did not start: {e}")
+
     def finalize(self, u, rc: int):
         """a unit's run ended (rc) and its results are here: done / retry / failed"""
         u.update(rc=rc, ended=time.time(), wall_s=round(time.time() - u["started"]))
@@ -936,6 +1052,8 @@ class Batch:
                     u.update(state="queued", outcome=None, run_id=None, gpu=None, slot=None, gpu_start=None,
                              worker=None, job=None, job_t0=None, attach=False)
                     return
+            if u["kind"] == "L" and u.get("verdict") == "success":
+                self.videos_early(u)
             self.log(f"done  {u['name']}: {u['outcome']} ({u['wall_s']} s{', job ' + str(u['job_s']) + ' s' if u.get('job_s') else ''}, "
                      f"GPU {u.get('gpu')} slot {u.get('slot')}{', probe' if u.get('probe') else ''})")
         elif rc == 3 and u.get("run_id") and u.get("reattach", 0) < 20:
@@ -984,7 +1102,9 @@ class Batch:
             if rel.startswith("runs/") and d.is_dir():
                 for x in d.iterdir():
                     if x.is_dir() and not (x / "SIM_LOCATION").exists() and (x.stat().st_mtime >= (u.get("job_t0") or 0) - 5):
-                        (x / "SIM_LOCATION").write_text(f"full run dir (states.jsonl, snapshots.jsonl): {pool.r.target}:{pool.p_out}/{rel}/{x.name}\n")
+                        (x / "SIM_LOCATION").write_text(f"full run dir (states.jsonl, snapshots.jsonl, "
+                                                        f"cloth_nodes.bin, fluid_particles.bin): "
+                                                        f"{pool.r.target}:{pool.p_out}/{rel}/{x.name}\n")
         pool.fetch_log(wid, job, Path(u["log"]))
         if u["kind"] == "N" and len(self.pools) > 1:   # the null phase result serves the T unit on any host
             nf = f"artifacts/s9_judge/nulls/{u['task']}.json"
@@ -1090,6 +1210,17 @@ class Batch:
             except Exception as ex:  # noqa: BLE001 - the unit is retried below when its results are missing
                 self.log(f"sync back of {n} failed: {type(ex).__name__}: {ex}")
             self.finalize(u, u.get("job_rc", 2))
+        # a unit far past its budget: its sim is wedged (12-11: a stand_still episode held a mm-dev4 slot for 35 h and
+        # every other batch queued behind it). Stop the worker; the loop below retries the unit and restarts it
+        for u in list(self.units.values()):
+            if u["state"] != "running" or not u.get("started") or not u.get("worker"):
+                continue
+            budget = max(float(u.get("expected_s") or 0) * STUCK_FACTOR, STUCK_MIN_S)
+            if time.time() - u["started"] > budget and not self.stopping:
+                wid = u["worker"]
+                self.log(f"{u['name']} stuck on {wid}: {(time.time() - u['started']) / 60:.0f} min "
+                         f"(budget {budget / 60:.0f} min); stopping the worker")
+                self.pool_of(wid).stop([wid])
         # workers that died: their unit is retried, the worker restarted (a few times)
         for wid, w in list(self.all_workers().items()):
             if w["alive"] and not w["rc"]:
@@ -1603,6 +1734,12 @@ def add_run_args(r):
     r.add_argument("--probe-parallel", action=argparse.BooleanOptionalAction, default=True,
                    help="idle workers start a probing task's next probe layouts while its first probe runs (at most "
                    "--probe-max minus the failures so far in flight; same layouts / skips as one at a time; default on)")
+    r.add_argument("--videos-early", action=argparse.BooleanOptionalAction, default=True,
+                   help="render a layout's replay video in the background as soon as it passes, beside the rest of "
+                        "the batch (the accept run's videos step then finds it rendered)")
+    r.add_argument("--s9-early-parallel", action=argparse.BooleanOptionalAction, default=True,
+                   help="start a task's null phase on an idle worker beside its running layout (simulator policies "
+                        "only; the offline ones are judged from s7 in the final s9 run)")
     r.add_argument("--s9-early", action=argparse.BooleanOptionalAction, default=True,
                    help="s9 null policies of a task start after its first oracle success (unit N), next to the remaining "
                    "layouts' s8; the final s9 run reuses them (default on)")
@@ -1651,9 +1788,12 @@ def main(argv=None):
     devbox_gpus = DEFAULT_GPUS[hosts[0]] if kind[hosts[0]] == "hostenv" else DEFAULT_GPUS.get(sitecfg.devbox_host() or "", "0 1 2 3")
     a.gpus = a.gpus or ((os.environ.get("SIM_GPUS") or os.environ.get("P110_GPUS")) if kind[hosts[0]] == "ctr" else None) or \
         (devbox_gpus if on_devbox else DEFAULT_GPUS[hosts[0]])
+    a.gpus = a.gpus.replace(",", " ").replace(";", " ")   # --gpus 1,2,3 is a natural spelling; the GPU list is
+                                                         # space-separated everywhere below and on the host (12-11)
     a.host_gpus_map = {hosts[0]: a.gpus}
     for x in a.host_gpus:
         h, _, g = x.partition("=")
+        g = g.replace(",", " ").replace(";", " ")
         h = sitecfg.canon_host(h)
         if h not in hosts:
             sys.exit(f"--host-gpus {x}: {h} is not in --host {a.host}")

@@ -61,7 +61,7 @@ from . import s1b_physics
 needs_isaac = False
 SIM_VERSION = True                  # the input hash includes the genie_sim / G2 control version (bmkgen/sim_version.py)
 PROJECT_KEYS: list = ["assets", "robot", "layout"]   # layout: 12-05, its per_task / knobs changed nothing before
-CODE_DEPS: list = ["nav.py", "kin.py", "reach_check.py", "primitives.py", "genie_task.py", "irm.py", "cap_tasks.py", "posture.py", "robots/g1_layouts.py",
+CODE_DEPS: list = ["nav.py", "kin.py", "reach_check.py", "primitives.py", "genie_task.py", "irm.py", "cap_tasks.py", "nest.py", "posture.py", "robots/g1_layouts.py",
 ]          # robot plugins (robots/<repo>): their files are hashed through pipeline._plugin_digest
 
 PKG = Path(__file__).resolve().parents[1]
@@ -73,6 +73,7 @@ ZONE_ANG_DEG = 60.0              # ... within +-this of the stance heading
 ORIENT_JITTER_DEG = 10.0         # layout.oriented_place: item yaw jitter about the short-side-to-robot pose
 MW_STANCE_M = (0.75, 0.90)       # base centre to microwave centre along the door normal (G2 0.823, G1 0.87)
 MW_HANDLE_SHIFT_M = (0.0, 0.10)
+ART_INSET_M = (0.06, 0.30)       # door face of an articulated object back from the support edge (drawn per layout)
 FLOOR_ART_DRAWS = 400            # floor spots tried for a fridge-like asset
 FLOOR_ART_CLEAR_M = 0.03         # its footprint vs the static scene
 FLOOR_ART_BACK_PROBE_M = 0.20    # clearance of the footprint moved this far back: small = backed against a wall
@@ -127,6 +128,28 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #                     draws, lowered to feas_loo x the lowest leave-one-out rank of a passing draw (weak features skip
 #                     little); a feas_eps share of seeds is always plan-checked (exploration). Labels are appended to
 #                     artifacts/s5_feas/<task>.jsonl; feas_warm also trains from that file (earlier runs)
+#   ik_seed_lib       plan check: seed each grasp candidate's IK with this many nearest configurations of the arm's
+#                     FK sample library (bmkgen/reach_check.py lib_seeds, the seeding bmkgen/irm.py already used)
+#                     instead of 240 uniform random seeds; 0 = the planner's random seeds. That one call is 60-75 %
+#                     of all s5 IK rows (12-12 profile: 480 rows x 57 of 500 calls on nine_art_mw) and the fused
+#                     kernel is 42 % of the plan check's CPU. 12-12 A/B (tools/plan_check_agree.py): over 103 layouts
+#                     of nine_art_mw / nine_grs / nine_cart_plc1 / nine_fine / feas1_mobile_fetch, 96 seeds left every
+#                     verdict unchanged at 21-47 % less CPU (IK rows -70 to -90 %); the wider kosmo_teahouse run (235
+#                     accepted layouts + 346 draws, 1327 -> 832 s CPU, x1.6) then showed it is NOT verdict-neutral:
+#                     568/581 agree, 9 verdicts turn reject -> accept (mostly carry / drive - the library seeds find a
+#                     grasp branch the random ones missed) and 4 turn accept -> reject. Both directions are search
+#                     coverage, not a looser test - the check only ever accepts a branch that passes every geometric
+#                     test - so a flip to accept removes a false rejection and a flip to reject costs one redraw.
+#                     The plan check itself is deterministic (581/581 over two runs of the same code), so the churn is
+#                     the seed set, not noise. At 48 and 24 seeds 2 / 3 of 41 verdicts flip, so 96 is the value used.
+#                     Unset (the default) means IK_SEED_LIB_G2 on a G2 card and 0 on every other robot: over 13
+#                     projects / ~2600 plan checks with their rejected draws (12-12) the saving is a G2 one (x1.2
+#                     nine_slot, x1.6 feas5, x1.8 kosmo / hri1, x1.9 liq1 / cap_teahouse_bim, x2.0 nine_fine), while
+#                     G1 (x1.0 grs, x0.8 cart_plc1) and R1 Pro (x1.0 grs2, x0.9 plc2) only ever lost time, at
+#                     identical verdicts. Set it per project to override either way
+#   ik_seed_rand      uniform random seeds kept alongside the library ones (0 = none; see reach_check.SEED_RAND for
+#                     what they buy back)
+#   ik_seed_gate_m    optional unreachable-candidate gate on that query (0 = off, see reach_check.SEED_GATE_M)
 #   ik_backend        IK backend of the s5 plan checks (bmkgen/kin_fast.py: cpu = fused C++ build, numpy, cuda, auto);
 #                     env BMKGEN_IK wins; restored after s5 so later stages keep theirs (12-08 combined A/B with
 #                     feas_prior on: s5 wall 1500 -> 835 s over plc3/grs3/slot/hri, same layouts)
@@ -135,6 +158,15 @@ DIVERSE_M = 0.10                 # accepted layouts differ by at least this (pri
 #                     (no IK needed) and the holding drive legs (base + idle arm) are swept against the scene with the
 #                     same thresholds; a block that must fail is rejected without IK and replanned as before
 #                     (default on; 12-08 A/B, same accepted layouts: CPU grs3 -42 %, plc3 -60 %, slot -27 %, hri -11 %)
+#   cand_prefilter    candidate pre-filter (World.fit_surfaces, after BEHAVIOR-1K's _filter_object_scope): a template that
+#                     picks a support surface at random tests every candidate ONCE per task - can the asset stand on it
+#                     at any (stance, inset) at all - and the draws then sample only among the survivors. Before, every
+#                     draw rediscovered the same geometric fact ("<asset> does not fit on <surface>"); 12-10 hinge runs
+#                     spent 532 draws on it (def_nine_art_mw 328 of 750). No survivor -> the task fails at once with
+#                     "fits on no candidate surface" instead of burning n_try draws
+#   fit_retries       in-draw local resample (after Sceniris's "only resample the failed env"): when the drawn
+#                     (stance, inset) of an articulated support does not fit, redraw just those two up to this many
+#                     times instead of throwing the whole draw away (0 = off, the old one-shot behaviour)
 #   constraint_gen    cart templates (shelf_to_cart, cart_to_surface) draw two near stances only when the turn
 #                     between them clears the scene (bmkgen/s5_constraints.py: drive envelope, yaw profiles and threshold
 #                     of the plan check); constraint_raw_share of the draws (seeded) stay unconstrained. The cart park gap
@@ -150,8 +182,14 @@ PLAN_DEFAULTS = {"plan_check": True, "verify_expand": True, "reject_unsupported"
                  "plan_prior_min_acc": 3, "plan_prior_share": 0.75,
                  "feas_prior": True, "feas_warm": False, "feas_q": 0.5, "feas_eps": 0.15, "feas_min_pos": 3,
                  "feas_min_n": 100, "feas_refit": 25, "feas_l2": 1.0, "feas_loo": 0.8,
-                 "plan_precheck": True,
-                 "constraint_gen": True, "constraint_raw_share": 0.15, "ik_backend": "cpu"}
+                 "plan_precheck": True, "cand_prefilter": True, "fit_retries": 8, "hinge_card": False,
+                 "constraint_gen": True, "constraint_raw_share": 0.15, "ik_backend": "cpu",
+                 "ik_seed_lib": None, "ik_seed_rand": 0, "ik_seed_gate_m": 0.0}
+IK_SEED_LIB_G2 = 96              # layout.ik_seed_lib None = this on a G2 card, 0 on any other robot. 12-12, 13 projects
+                                 # / ~2600 plan checks incl. rejected draws: the FK library seeds pay off on the G2
+                                 # (x1.2 nine_slot .. x2.0 nine_fine) and not elsewhere - G1 x1.0 / x0.8, R1 Pro x1.0 /
+                                 # x0.9, same verdicts throughout. Their nearest library configurations seem to crowd
+                                 # into one branch, so the replans cost more than the IK rows save.
 IRM_TEMPLATES = ("pick_place", "fetch_from_shelf")
 IRM_TOP = 3                      # the sampler picks one of the best IRM_TOP stances at random (layout diversity)
 IRM_SCENE_TOP = 12               # stances ranked by the IRM that get the scene-clearance test per query
@@ -172,6 +210,7 @@ PLAN_ATTEMPTS_MAX = 8            # plan_check: host-expand attempts per draw (1 
 PLAN_CARRY_REPLANS_MAX = 3       # (12-06 diag, 23 projects: accepted draws needed <= 7 attempts / <= 3 carry replans;
                                  # failed carry draws ran 8-11 attempts -> grs3 -46 %, plc3 -9 % plan time, none lost)
 VERIFY_RESERVE = 1               # with verify_expand: sample per_task + this many, verify all in one round, keep per_task
+VERIFY_BATCH_MAX = 8             # verify refill: at most this many layouts per task per round (layout.verify_batch)
                                  # (12-04: grs3 / fine / liq3 / dfm2 needed 2-3 verify rounds of 70-250 s each)
 
 # FALLBACK reach model, used only while bmkgen/kin.py has no `reachable` (another stage writes it); same interface.
@@ -322,6 +361,7 @@ class World:
         self._stances: Dict[str, list] = {}
         self._dfield: Dict[tuple, np.ndarray] = {}
         self._free: Dict[tuple, Any] = {}
+        self._fitc: Dict[tuple, Any] = {}
         self._main = None
         self.reach_model = "fallback"
         try:
@@ -346,6 +386,7 @@ class World:
         self._planner = None
         self._scene = None
         self._irm = None
+        self._hinge_cards = None
         self.plan_model = "g2"
         if self.card is not None and self._plugin() is not None:
             # robot plugin (robots/<repo>: Unitree G1, Galaxea R1 Pro + Wuji ...): its plan model (reference-solution IK), stance ring and
@@ -387,12 +428,27 @@ class World:
                     pass
         return self._metas
 
+    def ik_seed_lib(self) -> int:
+        """layout.ik_seed_lib: FK-library IK seeds per grasp candidate, 0 = the planner's 240 uniform random seeds.
+        Unset (None) means IK_SEED_LIB_G2 on a G2 card and 0 on every other robot, where it was measured not to pay."""
+        v = os.environ.get("BMKGEN_IK_SEED_LIB")
+        v = int(v) if v not in (None, "") else self.cfg.get("ik_seed_lib")
+        if v is None:
+            v = IK_SEED_LIB_G2 if getattr(self.card, "root_prim", "") == "/genie" else 0
+        return int(v)
+
     def planner(self):
         if self._planner is None:
             from .. import reach_check
             st = self.rc["init_state"]
             self._planner = reach_check.HostPlanner(self.card, self.rc["arm"], st["body_state"], st["init_arm"],
-                                                    scene=self.scene(), precheck=bool(self.cfg.get("plan_precheck")))
+                                                    scene=self.scene(), precheck=bool(self.cfg.get("plan_precheck")),
+                                                    seed_lib=self.ik_seed_lib(),
+                                                    seed_gate_m=float(os.environ.get("BMKGEN_IK_SEED_GATE")
+                                                                      or self.cfg.get("ik_seed_gate_m")
+                                                                      or reach_check.SEED_GATE_M),
+                                                    seed_rand=int(os.environ.get("BMKGEN_IK_SEED_RAND")
+                                                                  or self.cfg.get("ik_seed_rand") or 0))
         return self._planner
 
     def scene(self):
@@ -411,6 +467,13 @@ class World:
                 self.ctx.log(f"[s5] scene cloud of {usd} unavailable ({type(e).__name__}: {e}); drive clearance off")
                 self.cfg["drive_clearance"] = False
         return self._scene
+
+    def hinge_cards(self):
+        """bmkgen.hinge_card.HingeCards of this world (layout.hinge_card)"""
+        if self._hinge_cards is None:
+            from .. import hinge_card
+            self._hinge_cards = hinge_card.HingeCards(self)
+        return self._hinge_cards
 
     def irm_map(self):
         """bmkgen.irm.IRM of the planner's arm (built once per robot card, ~12 min CPU) or None (off / no planner)"""
@@ -515,6 +578,13 @@ class World:
         for s in self.meta.surfaces:
             if s.name == name:
                 return s
+        # s2 lets the LLM name surfaces (name_surfaces), so the same table is "S03" with the LLM off and
+        # "conference_table" with it on. A project binds src: S03 and keeps working only until s2 re-runs -- 12-12,
+        # adding two assets to dt_cloth_in re-ran s1b, which re-ran s2, and every draw died on "surface 'S03' not in
+        # scene_meta" with the layout untouched. The code id is the stable key and s2 already stores it.
+        for s in self.meta.surfaces:
+            if str(((self.extra.get("surfaces") or {}).get(s.name) or {}).get("id") or "") == name:
+                return s
         h = (hints or {}).get(name)
         if h:
             from shapely.geometry import Point, Polygon
@@ -565,6 +635,33 @@ class World:
                 g = g.difference(bad.buffer(rules.SUPPORT_CELL_PAD_M))
         return g.buffer(0)
 
+    def fit_surfaces(self, a, cands, f_loc, removed=(), insets=ART_INSET_M, n=5):
+        """layout.cand_prefilter: the candidate surfaces `a` can stand on at all, as _open_articulated places it -
+        tested once per (asset, candidate set) and cached. BEHAVIOR-1K filters a task's candidate parents the same way
+        (_filter_object_scope: try the predicate once per candidate, drop the ones that can never satisfy it)."""
+        key = (a.id, tuple(s.name for s in cands), tuple(sorted(removed)))
+        if key in self._fitc:
+            return self._fitc[key]
+        keep = []
+        for s in cands:
+            st = self.stances(s)
+            if not st:
+                continue
+            region = self.free_region(s, removed)
+            ok = False
+            for q in st:
+                for ins in np.linspace(insets[0], insets[1], n):
+                    c, yaw, _ = _art_pose(q, f_loc, a, float(ins))
+                    if _art_fits(region, c, yaw, a):
+                        ok = True
+                        break
+                if ok:
+                    break
+            if ok:
+                keep.append(s)
+        self._fitc[key] = keep
+        return keep
+
     def scene_prims_of(self, aid) -> List[str]:
         return [o.prim for o in self.meta.objects if o.asset_id == aid]
 
@@ -587,6 +684,11 @@ class World:
         if path:
             try:
                 lo, hi, handle, front, slide, grip_d = _usd_info(self.ctx.local(path))
+                sc = float(next((a.get("scale") for a in (self.ctx.p.assets or []) if a.get("id") == aid), None) or 1.0)
+                if abs(sc - 1.0) > 1e-9:      # project asset scale (s0 scales the wrapper; this reads the source)
+                    lo, hi = np.asarray(lo, float) * sc, np.asarray(hi, float) * sc
+                    handle = None if handle is None else np.asarray(handle, float) * sc
+                    grip_d = float(grip_d) * sc
             except Exception as e:  # noqa: BLE001
                 self.ctx.log(f"[s5] bbox of {aid} from {path} failed: {e}")
         # project assets[].art_handle {handle: [x, y, z], front: [x, y]} (asset frame, m): the door to open on a run of
@@ -823,6 +925,23 @@ def _door_handle(st, root, lo, hi, mpu):
 
 
 # ============================================================================= helpers
+def _art_pose(q, f_loc, a, inset: float):
+    """(centre, yaw, outward normal) of an articulated object placed at stance `q` with its door face `inset` m back
+    from the surface edge - the placement _open_articulated draws, as a function so the pre-filter uses the same one"""
+    n = -np.array([math.cos(q["yaw"]), math.sin(q["yaw"])])
+    depth = float(abs(np.dot(f_loc, (a.hi - a.lo)[:2])) / 2)
+    center = np.asarray(q["edge_xy"]) - n * (depth + inset)
+    yaw = math.atan2(n[1], n[0]) - math.atan2(f_loc[1], f_loc[0])
+    yaw = (yaw + math.pi) % (2 * math.pi) - math.pi
+    return center, yaw, n
+
+
+def _art_fits(region, center, yaw, a) -> bool:
+    """the object's footprint is inside the surface's free region (the test _open_articulated rejects a draw on)"""
+    return bool(region.buffer(0.75 * rules.SURFACE_RAY_GRID_M).contains(
+        rect_poly(center, yaw, a.lo, a.hi).buffer(0.01)))
+
+
 def _sector(xy, yaw, r=ZONE_R, ang=ZONE_ANG_DEG):
     from shapely.geometry import Polygon
     a = np.radians(np.linspace(-ang, ang, 25)) + yaw
@@ -1406,6 +1525,11 @@ class Sampler:
             raise SampleError(f"no counter for {aid}")
         f_loc = a.front
         in_place = bool(self.w.cfg.get("art_in_place")) and bool(prims)
+        if not in_place and self.w.cfg.get("cand_prefilter"):   # layout.cand_prefilter: drop candidates it can never
+            fit = self.w.fit_surfaces(a, cands, f_loc, removed=prims)   # stand on, once per task instead of per draw
+            if not fit:
+                raise SampleError(f"{aid} fits on no candidate surface")
+            cands = fit
         if in_place:
             # layout.art_in_place: the scene's own articulated object stays where the scene has it (a scan / 3DGS scene
             # shows it there); the layouts vary the robot stance and start only (SimReady office microwave 12-08)
@@ -1421,13 +1545,18 @@ class Sampler:
             c = self.w.stances(s)
             if not c:
                 raise SampleError(f"no stance at {s.name}")
-            q = c[int(self.rng.integers(len(c)))]
-            n = -np.array([math.cos(q["yaw"]), math.sin(q["yaw"])])        # outward normal at the edge
-            depth = float(abs(np.dot(f_loc, (a.hi - a.lo)[:2])) / 2)
-            inset = float(self.rng.uniform(0.06, 0.30))
-            center = np.asarray(q["edge_xy"]) - n * (depth + inset) - _rot(0) @ [0, 0]
-            yaw = math.atan2(n[1], n[0]) - math.atan2(f_loc[1], f_loc[0])
-            yaw = (yaw + math.pi) % (2 * math.pi) - math.pi
+            # layout.fit_retries: redraw just the stance and the inset while the object hangs off the surface, instead
+            # of throwing the draw away (Sceniris resamples only the instances whose placement failed, not the batch)
+            reg_fit = self.w.free_region(s, prims)
+            center = yaw = n = None
+            for _ in range(1 + max(0, int(self.w.cfg.get("fit_retries") or 0))):
+                q = c[int(self.rng.integers(len(c)))]
+                inset = float(self.rng.uniform(*ART_INSET_M))
+                center, yaw, n = _art_pose(q, f_loc, a, inset)
+                if _art_fits(reg_fit, center, yaw, a):
+                    break
+            else:
+                raise SampleError(f"{aid} does not fit on {s.name}")
         # handle side: lateral sign of the handle in the world
         h = a.handle if a.handle is not None else np.array([0.4 * a.hi[0], a.lo[1], 0.0])
         hw = _rot(yaw) @ h[:2]
@@ -1437,7 +1566,44 @@ class Sampler:
         yaw_r = math.atan2(-n[1], -n[0])
         fwd, left = -n, np.array([-math.sin(yaw_r), math.cos(yaw_r)])
         h_w = center + hw
-        if self.w.cfg.get("door_handle_window", True) and hs > 0:
+        z = float(P[2, 3]) if in_place else self.w.plane_z(s, center) - a.lo[2] + 0.002
+        prim = prims[0] if prims else f"/World/Objects/{_name(aid)}"
+        plc = [Placement(prim, aid, (round(center[0], 4), round(center[1], 4), round(z, 4)), round(math.degrees(yaw), 2), s.name)]
+        tg = [{"kind": "handle", "obj": prim, "local": [float(v) for v in h], "approach": [float(-f_loc[0]), float(-f_loc[1]), 0.0],
+               **({"grip_d": round(a.grip_d, 4)} if a.grip_d else {})}]
+        geo = {"front": [round(n[0], 4), round(n[1], 4)], "furniture": [s.polygon]}
+
+        def make(st_):
+            start_ = self.start_for(st_[:2]) if self.t.requires_mobile else st_     # mobile: drive to the stance first
+            L_ = self._layout(start_, plc, [{"stance": _st(st_), "targets": tg}], geo, removed=prims, primary=center)
+            L_.params["door"] = {"joint": self.b.get("joint"), "hinge_side": -hs, "front_local": list(map(float, f_loc))}
+            return L_
+
+        card = None
+        if self.w.cfg.get("hinge_card") and self.w.cfg.get("plan_check") and self.w.rc is not None:
+            # layout.hinge_card: the handle offset in the base frame comes from the asset's hinge card
+            # (bmkgen/hinge_card.py, scene-free door block feasibility on a grid, built once per asset / height)
+            from .. import hinge_card as HC
+
+            def make_card_layout(st_):
+                L_ = self._layout(st_, plc, [{"stance": _st(st_), "targets": tg}], geo, removed=prims, primary=center)
+                L_.params["door"] = {"joint": self.b.get("joint"), "hinge_side": -hs, "front_local": list(map(float, f_loc))}
+                return L_
+            z_rel = float(z + (h[2] if len(h) > 2 else 0.0) - self.w.meta.floor_z)
+            key = HC.card_key(self.w, aid, str(self.b.get("joint")), z_rel, float(self.w.cfg.get("open_deg") or 70.0))
+            card = self.w.hinge_cards().get(key, lambda: HC.build_card(self.w, self.t, make_card_layout, h_w, fwd, left, yaw_r))
+            if not card.get("ok"):
+                self.w.hinge_cards().stats["empty"] += 1
+                raise SampleError(f"hinge card: no feasible handle cell for {aid} {card.get('kinds')}")
+        if card is not None:
+            self.w.hinge_cards().stats["draws"] += 1
+            for _ in range(12):
+                xb, yb = HC.draw(card, self.rng)
+                sxy = h_w - fwd * xb - left * yb
+                if self.w.grid.rect_clearance(sxy, yaw_r, self.w.fp) >= rules.ROBOT_START_CLEARANCE_M:
+                    st = (float(sxy[0]), float(sxy[1]), yaw_r)
+                    break
+        elif self.w.cfg.get("door_handle_window", True) and hs > 0:
             # handle right of the hinge (as seen by the robot): the right arm's door window of the floor fridges (sub-test
             # T1b 12-01). The centre-distance rule put the handle at base y -0.11: the 70 deg arc then crossed the body
             # (hand at base x 0.38, y +0.11), the arm lagged 0.56 rad, slid up the bar and dragged the microwave (12-04 L0/L2)
@@ -1458,21 +1624,12 @@ class Sampler:
                     break
         if st is None:
             raise SampleError(f"no stance in front of {aid}")
-        z = float(P[2, 3]) if in_place else self.w.plane_z(s, center) - a.lo[2] + 0.002
         region = self.w.free_region(s, prims)
         # tolerance: the free polygon is a union of ray cells, an edge not along x / y is a staircase up to one cell inside
         # the real edge (SimReady office counter at 13.5 deg 12-08: 9 of 77 placements fitted with 1e-6)
         if not in_place and not region.buffer(0.75 * rules.SURFACE_RAY_GRID_M).contains(rect_poly(center, yaw, a.lo, a.hi).buffer(0.01)):
             raise SampleError(f"{aid} does not fit on {s.name}")
-        prim = prims[0] if prims else f"/World/Objects/{_name(aid)}"
-        plc = [Placement(prim, aid, (round(center[0], 4), round(center[1], 4), round(z, 4)), round(math.degrees(yaw), 2), s.name)]
-        tg = [{"kind": "handle", "obj": prim, "local": [float(v) for v in h], "approach": [float(-f_loc[0]), float(-f_loc[1]), 0.0],
-               **({"grip_d": round(a.grip_d, 4)} if a.grip_d else {})}]
-        geo = {"front": [round(n[0], 4), round(n[1], 4)], "furniture": [s.polygon]}
-        start = self.start_for(st[:2]) if self.t.requires_mobile else st      # mobile: drive to the stance first
-        L = self._layout(start, plc, [{"stance": _st(st), "targets": tg}], geo, removed=prims, primary=center)
-        L.params["door"] = {"joint": self.b.get("joint"), "hinge_side": -hs, "front_local": list(map(float, f_loc))}
-        return L
+        return make(st)
 
     def _open_floor_art(self, aid, a):
         """a floor-standing articulated object (fridge, display fridge): on free floor with its back near a wall, the
@@ -1785,7 +1942,7 @@ def plan_check(w: World, task: TaskSpec, L: Layout, prior: Optional[dict] = None
         if ok and task.requires_mobile and (nd["first_leg_m"] or 0.0) < rules.MIN_NAV_DISTANCE_M:
             ok, kind = False, "drive"
     return {"ok": bool(ok), "detail": {"model": "host_expand", "plannable": bool(r["ok"]), "kind": kind,
-                                       "unsupported": unsupported, "error": r.get("error", "")[:300],
+                                       "unsupported": unsupported, "error": r.get("error", "")[:1600],
                                        "drives": r.get("drives") or [], "replans": replans, "secs": secs,
                                        "prior": bool(prior)}}
 
@@ -1854,6 +2011,86 @@ def _obstacle_grid(w: World, L: Layout):
     return w.grid.with_obstacles(rects) if rects else w.grid
 
 
+_LEAF_WARNED = set()
+
+
+def _leaf_none(why: str):
+    """the open leaf could not be built: say so once. A silent [] here is a nav grid that thinks the door is shut,
+    which is exactly the bug this function exists to fix (12-13)."""
+    if why not in _LEAF_WARNED:
+        _LEAF_WARNED.add(why)
+        print(f"[s5] open leaf NOT added to the nav grid: {why}")
+    return []
+
+
+OPEN_LEAF_MARGIN_M = 0.04      # padding on the swept leaf before the base is allowed near it
+
+
+def _open_leaf_quads(w: World, L: Layout, n: int = 8):
+    """The floor wedge the leaf sweeps while the door is open, as quads for NavGrid.with_obstacles.
+
+    why: the nav grid carries the appliance's CLOSED footprint, so the drive from the loading stance to the
+    shutting stance was planned straight through the open door. 12-13 L2: arm_home took the leaf from 44 to 76
+    deg and this drive took it from 76 to its 106 deg stop, after which the close sweep had nothing to push.
+    """
+    P = L.params
+    d = P.get("door") or {}
+    if not d.get("full"):
+        return _leaf_none("params.door.full is not set")
+    tgh = next((t for s in (P.get("sites") or []) for t in (s.get("targets") or []) if t.get("kind") == "handle"), None)
+    if not tgh or not tgh.get("obj") or not tgh.get("approach"):
+        return _leaf_none(f"no handle target with obj+approach ({tgh})")
+    pl = next((q for q in L.placements if q.prim == tgh["obj"]), None)
+    if pl is None:
+        return _leaf_none(f"no placement for {tgh['obj']} ({[q.prim for q in L.placements]})")
+    a = None
+    for get in (lambda: w.assets[pl.asset_id], lambda: w.asset(pl.asset_id)):
+        try:
+            a = get()
+            break
+        except Exception:  # noqa: BLE001
+            continue
+    if a is None or getattr(a, "handle", None) is None:
+        return _leaf_none(f"asset {pl.asset_id} has no handle in the s5 world")
+    # the hinge from the bbox and the handle, not from the USD joint: s5's AssetInfo carries no usd path, so
+    # reading the revolute anchor there always came back None and the leaf was silently never added (12-13).
+    # The hinge is the door's other lateral edge, in the same front plane as the handle.
+    f = np.asarray(a.front, float)[:2]
+    f = f / max(1e-9, float(np.linalg.norm(f)))
+    lat = np.array([-f[1], f[0]])
+    ctr_l = (np.asarray(a.lo, float)[:2] + np.asarray(a.hi, float)[:2]) / 2
+    hv = np.asarray(a.handle, float)[:2] - ctr_l
+    half_lat = abs(lat[0]) * (a.hi[0] - a.lo[0]) / 2 + abs(lat[1]) * (a.hi[1] - a.lo[1]) / 2
+    v_lat = float(hv @ lat)
+    hinge_l = ctr_l + float(hv @ f) * f + (-1.0 if v_lat >= 0 else 1.0) * half_lat * lat
+    yaw = math.radians(float(pl.yaw_deg))
+    R = _rot(yaw)
+    org = np.asarray(pl.xyz[:2], float)        # the asset ORIGIN: lo / hi / handle are all relative to it
+    hinge = org + R @ hinge_l
+    hand = org + R @ np.asarray(a.handle, float)[:2]
+    v = hand - hinge
+    W = float(np.linalg.norm(v))
+    if W < 0.05:
+        return _leaf_none(f"hinge and handle are {W:.3f} m apart")
+    u0 = v / W
+    # which way the leaf swings: the one that carries it OUT along the door's outward normal (approach points at
+    # the door from the robot), derived instead of taken from hinge_side so a mirrored asset cannot block the
+    # free side of the appliance and make every drive unplannable
+    n_out = -(R @ np.asarray(tgh["approach"], float)[:2])   # approach is in the ASSET frame: rotate it to world
+    sign = 1.0 if float(np.array([-u0[1], u0[0]]) @ n_out) > 0 else -1.0
+    deg = float(P.get("push_deg") or P.get("open_deg") or 60.0)
+    W += OPEN_LEAF_MARGIN_M
+    quads, prev = [], hinge + W * u0
+    for k in range(1, n + 1):
+        ang = math.radians(sign * deg * k / n)
+        c_, s_ = math.cos(ang), math.sin(ang)
+        u = np.array([c_ * u0[0] - s_ * u0[1], s_ * u0[0] + c_ * u0[1]])
+        q = hinge + W * u
+        quads.append(np.array([hinge, prev, q, hinge]))
+        prev = q
+    return quads
+
+
 def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
     P = L.params
     plc = {p.prim: p for p in L.placements}
@@ -1872,9 +2109,12 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
         st = (s["stance"][0], s["stance"][1], math.radians(s["stance"][2]))
         for tg in s["targets"]:
             p = _target_xyz(tg, plc, floor, stance=st)
-            if getattr(w, "plan_model", "g2") != "g2":     # G1 / plugin robots: their plan check (oracle IK) decides reach
+            if getattr(w, "plan_model", "g2") != "g2" or L.params.get("reach_by_plan"):
+                # G1 / plugin robots: their plan check (oracle IK) decides reach; reach_by_plan: the template already
+                # host-planned the whole chain from this stance (art_put_close), the IRM prefilter has no side-grasp
+                # classes for a level grasp into a cavity
                 det.append({"site": si, "kind": tg["kind"], "obj": tg.get("obj"), "xyz": [round(v, 3) for v in p],
-                            "ok": True, "model": f"{w.plan_model}: plan check"})
+                            "ok": True, "model": "template chain: plan check" if L.params.get("reach_by_plan") else f"{w.plan_model}: plan check"})
                 continue
             r = _reach_tg(w, tg, plc, floor, st, p, None, rules.REACH_MARGIN_M, gcls)
             det.append({"site": si, "kind": tg["kind"], "obj": tg.get("obj"), "xyz": [round(v, 3) for v in p], **r})
@@ -1883,6 +2123,8 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
 
     # ---------------- nav
     legs, ok = [], True
+    leaf = _open_leaf_quads(w, L)          # art_put_close: every leg after the door site drives past an open leaf
+    g_open = g_obs.with_obstacles(leaf) if leaf else g_obs
     pts = [(L.robot_xy[0], L.robot_xy[1], math.radians(L.robot_yaw_deg))] + \
           [(s["stance"][0], s["stance"][1], math.radians(s["stance"][2])) for s in sites]
     held = next((f for f in floor.values() if f.get("held")), None)
@@ -1891,8 +2133,10 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
         if math.hypot(a[0] - b[0], a[1] - b[1]) < 0.05:
             legs.append({"from": k, "to": k + 1, "length": 0.0, "ok": True})
             continue
-        path, length = nav.astar(g_obs, a[:2], b[:2], w.nav_radius)
-        leg = {"from": k, "to": k + 1, "length": round(length, 3) if path else None, "ok": path is not None}
+        g_leg = g_open if (leaf and k >= 1) else g_obs     # the door is open from the moment the robot leaves it
+        path, length = nav.astar(g_leg, a[:2], b[:2], w.nav_radius)
+        leg = {"from": k, "to": k + 1, "length": round(length, 3) if path else None, "ok": path is not None,
+               **({"past_open_door": True} if g_leg is g_open and leaf else {})}
         if path is not None and held is not None and sites[k].get("push"):
             cfp, _ = rect_fp(held["lo"], held["hi"])
             comb = nav.cart_push_footprint(fp, cfp.front + cfp.back, cfp.half_width, CART_GAP_M)
@@ -1955,17 +2199,35 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
             ok = False
             continue
         region = w.free_region(s, moved)
-        if p.prim in (P.get("round_footprint") or ()):   # pour / nest (12-10): cups / bowls are round, the bbox diagonal
-            poly = _pt(p.xyz[:2]).buffer(0.5 * float(max(a.size[0], a.size[1])))   # circle is sqrt 2 too big
+        if p.prim in (P.get("round_footprint") or ()):   # pour / nest_in (12-10): bowls / cups are round, the bbox diagonal circle
+            poly = _pt(p.xyz[:2]).buffer(0.5 * float(max(a.size[0], a.size[1])))   # is sqrt 2 too big for a 76 cm desk
         else:
             poly = rect_poly(p.xyz[:2], math.radians(p.yaw_deg), a.lo, a.hi) if a.handle is not None or a.size[0] > 0.2 or w.cfg.get("oriented_place") else _pt(p.xyz[:2]).buffer(a.radius)   # oriented_place: its rectangle (the circle failed every edge-near price tag, 12-10)
-        inside = region.buffer(1e-6).contains(poly.buffer(rules.PLACE_EDGE_MARGIN_M if a.radius < 0.15 else 0.01))
-        cl[f"place:{p.prim}"] = bool(inside)
+        # bim2 (12-13): a task whose whole point is the table edge sets its own margin -- the sweep
+        # BMK puts the debris within a broom stroke of the edge on purpose
+        mg = float(P.get("place_edge_margin_m", rules.PLACE_EDGE_MARGIN_M)) if a.radius < 0.15 else 0.01
+        inside = region.buffer(1e-6).contains(poly.buffer(mg))
+        # a bare False says the item is not on its surface but not by how much or on which side, and the two fixes
+        # (move it 5 cm / pick a smaller asset / the asset's origin is not its centre) look nothing alike (12-13)
+        if inside:
+            cl[f"place:{p.prim}"] = True
+        else:
+            out_ = poly.buffer(mg).difference(region)
+            ib, fb = poly.bounds, region.bounds
+            cl[f"place:{p.prim}"] = ("off {} by {:.3f} m2 over x[{:.2f},{:.2f}] y[{:.2f},{:.2f}]; "
+                                     "item x[{:.2f},{:.2f}] y[{:.2f},{:.2f}] (+{:.3f} margin); "
+                                     "free x[{:.2f},{:.2f}] y[{:.2f},{:.2f}]").format(
+                p.support, out_.area, *(lambda ob: (ob[0], ob[2], ob[1], ob[3]))(
+                    out_.bounds if not out_.is_empty else (0.0, 0.0, 0.0, 0.0)),
+                ib[0], ib[2], ib[1], ib[3], mg, fb[0], fb[2], fb[1], fb[3])
         ok &= inside
         surf_fp.append((p.prim, poly))
     gaps = []
+    flush = {pr for pr in (P.get("flush_prims") or ())}   # decals set into the surface: objects may rest on them
     for i in range(len(surf_fp)):
         for j in range(i + 1, len(surf_fp)):
+            if surf_fp[i][0] in flush or surf_fp[j][0] in flush:
+                continue
             d = surf_fp[i][1].distance(surf_fp[j][1])
             gaps.append(d)
             ok &= d >= float(P.get("min_object_gap_m", rules.OBJECT_GAP_M)) - 1e-6   # dense picks set it lower
@@ -1985,6 +2247,9 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
         cl["door_sweep_blocked_by"] = hit
         ok &= not hit
     out["clearance"] = {"ok": bool(ok), "detail": cl}
+    if not ok and os.environ.get("BMKGEN_S5_CLEAR_DIAG"):   # which clearance item rejects a fixed layout
+        with open(os.environ["BMKGEN_S5_CLEAR_DIAG"], "a") as fh:
+            fh.write(json.dumps({"task": task.task_id, **{k: v for k, v in cl.items() if v is not True}}, default=str) + "\n")
 
     # ---------------- judge at t=0
     out["judge_t0"] = judge_t0(w, task, L)
@@ -1998,7 +2263,7 @@ def check_layout(w: World, task: TaskSpec, L: Layout) -> Dict[str, dict]:
             for si, s in enumerate(sites):
                 st = (s["stance"][0], s["stance"][1], math.radians(s["stance"][2]))
                 for tg in s["targets"]:
-                    if tg.get("obj") != prim or getattr(w, "plan_model", "g2") != "g2":   # plan check jitter
+                    if tg.get("obj") != prim or getattr(w, "plan_model", "g2") != "g2" or L.params.get("reach_by_plan"):   # plan check jitter
                         continue
                     n += 1
                     p = _target_xyz(tg, plc, floor, (prim, np.array([px, py]), pyaw), stance=st)
@@ -2257,11 +2522,51 @@ SHORT_HINTS = [
     ("no IRM stance", "the IRM has no base pose reaching the grasp: a lower / nearer placement, or another surface"),
     ("no stance at", "the surface has no standing spot next to it (walls / furniture around it, or the robot footprint "
                      "does not fit): another surface, or check the scene's free floor there"),
+    ("place_reach", "the place pose is out of reach: for place_in the item is released over the container's RIM "
+                     "(a hand lowered to the inner floor hits the wall), so rim height + half the item needs to be "
+                     "within the arm's top-grasp reach - a lower container, or a shorter item"),
+    ("bim_reach", "no two-hand grasp of the box: raise the tilt / along candidates, and make sure the reach model "
+                  "offers the hand turned 180 deg about its approach axis (bmkgen/traj_check.py equivalent_grasps) - "
+                  "a wrist at its limit rejects every candidate otherwise"),
     ("plan:ik", "IK fails on the sampled poses: target out of reach (too high / deep) for the stance"),
     ("clearance", "robot or arm collides with the scene at the stance: a more open surface side"),
     ("reach", "targets outside the arm's reach from the stance"),
     ("nav", "no drivable route to the stance: check the 2.5D map / doorways"),
 ]
+
+
+def check_why(c: str, checks: dict) -> str:
+    """the failed check's own numbers: which field failed, by how much, against what it needed
+
+    Why: the rejection histogram names the check ("clearance x60") but not the field or the margin, and the fixes
+    differ completely - a stance 2 cm too close to the table, an item placed over the surface edge, and a door
+    sweep blocked by a second object all land in the same bucket. 12-13: a day of probes on a bucket name.
+    """
+    d = (checks.get(c) or {}).get("detail") or {}
+    if not isinstance(d, dict):
+        return ""
+    need = rules.ROBOT_START_CLEARANCE_M
+    worst, parts = None, []
+    for k, v in d.items():
+        if isinstance(v, bool):
+            if not v:
+                parts.append(f"{k}=false")
+        elif isinstance(v, (int, float)):
+            thr = rules.OBJECT_GAP_M if k == "min_object_gap" else need
+            if v < thr and (worst is None or v - thr < worst[1] - worst[2]):
+                worst = (k, float(v), float(thr))
+        elif isinstance(v, str):
+            parts.append(f"{k}={v}")
+        elif isinstance(v, list) and v:
+            parts.append(f"{k}={v[:3]}")
+    if worst:
+        parts.insert(0, "%s %+.3f m (need %+.3f)" % (worst[0], worst[1], worst[2]))
+    for k in ("kind", "error"):
+        if d.get(k):
+            parts.append(f"{k}={str(d[k])[:120]}")
+    if not parts:                       # never return nothing: a silent bucket is what this whole change is against
+        parts = [f"detail={ {k: v for k, v in list(d.items())[:6]} }"]
+    return "; ".join(parts[:4])
 
 
 def short_hint(rej: dict, tries: int):
@@ -2272,6 +2577,87 @@ def short_hint(rej: dict, tries: int):
     k, n = max(rs.items(), key=lambda kv: kv[1])
     hint = next((h for sub, h in SHORT_HINTS if sub in k), "see the rejection counts")
     return k, n, hint
+
+
+def asset_variant_layouts(ctx, w, acc: list, tdir: Path, task=None) -> list:
+    """project layout.asset_variants {asset id: [variant ids]} (12-10 dfm_table, user rule: the layouts of a BMK keep the
+    SAME start positions and differ in the asset's style): copies of the first sampled layout, one per further variant,
+    the asset swapped (same prim, pose, stance, targets). Variants must match the asset's size (s0 / s1 bbox within
+    VARIANT_SIZE_TOL_M): pose, grasp points and judge geometry are then the same. Sample with per_task 1.
+    Cloth templates (cloth_put: cloth into a container, 12-10 BMK-3) also take variants of another size: each asset keeps
+    its xy / yaw, sits on the support by its own bottom, and params.cloth / targets.container / the grasp height are
+    derived again from the new assets (cap_tasks._cloth_cfg, _container_target); footprints must not overlap. Draw L0
+    with the largest container so the smaller ones fit its spot."""
+    import copy
+    var = (((getattr(ctx.p, "raw", None) or {}).get("layout") or {}).get("asset_variants")) or {}
+    if not var or not acc:
+        return []
+    base = acc[0]
+    n = max(len(v) for v in var.values())
+    out = []
+    used = {L.name for L in acc}
+    for k in range(1, n):
+        swap = {a: vs[k] for a, vs in var.items() if k < len(vs) and vs[k] != a}
+        if not any(pl.asset_id in swap for pl in base.placements):
+            continue
+        same = all(max(abs(float(x) - float(y)) for x, y in zip(w.asset(a).size, w.asset(b).size)) <= VARIANT_SIZE_TOL_M
+                   for a, b in swap.items())
+        tp = None
+        if task is not None:
+            from ..cap_tasks import CAP_TEMPLATES
+            tp = CAP_TEMPLATES.get(task.template)
+        if not same and not (tp and tp.get("sampler") == "cloth_put"):
+            raise ValueError(f"layout.asset_variants {swap}: sizes differ and template "
+                             f"{getattr(task, 'template', None)} has no variant re-derivation")
+        L = copy.deepcopy(base)
+        L.name = next(f"L{j}" for j in range(100) if f"L{j}" not in used)
+        used.add(L.name)
+        for pl in L.placements:
+            if pl.asset_id in swap:
+                old = w.asset(pl.asset_id)
+                pl.asset_id = swap[pl.asset_id]
+                if not same:            # same bottom height: the origin moves with the asset's own bottom offset
+                    z = float(pl.xyz[2]) + float(old.lo[2]) - float(w.asset(pl.asset_id).lo[2])
+                    pl.xyz = (pl.xyz[0], pl.xyz[1], round(z, 4))
+        if not same:
+            _variant_rederive(w, tp, base, L)
+        L.params["asset_variant"] = {"of": base.name, "swap": swap}
+        L.save(tdir / f"{L.name}.json")
+        out.append(L)
+        ctx.log(f"[s5] {tdir.name}: {L.name} = {base.name} with {swap}")
+    return out
+
+
+VARIANT_SIZE_TOL_M = 0.005
+
+
+def _variant_rederive(w, tp, base, L) -> None:
+    """cloth_put variant of another size: judge params, container target and grasp height from the swapped assets"""
+    from .. import cap_tasks as CT
+    from shapely.geometry import Polygon  # noqa: F401
+    bind = L.params.get("card_objs") or {}
+    by_prim = {pl.prim: pl for pl in L.placements}
+    tpl, cpl = by_prim.get(bind.get("obj")), by_prim.get(bind.get("container"))
+    if tpl is None or cpl is None:
+        raise ValueError(f"{L.name}: variant re-derivation needs card_objs obj + container")
+    ta, ca = w.asset(tpl.asset_id), w.asset(cpl.asset_id)
+    pt = rect_poly(tpl.xyz[:2], math.radians(tpl.yaw_deg), ta.lo, ta.hi)
+    pc = rect_poly(cpl.xyz[:2], math.radians(cpl.yaw_deg), ca.lo, ca.hi)
+    if pt.distance(pc) < rules.OBJECT_GAP_M:
+        raise ValueError(f"{L.name}: {tpl.asset_id} and {cpl.asset_id} footprints overlap at the L0 spots "
+                         f"(gap {pt.distance(pc):.3f} m): draw L0 with the largest variants")
+
+    class _S:
+        pass
+    S = _S()
+    S.w = w
+    L.params["cloth"] = CT._cloth_cfg(S, tp, tpl, ca, cpl)
+    L.params.setdefault("targets", {})["container"] = CT._container_target(S, ca, cpl)
+    top = float(tpl.xyz[2]) + float(ta.lo[2])
+    for site in L.params.get("sites") or []:
+        for tg in site.get("targets") or []:
+            if tg.get("kind") == "cloth_grasp":
+                tg["xyz"] = [round(float(tpl.xyz[0]), 4), round(float(tpl.xyz[1]), 4), round(top + 0.03, 4)]
 
 
 def run(ctx) -> dict:
@@ -2296,6 +2682,18 @@ def _run(ctx) -> dict:
         sel = {x.strip() for x in os.environ["BMKGEN_S5_TASKS"].split(",") if x.strip()}
         tasks = [t for t in tasks if t.task_id in sel]
     ctx.log(f"[s5] {len(tasks)} tasks from {src}; reach model: {w.reach_model}; footprint {w.fp}")
+    # say it now, not 1500 draws from now: an asset outside the measured envelope fails one draw at a time and every
+    # rejection count blames the sampler instead (12-11/12 dt_cloth_in, a day of it)
+    from .. import asset_fit
+    _rid = str(((ctx.p.raw.get("robot") or {}).get("id")) or "")
+    _strict = str((w.cfg or {}).get("asset_fit", "")).lower() == "strict"
+    for _t in tasks:
+        try:
+            _s = w.surface(_t.bindings.get("src"), (_t.bindings or {}).get("surface_hints") or {})
+        except Exception:
+            continue
+        asset_fit.report(ctx, w, _t, float(_s.top_z), _rid, _strict,
+                         ((ctx.p.raw.get("layout") or {}).get("asset_variants") or {}))
     out = ctx.art / "s5_layout"
     skip = rejected_seeds(ctx, out)          # layouts later stages rejected (repair loop): never drawn again
     key = _input_key(ctx)
@@ -2328,6 +2726,7 @@ def _run(ctx) -> dict:
                 f"{sum(not v['done'] for v in states.values())} tasks ({prev['n_rejected']} rejected layouts)")
     if w.cfg.get("plan_check") and w.plan_model == "g2":
         w.scene()                            # built once before the sampling workers fork
+        _warm_ik(w)                          # IK kernel build + seed library: once here, not in every worker
         w.irm_map()
     _feas_warm(ctx, w, states)
     _fill_all(w, states, list(states), n_workers(w), ctx.log, ctx=ctx)
@@ -2346,19 +2745,31 @@ def _run(ctx) -> dict:
         st = states[t.task_id]
         acc, rej, tries = st["acc"], st["rej"], st["tries"]
         tdir = out / t.task_id
+        # variant copies a previous round saved come back through _previous: drop them and derive them again from
+        # this round's base layout, or every repair round added one more full set (12-14 review)
+        old_var = [L for L in acc if (L.params or {}).get("asset_variant")]
+        if old_var:
+            acc = st["acc"] = [L for L in acc if not (L.params or {}).get("asset_variant")]
+            for L in old_var:
+                if L.name:
+                    (tdir / f"{L.name}.json").unlink(missing_ok=True)
         used = {L.name for L in acc if L.name}
         free = (f"L{k}" for k in range(100) if f"L{k}" not in used)
         for L in acc:                        # kept layouts keep their name (downstream reuses their results)
             if not L.name:
                 L.name = next(free)
             L.save(tdir / f"{L.name}.json")
+        acc += asset_variant_layouts(ctx, w, acc, tdir, task=t)
         unsup = sorted({L.checks["plan"]["detail"]["error"][:120] for L in acc
                         if (L.checks.get("plan") or {}).get("detail", {}).get("unsupported")})
         summary["tasks"][t.task_id] = {"template": t.template, "mobile": t.requires_mobile, "accepted": len(acc),
                                        "tries": tries, "rejected": rej,
                                        "first_leg_m": [a.checks["nav"]["detail"]["first_leg_m"] for a in acc],
                                        "plan_unsupported": unsup}
-        ctx.log(f"[s5] {t.task_id}: {len(acc)}/{rules.LAYOUTS_PER_TASK} layouts in {tries} tries; rejected {rej}")
+        whys = {k: v for k, v in (st.get("why") or {}).items() if v}
+        ctx.log(f"[s5] {t.task_id}: {len(acc)}/{rules.LAYOUTS_PER_TASK} layouts in {tries} tries; rejected {rej}"
+                + (f"; first example of each: {whys}" if whys else ""))
+        summary["tasks"][t.task_id]["why"] = whys
         if acc:
             first_ok[t.task_id] = (t, acc[0])
         if unsup:
@@ -2493,6 +2904,26 @@ _POOL_W: Optional["World"] = None
 _POOL_T: Dict[str, "TaskSpec"] = {}
 
 
+def _warm_ik(w: "World"):
+    """build what every sampling worker would otherwise build itself: the fused IK library (kin_fast, g++ ~2 s) and
+    the planner's FK seed library (~1 s), so the forked children inherit them copy-on-write"""
+    from .. import kin_fast, reach_check
+    try:
+        kin_fast.warm(str(w.cfg.get("ik_backend") or PLAN_DEFAULTS["ik_backend"]))
+    except Exception as e:  # noqa: BLE001
+        w.ctx.log(f"[s5] IK kernel warm-up skipped: {type(e).__name__}: {e}")
+    if w.cfg.get("plan_check") and w.ik_seed_lib():
+        try:
+            pl = w.planner()
+            if pl is not None:
+                import time as _t
+                t0 = _t.time()
+                pl.seed_tree(pl.side)
+                w.ctx.log(f"[s5] IK seed library ({reach_check.SEED_LIB_N} poses) {_t.time() - t0:.1f} s")
+        except Exception as e:  # noqa: BLE001
+            w.ctx.log(f"[s5] IK seed library skipped: {type(e).__name__}: {e}")
+
+
 def n_workers(w: "World") -> int:
     """sampling processes: project layout.workers, 0 = every CPU but two (at least 1)"""
     return int(w.cfg.get("workers") or max(1, (os.cpu_count() or 1) - 2))
@@ -2523,6 +2954,8 @@ def _task_limits(w: World, st: dict) -> Tuple[int, Optional[int]]:
     irm_mode = w.irm_map() is not None and t.template in IRM_TEMPLATES
     n_try = int(w.cfg.get("n_try_irm", N_TRY_IRM)) if irm_mode else int(w.cfg.get("n_try", N_TRY))
     give_up = int(w.cfg.get("give_up_after", GIVE_UP_AFTER)) if irm_mode else None
+    if (getattr(t, "bindings", None) or {}).get("fixed"):
+        n_try = 1    # bind.fixed (push / nest / bim, 12-10): every draw is the same layout, the rest are duplicates
     n_try = max(n_try, st.get("tries_cap", 0)) if st.get("tries_cap") else n_try
     return n_try, give_up
 
@@ -2544,6 +2977,28 @@ def want_layouts(w: World) -> int:
         r = w.cfg.get("verify_reserve")
         res = VERIFY_RESERVE if r is None else int(r)
     return rules.LAYOUTS_PER_TASK + max(0, res)
+
+
+def verify_refill_want(w: World, states: Dict[str, dict], st: dict) -> int:
+    """layouts a task holds after a verify refill: the passing ones plus enough new draws that, at the task's genie
+    pass rate so far, the missing ones are likely all found in the next round. Sampling a draw costs ~10 ms of host
+    planning, a verify round ~40 s (fixed cost + the slowest plan, which is a rejected one) whatever its size (48+
+    procs), and the old refill drew only the missing count: 12-10 dt_cloth_in s5 doctor probes needed up to 11
+    rounds at ~50 % pass. Rate: the task's (pass, verified) with a prior of 2 pseudo-draws at the pooled rate of all
+    tasks; floor 0.15. Capped at layout.verify_batch (VERIFY_BATCH_MAX) new layouts; 0 = the old refill."""
+    per = rules.LAYOUTS_PER_TASK
+    have = len(st["acc"])
+    miss = max(0, per - have)
+    if not miss:
+        return have
+    ok_all = sum((x.get("vstat") or [0, 0])[0] for x in states.values())
+    n_all = sum((x.get("vstat") or [0, 0])[1] for x in states.values())
+    prior = (ok_all + 1) / (n_all + 2)
+    ok, n = st.get("vstat") or [0, 0]
+    rate = max(0.15, (ok + 2 * prior) / (n + 2))
+    cap = w.cfg.get("verify_batch")
+    cap = VERIFY_BATCH_MAX if cap is None else int(cap)          # 0: only the missing ones (before 12-14)
+    return have + max(miss, min(cap, math.ceil(miss / rate)))
 
 
 def give_up_any(w: World, n_try: int) -> Optional[int]:
@@ -2609,7 +3064,7 @@ def _draw(w: World, t: TaskSpec, seed: int, skip, acc_keys=None, prior=None, fea
     L.checks = checks
     bad = [c for c in CHECK_ORDER if not checks[c]["ok"]]
     if bad:
-        return {"kind": "bad", "bad": bad}
+        return {"kind": "bad", "bad": bad, "why": check_why(bad[0], checks)}
     if acc_keys and any(_similar_keys(_sim_key(L), k) for k in acc_keys):
         return {"kind": "ok", "L": L, "dup": True}
     if w.cfg.get("plan_check"):          # computed even if the fold finds a duplicate drawn later (then unused)
@@ -2647,6 +3102,7 @@ def _fold(w: World, st: dict, d: dict):
         bump("repair_rejected")
     elif kind == "bad":
         bump(d["bad"][0])
+        st.setdefault("why", {}).setdefault(d["bad"][0], d.get("why") or "")
         for c in d["bad"]:
             bump(f"any:{c}")
     else:
@@ -2673,7 +3129,12 @@ def _fold(w: World, st: dict, d: dict):
         if w.cfg.get("plan_check"):
             if not L.checks["plan"]["ok"]:
                 bump("plan")
-                bump(f"plan:{L.checks['plan']['detail'].get('kind') or 'other'}")
+                k_ = f"plan:{L.checks['plan']['detail'].get('kind') or 'other'}"
+                bump(k_)
+                # the plan check had no example either: 'plan:ik x118' says the reference solution does not plan
+                # but not which motion or by how much, which is the same blind alley the other buckets were in
+                d_ = L.checks["plan"]["detail"]
+                st.setdefault("why", {}).setdefault(k_, str(d_.get("why") or d_.get("error") or d_.get("step") or d_)[:220])
                 return
             if L.checks["plan"]["detail"].get("replans"):
                 bump("replanned")
@@ -2859,11 +3320,11 @@ def _verify_rounds(ctx, w: World, states: Dict[str, dict]) -> List[dict]:
         n_bad = 0
         for key, (tid, L) in where.items():
             r = res.get(key) or {"ok": False, "error": "no result"}
-            L.checks["verify"] = {"ok": bool(r["ok"]), "detail": {"model": "genie_expand", "error": r.get("error", "")[:300],
+            L.checks["verify"] = {"ok": bool(r["ok"]), "detail": {"model": "genie_expand", "error": r.get("error", "")[:1600],
                                                                   "sec": r.get("sec"), "kind": r.get("kind", "")}}
             if not r["ok"]:
                 n_bad += 1
-                err = str(r.get("error") or "")[:400]
+                err = str(r.get("error") or "")[:1600]
                 ctx.log(f"[s5] verify {tid} {L.name}: {err}")
                 st = states[tid]
                 st["acc"].remove(L)
@@ -2872,10 +3333,16 @@ def _verify_rounds(ctx, w: World, states: Dict[str, dict]) -> List[dict]:
                     st["rej"]["verify_expand:posture"] = st["rej"].get("verify_expand:posture", 0) + 1
                 if len(st["acc"]) < rules.LAYOUTS_PER_TASK:   # the verify reserve covers the rest (want_layouts)
                     refill.add(tid)
+            vs = states[tid].setdefault("vstat", [0, 0])
+            vs[0] += int(bool(r["ok"])); vs[1] += 1
         log.append({"round": rnd, "verified": len(where), "failed": n_bad})
         ctx.log(f"[s5] verify round {rnd}: {len(where) - n_bad}/{len(where)} plannable in genie; resampling {len(refill)} tasks")
         if not refill:
             break
+        for tid in refill:
+            states[tid]["want"] = verify_refill_want(w, states, states[tid])
+        ctx.log("[s5] verify refill: " + ", ".join(f"{tid} {len(states[tid]['acc'])}->{states[tid]['want']}"
+                                                   for tid in sorted(refill)))
         _fill_all(w, states, sorted(refill), n_workers(w), ctx.log, ctx=ctx)
     else:
         # the last round's refills were never verified (12-10 sr33 DFM-2: two such layouts went to s8 and failed the

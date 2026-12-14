@@ -42,7 +42,7 @@ USES_LLM = True
 PROJECT_KEYS: list = ["assets", "robot"]
 PROVIDED = (("asset", "annotation"),)   # bmkgen/provided.py
 PHYS_FIELDS = ("mass_kg", "static_friction", "dynamic_friction", "restitution")
-CODE_DEPS: list = ["geom.py", "phys_ranges.py"]
+CODE_DEPS: list = ["geom.py", "phys_ranges.py", "nest.py"]
 
 DEFAULT_GRIPPER_MAX_W = 0.10
 CATEGORIES = ["fruit", "bottle", "can", "box", "kettle", "cup", "cart", "basket", "appliance", "cabinet", "other"]
@@ -97,6 +97,8 @@ def run(ctx) -> dict:
     # 7 Kosmo assets took ~75 s of pass 1 alone (2026-11-28 16:25 cold run)
     pool = ThreadPoolExecutor(max_workers=max(4, len(ctx.p.assets)))
     workers = int((ctx.p.raw.get("s1") or {}).get("workers", 4))
+    _WANT_CAVITY.clear()
+    _WANT_CAVITY.update(bound_containers(ctx))
     todo = []
     for a in ctx.p.assets:
         aid = a["id"]
@@ -246,7 +248,7 @@ def annotate_one(ctx, m: AssetMeta, maxw: float, wsrc: str, pool=None):
         if m.category in CONTAINERS and m.container_inner is None:
             ctx.review.add(f"s1.{aid}.container", "s1_annotate", f"{aid}: category {m.category} but the provided "
                            "container_inner is empty", source="provided", blocking=True)
-    elif m.category in CONTAINERS:
+    elif m.category in CONTAINERS or m.asset_id in _WANT_CAVITY:
         if m.container_inner is None:
             cav = geom.cavity_box(vis)
             m.container_inner = {"lo": cav["lo"], "hi": cav["hi"]} if cav else None
@@ -260,7 +262,29 @@ def annotate_one(ctx, m: AssetMeta, maxw: float, wsrc: str, pool=None):
     return m, vis, fut
 
 
+_WANT_CAVITY: set = set()   # ids bound as a container / stand (run -> annotate_one)
 _MAXW: dict = {}          # gripper max width per asset (annotate_one -> finish_one)
+
+
+def bound_containers(ctx) -> set:
+    """asset ids a task binds as its container or its stand. Their cavity is measured whatever their category:
+    CONTAINERS below is a list of eight, and 12-13 sr33 showed what an author's container outside it costs -
+    FINE-1's organizer (category "box"), FINE-3's paper cup ("cup") and FINE-2's battery holder ("other") all
+    annotated with container_inner None, so place_in aimed at the top of the bounding box and the judge box was
+    the whole asset plus 10 cm of slack: the BMK accepted the item resting on the lid and never tested the
+    insertion it is named after. Reading the bindings keeps this to assets the author already calls containers,
+    so s4 invents no new container tasks."""
+    out = set()
+    tasks = ctx.p.raw.get("tasks") or {}
+    groups = [v for v in tasks.values() if isinstance(v, list)]
+    for specs in groups:
+        for spec in specs:
+            if not isinstance(spec, dict):     # tasks.templates is a list of template names, not of task specs
+                continue
+            for k, v in (spec.get("bind") or {}).items():
+                if k in ("container", "stand", "c1", "c2") and isinstance(v, str):
+                    out.add(v)
+    return out
 
 
 def body_grasps(m: AssetMeta, vis, maxw) -> int:
@@ -735,6 +759,15 @@ def _grasps(ctx, m: AssetMeta, st, vis, maxw, wsrc):
                 m.notes.append(f"{n1 - len(gs)} top grasps dropped: object {1000 * (top - bottom):.0f} mm tall, the pads reach "
                                f"it only {1000 * (TIP_FLOOR_CLEAR_M + pad_tip):.1f} mm above the support (need "
                                f"{1000 * MIN_PAD_CONTACT_M:.0f} mm contact)")
+    rim = next((x.get("rim_grasps") for x in (getattr(ctx.p, "assets", None) or []) if x.get("id") == aid), None)
+    if rim:     # fine nest BMKs (12-10): thin-walled bowls / cups get top pinches of the rim wall (bmkgen/nest.py)
+        from .. import nest
+        cfg = rim if isinstance(rim, dict) else {}
+        n0 = len(gs)
+        gs = [Grasp(pos=tuple(g["pos"]), approach=tuple(g["approach"]), closing=tuple(g["closing"]), width_m=g["width_m"],
+                    kind=g["kind"], score=g["score"], source=g["source"])
+              for g in nest.rim_grasps(m.usd, n=int(cfg.get("n", 12)), depth_m=float(cfg.get("depth_m", 0.012)))]
+        m.notes.append(f"rim_grasps: {len(gs)} rim pinches (nest.rim_grasps) replace {n0} searched grasps")
     m.grasps = gs
     m.source["grasps"] = "code"
     m.source["gripper_width"] = wsrc

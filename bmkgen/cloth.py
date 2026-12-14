@@ -19,6 +19,9 @@ gripper by a velocity servo; opening releases them. The gripper colliders are sw
                cloth.out        share of nodes outside the container's inner box (mode in;  goal <= 0.2)
                cloth.corner_d   larger of the two corner distances across the fold line, m (mode fold; goal <= 0.05)
                cloth.area       occupied 2 cm cells now / at the start (mode fold; goal <= 0.6)
+               cloth.diag       convex-hull diagonal of the XY projection now / at the start (mode fold; <= 0.85)
+               cloth.rough      share of faces more than 45 deg off flat (mode fold; goal <= 0.5) - area and
+                                diagonal shrink for a neat fold AND for a ball, so this is what tells them apart
                cloth.uncover    share of the target disc (container opening) with no cloth above it (mode cover; <= 0.3)
                cloth.pinned     grippers holding cloth nodes now (0 = released)
                cloth.lift       highest node above its start height, m (diagnostic: grasped and lifted)
@@ -43,12 +46,21 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 # towel defaults (12-04 sub-test T1: 60 Hz, 1 cm grid, settles flat in < 1 s, 60 pinned nodes lift it with 1-2 cm lag)
-DEFAULTS = {"size": [0.32, 0.24], "res": 0.01, "density": 200.0, "thickness": 0.002, "stretch": 1000.0, "shear": 10.0,
+DEFAULTS = {"shape": "rect", "legs": {}, "size": [0.32, 0.24], "res": 0.01, "density": 200.0, "thickness": 0.002, "stretch": 1000.0, "shear": 10.0,
             "bend": 0.002, "static_friction": 0.8, "dynamic_friction": 0.6, "youngs": 5.0e5, "poisson": 0.45, "iters": 16,
             "rest_offset": 0.002, "contact_offset": 0.006, "color": [0.75, 0.82, 0.9], "proxy_thick": 0.004}
 OUT_MAX = 0.2          # cloth in a container: at most this share of the nodes outside (>= 80 % inside)
 CORNER_MAX_M = 0.05    # fold: corresponding corners closer than this
 AREA_MAX = 0.6         # fold: projected area at most this share of the flat area ("about half")
+# fold, ported from BEHAVIOR-1K (OmniGibson object_states/folded.py, FoldedLevel): it judges a fold on three
+# signals, not one - projected area (FOLDED_AREA_THRESHOLD 0.75), the projection's diagonal
+# (FOLDED_DIAGONAL_THRESHOLD 0.85) and smoothness (NORMAL_Z_PERCENTAGE 0.5 of faces within NORMAL_Z_ANGLE_DIFF
+# 45 deg of flat). Our AREA_MAX is already stricter than theirs; what we had no signal for is smoothness, and a
+# towel crumpled into a ball passes an area-and-corners test. Kept as cloth.rough (1 - smoothness) so every
+# cloth signal stays a "goal <=" one, which is what makes a missing key fail safe.
+DIAG_MAX = 0.85        # fold: hull diagonal at most this share of the flat one
+ROUGH_MAX = 0.5        # fold: at most this share of the faces more than SMOOTH_ANGLE_DEG off flat
+SMOOTH_ANGLE_DEG = 45.0
 UNCOVER_MAX = 0.3      # cover: at least 70 % of the opening under cloth
 CELL_M = 0.02          # area cells
 COVER_STEP_M = 0.01    # cover: disc sample spacing
@@ -75,6 +87,65 @@ def grid(sx: float, sy: float, res: float):
             tris += [(a, b, c), (a, c, d)] if (i + j) % 2 else [(a, b, d), (b, c, d)]
     uv = [((x + sx / 2) / sx, (y + sy / 2) / sy) for (x, y, _) in pts]
     return pts, tris, uv, nx, ny
+
+
+def _pants_grid_long_y(sx: float, sy: float, res: float, crotch: float, gap: float):
+    """flat trousers: the rectangle minus a centred notch rising from the bottom edge, so two legs hang off a waist.
+
+    Folding one leg onto the other is a mirror across the cloth-local y axis, and the silhouette is symmetric about
+    it, and corner_pairs takes the extreme node along each diagonal, which here is a cuff corner rather than a bbox
+    corner (it is an argmax over the nodes, not a corner of the bounds). The fold judging is NOT free, though, and
+    an earlier version of this docstring said it was. Measured 12-13 on the recorded nodes, both ways:
+      - cloth.area does not halve. A folded towel reads 0.398; folded trousers read 0.611, against AREA_MAX 0.60.
+        The notch means the silhouette cannot reach half, so the towel's ceiling rejects a correct fold.
+      - corner_d does not close. tools/cloth_fold_check.py --axis y, ideal carry, 8 trials over two sizes: one pair
+        reaches ~0.05 m and the other sits at 0.11-0.14 m, flat in the overshoot. It is a geometric residue.
+    Treat a tapered, notched garment as its own mechanism, not as a towel with a hole in it.
+
+    crotch: notch height as a share of the length; gap: notch width as a share of the width.
+    """
+    nx, ny = int(round(sx / res)) + 1, int(round(sy / res)) + 1
+    xs = [-sx / 2 + sx * i / (nx - 1) for i in range(nx)]
+    ys = [-sy / 2 + sy * j / (ny - 1) for j in range(ny)]
+    x_in, y_up = gap * sx / 2, -sy / 2 + crotch * sy
+    eps = 1e-9
+
+    def cut(x, y):                      # strict, so the nodes ON the notch edge stay and the legs keep inner edges
+        return abs(x) < x_in - eps and y < y_up - eps
+
+    keep, idx, pts, uv = [], {}, [], []
+    for j, y in enumerate(ys):
+        for i, x in enumerate(xs):
+            if cut(x, y):
+                continue
+            idx[(i, j)] = len(pts)
+            keep.append((i, j))
+            pts.append((x, y, 0.0))
+            uv.append(((x + sx / 2) / sx, (y + sy / 2) / sy))
+    tris = []
+    for j in range(ny - 1):
+        for i in range(nx - 1):
+            q = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+            if any(c not in idx for c in q):          # a cell touching the notch is dropped whole
+                continue
+            a, b, c, d = (idx[c] for c in q)
+            tris += [(a, b, c), (a, c, d)] if (i + j) % 2 else [(a, b, d), (b, c, d)]
+    return pts, tris, uv, nx, ny
+
+
+def pants_grid(sx: float, sy: float, res: float, crotch: float = 0.58, gap: float = 0.16):
+    """flat trousers with the legs along cloth-local -x, so the fold across y brings one leg onto the other.
+
+    sx is the length (waist at +x, cuffs at -x), sy the hip width. The orientation is not cosmetic: cap_tasks
+    hard-codes fold_axis "y" and lays the cloth out with local y pointing at the robot, so y is both the folded
+    dimension and the depth the arm has to cover. Pants built with the length along y asked for 0.38 m of depth
+    and s5 rejected all 1500 draws with "sample: no spot" (12-12, first dt_pants run).
+    """
+    pts, tris, uv, nx, ny = _pants_grid_long_y(sy, sx, res, crotch, gap)
+    pts = [(y, x, 0.0) for (x, y, _z) in pts]
+    uv = [(v, u) for (u, v) in uv]
+    tris = [(a, c, b) for (a, b, c) in tris]     # the swap mirrors the sheet; put the winding back
+    return pts, tris, uv, ny, nx
 
 
 def _rot(yaw_deg):
@@ -127,6 +198,48 @@ def corner_pairs(P0, center, yaw_deg, axis: str = "x"):
     return [[corner(1, 1), corner(-1, 1)], [corner(1, -1), corner(-1, -1)]]
 
 
+def grid_dims(n: int, half) -> Optional[tuple]:
+    """(nx, ny) of the node grid from the node count and the cloth's aspect. grid() lays the nodes out row by row,
+    so the faces can be read back without the mesh topology. None when the count does not factor that way (a cloth
+    that did not come from grid()) - the caller then leaves the face signal out."""
+    sx, sy = 2.0 * float(half[0]), 2.0 * float(half[1])
+    if n < 4 or sx <= 0 or sy <= 0:
+        return None
+    ny0 = int(round(math.sqrt(n * sy / sx)))
+    for ny in (ny0, ny0 - 1, ny0 + 1):
+        if ny > 1 and n % ny == 0 and n // ny > 1:
+            return n // ny, ny
+    return None
+
+
+def rough_frac(P, nx: int, ny: int, angle_deg: float = SMOOTH_ANGLE_DEG) -> float:
+    """share of the cloth's faces whose normal is MORE than angle_deg off vertical (1 - OmniGibson's smoothness)"""
+    import numpy as np
+    G = np.asarray(P, float).reshape(ny, nx, 3)
+    nrm = np.cross(G[1:, 1:] - G[:-1, :-1], G[1:, :-1] - G[:-1, 1:])     # quad normal from its diagonals
+    ln = np.linalg.norm(nrm, axis=-1)
+    ok = ln > 1e-12
+    if not ok.any():
+        return 1.0
+    cosz = np.abs(nrm[..., 2][ok]) / ln[ok]
+    return float((cosz <= math.cos(math.radians(angle_deg))).mean())
+
+
+def hull_diag(P) -> float:
+    """longest distance across the convex hull of the XY projection (OmniGibson folded.py's diagonal)"""
+    import numpy as np
+    Q = np.asarray(P, float)[:, :2]
+    if len(Q) < 2:
+        return 0.0
+    try:
+        from scipy.spatial import ConvexHull
+        Q = Q[ConvexHull(Q).vertices]
+    except Exception:  # noqa: BLE001 - no scipy, or every point on a line: the pairwise max below still holds
+        if len(Q) > 1500:
+            Q = Q[:: max(1, len(Q) // 1500)]
+    return float(np.linalg.norm(Q[:, None, :] - Q[None, :, :], axis=-1).max())
+
+
 def cells(P, cell=CELL_M) -> int:
     import numpy as np
     P = np.asarray(P, float)
@@ -164,6 +277,8 @@ class Signals:
         self.P0 = None
         self.pairs = None
         self.area0 = None
+        self.diag0 = None
+        self.dims = None
 
     def compute(self, P, objects: Dict[str, object], pinned: int = 0) -> Dict[str, float]:
         import numpy as np
@@ -172,6 +287,8 @@ class Signals:
         if self.P0 is None:
             self.P0 = P.copy()
             self.area0 = max(1, cells(P))
+            self.diag0 = hull_diag(P) or None
+            self.dims = grid_dims(len(P), c.get("half") or [0.0, 0.0])
             if c.get("mode") == "fold":
                 self.pairs = corner_pairs(P, c["center"], float(c.get("yaw_deg", 0.0)), c.get("fold_axis", "x"))
         out = {"cloth.n": float(len(P)), "cloth.pinned": float(pinned),
@@ -185,6 +302,10 @@ class Signals:
             out["cloth.corner_d"] = max(ds)
             out["cloth.corner_d0"], out["cloth.corner_d1"] = ds[0], ds[1]
             out["cloth.area"] = cells(P) / self.area0
+            if self.diag0:
+                out["cloth.diag"] = hull_diag(P) / self.diag0
+            if self.dims:
+                out["cloth.rough"] = rough_frac(P, *self.dims)
         elif mode == "cover" and cont is not None:
             R = quat_mat(cont.quat)
             loc = c["disc"]["local"]
@@ -242,9 +363,15 @@ ASSET_VERSION = 2               # bump when the towel asset changes: ensure_asse
 ASSET_STAMP = "bmkgen_cloth_asset.json"
 
 
-def towel_texture(path: str, color, size: int = 512, seed: int = 0) -> Path:
+STRIPE_COLORS = ((0.20, 0.33, 0.45), (0.55, 0.45, 0.25), (0.30, 0.42, 0.30), (0.62, 0.30, 0.25), (0.22, 0.22, 0.25))
+
+
+def towel_texture(path: str, color, size: int = 512, seed: int = 0, pattern: str = "terry", stripe_rgb=None) -> Path:
     """terry-cloth look for the towel's 0..1 uv (u along x): the towel colour with fine loop noise and a weave,
-    a woven band near each short edge and a narrow hem all round"""
+    a woven band near each short edge and a narrow hem all round. pattern (spec "pattern", 12-10 dfm_table asset styles):
+    terry (default) | stripes (hand towel: a band of coloured stripes across each end, as BEHAVIOR hand_towel klevhj) |
+    plain (dinner napkin: smooth fine weave, a stitched hem, as BEHAVIOR dinner_napkin etxjzg) |
+    dishtowel (stripes of stripe_rgb (spec "stripe_rgb") across the whole cloth, as BEHAVIOR dishtowel dtfspn / ltydgg)"""
     import numpy as np
     from PIL import Image
     rng = np.random.default_rng(seed)
@@ -265,31 +392,62 @@ def towel_texture(path: str, color, size: int = 512, seed: int = 0) -> Path:
     shade = np.where(band, 0.80 + 0.03 * loops, shade)
     shade = np.where(stripe, 0.68, shade)
     shade = np.where(hem, 0.78 + 0.02 * loops, shade)
+    if pattern in ("plain", "dishtowel"):
+        fine = 0.5 + 0.5 * np.sin(2 * np.pi * u * n / 3) * np.sin(2 * np.pi * v * n / 3)
+        shade = 0.94 + 0.015 * loops + 0.03 * fine
+        hem2 = (u < 0.03) | (u > 0.97) | (v < 0.05) | (v > 0.95)
+        stitch = hem2 & ~((u < 0.022) | (u > 0.978) | (v < 0.04) | (v > 0.96)) & (np.sin(2 * np.pi * (u + v) * 90) > 0.6)
+        shade = np.where(hem2, 0.90 + 0.01 * loops, shade)
+        shade = np.where(stitch, 0.80, shade)
     rgb = np.clip(base[None, None, :] * shade[..., None], 0, 1)
+    if pattern == "dishtowel":
+        col = np.asarray(stripe_rgb or (0.75, 0.15, 0.15), float)
+        band_ = (np.floor(u * 9) % 2 == 1) & (np.abs(((u * 9) % 1) - 0.5) < 0.32)
+        thin = np.abs(((v * 3) % 1) - 0.5) > 0.47
+        rgb[band_] = col * (0.92 + 0.04 * loops[band_])[:, None]
+        rgb[thin & ~band_] = col * 0.95
+    if pattern == "stripes":
+        for lo_, hi_ in ((0.10, 0.24), (0.76, 0.90)):
+            m = (u > lo_) & (u < hi_)
+            k_ = np.clip(((u - lo_) / (hi_ - lo_) * 11).astype(int), 0, 10)
+            for j in range(11):
+                sel = m & (k_ == j)
+                if j % 2 == 0:
+                    c_ = stripe_rgb if stripe_rgb else STRIPE_COLORS[(j // 2) % len(STRIPE_COLORS)]
+                    rgb[sel] = np.asarray(c_) * (0.9 + 0.05 * loops[sel])[:, None]
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray((rgb[::-1] * 255).astype(np.uint8), "RGB").save(out)     # row 0 = v 1 (image top)
     return out
 
 
-def asset_current(cloth_usd: str) -> bool:
+def asset_current(cloth_usd: str, d: Optional[dict] = None) -> bool:
+    """the built asset is still what the project asks for: same ASSET_VERSION and, when d is given, same spec.
+
+    The spec has to be part of this. It was not until 12-12, and editing a project's cloth size then changed nothing:
+    s0 reported the OLD size from the stale stamp, s5 drew against the old proxy, and the only clue was that the
+    rejection counts did not move (dt_pants, two runs lost to it)."""
     try:
-        return int(json.loads((Path(cloth_usd).parent / ASSET_STAMP).read_text()).get("version", 0)) >= ASSET_VERSION
+        q = json.loads((Path(cloth_usd).parent / ASSET_STAMP).read_text())
     except (OSError, ValueError):
         return False
+    if int(q.get("version", 0)) < ASSET_VERSION:
+        return False
+    return d is None or q.get("spec") == spec(d)
 
 
 def ensure_asset(cloth_usd: str, proxy_usd: Optional[str] = None, d: Optional[dict] = None) -> bool:
     """build the towel asset (cloth.usda, proxy.usda, towel_diffuse.png) when missing or older than ASSET_VERSION.
     Returns True when it (re)built. The physics (grid, rest shape, material) only depends on the spec."""
     cu = Path(cloth_usd)
-    if cu.exists() and asset_current(str(cu)) and (proxy_usd is None or Path(proxy_usd).exists()):
+    if cu.exists() and asset_current(str(cu), d) and (proxy_usd is None or Path(proxy_usd).exists()):
         return False
     s = spec(d)
     cu.parent.mkdir(parents=True, exist_ok=True)
     tex = None
     try:
-        tex = towel_texture(str(cu.parent / "towel_diffuse.png"), s["color"])
+        tex = towel_texture(str(cu.parent / "towel_diffuse.png"), s["color"], pattern=s.get("pattern", "terry"),
+                           stripe_rgb=s.get("stripe_rgb"))
     except Exception as e:  # noqa: BLE001 - no PIL: the towel colour without texture
         print(f"[bmkgen] towel texture not made: {type(e).__name__}: {e}", flush=True)
     write_cloth_usd(str(cu), s, texture=str(tex) if tex else None)
@@ -307,7 +465,9 @@ def write_cloth_usd(path: str, d: Optional[dict] = None, texture: Optional[str] 
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
     sx, sy = (float(v) for v in s["size"])
-    pts, tris, uv, nx, ny = grid(sx, sy, float(s["res"]))
+    lg = s.get("legs") or {}
+    pts, tris, uv, nx, ny = (pants_grid(sx, sy, float(s["res"]), float(lg.get("crotch", 0.58)), float(lg.get("gap", 0.16)))
+                             if s.get("shape") == "pants" else grid(sx, sy, float(s["res"])))
     if out.exists():
         out.unlink()
     st = Usd.Stage.CreateNew(str(out))

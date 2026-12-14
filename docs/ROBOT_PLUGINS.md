@@ -46,6 +46,35 @@ Hand model (`hand_model(name)`, written by the plugin's build script): `wmax_m`,
 `open_half_m`, `palm_above_center_m`). `dexhand.activate()` patches `rules` / `primitives` (finger depth by gap, palm,
 open half width, `jaw_q`) and the G2 planner keeps working with the hand as a pinch jaw.
 
+## Reference-solution traps every arm hits
+
+Three failures that cost days on the ARX X5 (12-11..13) and are not robot specific. Each is enforced in code now,
+so a new plugin gets them for free; the entries say where.
+
+**1. Keyframe reachable is not trajectory reachable.** Solving each keyframe on its own picks the cheapest IK
+solution per keyframe, and neighbouring keyframes can land on different IK branches (a wrist at its limit). An
+executor seeds every row from the row before and cannot cross a branch, so the arm stops dead at the start of a
+segment while the plan's cost looks perfect. Walk the chain the way the executor will:
+`bmkgen/traj_check.py track_chain(ik, Ts, q0)` - and drop the candidate when it is not `ok`. A reference solution
+that logs its own residual should use `traj_check.residual_report`, which is the line `exec_doctor` reads back:
+the doctor's `ik_branch_discontinuity` monitor recognises the signature (a clean plan, an arm that never moved,
+nothing in the way) and says what to change.
+
+**2. A wrist at its limit: try the equivalent grasp first.** A parallel jaw is symmetric, so the hand turned 180
+degrees about its approach axis is the SAME grasp with the wrist on the other side of its range. Enumerate both
+(`traj_check.equivalent_grasps`, `traj_check.flip_grasp`) before widening tolerances. On the X5's two-arm box lift
+this alone took the plan from 5/12 to 12/12 under +-5 mm / +-2 deg of pose noise. The doctor proposes it as the
+`objects.<asset>.grasp_flip` knob (`repair.KNOBS`, honoured in `primitives.obj_step`).
+
+**3. Containers.** Only `s1_annotate.CONTAINERS` categories get a `container_inner` cavity, and the category comes
+from the LLM, which calls a bowl "other" often enough to matter. Without a cavity `cap_tasks._box_of` falls back to
+the bounding box + 10 cm and "inside" quietly becomes "anywhere above it": s4 now writes a review item when a
+capability card binds a container with no cavity, and the fix is to give the category in the project
+(`assets[].provided.annotation.category`). Two more container rules: release the item OVER the rim, never lower it
+to the inner floor (a hand that dips into the container hits its wall), and remember that this makes the container
+height part of the reach budget - rim height plus half the item must be within the arm's top-grasp reach, which is
+why `place_reach` is the usual s5 rejection for a tall container (see `s5_layout.SHORT_HINTS`).
+
 ## Hashes, remote runs, batches
 
 - Stage input hashes add `plugin=<name>:<content digest>` for a project with a plugin (`pipeline._plugin_digest`);

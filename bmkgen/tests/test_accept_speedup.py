@@ -266,7 +266,7 @@ def _s9_ctx(tmp_path, monkeypatch, calls, oracle):
     monkeypatch.setattr(s9_judge.sim_version, "describe", lambda raw, local: {})
     monkeypatch.setattr(s9_judge.sim_version, "short", lambda d: "simv1")
 
-    def fake_nulls(ctx, e0, target, nulls, cfg):
+    def fake_nulls(ctx, e0, target, nulls, cfg, scale=None):
         calls.append(target["layout"])
         return {p: {"ok": True, "source": "sim", "failure_tags": ["never_grasped"]} for p in nulls}
     monkeypatch.setattr(s9_judge, "_null_results", fake_nulls)

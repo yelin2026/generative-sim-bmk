@@ -108,6 +108,36 @@ def _code_entries() -> list:
     return out
 
 
+_CODE_DIRS: Dict[tuple, str] = {}      # (host, code dir) known complete there (this process)
+
+
+def _code_dir(host: str, rc: dict, log=print) -> str:
+    """the bmkgen package on host under <root>/code_cache/<content sha>/code, shipped once per code version.
+    12-14: every s5 call shipped the package (202 files, 1.1 MB tgz) into a fresh job dir on CPFS and removed it
+    afterwards: 3-7 s a call of tar + small-file writes, ~900 calls on 12-10..13 for the cloth verify alone. A
+    version appears atomically (unpacked beside it, .ok written, then renamed), so a reader never sees half a tree;
+    two writers racing keep the first."""
+    entries = _code_entries()
+    h = hashlib.sha256()
+    for name, data in entries:
+        h.update(name.encode() + b"\0" + data + b"\0")
+    d = f"{rc['root'].rstrip('/')}/code_cache/{h.hexdigest()[:16]}"
+    key = (host, d)
+    if key in _CODE_DIRS:
+        return d
+    q = shlex.quote
+    tmp = f"{d}.tmp_{os.getpid()}_{int(time.time())}"
+    t0 = time.time()
+    out = _ssh(host, f"if [ -e {q(d)}/.ok ]; then cat >/dev/null; echo HAVE; else rm -rf {q(tmp)} && mkdir -p {q(tmp)} && "
+                     f"tar -C {q(tmp)} -xzf - && touch {q(tmp)}/.ok && "
+                     f"{{ mv -T {q(tmp)} {q(d)} 2>/dev/null || rm -rf {q(tmp)}; }}; echo SHIPPED; fi",
+               _tar_job(entries), timeout=900)
+    if "SHIPPED" in out:
+        log(f"[s5] code {Path(d).name} shipped to {host} ({time.time() - t0:.0f} s)")
+    _CODE_DIRS[key] = d
+    return d
+
+
 def _ssh(host: str, cmd: str, data: Optional[bytes] = None, timeout: float = 600, log=None) -> str:
     """run cmd on host (bash -lc), stdin = data; streams the output to log when given; raises on failure"""
     p = subprocess.Popen(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=30", host,
@@ -228,6 +258,10 @@ def encode_states(states: Dict[str, dict], ids: List[str]) -> dict:
                     "tries": st["tries"], "done": st["done"], "skip": st.get("skip") or {},
                     "tries_cap": st.get("tries_cap"), "rng": st["rng"].bit_generator.state,
                     "seed_buf": list(st.get("seed_buf") or [])}
+        if st.get("want") is not None:          # s5 verify refill target (verify_refill_want) and its genie stats
+            out[tid]["want"] = int(st["want"])
+        if st.get("vstat"):
+            out[tid]["vstat"] = list(st["vstat"])
         for k in ("feas", "feas_new"):          # layout.feas_prior labelled draws (the gate data travels along)
             if st.get(k):
                 out[tid][k] = list(st[k])
@@ -244,6 +278,10 @@ def decode_state(d: dict) -> dict:
           "seed_buf": list(d.get("seed_buf") or [])}
     if d.get("tries_cap"):
         st["tries_cap"] = d["tries_cap"]
+    if d.get("want") is not None:
+        st["want"] = int(d["want"])
+    if d.get("vstat"):
+        st["vstat"] = [int(x) for x in d["vstat"]]
     if d.get("feas"):
         st["feas"] = [(f, int(y)) for f, y in d["feas"]]
     if d.get("feas_new"):
@@ -268,7 +306,8 @@ def fill(ctx, w, states: Dict[str, dict], ids: List[str], log=print):
     rout, links = _remote_out(ctx.out, rdir, rc.get("path_map") or [])
     pairs = [[str(ctx.out), rout]] + [list(p) for p in rc.get("path_map") or []]
     job["out"] = rout[len(rdir) + 1:]          # job-relative out dir (the remote side reads it)
-    entries = _code_entries()
+    code = _code_dir(host, rc, log)
+    entries = []
     for sub in ART_DIRS:
         for f in sorted((ctx.art / sub).rglob("*")) if (ctx.art / sub).exists() else []:
             if not f.is_file():
@@ -285,7 +324,7 @@ def fill(ctx, w, states: Dict[str, dict], ids: List[str], log=print):
     try:
         _ssh(host, f"mkdir -p {q(rdir)} && tar -C {q(rdir)} -xzf -" + links, blob, timeout=900)
         log(f"[s5] remote {host}: shipped {len(blob) / 1e6:.1f} MB to {rdir} ({time.time() - t0:.0f} s); sampling {len(ids)} tasks")
-        _ssh(host, f"cd {q(rdir)}/code && {ONE_THREAD} BMKGEN_SCENE_CACHE={q(rc['root'])}/scene_cache {rc['python']} -u -m bmkgen.s5_remote "
+        _ssh(host, f"cd {q(code)}/code && {ONE_THREAD} BMKGEN_SCENE_CACHE={q(rc['root'])}/scene_cache {rc['python']} -u -m bmkgen.s5_remote "
                    f"--fill {q(rdir)}/job.json --out {q(rdir)}/result.json.xz", timeout=TIMEOUT_S, log=log)
         t1 = time.time()
         import lzma
@@ -310,7 +349,8 @@ def verify(ctx, w, plans: Dict[str, dict], scene: Optional[str], log=print) -> D
     t0 = time.time()
     rdir = _job_dir(rc)
     pairs = [list(p) for p in rc.get("isaac_path_map") or []]
-    entries = _code_entries() + [("expand_in.json", _remap(json.dumps([{"key": k, "plan": p} for k, p in plans.items()]),
+    code = _code_dir(host, rc, log)
+    entries = [("expand_in.json", _remap(json.dumps([{"key": k, "plan": p} for k, p in plans.items()]),
                                                            pairs).encode())]
     procs = int(w.cfg.get("verify_procs") or rc.get("verify_procs") or 64)
     sc = f"--scene {shlex.quote(_remap(scene, pairs))}" if scene else ""
@@ -322,8 +362,8 @@ def verify(ctx, w, plans: Dict[str, dict], scene: Optional[str], log=print) -> D
     entries.append(("sim_spec.json", json.dumps(sim_version.spec(ctx.p.raw)).encode()))
     try:
         _ssh(host, f"mkdir -p {q(rdir)} && tar -C {q(rdir)} -xzf -", _tar_job(entries), timeout=900)
-        groot = _remote_genie(host, rc, rdir, sv, log)
-        _ssh(host, f"cd {q(rdir)}/code && {ONE_THREAD} BMKGEN_GENIE_ROOT={q(groot)} BMKGEN_SCENE_CACHE={q(rc['root'])}/scene_cache_isaac {rc['isaac_python']} -u -m "
+        groot = _remote_genie(host, rc, rdir, sv, log, code=code)
+        _ssh(host, f"cd {q(code)}/code && {ONE_THREAD} BMKGEN_GENIE_ROOT={q(groot)} BMKGEN_SCENE_CACHE={q(rc['root'])}/scene_cache_isaac {rc['isaac_python']} -u -m "
                    f"bmkgen.reach_check --expand {q(rdir)}/expand_in.json --out {q(rdir)}/expand_out.json --procs {procs} {sc}",
              timeout=TIMEOUT_S, log=lambda m: log(m) if ("] [" in m or "Error" in m or "Traceback" in m) else None)
         res = json.loads(_fetch(host, f"{rdir}/expand_out.json").decode())
@@ -335,14 +375,14 @@ def verify(ctx, w, plans: Dict[str, dict], scene: Optional[str], log=print) -> D
     return res
 
 
-def _remote_genie(host: str, rc: dict, rdir: str, sv: dict, log=print) -> str:
+def _remote_genie(host: str, rc: dict, rdir: str, sv: dict, log=print, code: Optional[str] = None) -> str:
     """the genie_sim tree on host whose digest is the workstation's sim version (bmkgen/sim_version.py): the batch
     version dir <genie_versions>/<id> when one exists, else the shared /workspace copy; raises when it differs (the
     caller then verifies in the local container: genie's IK there is the version s6 built for)"""
     q = shlex.quote
     gv = f"{rc['genie_versions']}/{sv.get('id')}" if rc.get("genie_versions") and sv.get("id") else ""
     out = _ssh(host, f"G=/workspace; V={q(gv)}; if [ -n \"$V\" ] && [ -e \"$V/.bmkgen_ok\" ]; then G=$V; fi; echo ROOT=$G; "
-                     f"python3 {q(rdir)}/code/bmkgen/sim_version.py digest --spec {q(rdir)}/sim_spec.json --genie \"$G\"",
+                     f"python3 {q(code or rdir)}/code/bmkgen/sim_version.py digest --spec {q(rdir)}/sim_spec.json --genie \"$G\"",
                timeout=300)
     root = next((ln[5:] for ln in out.splitlines() if ln.startswith("ROOT=")), "/workspace")
     js = next((ln for ln in reversed(out.splitlines()) if ln.startswith("{")), "{}")

@@ -20,6 +20,15 @@ ap.add_argument("--hz", type=float, default=60)
 ap.add_argument("--out", default="")
 ap.add_argument("--world-cpu", action="store_true", help="deformable mode but World(device=None) (numpy backend)")
 ap.add_argument("--toggle", action="store_true", help="release the robot world anchor at step 60 (genie WBC reset)")
+ap.add_argument("--robot-iters", type=int, default=0, help="robot articulation solver position iterations (0 = as authored)")
+ap.add_argument("--robot-vel-iters", type=int, default=-1, help="robot articulation solver velocity iterations (-1 = as authored)")
+ap.add_argument("--no-self-coll", action="store_true", help="robot articulation self-collisions off")
+ap.add_argument("--scene-iters", action="store_true", help="print the composed solver settings and exit after the report")
+ap.add_argument("--deactivate", action="append", default=[], help="prim path to deactivate before the run")
+ap.add_argument("--list-at", default="", help="x,y: print the active colliders whose world bbox covers this point (z 0.5-1.0)")
+ap.add_argument("--cloth", default="", help="cloth.usda to place (genie adds the task cloth at run time; the task scene has none)")
+ap.add_argument("--at", default="", help="x,y,z,yaw_deg of --cloth")
+ap.add_argument("--filter", action="append", default=[], help="collider path the cloth must not collide with (PhysicsFilteredPairsAPI on the cloth)")
 a = ap.parse_args()
 
 from isaacsim import SimulationApp
@@ -45,6 +54,25 @@ add_reference_to_stage(a.bg, "/World")
 if a.robot:
     add_reference_to_stage(a.robot, "/genie")
 add_reference_to_stage(a.fg, "/Workspace")
+if a.cloth:
+    from pxr import Gf, UsdGeom
+    x, y, z, yaw = [float(v) for v in a.at.split(",")]
+    add_reference_to_stage(a.cloth, "/Workspace/Objects/Towel")
+    xf = UsdGeom.Xformable(stage.GetPrimAtPath("/Workspace/Objects/Towel"))
+    xf.ClearXformOpOrder()
+    xf.AddTranslateOp().Set(Gf.Vec3d(x, y, z))
+    xf.AddRotateZOp().Set(yaw)
+if a.robot:
+    rp = stage.GetPrimAtPath("/genie")
+    art = PhysxSchema.PhysxArticulationAPI(rp) if rp.HasAPI(PhysxSchema.PhysxArticulationAPI) else PhysxSchema.PhysxArticulationAPI.Apply(rp)
+    print("[probe] robot authored iters", art.GetSolverPositionIterationCountAttr().Get(), art.GetSolverVelocityIterationCountAttr().Get(),
+          "self-coll", art.GetEnabledSelfCollisionsAttr().Get(), "sleep", art.GetSleepThresholdAttr().Get(), flush=True)
+    if a.robot_iters:
+        art.CreateSolverPositionIterationCountAttr().Set(a.robot_iters)
+    if a.robot_vel_iters >= 0:
+        art.CreateSolverVelocityIterationCountAttr().Set(a.robot_vel_iters)
+    if a.no_self_coll:
+        art.CreateEnabledSelfCollisionsAttr().Set(False)
 if a.no_cloth:
     for p in Usd.PrimRange(stage.GetPrimAtPath("/Workspace")):
         if any("SurfaceDeformableBody" in s for s in p.GetAppliedSchemas()):
@@ -54,6 +82,30 @@ if a.no_cloth:
 if a.deformable:
     ps = PhysxSchema.PhysxSceneAPI.Apply(stage.GetPrimAtPath(world._physics_context.prim_path))
     ps.CreateGpuMaxDeformableSurfaceContactsAttr(4 * 1048576)
+for f in a.deactivate:
+    stage.GetPrimAtPath(f).SetActive(False)
+    print("[probe] deactivated", f, flush=True)
+if a.list_at:
+    from pxr import UsdGeom, UsdPhysics
+    lx, ly = [float(v) for v in a.list_at.split(",")]
+    bc = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default", "proxy", "render", "guide"])
+    for p in stage.Traverse(Usd.TraverseInstanceProxies()):
+        if not (p.HasAPI(UsdPhysics.CollisionAPI) or p.HasAPI(UsdPhysics.RigidBodyAPI)):
+            continue
+        r = bc.ComputeWorldBound(p).ComputeAlignedRange()
+        if r.IsEmpty():
+            continue
+        lo, hi = r.GetMin(), r.GetMax()
+        if lo[0] - 0.03 <= lx <= hi[0] + 0.03 and lo[1] - 0.03 <= ly <= hi[1] + 0.03 and hi[2] > 0.5 and lo[2] < 1.0:
+            print("[probe] collider", p.GetPath(), p.GetTypeName(), [round(v, 3) for v in (lo[2], hi[2])], flush=True)
+if a.filter:
+    from pxr import UsdPhysics
+    for p in Usd.PrimRange(stage.GetPrimAtPath("/Workspace")):
+        if any("SurfaceDeformableBody" in s_ for s_ in p.GetAppliedSchemas()) and p.IsActive():
+            rel = UsdPhysics.FilteredPairsAPI.Apply(p).CreateFilteredPairsRel()
+            for f in a.filter:
+                rel.AddTarget(f)
+            print("[probe] cloth", p.GetPath(), "filtered against", a.filter, flush=True)
 for _ in range(10):
     app.update()
 world.reset()
@@ -76,6 +128,7 @@ for k in range(a.steps):
         if v is not None and v.count and v.max_simulation_nodes_per_body:
             view = v
             P = v.get_simulation_nodal_positions()[0].cpu().numpy()
+            res["P_start"] = np.round(P, 4).tolist()
             res["view_step"] = k
             res["z0"] = [float(P[:, 2].min()), float(P[:, 2].max())]
     if a.toggle and k == 60:
@@ -107,6 +160,12 @@ if view is not None:
     P = view.get_simulation_nodal_positions()[0].cpu().numpy()
     res["z_end"] = [float(P[:, 2].min()), float(P[:, 2].max())]
     res["nan"] = bool(np.isnan(P).any())
+    z = P[:, 2]
+    res["z_spread_mm"] = round(1000 * float(np.percentile(z, 99) - np.percentile(z, 1)), 1)
+    res["z_med"] = round(float(np.median(z)), 4)
+    res["P_end"] = np.round(P, 4).tolist()
+if view is not None and "P0_full" not in res:
+    pass
 res["wall_s"] = round(time.time() - t0, 1)
 print("[probe] result", json.dumps({k: v for k, v in res.items() if k != "args"}), flush=True)
 if a.out:

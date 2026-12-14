@@ -63,8 +63,11 @@ from . import sitecfg, state_tools
 
 REPO = Path(__file__).resolve().parents[1]
 # oracle settings of the acceptance batch (the former tools/accept_unattended.sh, 11-27), overridable by the project's accept.oracle
-ACCEPT_ORACLE = {"runs": 1, "null_policies": ["stand_still", "declare_done", "flail"], "gpu_free_mb": 9500, "port_base": 19440}
-STEPS = ["recover", "version", "workstation", "regress", "keep", "sim", "doctor", "select", "freeze", "summary", "export", "videos", "report"]
+# runs: one episode cannot tell a reliable reference solution from a lucky one (12-12: dfm2_fold_towel passed accept
+# on its single episode, then scored 1/3 on the same layout). The episodes share the Isaac process and the scene, and
+# oracle.stop_on_fail ends the process on a first-episode failure, so a layout that never works still costs one.
+ACCEPT_ORACLE = {"runs": 3, "null_policies": ["stand_still", "declare_done", "flail"], "gpu_free_mb": 9500, "port_base": 19440}
+STEPS = ["recover", "version", "workstation", "mechgate", "regress", "keep", "sim", "doctor", "select", "freeze", "summary", "mechanism", "export", "videos", "report"]
 BMK_LAYOUTS = 5                      # layouts per BMK (accept --bmk-layouts / project accept.bmk_layouts)
 
 
@@ -121,9 +124,11 @@ def load_ledger(out: Path) -> dict:
         return {}
 
 
-def keep_passed(out: Path, sim_id) -> dict:
+def keep_passed(out: Path, sim_id, reference_off: bool = False) -> dict:
     """{task: [layout, ...]} of the current manifest whose reference solution passed before with the same layout sig
-    and sim version; their s8 summary is written back (fresh mtime: this acceptance counts it)"""
+    and sim version; their s8 summary is written back (fresh mtime: this acceptance counts it). A layout that passed
+    only the cheap checks (s8 summary reference "off") is kept only by an acceptance that also runs without
+    reference solutions: one with them must solve it."""
     out = Path(out)
     led = load_ledger(out)
     res = {}
@@ -131,6 +136,8 @@ def keep_passed(out: Path, sim_id) -> dict:
         t, lay = e["task_id"], e["layout"]
         r = (led.get(t) or {}).get(lay) if t != "_s9" else None
         if not r or not r.get("ok") or r.get("sim") != sim_id or r.get("sig") != layout_sig(out, e):
+            continue
+        if (r.get("s8") or {}).get("reference") == "off" and not reference_off:
             continue
         f = out / "artifacts" / "s8_oracle" / t / f"{lay}_summary.json"
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -191,13 +198,15 @@ def _merge(a: dict, b: dict) -> dict:
     return out
 
 
-def sim_project(project: str, out: Path, local: bool = False) -> Path:
+def sim_project(project: str, out: Path, local: bool = False, reference: Optional[bool] = None) -> Path:
     """<out>/sim_accept.yaml: the project with the acceptance overrides, isaac through tools/sim_host_run.sh (local: the
     project's own isaac.cmd, default tools/run_in_isaac.sh = the local container)"""
     import yaml
     p = _load(project)
     acc = p.pop("accept", None) or {}
     p["oracle"] = _merge(_merge(p.get("oracle") or {}, ACCEPT_ORACLE), acc.get("oracle") or {})
+    if reference is not None:          # accept --reference-solution / --no-reference-solution over the project's value
+        p["oracle"]["reference_solution"] = bool(reference)
     if local:
         p.setdefault("isaac", {}).setdefault("cmd", "tools/run_in_isaac.sh")
     else:
@@ -401,6 +410,38 @@ class Accept:
             rc = self.sh([py, "-m", "bmkgen.cli", "run", self.project, "--until", "s6_build", "--yes"])
         return rc
 
+    def mechgate(self):
+        """the ring's cheap veto, between the workstation stages and the first second of simulator time.
+
+        s4 and s5 have run, so this sees both the registry (is there a primitive, a predicate, a zone rule,
+        knobs and a gate for this family?) and the s5 yield (did it find its layouts, or brute-force them?).
+        It refuses only what it is sure of: a judge card that does not exist, or an assumption the cloth
+        builder itself contradicts. Everything else is logged and the run goes on -- a false veto costs
+        somebody a run they were right to want. --mech-gate off skips it, strict also vetoes brute force."""
+        if self.a.mech_gate == "off":
+            self.log("mechgate: off")
+            return 0
+        from . import mechanism as mech
+        try:
+            g = mech.gate(self.out, want=self._bmk_n() or 3, strict=self.a.mech_gate == "strict")
+            mech.write(self.out, g, "gate")
+        except Exception as e:  # noqa: BLE001 - a gate that breaks must not stop an acceptance
+            self.log(f"mechgate: skipped ({type(e).__name__}: {e})")
+            return 0
+        for r in g["tasks"]:
+            if r["verdict"] != "covered":
+                self.log(f"mechgate: {r['task']} {r['verdict']}"
+                         + (" (confident)" if r.get("confident") else "")
+                         + (f" missing={','.join(r['missing'])}" if r.get("missing") else ""))
+                for w in r["why"][:3]:
+                    self.log(f"mechgate:   {w}")
+        self.log(f"mechgate: {g['verdict']}")
+        if g["veto"]:
+            self.log("mechgate: stopping before the simulator. Build the family's missing slot, or re-run "
+                     "with --mech-gate off if you mean to spend the sim time anyway.")
+            return 3
+        return 0
+
     def _keep_on(self) -> bool:
         return bool(getattr(self.a, "keep_passed", True)) and self._bmk_n() > 0
 
@@ -422,7 +463,7 @@ class Accept:
             self.log("skipped: the workstation stages failed")
             return 99
         sim_id = (self.status.get("sim_version") or {}).get("id")
-        kept = keep_passed(self.out, sim_id)
+        kept = keep_passed(self.out, sim_id, reference_off=Accept._reference_off(self))
         n = self._bmk_n()
         man = _manifest(self.out)
         todo, enough = [], {}
@@ -470,6 +511,10 @@ class Accept:
         if self.status["steps"].get("workstation", {}).get("rc") not in (0, None):
             self.log("skipped: the workstation stages failed")
             return 99
+        if self.status["steps"].get("mechgate", {}).get("rc") not in (0, None):
+            self.log("skipped: the mechanism gate refused this project (artifacts/mechanism/gate.md); "
+                     "--mech-gate off runs it anyway")
+            return 99
         if not (self.out / "artifacts" / "s5_layout" / "kept_tasks.json").exists():
             self.log("skipped: no kept_tasks.json (the batch would run the whole manifest)")
             return 99
@@ -477,11 +522,12 @@ class Accept:
             self.log(f"skipped: {self.status.get('failed')}")
             return 99
         if self.local:                    # no remote sim host: s7 / s8 / s9 through the project's isaac.cmd, every layout
-            y = sim_project(self.project, self.out, local=True)
+            y = sim_project(self.project, self.out, local=True, reference=self._ref_arg())
             self._apply_keep(y)
             return self.sh([sys.executable, "-m", "bmkgen.cli", "run", y, "--only", "s7_physics", "s8_oracle", "s9_judge", "--yes"])
-        y = sim_project(self.project, self.out)
+        y = sim_project(self.project, self.out, reference=self._ref_arg())
         self._apply_keep(y)
+        self._preflight_bg()
         cmd = [sys.executable, REPO / "tools" / "sim_batch.py", "run", y, "--stages", "s7", "s8", "s9",
                "--probe-max", self.a.probe_max, "--probe-continue", self.a.probe_continue,
                "--probe-first" if self.a.probe_first else "--no-probe-first",
@@ -684,6 +730,9 @@ class Accept:
                                 capture_output=True, text=True).stdout
         lines = [f"accept {self.dir.name}  code {code}  host {self.a.host} mode {self.a.mode}",
                  "exit codes: " + ", ".join(f"{k} {v}" for k, v in st.items()), st_txt,
+                 *(["reference solution: OFF (oracle.reference_solution false) - layouts below passed only the cheap "
+                    "checks (s5 reach + collision, s7 settle, s8 offline IK plan, offline null policies per layout)"]
+                   if Accept._reference_off(self) else []),
                  f"oracle: {s['oracle_ok']}/{s['oracle_layouts']} layouts succeeded over {s['tasks']} kept tasks "
                  f"({s['skipped_units']} batch units skipped by probe-first / s9 gating)",
                  f"tasks with >=1 success: {s['tasks_with_success']}; all run layouts ok: {s['tasks_all_ok']}; s9 ok: {s['s9_ok']}",
@@ -701,10 +750,31 @@ class Accept:
         return 0
 
     # ------------------------------------------------------------------ genie_sim version + regression probe
+    def _ref_arg(self) -> Optional[bool]:
+        return getattr(self.a, "reference_solution", None)
+
+    def _reference_off(self) -> bool:
+        """oracle.reference_solution off for this acceptance (flag, else the project / its accept section)"""
+        from . import episode_plan
+        arg = getattr(self.a, "reference_solution", None)
+        if arg is not None:
+            return not arg
+        proj = getattr(self, "project", None)
+        if not proj:
+            return False
+        try:
+            p = _load(proj)
+        except OSError:                 # no project file (tests with a bare Accept): the default, reference on
+            return False
+        o = _merge(p.get("oracle") or {}, ((p.get("accept") or {}).get("oracle")) or {})
+        return not episode_plan.reference_on(o)
+
     def _videos_cmd(self):
         """(command, None) for the videos step, or (None, why it is skipped)"""
         if getattr(self.a, "no_videos", False):
             return None, "videos: skipped (--no-videos)"
+        if Accept._reference_off(self):
+            return None, "videos: none (reference solution off: no oracle episode to replay)"
         args = []
         if not getattr(self.a, "videos_failures", False):
             picks = self.status.get("bmk_pick")
@@ -732,6 +802,32 @@ class Accept:
         self.log("videos: started in the background ($ " + " ".join(str(c) for c in cmd) + f"), log {self._vlog}")
         self._vproc = subprocess.Popen([str(c) for c in cmd], cwd=REPO, stdout=open(self._vlog, "w"),
                                        stderr=subprocess.STDOUT)
+
+    def mechanism(self):
+        """mechanism axis: did this acceptance need a new mechanism, or was it one more instance of a family?
+
+        Runs after summary, on the artifacts the run already wrote: no sim, no LLM, under a second. It also
+        appends one ledger row per task, which is the only way to see whether a family is getting cheaper
+        (instance N should cost at most a third of instance 1; if it does not, the family was not factored)."""
+        from . import mechanism as mech
+        try:
+            res = mech.audit(self.out, want=self._bmk_n() or 3)
+            md = mech.write(self.out, res, "audit")
+            t0 = (self.status["steps"].get("recover") or {}).get("started") or ""
+            wall = max(0.0, time.time() - (time.mktime(time.strptime(t0, "%Y-%m-%d %H:%M:%S")) if t0 else time.time()))
+            for tid, tv in (res.get("tasks") or {}).items():
+                mech.record(self.out, tv["card"], tid, wall, accepted=not tv["signals"],
+                            project=str(self.project), signals=tv["signals"])
+            self.log(f"mechanism: {res['verdict']}")
+            for sig in res["signals"]:
+                if sig.get("systematic") or sig["signal"] == "family_maturity":
+                    self.log(f"mechanism: {sig['task' if 'task' in sig else 'card']} {sig['signal']} "
+                             f"slot={sig.get('slot', '-')}: {sig.get('note', '')[:160]}")
+            self.log(f"mechanism: {md}")
+            return 0
+        except Exception as e:  # noqa: BLE001 - a diagnosis must never fail an acceptance
+            self.log(f"mechanism: skipped ({type(e).__name__}: {e})")
+            return 0
 
     def videos(self):
         """replay videos of the accepted episodes (bmkgen/videos.py): per task 1 success + every failure, <out>/videos/index.html;
@@ -848,7 +944,7 @@ class Accept:
         n_prev = sim_regress.snapshot_prev(self.out, picks, rdir / "prev")
         self.log(f"regression probe: sim version {prev.get('id')} -> {cur}: {len(picks)} probe layouts ({n_prev} with a "
                  f"previous oracle result)")
-        y = sim_project(self.project, self.out, local=self.local)
+        y = sim_project(self.project, self.out, local=self.local, reference=self._ref_arg())
         bd = str(self.out / BATCH_DIR / (time.strftime("%Y%m%d_%H%M%S") + "_regress"))
         if self.local:                    # the probe layouts (BMKGEN_ORACLE pick) in the local container
             cmd = [sys.executable, "-m", "bmkgen.cli", "run", y, "--only", "s7_physics", "s8_oracle", "--yes"]
@@ -931,6 +1027,57 @@ class Accept:
                        f"replica-fail genie-ok {len(rp.get('host_fail_genie_ok') or [])}\n")
         return ln
 
+    def _preflight_bg(self) -> None:
+        """geometry preflight beside the batch: seconds of work against minutes of simulation, so it is never
+        worth deciding in advance whether to run it (12-11). The doctor reads <out>/preflight.json."""
+        import subprocess
+        import threading
+
+        def work():
+            out = {}
+            try:
+                from .pipeline import Project
+                pr = Project.load(self.project)
+                caps = [c for c in ((pr.tasks or {}).get("capability") or []) if (c.get("bind") or {}).get("art")]
+                by_id = {a_.get("id"): a_.get("path") for a_ in (pr.assets or [])}
+                usds, items = [], {}
+                for c in caps:                      # only the containers a task opens, and the item it puts away
+                    b_ = c["bind"]
+                    u = by_id.get(b_["art"])
+                    if u and Path(u).exists() and u not in usds:
+                        usds.append(u)
+                        oa = by_id.get(b_.get("obj"))
+                        items[u] = oa
+                if usds:
+                    cmd = [sys.executable, "-m", "bmkgen.cli", "door-check", "--json", *usds]
+                    r = subprocess.run(cmd, capture_output=True, text=True, timeout=900, cwd=str(REPO))
+                    out["door"] = json.loads(r.stdout) if r.stdout.strip().startswith("[") else {"stderr": r.stderr[-400:]}
+                    for x in out["door"] if isinstance(out["door"], list) else []:
+                        if x.get("verdict") == "reject":
+                            self.log(f"[preflight] {Path(x['usd']).parent.name}: REJECT - "
+                                     f"{(x.get('why') or [''])[0][:170]}")
+                for c in caps:                      # the design question: arm, opening angle, sweep, reach
+                    r = subprocess.run([sys.executable, "-m", "bmkgen.cli", "layout-check", self.project,
+                                        "--task", c["id"], "--json"],
+                                       capture_output=True, text=True, timeout=1800, cwd=str(REPO))
+                    if not r.stdout.strip().startswith("{"):
+                        continue
+                    d = json.loads(r.stdout)
+                    out.setdefault("layout", {})[c["id"]] = d
+                    am = d.get("arm") or {}
+                    if am.get("best_stances") is not None:
+                        self.log(f"[preflight] {c['id']}: {d.get('verdict')}, best arm {am.get('best')} at "
+                                 f"{am.get('best_open_deg')} deg ({am.get('best_stances')} stances); "
+                                 f"scan {d.get('stances_by_arm_angle')}")
+                    for wmsg in (d.get("why") or [])[:2]:
+                        self.log(f"[preflight] {c['id']}: {wmsg[:170]}")
+            except Exception as e:  # noqa: BLE001 - a preflight must never stop an acceptance
+                self.log(f"[preflight] skipped: {type(e).__name__}: {e}")
+            finally:
+                if out:
+                    Path(self.out, "preflight.json").write_text(json.dumps(out, indent=1, default=str))
+        threading.Thread(target=work, daemon=True).start()
+
     def run(self) -> int:
         (self.dir / "driver.pid").write_text(str(os.getpid()))
         self.log(f"accept {self.project} -> {self.out}  host {self.a.host} mode {self.a.mode} slots {self.a.slots} "
@@ -979,9 +1126,18 @@ def add_args(ap):
     ap.add_argument("--no-replica-check", action="store_true", help="skip the host-replica vs genie expand agreement")
     ap.add_argument("--allow-dirty-genie", action="store_true",
                     help="sim_batch --allow-dirty-genie: ship uncommitted changes of the genie_sim version paths")
+    ap.add_argument("--reference-solution", action=argparse.BooleanOptionalAction, default=None,
+                    help="every layout gets a full reference-solution (oracle) run (default: the project's "
+                         "oracle.reference_solution, true when unset); --no-reference-solution: cheap checks only "
+                         "(reach + collision, settle, offline IK plan, null policies per layout), no oracle episode, "
+                         "no videos, t_max stays the card's")
     ap.add_argument("--keep-passed", action=argparse.BooleanOptionalAction, default=True,
                     help="do not run layouts again whose reference solution passed in an earlier acceptance and that are "
                     "unchanged (ledger artifacts/accept_passed.json); stop a task once it has --bmk-layouts passing ones")
+    ap.add_argument("--mech-gate", choices=["on", "strict", "off"], default="on",
+                    help="mechanism gate before the simulator (bmkgen/mechanism.py): on = refuse only what the "
+                    "registry is sure of (a card that does not exist, an assumption the asset contradicts), "
+                    "strict = also refuse a brute-forced s5, off = skip (default on)")
     ap.add_argument("--doctor", action=argparse.BooleanOptionalAction, default=True,
                     help="exec doctor on tasks that failed every layout: rule + LLM repairs verified in the simulator "
                     "(project accept.doctor; default on)")

@@ -244,12 +244,19 @@ def height_map(mesh, cell: float = 0.01, n: Optional[int] = None):
     return H, (lo[0], lo[1])
 
 
-def cavity_box(mesh, cell: float = 0.01, min_depth: float = 0.03, min_area_frac: float = 0.04) -> Optional[dict]:
+def cavity_box(mesh, cell: float = 0.0, min_depth: float = 0.03, min_area_frac: float = 0.04) -> Optional[dict]:
     """open-top cavity (basket, cart, cup, box): the largest region of the top-down height map that is lower than
-    its surroundings and not connected to the outside. returns {"lo","hi"} inner box in mesh coords (+ rim/floor)"""
+    its surroundings and not connected to the outside. returns {"lo","hi"} inner box in mesh coords (+ rim/floor)
+
+    cell 0 (the default) picks the grid from the footprint. A fixed 1 cm grid cannot see the mouth of a small
+    container: the sr33 FINE-2 battery holder is 4.6 cm across with a 2.2 cm mouth, which rasterises to about
+    2x2 cells and never reaches the 4-cell minimum below, so it was annotated with no cavity at all and the task
+    it is named after ("insert the battery") was judged on the bounding box instead (12-13)."""
     from scipy import ndimage
-    H, (x0, y0) = height_map(mesh, cell)
     lo, hi = bbox(mesh)
+    if not cell:
+        cell = min(0.01, max(0.002, float(min(hi[0] - lo[0], hi[1] - lo[1])) / 12.0))
+    H, (x0, y0) = height_map(mesh, cell)
     zr = hi[2] - lo[2]
     if zr < min_depth:
         return None

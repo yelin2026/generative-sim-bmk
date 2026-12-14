@@ -55,6 +55,45 @@ def test_init_states_block_idempotent(tmp_path):
     assert f.read_text() == once and once.count("# >>> bmkgen p") == 1 and "X = 1" in once
 
 
+def test_init_states_block_leaves_a_longer_named_sibling_alone(tmp_path):
+    """`p` must not match the start of `p_two`: unanchored, the splice ate the span between two strangers."""
+    gs = tmp_path
+    (gs / "benchmark/config").mkdir(parents=True)
+    f = gs / "benchmark/config/robot_init_states.py"
+    rc = dict(genie_task.G2_DEFAULTS)
+    f.write_text("TASK_INFO_DICT = {}\n")
+    genie_task.update_init_states(gs, "p_two", ["x"], rc)
+    sib = f.read_text()
+    genie_task.update_init_states(gs, "p", ["a"], rc)
+    out = f.read_text()
+    assert "# >>> bmkgen p_two" in out and "# <<< bmkgen p_two" in out
+    assert out.count("# >>> bmkgen p ") == 1
+    assert sib.strip().splitlines()[-1] in out          # the sibling's block survived whole
+    genie_task.update_init_states(gs, "p", ["a"], rc)   # still idempotent next to it
+    assert f.read_text() == out
+
+
+def test_unbound_bare_names():
+    assert genie_task.unbound_bare_names("X = 1\nX\n") == []
+    assert genie_task.unbound_bare_names("import os\nos\n") == []
+    assert genie_task.unbound_bare_names("def f():\n    y\n") == []     # not module level
+    assert genie_task.unbound_bare_names("print\n") == []                # a builtin
+    assert genie_task.unbound_bare_names("TASK_INFO_DICT = {}\n_base_s1\n") == [(2, "_base_s1")]
+
+
+def test_init_states_refuses_a_file_that_will_not_import(tmp_path):
+    """the three stray `_base_sN` lines of 12-14 passed s6 and died ten seconds into Isaac instead."""
+    import pytest
+    gs = tmp_path
+    (gs / "benchmark/config").mkdir(parents=True)
+    f = gs / "benchmark/config/robot_init_states.py"
+    f.write_text("TASK_INFO_DICT = {}\n_base_s1\n")
+    before = f.read_text()
+    with pytest.raises(RuntimeError, match="_base_s1"):
+        genie_task.update_init_states(gs, "p", ["a"], dict(genie_task.G2_DEFAULTS))
+    assert f.read_text() == before      # refused, and left the file as it found it
+
+
 def test_s7_analyze(tmp_path):
     fr = lambda t, x: {"t": t, "objects": {"Orange": {"pos": [x, 0, 0.87], "quat": [1, 0, 0, 0]}}, "joints": {}, "robot_contacts": []}
     p = tmp_path / "states.jsonl"

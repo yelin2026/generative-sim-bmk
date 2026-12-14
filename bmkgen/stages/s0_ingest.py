@@ -24,6 +24,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import shutil
 import traceback
 from pathlib import Path
 
@@ -72,6 +73,10 @@ def run(ctx) -> dict:
             ctx.review.add(f"s0.{aid}.ingest_failed", "s0_ingest", f"asset {aid} could not be ingested: {type(e).__name__}: {e}",
                            evidence={"path": a.get("path"), "trace": traceback.format_exc()[-1500:]}, source="code",
                            blocking=True)
+            # the half-written asset.usda and the PREVIOUS meta.json would otherwise stay on disk and read as a
+            # finished asset: 12-11 a wrapper that ingested empty left an 11-byte USD next to a stale meta, so s1b let
+            # the basket fall 19.8 m through the table and s5 rejected 934 of 1500 draws on a -6.8e38 bounding box
+            shutil.rmtree(ctx.path("s0_ingest", aid, "asset.usda").parent, ignore_errors=True)
             res["failed"].append(aid)
     return res
 
@@ -180,6 +185,11 @@ def _ingest_usd(ctx, aid, src: Path, d: Path) -> AssetMeta:
         rsrc = bodies[0]
     xc = UsdGeom.XformCache()
     M = geom.gf2np(xc.GetLocalToWorldTransform(rsrc)) @ N
+    sc = float(entry.get("scale") or 1.0)
+    if abs(sc - 1.0) > 1e-9:     # project asset `scale` (12-10 fine nest: BEHAVIOR mixing bowls 29 cm -> 22 cm, a desk fit)
+        import numpy as _np
+        M = M @ _np.diag([sc, sc, sc, 1.0])
+        notes.append(f"scale {sc:g} (project asset scale)")
     name = geom.safe_name(aid)
     out = d / "asset.usda"
     st, root = _new_stage(out, name)

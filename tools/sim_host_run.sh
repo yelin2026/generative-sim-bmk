@@ -84,7 +84,9 @@ fi
 # shared robot dir the sims load there (no bind mounts)
 GV_LIVE=""
 if [ "$KIND" = hostenv ]; then GV_LIVE="--live-assets $ASSETS_SHARED"; [ "${BMKGEN_GENIE_ALLOW_ASSET_DRIFT:-0}" = 1 ] || GV_LIVE="$GV_LIVE --require-live"; fi
-GPUS=${SIM_GPUS:-$DEF_GPUS}
+GPUS=$(echo "${SIM_GPUS:-$DEF_GPUS}" | tr ",;" "  ")   # a comma list (--gpus 1,2,3) would otherwise reach
+                                                    # nvidia-smi -i as one word: multi-line output, no slot ever taken,
+                                                    # and the forbidden-GPU check below would never match (12-11)
 SLOTS=${SIM_SLOTS_PER_GPU:-1}
 SLOT_IDS=${SIM_SLOT_IDS:-$(seq -s ' ' 0 $(( SLOTS - 1 )))}
 WS_GENIE=$(echo "$CTR_TO_HOST" | tr ' ' '\n' | sed -n 's#^/workspace=##p')
@@ -108,9 +110,36 @@ RSH="ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=8 -o 
 ssh -o BatchMode=yes -o "ControlPath=$CM_PATH" -O check "$P" > /dev/null 2>&1 || \
   ssh -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=8 -o ConnectTimeout=20 -o "ControlPath=$CM_PATH" \
     -o ControlMaster=yes -o ControlPersist=600 -fN "$P" < /dev/null > /dev/null 2>&1 || true
-# the link to 8-GPU host is sometimes lossy (2026-11-26: 66 % packet loss for minutes): retry every transfer
-retry() { local n=0; until "$@"; do n=$((n + 1)); [ $n -lt ${BMKGEN_SIM_RETRIES:-6} ] || return 1; echo "[simhost] retry $n: ${*:1:2}..." >&2; sleep 20; done; }
-RSYNC=(retry rsync -z --timeout=120 --partial)
+# the link to 8-GPU host is sometimes lossy (2026-11-26: 66 % packet loss for minutes): retry every transfer, and
+# back off between tries so several windows retrying at once do not keep colliding.
+retry() { local n=0; until "$@"; do n=$((n + 1)); [ $n -lt ${BMKGEN_SIM_RETRIES:-6} ] || return 1; echo "[simhost] retry $n: ${*:1:2}..." >&2; sleep $((20 * n)); done; }
+# --timeout: rsync gives up when no data crosses for this long. It was 120 s, which the link exceeds when several
+# windows sync at once: 12-12 the slowest up-syncs were 23-30 min of nothing but "timeout in data send/receive"
+# (code 30) and restarts, and 393 syncs in 4 days cost 10.5 h in all (p50 33 s, p90 168 s). A stall is not a dead
+# link - ssh's own keepalive (ServerAliveInterval 15 x 8) ends one of those in ~2 min either way - and --partial
+# means a transfer that does time out resumes, so waiting longer costs nothing and saves the restart.
+RSYNC=(retry rsync -z --timeout=${BMKGEN_RSYNC_TIMEOUT:-600} --partial)
+
+# one transfer as several rsyncs over disjoint slices of a --files-from list. Off by default (one stream):
+# see RSYNC_STREAMS in tools/sim_batch.py for what was measured and why it is not on.
+rsync_par() {   # $1 = list file, rest = rsync arguments ending in source and destination
+  local lst=$1; shift
+  local n=${BMKGEN_RSYNC_STREAMS:-1} total rc=0 d f p
+  total=$(wc -l < "$lst")
+  if [ "$n" -le 1 ] || [ "$total" -lt 2 ]; then
+    "${RSYNC[@]}" --files-from="$lst" "$@"
+    return
+  fi
+  d=$(mktemp -d)
+  awk -v n="$n" -v d="$d" 'NF {print > (d "/part" (NR % n))}' "$lst"
+  local pids=()
+  for f in "$d"/part*; do
+    "${RSYNC[@]}" --files-from="$f" "$@" & pids+=($!)
+  done
+  for p in "${pids[@]}"; do wait "$p" || rc=$?; done
+  rm -rf "$d"
+  return $rc
+}
 ID=$(date +%Y%m%d_%H%M%S)_$$
 T_START=$(date +%s)
 log() { echo "[simhost $ID] $*" >&2; }
@@ -600,10 +629,12 @@ if [ "${BMKGEN_SIM_NO_SYNC:-0}" != 1 ]; then
     log "selective sync (${SEL_INFO:-}): $(wc -l < "/tmp/bmkgen_sel_$ID.txt") out-dir entries"
     # -u: a newer file on the 8-GPU host (written there by a concurrent run, e.g. an s8 summary) is not replaced by an older
     # workstation copy (it would come back with the next sync-back)
-    "${RSYNC[@]}" -a -r -u ${CHOWN:+--chown=$CHOWN} -e "$RSH" --files-from="/tmp/bmkgen_sel_$ID.txt" "$WS_OUT/" "$P:$P_OUT/"
+    rsync_par "/tmp/bmkgen_sel_$ID.txt" -a -r -u ${CHOWN:+--chown=$CHOWN} -e "$RSH" "$WS_OUT/" "$P:$P_OUT/"
     rm -f "/tmp/bmkgen_sel_$ID.txt"
   else
-    "${RSYNC[@]}" -a -u ${CHOWN:+--chown=$CHOWN} -e "$RSH" "${LATER[@]}" --exclude=/runs --exclude=/llm_cache --exclude=/cache --exclude='/tmp_*' --exclude=/pipeline.log \
+    # .bmkgen_rsync_*: a sync's own --files-from list (sim_batch writes them outside the tree since 12-12; an older
+    # run may still have left one here). Listing one and finding it gone mid-transfer ended this sync 23 on every retry
+    "${RSYNC[@]}" -a -u ${CHOWN:+--chown=$CHOWN} -e "$RSH" "${LATER[@]}" --exclude=/runs --exclude=/llm_cache --exclude=/cache --exclude='/tmp_*' --exclude='.bmkgen_rsync_*' --exclude=/pipeline.log \
       --exclude=/sim_logs --exclude=/p110_logs "$WS_OUT/" "$P:$P_OUT/"
   fi
   # the files the sims read by absolute path (plan / spec / contract / cards / task USDs) must equal the workstation's:
@@ -629,7 +660,7 @@ if [ "${BMKGEN_SIM_NO_SYNC:-0}" != 1 ]; then
     for root in $(printf '%s\n' "$MDL_GROUPS" | cut -f1 | sort -u); do
       proot=$(printf '%s\n' "$MDL_GROUPS" | awk -F'\t' -v r="$root" '$1 == r && !n++ {print $2}')
       printf '%s\n' "$MDL_GROUPS" | awk -F'\t' -v r="$root" '$1 == r {print $3}' > "/tmp/bmkgen_mdl_$ID.txt"
-      "${RSYNC[@]}" -a -u -e "$RSH" --files-from="/tmp/bmkgen_mdl_$ID.txt" "$root/" "$P:$proot/"
+      rsync_par "/tmp/bmkgen_mdl_$ID.txt" -a -u -e "$RSH" "$root/" "$P:$proot/"
       log "synced $(wc -l < "/tmp/bmkgen_mdl_$ID.txt") OmniGibson MDL / towel asset files $root -> $proot"
       rm -f "/tmp/bmkgen_mdl_$ID.txt"
     done
@@ -641,7 +672,7 @@ if [ "${BMKGEN_SIM_NO_SYNC:-0}" != 1 ]; then
       # the whole sync died with rc 141 once the list outgrew the pipe buffer (185 manifest entries, 11-28)
       proot=$(printf '%s\n' "$GENIE_GROUPS" | awk -F'\t' -v r="$root" '$1 == r && !n++ {print $2}')
       printf '%s\n' "$GENIE_GROUPS" | awk -F'\t' -v r="$root" '$1 == r {print $3}' > "/tmp/bmkgen_files_$ID.txt"
-      "${RSYNC[@]}" -a $SHARED_U -e "$RSH" --files-from="/tmp/bmkgen_files_$ID.txt" "$root/" "$P:$proot/"
+      rsync_par "/tmp/bmkgen_files_$ID.txt" -a $SHARED_U -e "$RSH" "$root/" "$P:$proot/"
       log "synced $(wc -l < "/tmp/bmkgen_files_$ID.txt") genie files $root -> $proot"
       rm -f "/tmp/bmkgen_files_$ID.txt"
     done
@@ -675,7 +706,16 @@ open(f, \"w\").write(txt)
       S=\$(ls -td $SIM/runs/*/code 2>/dev/null | while read -r d; do [ -e \$d/tools/bmk_bench.sh ] && [ -d \$d/bmk ] && { echo \$d; break; }; done)
       [ -n \"\$S\" ] && rsync -a --exclude=/out --exclude=/.git \$S/ \$M/ && echo seeded mirror from \$S >&2; true"
     # --force: as the export sync above (a mirror directory that is a symlink on the workstation now)
-    "${RSYNC[@]}" -a $SHARED_DEL --force -e "$RSH" --exclude=/out --exclude=/.git --exclude=__pycache__ --exclude='._*' "$WS_MIRROR/" "$P:$P_MIRROR/"
+    # -i + a count in the log: an eval-code change that silently fails to reach the sim host (the hook the
+    # episodes load lives in this mirror, inside the genie version dir) used to be invisible (12-11:
+    # a judge fix stayed on the workstation and the batch ran the old hook)
+    # rsync's own exit code must stop the run: `| grep -c ... || true` used to swallow a failed mirror sync too
+    MLOG=$(mktemp "${TMPDIR:-/tmp}/bmk_mirror.XXXXXX")
+    "${RSYNC[@]}" -a $SHARED_DEL --force -i -e "$RSH" --exclude=/out --exclude=/.git --exclude=__pycache__ --exclude='._*' "$WS_MIRROR/" "$P:$P_MIRROR/" > "$MLOG" \
+      || { rc=$?; log "bmk mirror sync FAILED (rsync rc $rc)"; rm -f "$MLOG"; exit "$rc"; }
+    MSENT=$(grep -c '^[<>ch]' "$MLOG" || true)
+    rm -f "$MLOG"
+    log "bmk mirror -> $P_MIRROR ($MSENT file(s) sent)"
   fi
   # rsync --chown above already writes the out dir as uid 1234: concurrent slots re-syncing the same task dir used to
   # reset it to the workstation uid (1002, mode 755) while another slot's container wrote into it (PermissionError, 11-27)
