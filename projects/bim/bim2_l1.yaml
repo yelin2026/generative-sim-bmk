@@ -24,7 +24,7 @@ assets:
      keep_colliders: true,
      provided: {annotation: {category: container, name_zh: 簸箕, aliases: [dustpan], mass_kg: 0.3,
                              container_inner: {lo: [-0.080, -0.130, -0.022], hi: [0.080, 0.030, 0.040]}}}}
-  - {id: nut, path: "{assets_root}/objects/robodojo/rigid/factory_nut/robodojo_factory_nut_00000/Aligned.usda",
+  - {id: nut, path: "{assets_root}/objects/robodojo/rigid/factory_nut/robodojo_factory_nut_00000/Aligned.usda", keep_colliders: true,
      provided: {annotation: {category: other, name_zh: 螺母, aliases: [nut, hex nut]}}}
 robot:
   id: g2_crsb_90d
