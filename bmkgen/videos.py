@@ -195,6 +195,7 @@ def _pull_states(rows: List[dict], log=print) -> int:
 
 
 def render(ctx, rows: List[dict], project_json: Path, speed: float, fps: int, size, parallel: int, force: bool,
+           title_bar: bool = True,
            log=print) -> dict:
     """launch the render jobs (local container / 8-GPU host) and wait for them"""
     jobs_dir = ctx.out / "videos" / "_jobs"
@@ -208,6 +209,7 @@ def render(ctx, rows: List[dict], project_json: Path, speed: float, fps: int, si
             continue
         for k, chunk in enumerate(_chunks(rs, parallel if where == "remote" else 1)):
             job = {"episodes": [{"hook": ctx.ctr(r["hook"]), "out": ctx.ctr(r["video"]), "title": title(r),
+                                 "title_bar": title_bar,
                                  "task": r["genie_task"]} for r in chunk],
                    "speed": speed, "fps": fps, "size": list(size), "force": force}
             jf = jobs_dir / f"{stamp}_{where}_{k}.json"
@@ -307,6 +309,8 @@ def main(argv=None) -> int:
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--pick", help="json file {task: [layout, ...]}: only these layouts (accept: the BMK's layouts)")
     ap.add_argument("--speed", type=float, default=2.0)
+    ap.add_argument("--no-title-bar", dest="title_bar", action="store_false",
+                    help="no debug bar burnt into the frame (the video a person watches)")
     ap.add_argument("--fps", type=int, default=20)
     ap.add_argument("--size", type=int, nargs=2, default=[960, 720])
     ap.add_argument("--parallel", type=int, default=4)
@@ -336,7 +340,7 @@ def main(argv=None) -> int:
         if not pj.exists():          # written by local Isaac stages only; every Isaac stage ran remote (12-01 mk_store)
             pj.write_text(json.dumps(ctx.p.raw, ensure_ascii=False, indent=1, default=str))
             print(f"videos: wrote {pj} (no local Isaac stage had written it)")
-        res = render(ctx, rows, pj, a.speed, a.fps, a.size, a.parallel, a.force)
+        res = render(ctx, rows, pj, a.speed, a.fps, a.size, a.parallel, a.force, a.title_bar)
         print(f"videos: {json.dumps(res)}")
         rc = 0 if all(v == 0 for v in res["jobs"].values()) else 1
     idx = write_index(ctx, rows)

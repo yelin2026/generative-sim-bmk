@@ -954,7 +954,8 @@ def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
         rp.apply(frames[0], period)
         rp.render(WARMUP_RENDERS)
         nv = len(rp.views)
-        enc = Encoder(out, size[0] * nv, size[1] + 44, fps)
+        bar = bool(ep.get("title_bar", True))   # the delivered video is watched, not debugged: --no-title-bar
+        enc = Encoder(out, size[0] * nv, size[1] + (44 if bar else 0), fps)
         verdict = {True: ("SUCCESS", (90, 220, 90)), False: (f"FAIL ({res.get('end_reason') or '?'})", (90, 90, 240))}
         vtxt, vcol = verdict.get(res.get("success"), ("no verdict", (200, 200, 200)))
         title = ep.get("title") or task
@@ -967,7 +968,7 @@ def render_episode(ep: dict, speed: float, fps: int, size) -> dict:
             grip = " ".join(f"{h[0].upper()}:{'closed' if c else 'open'}" for h, c in sorted(fr["closed"].items()))
             enc.write(title_bar(img, [(title[:150], (235, 235, 235)),
                                       (f"t={fr['t']:6.1f}s  x{speed:g}  {grip}   result: {vtxt}   views: {' | '.join(rp.views)}",
-                                       vcol)]))
+                                       vcol)]) if bar else img)
         enc.close()
         enc = None
         rec.update(renders_per_frame=round((rp.renders - WARMUP_RENDERS) / max(1, rp.frames_rendered - 1), 2),
