@@ -117,7 +117,7 @@ def _chunks(xs, n):
     return [xs[i::n] for i in range(n)]
 
 
-def _hostenv_cmd(ctx, jf: Path, stamp: str, log=print):
+def _hostenv_cmd(ctx, jf: Path, stamp: str, log=print, slot: int = 0):
     """ssh command rendering job jf on the sim host when the site marks it kind hostenv; None otherwise"""
     from . import sitecfg
     name = os.environ.get("BMKGEN_SIMHOST") or (sitecfg.accept_host() or "").split(",")[0]
@@ -143,7 +143,10 @@ def _hostenv_cmd(ctx, jf: Path, stamp: str, log=print):
     q = subprocess.run(["ssh", h["ssh"], "nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits"],
                        capture_output=True, text=True, timeout=120)
     used = {ln.split(",")[0].strip(): float(ln.split(",")[1]) for ln in q.stdout.splitlines() if "," in ln}
-    gpu = min(gpus, key=lambda g: used.get(g, 1e9)) if gpus else "0"
+    # job `slot` takes the slot-th least used GPU (round robin): the usage is read before the jobs load, so a plain
+    # min() put every parallel job on the same GPU (12-10 rd_tabletop: 4 jobs on gpu4 GPU 3, 3 hit the 3600 s timeout)
+    order = sorted(gpus, key=lambda g: used.get(g, 1e9))
+    gpu = order[slot % len(order)] if order else "0"
     genie = f"{h['genie_versions']}/{vid}"
     log(f"videos: {name} (hostenv) GPU {gpu}, genie {genie}")
     return ["ssh", h["ssh"], f"cd {code} && BMKGEN_GENIE_ROOT={genie} CUDA_VISIBLE_DEVICES={gpu} "
@@ -208,11 +211,11 @@ def render(ctx, rows: List[dict], project_json: Path, speed: float, fps: int, si
             continue
         for k, chunk in enumerate(_chunks(rs, parallel if where == "remote" else 1)):
             job = {"episodes": [{"hook": ctx.ctr(r["hook"]), "out": ctx.ctr(r["video"]), "title": title(r),
-                                 "task": r["genie_task"]} for r in chunk],
+                                 "task": r["genie_task"], "out_root": ctx.ctr(str(ctx.out))} for r in chunk],
                    "speed": speed, "fps": fps, "size": list(size), "force": force}
             jf = jobs_dir / f"{stamp}_{where}_{k}.json"
             jf.write_text(json.dumps(job, indent=1))
-            hcmd = _hostenv_cmd(ctx, jf, stamp, log) if where == "remote" else None
+            hcmd = _hostenv_cmd(ctx, jf, stamp, log, slot=k) if where == "remote" else None
             if hcmd is not None:
                 cmd, hentry = hcmd
                 fetch.append((hentry, chunk))

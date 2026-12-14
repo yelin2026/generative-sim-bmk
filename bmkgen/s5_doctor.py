@@ -108,10 +108,9 @@ scene clearance along every drive / carry, reach). A task came up short. From th
  - propose experiments: each a small patch (1-2 knobs) testing ONE hypothesis, only knobs from the catalogue,
    values inside their ranges; a task patch may change src / dst to a scene surface by its exact name.
 Do not repeat a patch that was already probed. Prefer task / layout knobs; posture knobs make the motion less
-human-like and are only allowed when the catalogue lists them. Answer with JSON only."""
+human-like and are only allowed when the catalogue lists them.
 
-SYSTEM += ("\n\nField notes: lessons measured on earlier runs of this generator. They are observations,\nnot rules -- weigh them against the evidence in front of you.\n\n"
-           + __import__("bmkgen.mechanism", fromlist=["x"]).field_notes())
+Answer with JSON only."""""
 
 
 SCHEMA = {"type": "object", "required": ["diagnosis", "code_suspects", "experiments"],
@@ -501,10 +500,13 @@ def run_doctor(proj: dict, proj_path: Path, src_out: Path, task: str, ask: Calla
         if diag_lines:
             ev["plan_failures"] = diag_evidence(diag_lines)
         for rnd in range(1, rounds + 1):
-            prompt = json.dumps({"evidence": ev, "probed": hist, "per_round": per_round,
-                                 "task_changes_allowed": "task" in cat,
-                                 "goal": f"at least {target} accepted layouts in a probe"}, ensure_ascii=False,
-                                default=str)
+            from . import field_notes
+            notes = field_notes.for_task((task or {}).get("template") or "" if isinstance(task, dict) else "")
+            prompt = ((f"Field notes, measured on earlier runs of this generator:\n{notes}\n\n" if notes else "")
+                      + json.dumps({"evidence": ev, "probed": hist, "per_round": per_round,
+                                    "task_changes_allowed": "task" in cat,
+                                    "goal": f"at least {target} accepted layouts in a probe"}, ensure_ascii=False,
+                                   default=str))
             ans = ask(SYSTEM, prompt, SCHEMA) or {}
             diagnoses.append({"round": rnd, "diagnosis": ans.get("diagnosis"),
                               "code_suspects": ans.get("code_suspects") or []})

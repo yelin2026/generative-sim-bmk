@@ -230,18 +230,32 @@ def obj_world(tg, name, bp, Rb):
 FLAIL = [(0, 1.0, 3.0, 0.0), (1, 0.6, 4.1, 1.0), (3, 0.8, 2.3, 0.5), (7, 1.0, 3.4, 2.0), (8, 0.6, 3.7, 0.3), (10, 0.8, 2.9, 1.5)]
 
 
+def flail_over() -> bool:
+    """is the flail sweep over? The sim side writes <idle-file>.stop after --flail-s SIM seconds (sim_launch
+    BMKGEN_FLAIL_S): it is the only side with a clock. The call count below is a backstop for an older sim side,
+    and a loose one - it assumes one control row is one 1/30 s step, while genie may spend several steps on a row
+    (12-12: 1800 rows ran 120 sim-seconds, so a 60 s cap swept 120 s and the flail episode cost twice what it should)."""
+    if a.flail_s <= 0:
+        return False
+    if a.idle_file and os.path.exists(a.idle_file + ".stop"):
+        return True
+    return st["calls"] * a.idle_chunk / 30.0 >= a.flail_s
+
+
 def null_step(q):
     res = {}
     n = a.idle_chunk
     if st["q0"] is None and len(q) == 14:
         st["q0"] = q.copy()
     q0 = st["q0"] if st["q0"] is not None else np.zeros(14)
-    if cur_policy() == "flail" and a.flail_s > 0 and st["calls"] * n / 30.0 >= a.flail_s:
+    if cur_policy() == "flail" and flail_over():
         if st.get("flail_hold") is None:            # the posture of the last sweep step: no jump when the sweep ends
-            r = q0.copy()
-            t = a.flail_s
-            for j, amp, per, ph in FLAIL:
-                r[j] += min(1.0, t / 2.0) * amp * math.sin(2 * math.pi * t / per + ph)
+            r = st.get("flail_last")
+            if r is None:                           # no sweep step yet (cap of 0 s): the posture flail_s would reach
+                r = q0.copy()
+                t = a.flail_s
+                for j, amp, per, ph in FLAIL:
+                    r[j] += min(1.0, t / 2.0) * amp * math.sin(2 * math.pi * t / per + ph)
             st["flail_hold"] = r
         arms(res, [st["flail_hold"]], n)
         signal_idle("flail_done")
@@ -254,6 +268,7 @@ def null_step(q):
                 r[j] += min(1.0, t / 2.0) * amp * math.sin(2 * math.pi * t / per + ph)
             rows.append(r)
         st["grip"] = a.closed if (st["calls"] // 4) % 2 else a.open
+        st["flail_last"] = rows[-1]                 # held as-is when the sweep is cut: no jump
         arms(res, rows, n)
     else:
         if cur_policy() == "declare_done" and not st["claimed"] and a.targets_file:

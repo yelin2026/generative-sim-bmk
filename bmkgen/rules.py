@@ -189,6 +189,9 @@ CARRY_DRIVE_YAW_DEG = 30.0
 CARRY_DRIVE_CHUNK = 30             # control steps per inference while holding (free driving: 90)
 
 # ---------------------------------------------------------------- arm-aware drive clearance (stage s5, 2026-11-26)
+ARM_ARM_CLEAR_M = 0.02             # left vs right arm capsules (primitives.arms_gap) along every two-arm motion: genie's G2 has
+                                   # no self-collision, so arms planned one at a time passed through each other unstopped
+                                   # (12-09 DFM-2 towel fold L0/L1: the right forearm swept across the left on the approach)
 DRIVE_SCENE_CLEAR_M = 0.04         # base box + both arms (+ held object) vs static scene colliders along every drive leg
                                    # (cola L1 fell in a 0.78 m bar aisle: the idle left arm stood 0.46 m out to the side
                                    # and the base turned while driving; s5 only kept the base centre 0.37 m clear)
@@ -446,6 +449,16 @@ PAD_MIN_ENGAGE_M = 0.015          # top grasp: lowered only when the closed tips
 TIP_PAST_CONTACT_M = 0.006         # top grasp: closed fingertips at least this far below the s1 contact point (pads cover it)
 TIP_SUPPORT_CLEAR_M = 0.004        # ... but never closer than this to the support (hook hand height was 2.6 mm above the
                                    # planned one in the pen runs; open tips are 1.7 cm higher than closed ones)
+# The two numbers above set a floor on what a parallel jaw can top-grasp off a surface at all: the hand is lowered
+# until the closed fingertips are TIP_SUPPORT_CLEAR_M above the support, so the pads can never cover more than
+# (object height - TIP_SUPPORT_CLEAR_M) of it. Below PAD_MIN_ENGAGE_M of cover the pads hold the top edge only and
+# the object slides out while the arm lifts - the same signature the feas3/4 audit measured (pen, screwdriver,
+# sponge). 12-13 sr33, four tasks that had never produced a reference solution, all with grasp -> lost:grasp ->
+# dropped_in_transit: FINE-1 marker lying (1.59 cm), FINE-2 battery lying (1.53 cm), FINE-3 pen lying (1.20 cm),
+# PLC-9 dongle (1.27 cm, s1 found no grasp on it at all). Every object grasped by an accepted sr33 BMK is >= 3.4 cm
+# in its grasped pose, so this rejects those four and nothing that works. Checked in primitives._grasp_candidates,
+# which prefers the object's own side grasp and only then gives up - the dexterous-hand twin is dexhand.top_min_height.
+TOP_GRASP_MIN_HEIGHT_M = PAD_MIN_ENGAGE_M + TIP_SUPPORT_CLEAR_M
 # pen cup (8 cm wide, 9.1 cm tall: sphere_like by its aspect) with s1 grasps on the wall (3.7 cm off the axis, 15 mm):
 # the sphere branch turned the closing axis by 45 / 90 deg and shifted it 1 cm, an open finger landed on the rim (115 N,
 # descend stalled at joint error 0.096, cup tipped; 3 of 4 failed runs, L3 succeeded with yaw 0). Round handling only
