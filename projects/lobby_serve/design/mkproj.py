@@ -8,7 +8,7 @@ c=(1.279,2.129); circ=lambda r:[[round(c[0]+r*math.cos(2*math.pi*k/32),4),round(
 sm["surfaces"].append({"name":"coffee_table","top_z":.3784,"polygon":circ(.40),"free_polygon":circ(.38),"kind":"table","source":"code"})
 D=A+"bmkgen_out/20261215_lobby_drink/scene"; os.makedirs(D,exist_ok=True); json.dump(sm,open(D+"/scene_meta.json","w"))
 Tf_cup=[-.02,.035]; r=lambda x:[round(float(v),4) for v in x]; q=lambda z:{k:round(float(v),5) for k,v in z.items()}
-sv={"counter":{"on":"bar_counter","top":.898,"area":[cw(3.10,.0),cw(3.885,.0),cw(3.885,.75),cw(3.67,.75),cw(3.67,.225),cw(3.10,.225)]},
+sv={"counter":{"on":"bar_counter","top":.898,"area":[cw(2.00,.0),cw(3.885,.0),cw(3.885,.75),cw(3.67,.75),cw(3.67,.225),cw(2.00,.225)]},
  "table":{"on":"coffee_table","top":.3784,"area":circ(.39)},"mw":{"xyz":r(d["mw"]["xyz"]),"yaw":round(d["mw"]["yaw"],3)},"cup_front":Tf_cup,"cup_yaw":130.0,"plate_z":.035,"spot":r(d["spot"]),"place":r(d["place"]["target"]),
  "start":r(d["start"]),"hub":r(d["hub"]),"carry":[.5,-.25,1.2],"q_ready":q(d["q_ready"]),
  "open":{"stance":r(d["open"]["stance"]),"cam":d["open"]["cam"],"q0":q(d["open"]["q0"])},
