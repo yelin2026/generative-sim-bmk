@@ -303,6 +303,13 @@ CAP_TEMPLATES: Dict[str, dict] = {
                      "skills": ["navigate(src)", "grasp(obj)", "lift(obj)", "transit(c1)", "place_in(obj, c1)", "release(obj)",
                                 "grasp(obj2)", "lift(obj2)", "transit(c2)", "place_in(obj2, c2)", "release(obj2)"],
                      "desc": "two items, two containers: assign each to its container"},
+    # ---- 长程整理（12-15，酒店客房物品归位）：N 件物品按顺序从一处拿到各自的归位点（托盘里 / 台面某一侧 / 格架某层），
+    # 一个回合做完，每段单独计分。摆位、站位、抓取点都由项目给死（bind.chain），layout 只有一个；
+    # 目前只有带多段参考解的机型能用（galaxea_r1pro oracle_chain.py）
+    "tidy_chain": {"caps": ["PLN", "DEX", "SPA"], "sampler": "tidy", "card": "tidy", "t_max": 720, "null": ["not_all_placed"],
+                   "mobile": True,
+                   "skills": ["navigate(src)"],
+                   "desc": "carry several things, in order, each to its own place in the room (tray, counter side, shelf board)"},
 }
 
 NAME_ZH = {"PER": "感知", "LNG": "语言理解", "NPH": "非抓握操作", "TOOL": "工具使用", "BIM": "双臂协同", "DFM": "可变形物体",
@@ -2961,6 +2968,128 @@ PUSH_FIXED_GAP_M = 0.03       # fixed poses: objects must stand this far apart (
 PUSH_MAT_MARGIN_M = 0.02      # push_onto judge: the pad's box shrunk by this (the centre inside = mostly on it)
 
 
+TIDY_REST_M = 0.002          # objects start this far above their support
+TIDY_GAP_M = 0.01            # hand-made poses: at least this far apart
+
+
+def _tidy_top(S, name, xy) -> float:
+    """height things rest at on a surface: its fitted plane, plus the flat plate of scene.flat_supports"""
+    flat = bool((S.w.ctx.p.scene or {}).get("flat_supports"))
+    return float(S.w.plane_z(S.w.surface(name, S.hints), xy)) + (rules.FLAT_SUPPORT_OFFSET_M if flat else 0.0)
+
+
+def _s_tidy(S, tp):
+    """N legs with fixed poses. bind.chain = {
+        start: [x, y, yaw], removed: [scene prims taken out: their copies are placed as assets],
+        fixtures: {asset id: [surface, x, y, yaw]},      # stay where they are (tray, kettle, tissue box)
+        legs: [{at: [surface, x, y, yaw],                 # objs[i] at the start
+                goal: {in: fixture asset, xy: [dx, dy], rest_dz: m, lo: [..], hi: [..]}   (container frame)
+                    | {on: surface, xy: [x, y], yaw: deg | null, area: [[x, y], ...]},    # where its centre may end
+                grasp: {pos, closing, open}, grasp_stance, grasp_route, place_stance, place_route, carry}],
+        q_ready: {...} (optional posture the reference solution tries first)
+        video_cams: [{"x": [lo, hi], "eye": [x, y, z], "tgt": [x, y, z]}] (optional fixed cameras of the episode video by
+                    robot x; the follow camera behind the robot ends up inside walls in narrow rooms)}"""
+    S5 = _S5()
+    w, b = S.w, S.b
+    ch, objs = b["chain"], list(b["objs"])
+    if len(ch["legs"]) != len(objs):
+        raise S5.SampleError("tidy: one leg per object")
+    removed = list(ch.get("removed") or [])
+    plc, polys, top_of = [], [], {}
+
+    def put(aid, surf, x, y, yaw):
+        a = w.asset(aid)
+        z = _tidy_top(S, surf, (x, y))
+        p = S5.Placement(S.uprim(aid), aid, (round(float(x), 4), round(float(y), 4), round(z - float(a.lo[2]) + TIDY_REST_M, 4)),
+                         round(float(yaw), 2), "")         # support "": checked here, not by the sampling rules of s5
+        poly = S5.rect_poly(p.xyz[:2], math.radians(p.yaw_deg), a.lo, a.hi)
+        from shapely.geometry import Polygon
+        if not Polygon(w.surface(surf, S.hints).polygon).buffer(0.02).contains(poly):
+            raise S5.SampleError(f"tidy: {aid} at {p.xyz[:2]} hangs over the edge of {surf}")
+        for q, qp, qs in polys:
+            if qs == surf and qp.distance(poly) < TIDY_GAP_M:
+                raise S5.SampleError(f"tidy: {aid} and {q} are {qp.distance(poly) * 100:.1f} cm apart on {surf}")
+        polys.append((aid, poly, surf))
+        plc.append(p)
+        top_of[aid] = z
+        return p
+    movers = [put(aid, *lg["at"]) for aid, lg in zip(objs, ch["legs"])]
+    fixed = {aid: put(aid, *v) for aid, v in ch["fixtures"].items()}
+    names = {b.get("src"), b.get("dst")} | {lg["at"][0] for lg in ch["legs"]} | {lg["goal"]["on"] for lg in ch["legs"] if "on" in lg["goal"]}
+    geo = {"furniture": [[list(q) for q in w.surface(n, S.hints).polygon] for n in sorted(x for x in names if x)]}
+    sites, legs = [], []
+    for i, (aid, lg, p) in enumerate(zip(objs, ch["legs"], movers), 1):
+        a, g = w.asset(aid), lg["goal"]
+        if "in" in g:
+            c = fixed[g["in"]]
+            xy = fixed_xy((c.xyz[0], c.xyz[1], math.radians(c.yaw_deg)), g.get("xy") or (0.0, 0.0))
+            z = c.xyz[2] + float(g.get("rest_dz", 0.0)) - float(a.lo[2])
+            geo[f"goal_lo_{i}"], geo[f"goal_hi_{i}"] = list(g["lo"]), list(g["hi"])
+            yaw = g.get("yaw")
+        else:
+            xy, yaw = g["xy"], g.get("yaw")
+            top = _tidy_top(S, g["on"], xy)
+            z = top - float(a.lo[2])
+            geo[f"goal_poly_{i}"], geo[f"goal_top_{i}"] = [list(q) for q in g["area"]], round(top, 4)
+        xyz = [round(float(xy[0]), 4), round(float(xy[1]), 4), round(float(z), 4)]
+        legs.append({"obj": p.prim, "grasp": dict(lg["grasp"]), "grasp_stance": list(lg["grasp_stance"]),
+                     "grasp_route": lg.get("grasp_route"), "place_stance": list(lg["place_stance"]),
+                     "place_route": lg.get("place_route"), "carry": lg.get("carry"), "place": {"xyz": xyz, "yaw_deg": yaw}})
+        sites += [{"stance": [float(v) for v in lg["grasp_stance"]], "targets": [_grasp_tg(S, p)]},
+                  {"stance": [float(v) for v in lg["place_stance"]], "targets": [{"kind": "place", "obj": p.prim, "xyz": xyz}]}]
+    st = ch["start"]
+    L = S._layout((float(st[0]), float(st[1]), math.radians(float(st[2]))), plc, sites, geo, removed=removed, primary=movers[0].xyz[:2])
+    L.params["chain"] = {"legs": legs, "q_ready": ch.get("q_ready"), "video_cams": ch.get("video_cams")}
+    L.params["nav_any_leg"] = True        # the first thing may be close to the start; the carries are the navigation
+    roles = {f"d{i}": p.prim for i, p in enumerate(movers, 1)}
+    roles.update({f"f{i}": p.prim for i, p in enumerate(fixed.values(), 1)})
+    L.params["card_objs"] = roles
+    return L
+
+
+def _tidy_card(spec, assets, instr) -> dict:
+    """sequential: lifted_1, placed_1, lifted_2, ... - 2 N scored checkpoints, so every leg shows in the progress score.
+    The order is enforced by the gate of the sequential card: lifted_i only counts after placed_(i-1)."""
+    b = spec.bindings
+    ch, objs, fx = b["chain"], list(b["objs"]), list(b["chain"]["fixtures"])
+    cat = lambda aid: assets[aid].category if aid in assets else "object"  # noqa: E731
+    name = lambda aid: assets[aid].name_zh if aid in assets and assets[aid].name_zh else aid  # noqa: E731
+    tilt, mv = float(b.get("end_tilt_deg", 15.0)), float(b.get("fixture_move_cm", 3.0))
+    params = {"geo": {"type": "text"}}
+    params.update({f"d{i}": _ref(cat(a)) for i, a in enumerate(objs, 1)})
+    params.update({f"f{i}": _ref(cat(a)) for i, a in enumerate(fx, 1)})
+    steps, at_goal, fails = [], [], {}
+    for i, (aid, lg) in enumerate(zip(objs, ch["legs"]), 1):
+        o, g = f"$d{i}", lg["goal"]
+        if "in" in g:
+            there = _inbox(o, f"$f{fx.index(g['in']) + 1}", f"$geo.goal_lo_{i}", f"$geo.goal_hi_{i}")
+        else:
+            there = {"on_polygon": {"obj": o, "polygon": f"$geo.goal_poly_{i}", "top_z": f"$geo.goal_top_{i}", "gap_cm": 2.0}}
+        up = {"not": {"tilted": {"obj": o, "min_deg": tilt, "absolute": True}}}
+        at_goal.append(there)
+        steps += [{"id": f"lifted_{i}", "expr": {"all": [{"holding": {"obj": o}}, {"lifted": {"obj": o, "min_cm": 5}}]},
+                   "keep_until": f"placed_{i}", "keep": {"holding": {"obj": o}}},
+                  {"id": f"placed_{i}", "expr": {"all": [there, {"released": {"obj": o}}, up]}, "hold_s": 1.0, "keep_until": "end"}]
+        fails[f"never_lifted_{i}"] = {"desc": f"一直没拿起{name(aid)}", "when": {"not": {"step_done": {"id": f"lifted_{i}"}}}}
+        fails[f"dropped_{i}"] = {"desc": f"{name(aid)}拿起后、放到位之前掉了", "when": {"step_lost": {"id": f"lifted_{i}"}}}
+        fails[f"misplaced_{i}"] = {"desc": f"{name(aid)}拿起过，最后不在指定位置",
+                                   "when": {"all": [{"step_done": {"id": f"lifted_{i}"}}, {"released": {"obj": o}}, {"not": there}]}}
+        fails[f"not_upright_{i}"] = {"desc": f"{name(aid)}放下后没有立正（倾斜 ≥ {tilt:g}°）",
+                                     "when": {"all": [{"step_done": {"id": f"lifted_{i}"}}, {"released": {"obj": o}},
+                                                      {"tilted": {"obj": o, "min_deg": tilt, "absolute": True}}]}}
+    bump = {"any": [{"ever": {"moved_from_start": {"obj": f"$f{k}", "min_cm": mv}}} for k in range(1, len(fx) + 1)]
+            + [{"ever": {"tilted": {"obj": f"$f{k}", "min_deg": 30}}} for k in range(1, len(fx) + 1)]}
+    fails["fixture_disturbed"] = {"desc": f"{'、'.join(name(a) for a in fx)}被碰动 ≥ {mv:g} cm 或碰倒", "when": bump}
+    fails["object_on_floor"] = {"desc": "有物品掉到地上", "when": {"event": {"type": "drop_outside"}}}
+    fails["not_all_placed"] = {"desc": f"回合结束时 {len(objs)} 件没有都放到位", "when": {"not": {"all": at_goal}}}
+    related = [f"$d{i}" for i in range(1, len(objs) + 1)] + [f"$f{k}" for k in range(1, len(fx) + 1)]
+    c = _hdr(spec, "long_horizon", params, related, instr)
+    c["order"] = "sequential"
+    c.update(steps=steps, goal={"all": [{"step_ok": {"id": f"placed_{i}"}} for i in range(1, len(objs) + 1)] + [{"not": bump}]},
+             violations=VIOL, failure_tags={**fails, **_common_fail(related)})
+    return c
+
+
 def fixed_stance(S, src, fx: dict):
     """bind.fixed.stance: [x, y, yaw_deg] (world), or "auto" = the stance candidate of the surface that faces its
     centre most squarely. The 3 layouts of a BMK share these numbers, so their start poses are identical."""
@@ -3886,6 +4015,8 @@ def card(spec, assets, n_roles: dict) -> dict:
     b = spec.bindings
     cat = lambda aid: assets[aid].category if aid in assets else "object"  # noqa: E731
     instr = spec.instructions_zh
+    if kind == "tidy":           # N things, in order, each to its own place (12-15)
+        return _tidy_card(spec, assets, instr)
     if kind == "nest":           # FINE nest (12-10): d1 seated in the container, d2 seated in d1, ...
         nd = n_roles["d"]
         params = {"container": _ref(cat(b["container"])), "geo": {"type": "text"}}

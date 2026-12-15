@@ -34,7 +34,7 @@ def test_executor_has_a_branch_per_kind():
 
 class _A:
     def __init__(self, cat):
-        self.category = cat
+        self.category = self.name_zh = cat
 
 
 def _bind(t):
@@ -43,6 +43,8 @@ def _bind(t):
          "mat": "c", "pan": "c", "marker": "c", "frame": "c"}
     if t == "rep_count_report":
         b = {"count_obj": "a", "count": [2, 4], "objs": ["b"], "card_id": "K40"}
+    if t == "tidy_chain":
+        b["chain"] = {"fixtures": {"c": ["t", 0, 0, 0]}, "legs": [{"goal": {"in": "c"}}, {"goal": {"on": "t"}}]}
     return b
 
 

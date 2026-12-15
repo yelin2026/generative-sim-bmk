@@ -1,0 +1,96 @@
+# 酒店客房物品归位（12-15）：星海图 R1 Pro + 原装夹爪，一个回合按顺序做三段搬运，1 个布局。
+#   圆桌上的白色小咖啡杯 -> 茶水台的托盘里；矿泉水 -> 茶水台上烧水壶的另一侧；黑色手提包 -> 门口格架中层板。
+# 摆位 / 站位 / 路线都给死（模板 tidy_chain）；数字来自离线搜索：整条手臂路径连续可解、真实网格离环境 ≥ 7 cm、
+# 底盘离障碍 ≥ 6 cm。抓取点来自夹取测试（tools/gripper_subtests.py）：杯沿 4/4、瓶身 20/20（瓶盖只有 1.5 cm 高，会滑脱）、手提包提手（离包底 22.6 cm，求解迭代 64）2/2。
+name: hotel_tidy_r1pro
+out: "{assets_root}/bmkgen_out/20261215_hotel_tidy/hotel_tidy_r1pro"
+path_map:
+  - ["{assets_root}", /geniesim_assets]
+  - ["{genie_sim}", /workspace]
+scene:
+  usd: "{assets_root}/simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/bmk/genie_g2
+  genie_scene_usd: simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/bmk/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true      # 椅子 / 冰箱门等当固定家具
+  flat_supports: true     # 扫描台面不平：圆桌、茶水台、格架中层板上加隐形平板
+  provided: {scene_meta: "{assets_root}/bmkgen_out/20261215_hotel_tidy/scene/scene_meta.json"}   # SR-1 的 s2 结果 + 格架中层板 door_shelf_mid
+assets:
+  - {id: small_white_cup, path: "{assets_root}/objects/ego/01M86JQFFRG8MJBDT9RQZNMQ3E/small_white_cup_1.usdz", keep_colliders: true, solver: {pos_iters: 64, vel_iters: 1},
+     provided: {annotation: {category: cup, name_zh: 白色小咖啡杯, aliases: [white coffee cup, small white cup]}}}
+  - {id: mineral_water, path: "{assets_root}/simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/objects/real2sim_cac08325136228959dc7cd59defc8881/asset.usda", keep_colliders: true, solver: {pos_iters: 64, vel_iters: 1},
+     provided: {annotation: {category: bottle, name_zh: 矿泉水, aliases: [mineral water, water bottle]}}}
+  - {id: handbag, path: "{assets_root}/objects/robodojo/rigid/bag/robodojo_bag_00000/Aligned.usda", keep_colliders: true, solver: {pos_iters: 64, vel_iters: 1},
+     provided: {annotation: {category: other, name_zh: 黑色手提包, aliases: [black handbag, handbag]}}}
+  - {id: tray, path: "{assets_root}/simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/objects/real2sim_d6645b5064bc3a452651e19e7459d115/asset.usda", keep_colliders: true,
+     provided: {annotation: {category: tray, name_zh: 托盘, aliases: [tray]}}}
+  - {id: kettle, path: "{assets_root}/simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/objects/real2sim_23e8d29871a13bca204e230256777631/asset.usda", keep_colliders: true,
+     provided: {annotation: {category: appliance, name_zh: 烧水壶, aliases: [electric kettle, kettle]}}}
+  - {id: tissue_box, path: "{assets_root}/simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/objects/real2sim_f3779b9f030d1d6848f69fc0d05107c9/asset.usda", keep_colliders: true,
+     provided: {annotation: {category: box, name_zh: 纸巾盒, aliases: [tissue box]}}}
+robot: {preset: r1pro}                 # R1 Pro + 原装平行夹爪（右手）
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+    - id: hotel_tidy
+      template: tidy_chain
+      src: round_side_table
+      dst: south_cabinet_top
+      name_zh: 酒店客房物品归位
+      zh: ["把圆桌上的白色咖啡杯放到茶水台的托盘里，再把矿泉水放到茶水台上烧水壶的另一侧，最后把手提包放到门口格架的中层隔板上。"]
+      en: ["Put the white coffee cup from the round table into the tray on the tea counter, then put the mineral water on the tea counter on the other side of the kettle, and finally put the handbag on the middle board of the shelf by the door."]
+      bind:
+        objs: [small_white_cup, mineral_water, handbag]
+        end_tilt_deg: 15
+        fixture_move_cm: 3
+        chain:
+          start: [-2.0, -0.95, 0]
+          # 场景原有的烧水壶 / 纸巾盒 / 矿泉水 / 托盘：关掉，用同一件资产重新摆
+          removed: [/World/Objects/Object_03, /World/Objects/Object_05, /World/Objects/Object_06, /World/Objects/Object_07]
+          fixtures:
+            tray: ["south_cabinet_top", -3.286, -1.60, 90]
+            kettle: ["south_cabinet_top", -3.5165, -1.6492, 0]
+            tissue_box: ["round_side_table", -0.17, -1.22, 0]
+          # 录像机位（按机器人 x 切换）：圆桌、茶水台、门口格架；默认的跟拍相机在过道里会穿墙
+          video_cams:
+            - {x: [-1.9, 9], eye: [-0.05, 0.15, 1.9], tgt: [-0.62, -1.0, 0.85]}
+            - {x: [-4.0, -1.9], eye: [-4.5, -0.85, 2.0], tgt: [-3.35, -1.5, 0.95]}
+            - {x: [-9, -4.0], eye: [-4.75, -0.95, 2.0], tgt: [-6.2, -1.7, 0.95]}
+          legs:
+          - at: ["round_side_table", -0.62, -1.09, 0]
+            goal: {"in": "tray", "xy": [0, 0], "rest_dz": 0.006, "lo": [-0.14, -0.105, 0.0], "hi": [0.14, 0.105, 0.07]}
+            grasp: {"pos": [-0.0055, -0.041, 0.026], "closing": [0, 1]}
+            grasp_stance: [-1.153, -0.783, 345]
+            grasp_route: [[-2.0, -0.95, 0.0], [-1.87, -0.79, 0.0], [-1.15, -0.79, -10.0], [-1.153, -0.783, -15.0]]
+            place_stance: [-3.086, -1.0, 270]
+            place_route: [[-1.153, -0.783, 345.0], [-1.55, -0.67, 330.0], [-1.59, -0.67, 320.0], [-2.07, -0.83, 285.0], [-3.086, -1.0, 270.0]]
+            carry: [0.5, -0.25, 1.2]
+          - at: ["round_side_table", -0.454, -1.167, 0]
+            goal: {"on": "south_cabinet_top", "xy": [-3.667, -1.6], "yaw": 195, "area": [[-3.74, -1.93], [-3.56, -1.93], [-3.56, -1.42], [-3.74, -1.42]]}
+            grasp: {"pos": [0, 0, 0.168], "closing": null}
+            grasp_stance: [-1.078, -0.793, 345]
+            grasp_route: [[-3.086, -1.0, 270.0], [-1.75, -0.87, 285.0], [-1.43, -0.67, 330.0], [-1.078, -0.793, 345.0]]
+            place_stance: [-3.467, -1.0, 270]
+            place_route: [[-1.078, -0.793, 345.0], [-1.67, -0.75, 320.0], [-2.19, -0.87, 285.0], [-2.79, -0.87, 270.0], [-3.15, -0.87, 265.0], [-3.23, -0.87, 260.0], [-3.39, -0.87, 260.0], [-3.47, -0.95, 265.0], [-3.467, -1.0, 270.0]]
+            carry: [0.5, -0.25, 1.2]
+          - at: ["round_side_table", -0.4, -0.9, 0]
+            goal: {"on": "door_shelf_mid", "xy": [-6.28, -1.9], "yaw": 90, "area": [[-6.46, -1.97], [-6.22, -1.97], [-6.22, -1.82], [-6.46, -1.82]]}
+            grasp: {"pos": [0, 0, 0.102], "closing": [0, 1]}
+            grasp_stance: [-1.15, -0.7, 0]
+            grasp_route: [[-3.467, -1.0, 270.0], [-1.75, -0.87, 285.0], [-1.43, -0.67, 330.0], [-1.43, -0.67, 335.0], [-1.15, -0.7, 360.0]]
+            place_stance: [-6.118, -1.153, 285]
+            place_route: [[-1.15, -0.7, 0.0], [-2.31, -0.83, 0.0], [-4.43, -0.91, 0.0], [-4.55, -1.03, -40.0], [-4.63, -1.07, -115.0], [-4.83, -1.07, -120.0], [-5.07, -1.07, -120.0], [-5.11, -1.11, -120.0], [-5.47, -1.03, -120.0], [-5.99, -1.11, -95.0], [-6.07, -1.07, -80.0], [-6.11, -1.15, -80.0], [-6.118, -1.153, -75.0]]
+            carry: [0.52, -0.3, 1.15]
+          q_ready: {"right_arm_joint1": 0.0258, "right_arm_joint2": -3.0916, "right_arm_joint3": -0.0467, "right_arm_joint4": -1.9093, "right_arm_joint5": -0.0312, "right_arm_joint6": -0.7615, "right_arm_joint7": 0.0799, "torso_joint1": 0.6409, "torso_joint2": -1.1706, "torso_joint3": -0.9748, "torso_joint4": 0.0}
+layout: {host: local, per_task: 1, min_layouts: 1, n_try: 3, verify_rounds: 0}
+physics: {host: mm-dev4, local_fallback: false, workers: 1}
+accept: {oracle: {port_base: 24700}}
+llm: {enabled: false}
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: "{bmk_repo}"
+  bmk_mirror: "{bmk_mirror}"
+  genie_sim: "{genie_sim}"
+report: {name_zh: "酒店客房物品归位（R1 Pro）"}

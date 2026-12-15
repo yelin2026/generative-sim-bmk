@@ -445,6 +445,12 @@ def estimate(ctx, m: AssetMeta, rig: dict) -> dict:
     mass = params.get("mass_kg", {}).get("value", m.mass_kg or 0.0)
     scls = PR.solver_class(m.articulated, wheeled, float(mass or 0.0))
     solver = {"class": scls, **PR.solver_settings(scls)}
+    # project assets[].solver: {pos_iters, vel_iters, ...} (12-15: a 0.85 kg handbag held by its strap crept 1-2 cm in
+    # 20 s out of a parallel jaw at 16 position iterations and fell, whatever the friction; 64 hold it within 2 mm)
+    over = next((x.get("solver") for x in (getattr(ctx.p, "assets", None) or []) if x.get("id") == aid), None) or {}
+    if set(over) - set(solver):
+        raise ValueError(f"assets[{aid}].solver: unknown keys {sorted(set(over) - set(solver))}")
+    solver.update(over)
     # a container's grasp test only reports: its failure must not move the mass / friction of a basket the tasks
     # put things into (12-01: the plate's rim pinch failed and calibration doubled its friction to 0.9)
     report_only = ["grasp_hold", "carry"] if m.container_inner and "grasp_hold" in tests else []
