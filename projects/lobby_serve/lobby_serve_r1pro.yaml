@@ -1,0 +1,158 @@
+# 给客人取热饮（12-15，酒店大厅）：R1 Pro + 原装夹爪，微波炉取纸杯 -> 台面 -> 关门 -> 茶几。bind.serve 的数字来自
+# robots/galaxea_r1pro/tools/microwave/{lobby_plan,table_plan,serve_design}.py（连续 IK + 真实网格余量 + 底盘路线）
+name: lobby_serve_r1pro
+out: '{assets_root}/bmkgen_out/20261215_lobby_drink/lobby_serve_r1pro'
+path_map: [['{assets_root}', /geniesim_assets], ['{genie_sim}', /workspace]]
+scene:
+  usd: '{assets_root}/simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk_mw/scene.usda'
+  genie_scene_dir: simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk_mw/genie_g2
+  genie_scene_usd: simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk_mw/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  provided:
+    scene_meta: '{assets_root}/bmkgen_out/20261215_lobby_drink/scene/scene_meta.json'
+assets:
+- id: hot_cup
+  path: '{assets_root}/simready/objects/internal/lobby/hot_cup/asset.usda'
+  keep_colliders: true
+  solver:
+    pos_iters: 64
+    vel_iters: 1
+  provided:
+    annotation:
+      category: cup
+      name_zh: 黄色纸杯（热牛奶）
+      aliases: [paper cup, hot milk]
+- id: microwave
+  path: '{assets_root}/simready/objects/internal/lobby/microwave_black/asset.usda'
+  keep_colliders: true
+  provided:
+    annotation:
+      category: microwave
+      name_zh: 微波炉
+      aliases: [microwave oven]
+robot:
+  preset: r1pro
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+  - id: serve_hot_drink
+    template: serve_hot_drink
+    src: bar_counter
+    dst: coffee_table
+    name_zh: 给客人取热饮
+    zh: [客人的牛奶热好了，帮忙从微波炉里拿出来，送到沙发前的茶几上。先拉开微波炉门，把纸杯取出来放到旁边的台面上，关上微波炉门，再拿起纸杯送到茶几上，全程不要洒出来。]
+    en: ['The guest''s milk is ready: take it out of the microwave and bring it to the coffee table in front of the sofa. Open the microwave door, take the paper cup out and put it on the counter next to it, close the microwave
+        door, then pick the cup up again and set it on the coffee table. Do not spill it.']
+    bind:
+      obj: hot_cup
+      art: microwave
+      serve:
+        counter:
+          'on': bar_counter
+          top: 0.898
+          area: [[3.2789, 4.2212], [3.9846, 3.8774], [4.3131, 4.5516], [4.1198, 4.6458], [3.8899, 4.1738], [3.3775, 4.4235]]
+        table:
+          'on': coffee_table
+          top: 0.3784
+          area: [[1.669, 2.129], [1.6615, 2.2051], [1.6393, 2.2782], [1.6033, 2.3457], [1.5548, 2.4048], [1.4957, 2.4533], [1.4282, 2.4893], [1.3551, 2.5115], [1.279, 2.519], [1.2029, 2.5115], [1.1298, 2.4893], [1.0623, 2.4533],
+            [1.0032, 2.4048], [0.9547, 2.3457], [0.9187, 2.2782], [0.8965, 2.2051], [0.889, 2.129], [0.8965, 2.0529], [0.9187, 1.9798], [0.9547, 1.9123], [1.0032, 1.8532], [1.0623, 1.8047], [1.1298, 1.7687], [1.2029, 1.7465],
+            [1.279, 1.739], [1.3551, 1.7465], [1.4282, 1.7687], [1.4957, 1.8047], [1.5548, 1.8532], [1.6033, 1.9123], [1.6393, 1.9798], [1.6615, 2.0529]]
+        mw:
+          xyz: [3.7595, 4.4542, 1.025]
+          yaw: -25.976
+        cup_front: [-0.02, 0.035]
+        cup_yaw: 130.0
+        plate_z: 0.035
+        spot: [3.8665, 4.0573]
+        place: [1.4936, 1.9145]
+        start: [3.815, 2.441, 64.02]
+        hub: [3.3354, 3.0813, 64.0243]
+        carry: [0.5, -0.25, 1.2]
+        q_ready:
+          right_arm_joint1: -1.56346
+          right_arm_joint2: -0.71415
+          right_arm_joint3: 1.50154
+          right_arm_joint4: -1.63539
+          right_arm_joint5: 0.16289
+          right_arm_joint6: -0.65112
+          right_arm_joint7: 1.5208
+          torso_joint1: 0.25294
+          torso_joint2: -0.16893
+          torso_joint3: -0.08354
+          torso_joint4: 0.0
+        open:
+          stance: [3.1224, 3.7858, 84.0243]
+          cam: 1
+          q0:
+            torso_joint1: -0.43089
+            torso_joint2: 0.31505
+            torso_joint3: -0.36844
+            torso_joint4: 0.0
+            right_arm_joint1: -0.37426
+            right_arm_joint2: -0.42578
+            right_arm_joint3: -0.1333
+            right_arm_joint4: -0.99205
+            right_arm_joint5: -0.42931
+            right_arm_joint6: -0.35562
+            right_arm_joint7: 0.00752
+        close:
+          stance: [2.9246, 3.8821, 84.0243]
+          cam: 1
+          q0:
+            torso_joint1: 0.84563
+            torso_joint2: -1.10413
+            torso_joint3: 0.71581
+            torso_joint4: 0.0
+            right_arm_joint1: -0.95084
+            right_arm_joint2: 0.08721
+            right_arm_joint3: 1.72089
+            right_arm_joint4: -0.38331
+            right_arm_joint5: -1.87155
+            right_arm_joint6: 0.25922
+            right_arm_joint7: -1.44269
+          shut: [[100.0, -0.3648, 0.3291, -35.0], [95.0, -0.3741, 0.3052, -33.25], [90.0, -0.381, 0.2765, -31.5], [85.0, -0.3848, 0.2494, -29.75], [80.0, -0.3858, 0.2221, -28.0], [75.0, -0.3838, 0.1949, -26.25], [70.0, -0.379,
+              0.1682, -24.5], [65.0, -0.3714, 0.1422, -22.75], [60.0, -0.3611, 0.1172, -21.0], [55.0, -0.3505, 0.0968, -19.25], [50.0, -0.3393, 0.079, -17.5], [45.0, -0.3266, 0.0622, -15.75], [40.0, -0.3125, 0.0466, -14.0],
+            [35.0, -0.2971, 0.0323, -12.25], [30.0, -0.2822, 0.0204, -10.5], [25.0, -0.2646, 0.0088, -8.75], [20.0, -0.2461, -0.0011, -7.0], [15.0, -0.2268, -0.0095, -5.25], [10.0, -0.2068, -0.0161, -3.5], [5.0, -0.1863, -0.021,
+              -1.75], [0.0, -0.1655, -0.024, -0.0]]
+        grasp_stance: [3.1508, 3.7517, 49.0243]
+        place_stance: [2.0593, 1.5145, 165.0]
+        routes:
+          start>hub: [[3.815, 2.441, 64.02], [3.5, 2.94, 65.0], [3.335, 3.081, 64.024]]
+          hub>open: [[3.335, 3.081, 64.024], [3.18, 3.62, 85.0], [3.122, 3.786, 84.024]]
+          open>hub: [[3.122, 3.786, 84.024], [3.22, 3.22, 65.0], [3.335, 3.081, 64.024]]
+          hub>close: [[3.335, 3.081, 64.024], [3.18, 3.62, 85.0], [3.02, 3.82, 85.0], [2.98, 3.86, 85.0], [2.925, 3.882, 84.024]]
+          close>hub: [[2.925, 3.882, 84.024], [2.98, 3.86, 85.0], [3.14, 3.7, 85.0], [3.3, 3.14, 65.0], [3.335, 3.081, 64.024]]
+          hub>grasp: [[3.335, 3.081, 64.024], [3.18, 3.54, 35.0], [3.151, 3.752, 49.024]]
+          grasp>place: [[3.151, 3.752, 49.024], [3.3, 3.18, 35.0], [3.3, 2.74, 80.0], [3.3, 2.74, 125.0], [2.9, 2.34, 165.0], [2.5, 1.94, 165.0], [2.1, 1.54, 165.0], [2.059, 1.514, 165.0]]
+        video_cams:
+        - x: [2.78, 9]
+          eye: [3.8218, 3.623, 1.5]
+          tgt: [3.6323, 4.2159, 1.0]
+        - x: [-9, 2.78]
+          eye: [0.75, 0.55, 1.45]
+          tgt: [1.75, 1.85, 0.6]
+layout:
+  host: local
+  per_task: 1
+  min_layouts: 1
+  n_try: 3
+  verify_rounds: 0
+physics:
+  host: mm-dev4
+  local_fallback: false
+  workers: 1
+accept:
+  oracle:
+    port_base: 25700
+llm:
+  enabled: false
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: '{bmk_repo}'
+  bmk_mirror: '{bmk_mirror}'
+  genie_sim: '{genie_sim}'
+report:
+  name_zh: 给客人取热饮（酒店大厅，R1 Pro）

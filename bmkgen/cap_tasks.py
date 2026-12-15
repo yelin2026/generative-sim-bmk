@@ -310,6 +310,10 @@ CAP_TEMPLATES: Dict[str, dict] = {
                    "mobile": True,
                    "skills": ["navigate(src)"],
                    "desc": "carry several things, in order, each to its own place in the room (tray, counter side, shelf board)"},
+    "serve_hot_drink": {"caps": ["PLN", "DEX", "SPA"], "sampler": "serve", "card": "serve", "t_max": 480, "null": ["never_opened", "not_served"],
+                        "mobile": True,
+                        "skills": ["navigate(src)"],
+                        "desc": "open the microwave, take the hot drink out onto the counter, shut the door, carry the drink upright to a low table"},
 }
 
 NAME_ZH = {"PER": "感知", "LNG": "语言理解", "NPH": "非抓握操作", "TOOL": "工具使用", "BIM": "双臂协同", "DFM": "可变形物体",
@@ -3090,6 +3094,85 @@ def _tidy_card(spec, assets, instr) -> dict:
     return c
 
 
+# ---- 给客人取热饮（12-15，酒店大厅）：开微波炉门、取出纸杯放到旁边台面、关门、再把纸杯端到茶几上
+SERVE_OPEN_DEG, SERVE_SHUT_DEG, SERVE_SPILL_DEG, SERVE_REST_DEG = 60.0, 5.0, 30.0, 10.0
+
+
+def _s_serve(S, tp):
+    """One layout with fixed poses. bind.serve (tools/microwave/serve_design.py of the galaxea_r1pro plugin):
+      counter / table: {on: surface, area: [[x, y], ...], top: z}       where the cup may stand in between / at the end
+      mw: {xyz, yaw} (asset pose, bolted down), cup_front: [x, y] (cup in the microwave, front frame), plate_z: turntable
+      above the counter, spot: [x, y] world (cup on the counter), place: [x, y] world (cup on the table),
+      start, hub, q_ready, open, close, grasp_stance, place_stance, routes, carry, video_cams"""
+    from bmk_robot_galaxea_r1pro import serve_path as SP
+    np = _np()
+    S5 = _S5()
+    w, b = S.w, S.b
+    v, art, cup = b["serve"], w.asset(b["art"]), w.asset(b["obj"])
+    top, ttop = float(v["counter"]["top"]), float(v["table"]["top"])
+    mw = v["mw"]
+    pl_a = S5.Placement(S.uprim(b["art"]), b["art"], tuple(round(float(x), 4) for x in mw["xyz"]), round(float(mw["yaw"]), 2), "")
+    Tf = SP.front_frame(mw["xyz"], mw["yaw"])
+    cw = (Tf @ np.array([*v["cup_front"], 0.0, 1.0]))[:2]
+    pl_c = S5.Placement(S.uprim(b["obj"]), b["obj"], (round(float(cw[0]), 4), round(float(cw[1]), 4),
+                        round(top + float(v["plate_z"]) - float(cup.lo[2]) + 0.002, 4)), round(float(v.get("cup_yaw", 0.0)), 2), "")
+    spot = (np.linalg.inv(Tf) @ np.array([*v["spot"], 0.0, 1.0]))[:2]
+    geo = {"counter_poly": [list(q) for q in v["counter"]["area"]], "counter_top": round(top, 4),
+           "table_poly": [list(q) for q in v["table"]["area"]], "table_top": round(ttop, 4),
+           "furniture": [[list(q) for q in w.surface(n, S.hints).polygon] for n in (v["counter"]["on"], v["table"]["on"])]}
+    xyz = [float(v["place"][0]), float(v["place"][1]), round(ttop - float(cup.lo[2]), 4)]
+    rt = v["routes"]
+    sites = [{"stance": [float(x) for x in v["open"]["stance"]], "targets": [_grasp_tg(S, pl_c)]},
+             {"stance": [float(x) for x in v["place_stance"]], "targets": [{"kind": "place", "obj": pl_c.prim, "xyz": xyz}]}]
+    st = v["start"]
+    L = S._layout((float(st[0]), float(st[1]), math.radians(float(st[2]))), [pl_a, pl_c], sites, geo, primary=pl_a.xyz[:2])
+    leg = {"obj": pl_c.prim, "grasp": {"pos": [0.0, 0.0, 0.050 + float(cup.lo[2])], "closing": None, "close": SP.CUP_JAW, "open": SP.OPEN_JAW},
+           "start_xyz": [float(v["spot"][0]), float(v["spot"][1]), round(top - float(cup.lo[2]), 4)], "start_yaw_deg": pl_c.yaw_deg,
+           "grasp_stance": v["grasp_stance"], "grasp_route": rt["hub>grasp"], "place_stance": v["place_stance"],
+           "place_route": rt["grasp>place"], "carry": v["carry"], "place": {"xyz": xyz, "yaw_deg": None}}
+    L.params["chain"] = {"legs": [leg], "q_ready": v["q_ready"], "video_cams": v.get("video_cams"),
+                         "serve": {"art": {"xyz": list(pl_a.xyz), "yaw_deg": pl_a.yaw_deg}, "top": top, "cup_prim": pl_c.prim,
+                                   "cup_front": [float(x) for x in v["cup_front"]], "spot": [round(float(x), 4) for x in spot],
+                                   "q_ready": v["q_ready"], "open": v["open"], "close": v["close"],
+                                   "routes": {k: r for k, r in rt.items() if k not in ("hub>grasp", "grasp>place")}}}
+    L.params["fixed_prims"] = [pl_a.prim]                 # bolted down: pulling the door must not drag the appliance
+    L.params["nav_any_leg"] = True
+    L.params["card_objs"] = {"obj": pl_c.prim, "art": pl_a.prim}
+    return L
+
+
+def _serve_card(spec, assets, instr) -> dict:
+    """sequential: opened, cup_out (stands on the counter), shut, lifted, served. Spilling (tilt) at any time fails"""
+    b = spec.bindings
+    cat = lambda aid: assets[aid].category if aid in assets else "object"  # noqa: E731
+    od, cd = float(b.get("judge_open_deg", SERVE_OPEN_DEG)), float(b.get("judge_closed_deg", SERVE_SHUT_DEG))
+    sp_, rest = float(b.get("spill_deg", SERVE_SPILL_DEG)), float(b.get("end_tilt_deg", SERVE_REST_DEG))
+    o = "$obj"
+    shut = {"joint_le": {"joint": "$art.door", "deg": cd}}
+    up = {"not": {"tilted": {"obj": o, "min_deg": rest, "absolute": True}}}
+    on = lambda k: {"on_polygon": {"obj": o, "polygon": f"$geo.{k}_poly", "top_z": f"$geo.{k}_top", "gap_cm": 1.5}}  # noqa: E731
+    stands = lambda k: {"all": [on(k), {"released": {"obj": o}}, up]}  # noqa: E731
+    spilled = {"ever": {"tilted": {"obj": o, "min_deg": sp_, "absolute": True}}}
+    steps = [{"id": "opened", "expr": {"joint_ge": {"joint": "$art.door", "deg": od}}},
+             {"id": "cup_out", "expr": stands("counter"), "hold_s": 1.0},
+             {"id": "shut", "expr": {"all": [shut, stands("counter")]}, "hold_s": 0.5},
+             {"id": "lifted", "expr": {"all": [{"holding": {"obj": o}}, {"not": on("counter")}, shut]}},
+             {"id": "served", "expr": {"all": [stands("table"), shut]}, "hold_s": 1.0, "keep_until": "end"}]
+    done = lambda k: {"step_done": {"id": k}}  # noqa: E731
+    fails = {"never_opened": {"desc": f"微波炉门从没开到 {od:g}°", "when": {"not": done("opened")}},
+             "cup_not_out": {"desc": "门开了，但纸杯没有放到旁边台面上", "when": {"all": [done("opened"), {"not": done("cup_out")}]}},
+             "door_left_open": {"desc": f"纸杯取出来了，但门没有关上（> {cd:g}°）", "when": {"all": [done("cup_out"), {"not": done("shut")}]}},
+             "cup_left_on_counter": {"desc": "门关好了，但没有再拿起纸杯", "when": {"all": [done("shut"), {"not": done("lifted")}]}},
+             "not_served": {"desc": "纸杯最后没有立在茶几上", "when": {"not": stands("table")}},
+             "spilled": {"desc": f"纸杯倾斜 ≥ {sp_:g}°，饮料会洒", "when": spilled},
+             "object_on_floor": {"desc": "纸杯掉到地上", "when": {"event": {"type": "drop_outside"}}}}
+    c = _hdr(spec, "long_horizon", {"obj": _ref(cat(b["obj"])), "art": _ref(cat(b["art"])), "geo": {"type": "text"}}, [o, "$art"], instr)
+    c["order"] = "sequential"
+    c.update(steps=steps, goal={"all": [{"step_ok": {"id": "served"}}, {"not": spilled}]}, violations=VIOL,
+             failure_tags={**fails, **_common_fail([o, "$art"])})
+    return c
+
+
 def fixed_stance(S, src, fx: dict):
     """bind.fixed.stance: [x, y, yaw_deg] (world), or "auto" = the stance candidate of the surface that faces its
     centre most squarely. The 3 layouts of a BMK share these numbers, so their start poses are identical."""
@@ -4017,6 +4100,8 @@ def card(spec, assets, n_roles: dict) -> dict:
     instr = spec.instructions_zh
     if kind == "tidy":           # N things, in order, each to its own place (12-15)
         return _tidy_card(spec, assets, instr)
+    if kind == "serve":          # microwave -> counter -> shut the door -> low table (12-15)
+        return _serve_card(spec, assets, instr)
     if kind == "nest":           # FINE nest (12-10): d1 seated in the container, d2 seated in d1, ...
         nd = n_roles["d"]
         params = {"container": _ref(cat(b["container"])), "geo": {"type": "text"}}
