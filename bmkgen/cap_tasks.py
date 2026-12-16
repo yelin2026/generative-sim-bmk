@@ -3180,7 +3180,7 @@ def _serve_layout(S, v):
 
 
 def _serve_card(spec, assets, instr) -> dict:
-    """sequential: opened, cup_out (stands on the counter), shut, lifted, served. Spilling (tilt) at any time fails"""
+    """sequential: opened, cup_out (stands on the counter), shut, lifted, served. A spill (tilt) at any time is a violation"""
     b = spec.bindings
     cat = lambda aid: assets[aid].category if aid in assets else "object"  # noqa: E731
     od, cd = float(b.get("judge_open_deg", SERVE_OPEN_DEG)), float(b.get("judge_closed_deg", SERVE_SHUT_DEG))
@@ -3206,7 +3206,8 @@ def _serve_card(spec, assets, instr) -> dict:
              "object_on_floor": {"desc": "纸杯掉到地上", "when": {"event": {"type": "drop_outside"}}}}
     c = _hdr(spec, "long_horizon", {"obj": _ref(cat(b["obj"])), "art": _ref(cat(b["art"])), "geo": {"type": "text"}}, [o, "$art"], instr)
     c["order"] = "sequential"
-    c.update(steps=steps, goal={"all": [{"step_ok": {"id": "served"}}, {"not": spilled}]}, violations=VIOL,
+    c.update(steps=steps, goal={"all": [{"step_ok": {"id": "served"}}, {"not": spilled}]},
+             violations=[*VIOL, {"tipped": {"obj": o, "tilt_deg": sp_}}],      # knock_over skips the cup itself: lying on the counter must end the run
              failure_tags={**fails, **_common_fail([o, "$art"])})
     return c
 
