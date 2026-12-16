@@ -2978,7 +2978,33 @@ def _tidy_top(S, name, xy) -> float:
     return float(S.w.plane_z(S.w.surface(name, S.hints), xy)) + (rules.FLAT_SUPPORT_OFFSET_M if flat else 0.0)
 
 
+def tidy_variants(chain: dict) -> list:
+    """the layouts of a tidy_chain: the chain itself, then one per entry of chain.layouts. An entry overrides start /
+    fixtures / q_ready (fixtures per asset) and, in `legs`, the given keys of each leg (same order as chain.legs)."""
+    base = {k: v for k, v in chain.items() if k != "layouts"}
+    out = [base]
+    for v in chain.get("layouts") or []:
+        bad = set(v) - {"start", "fixtures", "legs", "q_ready"}
+        lv = v.get("legs") or [{}] * len(base["legs"])
+        if bad or len(lv) != len(base["legs"]) or set(v.get("fixtures") or {}) - set(base["fixtures"]):
+            raise ValueError(f"tidy_chain layouts: bad entry {sorted(bad) or list(v)}")
+        out.append({**base, **v, "fixtures": {**base["fixtures"], **(v.get("fixtures") or {})},
+                    "legs": [{**a, **b} for a, b in zip(base["legs"], lv)]})
+    return out
+
+
 def _s_tidy(S, tp):
+    """the first of the given layouts (tidy_variants) that is not accepted yet"""
+    S5 = _S5()
+    last = None
+    for ch in tidy_variants(S.b["chain"]):
+        last = _tidy_layout(S, ch)
+        if not any(S5._similar_keys(S5._sim_key(last), k) for k in getattr(S, "acc_keys", None) or []):
+            return last
+    return last
+
+
+def _tidy_layout(S, ch):
     """N legs with fixed poses. bind.chain = {
         start: [x, y, yaw], removed: [scene prims taken out: their copies are placed as assets],
         fixtures: {asset id: [surface, x, y, yaw]},      # stay where they are (tray, kettle, tissue box)
@@ -2987,11 +3013,12 @@ def _s_tidy(S, tp):
                     | {on: surface, xy: [x, y], yaw: deg | null, area: [[x, y], ...]},    # where its centre may end
                 grasp: {pos, closing, open}, grasp_stance, grasp_route, place_stance, place_route, carry}],
         q_ready: {...} (optional posture the reference solution tries first)
+        layouts: [...]  further layouts (tidy_variants)
         video_cams: [{"x": [lo, hi], "eye": [x, y, z], "tgt": [x, y, z]}] (optional fixed cameras of the episode video by
                     robot x; the follow camera behind the robot ends up inside walls in narrow rooms)}"""
     S5 = _S5()
     w, b = S.w, S.b
-    ch, objs = b["chain"], list(b["objs"])
+    objs = list(b["objs"])
     if len(ch["legs"]) != len(objs):
         raise S5.SampleError("tidy: one leg per object")
     removed = list(ch.get("removed") or [])

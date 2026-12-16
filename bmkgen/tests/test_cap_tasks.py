@@ -164,3 +164,17 @@ def test_tidy_chain_any_pose():
     import pytest
     with pytest.raises(ValueError):
         mk({**b, "any_pose": ["nope"]})
+
+
+def test_tidy_variants_override_only_what_they_name():
+    import pytest
+    ch = {"start": [0, 0, 0], "fixtures": {"k": ["t", 1, 1, 0], "c": ["t", 2, 2, 0]}, "q_ready": {"j": 1},
+          "legs": [{"at": ["t", 0, 0, 0], "carry": [1]}, {"at": ["t", 1, 0, 0], "carry": [2]}],
+          "layouts": [{"start": [1, 0, 0], "fixtures": {"k": ["t", 3, 3, 0]}, "legs": [{"at": ["t", 5, 5, 0]}, {}]}]}
+    a, b = C.tidy_variants(ch)
+    assert "layouts" not in a and a["start"] == [0, 0, 0] and a["legs"] == ch["legs"]
+    assert b["start"] == [1, 0, 0] and b["fixtures"] == {"k": ["t", 3, 3, 0], "c": ["t", 2, 2, 0]} and b["q_ready"] == {"j": 1}
+    assert b["legs"] == [{"at": ["t", 5, 5, 0], "carry": [1]}, {"at": ["t", 1, 0, 0], "carry": [2]}]
+    for bad in ({"goal": 1}, {"legs": [{}]}, {"fixtures": {"new": ["t", 0, 0, 0]}}):
+        with pytest.raises(ValueError):
+            C.tidy_variants(dict(ch, layouts=[bad]))
