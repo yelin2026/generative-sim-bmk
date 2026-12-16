@@ -3188,13 +3188,14 @@ def _serve_card(spec, assets, instr) -> dict:
     o = "$obj"
     shut = {"joint_le": {"joint": "$art.door", "deg": cd}}
     up = {"not": {"tilted": {"obj": o, "min_deg": rest, "absolute": True}}}
-    on = lambda k: {"on_polygon": {"obj": o, "polygon": f"$geo.{k}_poly", "top_z": f"$geo.{k}_top", "gap_cm": 1.5}}  # noqa: E731
+    on = lambda k, gap=1.5: {"on_polygon": {"obj": o, "polygon": f"$geo.{k}_poly", "top_z": f"$geo.{k}_top", "gap_cm": gap}}  # noqa: E731
     stands = lambda k: {"all": [on(k), {"released": {"obj": o}}, up]}  # noqa: E731
     spilled = {"ever": {"tilted": {"obj": o, "min_deg": sp_, "absolute": True}}}
     steps = [{"id": "opened", "expr": {"joint_ge": {"joint": "$art.door", "deg": od}}},
              {"id": "cup_out", "expr": stands("counter"), "hold_s": 1.0},
              {"id": "shut", "expr": {"all": [shut, stands("counter")]}, "hold_s": 0.5},
-             {"id": "lifted", "expr": {"all": [{"holding": {"obj": o}}, {"not": on("counter")}, shut]}},
+             # 5 cm: a cup lying on the counter has its origin 2 cm up and counted as lifted at the first touch (2026-12-16)
+             {"id": "lifted", "expr": {"all": [{"holding": {"obj": o}}, {"not": on("counter", 5.0)}, shut]}},
              {"id": "served", "expr": {"all": [stands("table"), shut]}, "hold_s": 1.0, "keep_until": "end"}]
     done = lambda k: {"step_done": {"id": k}}  # noqa: E731
     fails = {"never_opened": {"desc": f"微波炉门从没开到 {od:g}°", "when": {"not": done("opened")}},
