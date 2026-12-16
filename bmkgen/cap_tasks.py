@@ -2974,7 +2974,7 @@ TIDY_GAP_M = 0.01            # hand-made poses: at least this far apart
 
 def _tidy_top(S, name, xy) -> float:
     """height things rest at on a surface: its fitted plane, plus the flat plate of scene.flat_supports"""
-    flat = bool((S.w.ctx.p.scene or {}).get("flat_supports"))
+    flat = rules.flat_support((S.w.ctx.p.scene or {}).get("flat_supports"), name)
     return float(S.w.plane_z(S.w.surface(name, S.hints), xy)) + (rules.FLAT_SUPPORT_OFFSET_M if flat else 0.0)
 
 

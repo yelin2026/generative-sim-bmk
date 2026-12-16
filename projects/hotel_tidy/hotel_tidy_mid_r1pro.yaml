@@ -7,13 +7,14 @@ path_map:
   - ["{assets_root}", /geniesim_assets]
   - ["{genie_sim}", /workspace]
 scene:
-  usd: "{assets_root}/simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/bmk/scene.usda"
-  genie_scene_dir: simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/bmk/genie_g2
-  genie_scene_usd: simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/bmk/genie_g2/background.usda
+  usd: "{assets_root}/simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57_20261216/bmk/scene.usda"
+  genie_scene_dir: simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57_20261216/bmk/genie_g2
+  genie_scene_usd: simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57_20261216/bmk/genie_g2/background.usda
   sim_support: false
   freeze_props: true      # 椅子 / 冰箱门等当固定家具
-  flat_supports: true     # 扫描台面不平：圆桌、茶水台、格架中层板上加隐形平板
-  provided: {scene_meta: "{assets_root}/bmkgen_out/20261215_hotel_tidy/scene/scene_meta.json"}   # SR-1 的 s2 结果 + 格架中层板 door_shelf_mid
+  # 12-16 新版客房：茶水台、门口隔板已是平整碰撞面（0.8938 / 0.816 m），只有圆桌还要隐形平板
+  flat_supports: [round_side_table]
+  provided: {scene_meta: "{assets_root}/bmkgen_out/20261215_hotel_tidy/scene_20261216/scene_meta.json"}   # SR-1 的 s2 结果 + 格架中层板 door_shelf_mid
 assets:
   - {id: small_white_cup, path: "{assets_root}/objects/ego/01M86JQFFRG8MJBDT9RQZNMQ3E/small_white_cup_1.usdz", keep_colliders: true, solver: {pos_iters: 64, vel_iters: 1},
      provided: {annotation: {category: cup, name_zh: 白色小咖啡杯, aliases: [white coffee cup, small white cup]}}}

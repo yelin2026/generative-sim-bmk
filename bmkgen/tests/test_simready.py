@@ -1,5 +1,6 @@
 """bmkgen/simready.py: SimReady asset library entries -> bmkgen inputs (sidecars, floor-aligned scene, genie wrapper)"""
 import json
+import types
 import zipfile
 
 import numpy as np
@@ -272,6 +273,7 @@ def test_flat_plates(tmp_path):
 
     class C:
         art = tmp_path / "artifacts"
+        p = types.SimpleNamespace(scene={"flat_supports": True})
     pl = genie_task.flat_plates(C(), meta, [])
     assert [p["name"] for p in pl] == ["desk"]                       # shelves get no plate
     poly = pl[0]["poly"]
@@ -284,6 +286,8 @@ def test_flat_plates(tmp_path):
     assert sum(Cn) == len(I) and max(I) < len(P)
     pl2 = genie_task.flat_plates(C(), meta, ["/World/Objects/Kettle"])  # a moved scene object leaves no hole
     assert pl2[0]["poly"].area > poly.area
+    C.p = types.SimpleNamespace(scene={"flat_supports": ["counter"]})   # named surfaces only: the desk is flat already
+    assert genie_task.flat_plates(C(), meta, []) == []
 
 
 def test_screen_cleanup():
@@ -434,3 +438,10 @@ def test_eval_one_command(tmp_path, monkeypatch):
     assert len(inst) == 1                                   # same package: not installed twice
     assert eval_bmk.run(ap.parse_args(["eval", "p.yaml", "--report"])) == 0
     assert calls[-1][0][2:] == ["report", "proj_g2m", "20261209_150000_x"] and calls[-1][1] == man
+
+
+def test_flat_supports_by_name():
+    """scene.flat_supports: a list names the surfaces that need a plate (hotel room of 12-16: two tops are flat already)"""
+    from bmkgen import rules
+    assert rules.flat_support(True, "desk") and not rules.flat_support(None, "desk") and not rules.flat_support(False, "desk")
+    assert rules.flat_support(["desk"], "desk") and not rules.flat_support(["desk"], "counter")
