@@ -37,8 +37,9 @@ tasks:
       dst: south_cabinet_top
       name_zh: 酒店客房物品归位（中等）
       # 12-16 指令改成用拖鞋定位：原来的“门口格架的中层隔板”会被认成旁边的长凳（Gemini mk5）
-      zh: ["把圆桌上的矿泉水放到茶水台上，把圆桌上的手提包放到紧挨房门的窄柜里、拖鞋正上方的那层隔板上，不要放在旁边挂浴袍的长凳上。"]
-      en: ["Put the mineral water from the round table on the tea counter, and put the handbag from the round table on the board directly above the slippers in the narrow open cabinet right next to the door, not on the cushioned bench under the bathrobes."]
+      # 碰倒或挪动 ≥ 3 cm 烧水壶会判失败（fixture_disturbed），12-16 用户定：写进指令
+      zh: ["把圆桌上的矿泉水放到茶水台上，把圆桌上的手提包放到紧挨房门的窄柜里、拖鞋正上方的那层隔板上，不要放在旁边挂浴袍的长凳上。不要碰倒或移动茶水台上的烧水壶。"]
+      en: ["Put the mineral water from the round table on the tea counter, and put the handbag from the round table on the board directly above the slippers in the narrow open cabinet right next to the door, not on the cushioned bench under the bathrobes. Do not knock over or move the electric kettle on the tea counter."]
       bind:
         objs: [mineral_water, handbag]
         any_order: true
