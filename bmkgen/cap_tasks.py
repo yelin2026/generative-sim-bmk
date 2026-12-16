@@ -3163,7 +3163,7 @@ def _serve_card(spec, assets, instr) -> dict:
              "cup_not_out": {"desc": "门开了，但纸杯没有放到旁边台面上", "when": {"all": [done("opened"), {"not": done("cup_out")}]}},
              "door_left_open": {"desc": f"纸杯取出来了，但门没有关上（> {cd:g}°）", "when": {"all": [done("cup_out"), {"not": done("shut")}]}},
              "cup_left_on_counter": {"desc": "门关好了，但没有再拿起纸杯", "when": {"all": [done("shut"), {"not": done("lifted")}]}},
-             "not_served": {"desc": "纸杯最后没有立在茶几上", "when": {"not": stands("table")}},
+             "not_served": {"desc": "纸杯最后没有立在指定的桌面上", "when": {"not": stands("table")}},
              "spilled": {"desc": f"纸杯倾斜 ≥ {sp_:g}°，饮料会洒", "when": spilled},
              "object_on_floor": {"desc": "纸杯掉到地上", "when": {"event": {"type": "drop_outside"}}}}
     c = _hdr(spec, "long_horizon", {"obj": _ref(cat(b["obj"])), "art": _ref(cat(b["art"])), "geo": {"type": "text"}}, [o, "$art"], instr)
