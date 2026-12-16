@@ -17,12 +17,12 @@ sv={"counter":{"on":"bar_counter","top":.898,"area":[cw(2.00,.0),cw(3.885,.0),cw
  "video_cams":[{"x":[2.78,9],"eye":[*cw(2.55,-1.15),1.75],"tgt":[*cw(3.45,.15),1.0]},{"x":[-9,2.78],"eye":[.75,.55,1.45],"tgt":[1.75,1.85,.6]}]}
 p={"name":"lobby_serve_r1pro","out":"{assets_root}/bmkgen_out/20261215_lobby_drink/lobby_serve_r1pro","path_map":[["{assets_root}","/geniesim_assets"],["{genie_sim}","/workspace"]],
  "scene":{"usd":"{assets_root}/"+SC+"/scene.usda","genie_scene_dir":SC+"/genie_g2","genie_scene_usd":SC+"/genie_g2/background.usda","sim_support":False,"freeze_props":True,"provided":{"scene_meta":"{assets_root}/bmkgen_out/20261215_lobby_drink/scene/scene_meta.json"}},
- "assets":[{"id":"hot_cup","path":"{assets_root}/simready/objects/internal/lobby/hot_cup/asset.usda","keep_colliders":True,"solver":{"pos_iters":64,"vel_iters":1},"provided":{"annotation":{"category":"cup","name_zh":"黄色纸杯（热牛奶）","aliases":["paper cup","hot milk"]}}},
+ "assets":[{"id":"hot_cup","path":"{assets_root}/simready/objects/internal/lobby/hot_cup/asset.usda","keep_colliders":True,"solver":{"pos_iters":64,"vel_iters":1},"provided":{"annotation":{"category":"cup","name_zh":"黄色纸杯（热咖啡）","aliases":["paper cup","hot coffee"]}}},
   {"id":"microwave","path":"{assets_root}/simready/objects/internal/lobby/microwave_black/asset.usda","keep_colliders":True,"provided":{"annotation":{"category":"microwave","name_zh":"微波炉","aliases":["microwave oven"]}}}],
  "robot":{"preset":"r1pro"},
  "tasks":{"templates":[],"require_mobile_share":0.0,"capability":[{"id":"serve_hot_drink","template":"serve_hot_drink","src":"bar_counter","dst":"coffee_table","name_zh":"给客人取热饮",
-   "zh":["客人的牛奶热好了，帮忙从微波炉里拿出来，送到沙发前的茶几上。先拉开微波炉门，把纸杯取出来放到旁边的台面上，关上微波炉门，再拿起纸杯送到茶几上，全程不要洒出来。"],
-   "en":["The guest's milk is ready: take it out of the microwave and bring it to the coffee table in front of the sofa. Open the microwave door, take the paper cup out and put it on the counter next to it, close the microwave door, then pick the cup up again and set it on the coffee table. Do not spill it."],
+   "zh":["客人的咖啡热好了，帮忙从微波炉里拿出来，送到沙发前的茶几上。先拉开微波炉门，把纸杯取出来放到旁边的台面上，关上微波炉门，再拿起纸杯送到茶几上，全程杯子不能倒，咖啡不要洒出来。"],
+   "en":["The guest's coffee is ready: take it out of the microwave and bring it to the coffee table in front of the sofa. Open the microwave door, take the paper cup out and put it on the counter next to it, close the microwave door, then pick the cup up again and set it on the coffee table. The cup must not tip over and the coffee must not spill."],
    "bind":{"obj":"hot_cup","art":"microwave","serve":sv}}]},
  "layout":{"host":"local","per_task":1,"min_layouts":1,"n_try":3,"verify_rounds":0},"physics":{"host":"mm-dev8","local_fallback":False,"workers":1},"accept":{"oracle":{"port_base":25700}},"llm":{"enabled":False},
  "isaac":{"cmd":"tools/run_in_isaac.sh"},"external":{"bmk_repo":"{bmk_repo}","bmk_mirror":"{bmk_mirror}","genie_sim":"{genie_sim}"},"report":{"name_zh":"给客人取热饮（酒店大厅，R1 Pro）"}}

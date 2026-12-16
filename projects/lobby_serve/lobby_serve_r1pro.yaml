@@ -21,8 +21,8 @@ assets:
   provided:
     annotation:
       category: cup
-      name_zh: 黄色纸杯（热牛奶）
-      aliases: [paper cup, hot milk]
+      name_zh: 黄色纸杯（热咖啡）
+      aliases: [paper cup, hot coffee]
 - id: microwave
   path: '{assets_root}/simready/objects/internal/lobby/microwave_black/asset.usda'
   keep_colliders: true
@@ -42,9 +42,9 @@ tasks:
     src: bar_counter
     dst: coffee_table
     name_zh: 给客人取热饮
-    zh: [客人的牛奶热好了，帮忙从微波炉里拿出来，送到沙发前的茶几上。先拉开微波炉门，把纸杯取出来放到旁边的台面上，关上微波炉门，再拿起纸杯送到茶几上，全程不要洒出来。]
-    en: ['The guest''s milk is ready: take it out of the microwave and bring it to the coffee table in front of the sofa. Open the microwave door, take the paper cup out and put it on the counter next to it, close the microwave
-        door, then pick the cup up again and set it on the coffee table. Do not spill it.']
+    zh: [客人的咖啡热好了，帮忙从微波炉里拿出来，送到沙发前的茶几上。先拉开微波炉门，把纸杯取出来放到旁边的台面上，关上微波炉门，再拿起纸杯送到茶几上，全程杯子不能倒，咖啡不要洒出来。]
+    en: ['The guest''s coffee is ready: take it out of the microwave and bring it to the coffee table in front of the sofa. Open the microwave door, take the paper cup out and put it on the counter next to it, close the microwave
+        door, then pick the cup up again and set it on the coffee table. The cup must not tip over and the coffee must not spill.']
     bind:
       obj: hot_cup
       art: microwave
@@ -140,7 +140,7 @@ layout:
   n_try: 3
   verify_rounds: 0
 physics:
-  host: mm-dev4
+  host: gpu8b
   local_fallback: false
   workers: 1
 accept:

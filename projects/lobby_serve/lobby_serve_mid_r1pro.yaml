@@ -22,8 +22,8 @@ assets:
   provided:
     annotation:
       category: cup
-      name_zh: 黄色纸杯（热牛奶）
-      aliases: [paper cup, hot milk]
+      name_zh: 黄色纸杯（热咖啡）
+      aliases: [paper cup, hot coffee]
 - id: microwave
   path: '{assets_root}/simready/objects/internal/lobby/microwave_black/asset.usda'
   keep_colliders: true
@@ -43,10 +43,10 @@ tasks:
     src: bar_counter
     dst: round_table
     name_zh: 给客人取热饮·圆桌（中等）
-    zh: [客人的牛奶热好了，帮忙从吧台上的微波炉里拿出来，放到指定的白色圆桌上。微波炉在吧台的右端。面向吧台时，圆桌区在吧台左端再往左、沙发背后屏风的另一侧，靠窗有两张白色圆桌；具体是哪一张见各布局的指令。先拉开微波炉门，把纸杯取出来放到旁边的台面上，关上微波炉门，再拿起纸杯放到那张圆桌上，全程不要洒出来。]
-    en: ['The guest''s milk is ready: take it out of the microwave on the bar counter and put it on the white round table you are told. The microwave is at the right end of the bar. Facing the bar, the round tables are to
+    zh: [客人的咖啡热好了，帮忙从吧台上的微波炉里拿出来，放到指定的白色圆桌上。微波炉在吧台的右端。面向吧台时，圆桌区在吧台左端再往左、沙发背后屏风的另一侧，靠窗有两张白色圆桌；具体是哪一张见各布局的指令。先拉开微波炉门，把纸杯取出来放到旁边的台面上，关上微波炉门，再拿起纸杯放到那张圆桌上，全程杯子不能倒，咖啡不要洒出来。]
+    en: ['The guest''s coffee is ready: take it out of the microwave on the bar counter and put it on the white round table you are told. The microwave is at the right end of the bar. Facing the bar, the round tables are to
         the left, beyond the left end of the bar and on the other side of the screen behind the sofa: two white round tables by the window; each layout names its own. Open the microwave door, take the paper cup out and put
-        it on the counter next to it, close the microwave door, then pick the cup up again and set it on that round table. Do not spill it.']
+        it on the counter next to it, close the microwave door, then pick the cup up again and set it on that round table. The cup must not tip over and the coffee must not spill.']
     bind:
       obj: hot_cup
       art: microwave
@@ -132,11 +132,11 @@ tasks:
             area: [[-3.194, 3.504], [-3.2015, 3.5801], [-3.2237, 3.6532], [-3.2597, 3.7207], [-3.3082, 3.7798], [-3.3673, 3.8283], [-3.4348, 3.8643], [-3.5079, 3.8865], [-3.584, 3.894], [-3.6601, 3.8865], [-3.7332, 3.8643],
               [-3.8007, 3.8283], [-3.8598, 3.7798], [-3.9083, 3.7207], [-3.9443, 3.6532], [-3.9665, 3.5801], [-3.974, 3.504], [-3.9665, 3.4279], [-3.9443, 3.3548], [-3.9083, 3.2873], [-3.8598, 3.2282], [-3.8007, 3.1797], [
                 -3.7332, 3.1437], [-3.6601, 3.1215], [-3.584, 3.114], [-3.5079, 3.1215], [-3.4348, 3.1437], [-3.3673, 3.1797], [-3.3082, 3.2282], [-3.2597, 3.2873], [-3.2237, 3.3548], [-3.2015, 3.4279]]
-          instruction_zh: 客人的牛奶热好了，帮忙从吧台上的微波炉里拿出来，放到绿植旁边、放着纸巾盒的那张白色圆桌上。微波炉在吧台的右端。面向吧台时，圆桌区在吧台左端再往左、沙发背后屏风的另一侧，靠窗有两张白色圆桌；要放的是离吧台较远的那张，离微波炉大约 7.5 米，旁边有一盆高大的绿植，桌上有纸巾盒。先拉开微波炉门，把纸杯取出来放到旁边的台面上，关上微波炉门，再拿起纸杯放到那张圆桌上，全程不要洒出来。
-          instruction_en: 'The guest''s milk is ready: take it out of the microwave on the bar counter and put it on the white round table next to the potted plant, the one with the tissue holder on it. The microwave is at
+          instruction_zh: 客人的咖啡热好了，帮忙从吧台上的微波炉里拿出来，放到绿植旁边、放着纸巾盒的那张白色圆桌上。微波炉在吧台的右端。面向吧台时，圆桌区在吧台左端再往左、沙发背后屏风的另一侧，靠窗有两张白色圆桌；要放的是离吧台较远的那张，离微波炉大约 7.5 米，旁边有一盆高大的绿植，桌上有纸巾盒。先拉开微波炉门，把纸杯取出来放到旁边的台面上，关上微波炉门，再拿起纸杯放到那张圆桌上，全程杯子不能倒，咖啡不要洒出来。
+          instruction_en: 'The guest''s coffee is ready: take it out of the microwave on the bar counter and put it on the white round table next to the potted plant, the one with the tissue holder on it. The microwave is at
             the right end of the bar. Facing the bar, the round tables are to the left, beyond the left end of the bar and on the other side of the screen behind the sofa: two white round tables by the window; the one you
             want is the farther one from the bar, about 7.5 m from the microwave, with a tall potted plant beside it and a tissue holder on it. Open the microwave door, take the paper cup out and put it on the counter next
-            to it, close the microwave door, then pick the cup up again and set it on that round table. Do not spill it.'
+            to it, close the microwave door, then pick the cup up again and set it on that round table. The cup must not tip over and the coffee must not spill.'
           video_cams:
           - x: [2.78, 9]
             eye: [3.8218, 3.623, 1.5]
@@ -216,11 +216,11 @@ tasks:
             area: [[-2.083, 5.54], [-2.0905, 5.6161], [-2.1127, 5.6892], [-2.1487, 5.7567], [-2.1972, 5.8158], [-2.2563, 5.8643], [-2.3238, 5.9003], [-2.3969, 5.9225], [-2.473, 5.93], [-2.5491, 5.9225], [-2.6222, 5.9003],
               [-2.6897, 5.8643], [-2.7488, 5.8158], [-2.7973, 5.7567], [-2.8333, 5.6892], [-2.8555, 5.6161], [-2.863, 5.54], [-2.8555, 5.4639], [-2.8333, 5.3908], [-2.7973, 5.3233], [-2.7488, 5.2642], [-2.6897, 5.2157], [
                 -2.6222, 5.1797], [-2.5491, 5.1575], [-2.473, 5.15], [-2.3969, 5.1575], [-2.3238, 5.1797], [-2.2563, 5.2157], [-2.1972, 5.2642], [-2.1487, 5.3233], [-2.1127, 5.3908], [-2.0905, 5.4639]]
-          instruction_zh: 客人的牛奶热好了，帮忙从吧台上的微波炉里拿出来，放到离吧台最近的那张白色圆桌上。微波炉在吧台的右端。面向吧台时，圆桌区在吧台左端再往左、沙发背后屏风的另一侧，靠窗有两张白色圆桌；要放的是离吧台较近的那张，离微波炉大约 6 米，桌面是空的。先拉开微波炉门，把纸杯取出来放到旁边的台面上，关上微波炉门，再拿起纸杯放到那张圆桌上，全程不要洒出来。
-          instruction_en: 'The guest''s milk is ready: take it out of the microwave on the bar counter and put it on the white round table closest to the bar counter. The microwave is at the right end of the bar. Facing the
+          instruction_zh: 客人的咖啡热好了，帮忙从吧台上的微波炉里拿出来，放到离吧台最近的那张白色圆桌上。微波炉在吧台的右端。面向吧台时，圆桌区在吧台左端再往左、沙发背后屏风的另一侧，靠窗有两张白色圆桌；要放的是离吧台较近的那张，离微波炉大约 6 米，桌面是空的。先拉开微波炉门，把纸杯取出来放到旁边的台面上，关上微波炉门，再拿起纸杯放到那张圆桌上，全程杯子不能倒，咖啡不要洒出来。
+          instruction_en: 'The guest''s coffee is ready: take it out of the microwave on the bar counter and put it on the white round table closest to the bar counter. The microwave is at the right end of the bar. Facing the
             bar, the round tables are to the left, beyond the left end of the bar and on the other side of the screen behind the sofa: two white round tables by the window; the one you want is the nearer one to the bar, about
             6 m from the microwave, with nothing on it. Open the microwave door, take the paper cup out and put it on the counter next to it, close the microwave door, then pick the cup up again and set it on that round table.
-            Do not spill it.'
+            The cup must not tip over and the coffee must not spill.'
           video_cams:
           - x: [2.78, 9]
             eye: [3.8218, 3.623, 1.5]
@@ -236,7 +236,7 @@ layout:
   verify_rounds: 0
   workers: 1
 physics:
-  host: mm-dev4
+  host: gpu8b
   local_fallback: false
   workers: 1
 accept:

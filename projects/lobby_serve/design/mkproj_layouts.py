@@ -18,10 +18,10 @@ def variant(d, cup):
             "grasp_stance": r(d["grasp"]["stance"]), "place_stance": r(d["place"]["stance"]), "routes": {k: [r(w) for w in v["pts"]] for k, v in d["routes"].items()}}
 # where things are (the model gets no map: only this text, the cameras and its odometry), not how to do the task. Measured: the
 # microwave stands 3.4 m along the 3.9 m bar; the tables 2.7 m beyond its left end, 6.3 m and 7.6 m from the microwave
-ZH = ("客人的牛奶热好了，帮忙从吧台上的微波炉里拿出来，放到{0}上。微波炉在吧台的右端。面向吧台时，圆桌区在吧台左端再往左、沙发背后屏风的另一侧，靠窗有两张白色圆桌；{1}。"
-      "先拉开微波炉门，把纸杯取出来放到旁边的台面上，关上微波炉门，再拿起纸杯放到那张圆桌上，全程不要洒出来。")
-EN = ("The guest's milk is ready: take it out of the microwave on the bar counter and put it on {0}. The microwave is at the right end of the bar. Facing the bar, the round tables are to the left, beyond the left end of the bar "
-      "and on the other side of the screen behind the sofa: two white round tables by the window; {1}. Open the microwave door, take the paper cup out and put it on the counter next to it, close the microwave door, then pick the cup up again and set it on that round table. Do not spill it.")
+ZH = ("客人的咖啡热好了，帮忙从吧台上的微波炉里拿出来，放到{0}上。微波炉在吧台的右端。面向吧台时，圆桌区在吧台左端再往左、沙发背后屏风的另一侧，靠窗有两张白色圆桌；{1}。"
+      "先拉开微波炉门，把纸杯取出来放到旁边的台面上，关上微波炉门，再拿起纸杯放到那张圆桌上，全程杯子不能倒，咖啡不要洒出来。")
+EN = ("The guest's coffee is ready: take it out of the microwave on the bar counter and put it on {0}. The microwave is at the right end of the bar. Facing the bar, the round tables are to the left, beyond the left end of the bar "
+      "and on the other side of the screen behind the sofa: two white round tables by the window; {1}. Open the microwave door, take the paper cup out and put it on the counter next to it, close the microwave door, then pick the cup up again and set it on that round table. The cup must not tip over and the coffee must not spill.")
 L1, L2 = (json.load(open(f"{H}/serve_l{k}.json")) for k in (1, 2))
 v1 = {"name": "L1", **variant(L1, [-.02, .035]), "table": {"on": "round_table_plant", "top": Z2, "area": circ(C2, .39)}, "instruction_zh": ZH.format("绿植旁边、放着纸巾盒的那张白色圆桌", "要放的是离吧台较远的那张，离微波炉大约 7.5 米，旁边有一盆高大的绿植，桌上有纸巾盒"),
       "instruction_en": EN.format("the white round table next to the potted plant, the one with the tissue holder on it", "the one you want is the farther one from the bar, about 7.5 m from the microwave, with a tall potted plant beside it and a tissue holder on it"),
