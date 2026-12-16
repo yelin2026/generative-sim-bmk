@@ -135,3 +135,33 @@ def test_contract_carries_grip_delta(tmp_path):
     p = GT.write_contract(tmp_path / "contract.yaml", [], {})
     d = yaml.safe_load(p.read_text())
     assert d["grip_delta"] == rules.JUDGE_GRIP_DELTA < 0.141
+
+
+def test_serve_variants():
+    one = {"counter": {"top": 1}, "start": [0, 0, 0], "routes": {"a": 1}}
+    assert C.serve_variants(one) == [one]                     # projects with a single layout stay as they are
+    a, b = C.serve_variants({"counter": {"top": 1}, "start": [0, 0, 0], "layouts": [{"name": "L1", "start": [1, 0, 0]}, {"name": "L2", "instruction_zh": "x"}]})
+    assert a == {"counter": {"top": 1}, "start": [1, 0, 0], "name": "L1"}
+    assert b == {"counter": {"top": 1}, "start": [0, 0, 0], "name": "L2", "instruction_zh": "x"}
+
+
+def test_serve_takes_the_next_layout(monkeypatch):
+    from types import SimpleNamespace as NS
+    from bmkgen.stages import s5_layout as S5
+    mk = lambda S, v: NS(name="", params={"primary_xy": [0, 0]}, stance_xy=[0, 0], robot_xy=v["start"])  # noqa: E731
+    monkeypatch.setattr(C, "_serve_layout", mk)
+    S = NS(b={"serve": {"layouts": [{"name": "L1", "start": [0, 0]}, {"name": "L2", "start": [5, 0]}]}}, acc_keys=[], _prims=set())
+    first = C._s_serve(S, None)
+    S.acc_keys = [S5._sim_key(first)]
+    assert (first.name, C._s_serve(S, None).name) == ("L1", "L2")
+
+
+def test_serve_turn_counts_the_whole_tour():
+    from bmkgen.cap_tasks import serve_turn
+    names = ("start>hub", "hub>open", "open>hub", "hub>close", "close>hub", "hub>grasp", "grasp>place")
+    rt = {n: [[0, 0, 0], [0, 0, 0]] for n in names}
+    rt["start>hub"] = [[0, 0, -26], [0, 0, -150], [0, 0, -296]]
+    rt["grasp>place"] = [[0, 0, 64], [0, 0, -80], [0, 0, 165]]
+    assert abs(serve_turn({"routes": rt}) - 529) < 1e-6
+    rt["start>hub"] = [[0, 0, -26], [0, 0, 64]]
+    assert serve_turn({"routes": rt}) < 180

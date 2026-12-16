@@ -3098,7 +3098,41 @@ def _tidy_card(spec, assets, instr) -> dict:
 SERVE_OPEN_DEG, SERVE_SHUT_DEG, SERVE_SPILL_DEG, SERVE_REST_DEG = 60.0, 5.0, 30.0, 10.0
 
 
+def serve_variants(serve: dict) -> list:
+    """the layouts of a serve_hot_drink task: [serve], or with serve.layouts one per entry: the shared keys of serve
+    overridden by the entry. An entry may carry its name (L1 ...) and its own instruction_zh / instruction_en (another
+    table). Needs layout.workers: 1 (the given layouts are taken one after the other)."""
+    base = {k: v for k, v in serve.items() if k != "layouts"}
+    return [{**base, **v} for v in serve["layouts"]] if serve.get("layouts") else [base]
+
+
 def _s_serve(S, tp):
+    """the first of the given layouts (serve_variants) that is not accepted yet"""
+    S5 = _S5()
+    last = None
+    for v in serve_variants(S.b["serve"]):
+        S._prims = set()                                  # each try is a layout of its own: no Microwave_2
+        last = _serve_layout(S, v)
+        last.name = v.get("name") or last.name
+        if not any(S5._similar_keys(S5._sim_key(last), k) for k in getattr(S, "acc_keys", None) or []):
+            return last
+    return last
+
+
+def serve_turn(v) -> float:
+    """Largest heading change from the start over all base routes (deg). The base's yaw joint stops at +-360 deg from the
+    start: a tour that winds up past it parks the robot facing the wrong way (12-16: the cup was let go over the floor)."""
+    a = m = 0.0
+    for n in ("start>hub", "hub>open", "open>hub", "hub>close", "close>hub", "hub>grasp", "grasp>place"):
+        r = v["routes"][n]
+        pts = r["pts"] if isinstance(r, dict) else r
+        for p, q in zip(pts, pts[1:]):
+            a += (q[2] - p[2] + 180.0) % 360.0 - 180.0
+            m = max(m, abs(a))
+    return m
+
+
+def _serve_layout(S, v):
     """One layout with fixed poses. bind.serve (tools/microwave/serve_design.py of the galaxea_r1pro plugin):
       counter / table: {on: surface, area: [[x, y], ...], top: z}       where the cup may stand in between / at the end
       mw: {xyz, yaw} (asset pose, bolted down), cup_front: [x, y] (cup in the microwave, front frame), plate_z: turntable
@@ -3108,7 +3142,7 @@ def _s_serve(S, tp):
     np = _np()
     S5 = _S5()
     w, b = S.w, S.b
-    v, art, cup = b["serve"], w.asset(b["art"]), w.asset(b["obj"])
+    art, cup = w.asset(b["art"]), w.asset(b["obj"])
     top, ttop = float(v["counter"]["top"]), float(v["table"]["top"])
     mw = v["mw"]
     pl_a = S5.Placement(S.uprim(b["art"]), b["art"], tuple(round(float(x), 4) for x in mw["xyz"]), round(float(mw["yaw"]), 2), "")
@@ -3122,6 +3156,8 @@ def _s_serve(S, tp):
            "furniture": [[list(q) for q in w.surface(n, S.hints).polygon] for n in (v["counter"]["on"], v["table"]["on"])]}
     xyz = [float(v["place"][0]), float(v["place"][1]), round(ttop - float(cup.lo[2]), 4)]
     rt = v["routes"]
+    if serve_turn(v) > 345.0:
+        raise ValueError(f"serve layout {v.get('name')}: the base turns {serve_turn(v):.0f} deg from the start, its yaw joint stops at 360")
     sites = [{"stance": [float(x) for x in v["open"]["stance"]], "targets": [_grasp_tg(S, pl_c)]},
              {"stance": [float(x) for x in v["place_stance"]], "targets": [{"kind": "place", "obj": pl_c.prim, "xyz": xyz}]}]
     st = v["start"]
@@ -3138,6 +3174,8 @@ def _s_serve(S, tp):
     L.params["fixed_prims"] = [pl_a.prim]                 # bolted down: pulling the door must not drag the appliance
     L.params["nav_any_leg"] = True
     L.params["card_objs"] = {"obj": pl_c.prim, "art": pl_a.prim}
+    if v.get("instruction_zh") or v.get("instruction_en"):
+        L.params["instruction"] = {"zh": v.get("instruction_zh"), "en": v.get("instruction_en")}
     return L
 
 

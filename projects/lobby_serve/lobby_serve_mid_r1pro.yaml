@@ -1,0 +1,254 @@
+# 给客人取热饮·中等难度的两个布局（12-16，酒店大厅，R1 Pro + 原装夹爪）：步骤同 lobby_serve_round_r1pro。第 1 个：送到绿植旁有纸巾盒的另一张圆桌，
+# 机器人从圆桌区出发；第 2 个：微波炉在台面上转 15°、杯子放在转盘右侧，送到离吧台最近的圆桌。数字来自 design/serve_l{1,2}.json
+# （tools/microwave/{serve_table,lobby_plan,serve_design}.py），本文件由 design/mkproj_layouts.py 生成
+name: lobby_serve_mid_r1pro
+out: '{assets_root}/bmkgen_out/20261216_lobby_drink_layouts/lobby_serve_mid_r1pro'
+path_map: [['{assets_root}', /geniesim_assets], ['{genie_sim}', /workspace]]
+scene:
+  usd: '{assets_root}/simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk_mw_t2/scene.usda'
+  genie_scene_dir: simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk_mw_t2/genie_g2
+  genie_scene_usd: simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk_mw_t2/genie_g2/background.usda
+  sim_support: false
+  freeze_props: true
+  provided:
+    scene_meta: '{assets_root}/bmkgen_out/20261216_lobby_drink_layouts/scene/scene_meta.json'
+assets:
+- id: hot_cup
+  path: '{assets_root}/simready/objects/internal/lobby/hot_cup/asset.usda'
+  keep_colliders: true
+  solver:
+    pos_iters: 64
+    vel_iters: 1
+  provided:
+    annotation:
+      category: cup
+      name_zh: 黄色纸杯（热牛奶）
+      aliases: [paper cup, hot milk]
+- id: microwave
+  path: '{assets_root}/simready/objects/internal/lobby/microwave_black/asset.usda'
+  keep_colliders: true
+  provided:
+    annotation:
+      category: microwave
+      name_zh: 微波炉
+      aliases: [microwave oven]
+robot:
+  preset: r1pro
+tasks:
+  templates: []
+  require_mobile_share: 0.0
+  capability:
+  - id: serve_hot_drink
+    template: serve_hot_drink
+    src: bar_counter
+    dst: round_table
+    name_zh: 给客人取热饮·圆桌（中等）
+    zh: [客人的牛奶热好了，帮忙从吧台上的微波炉里拿出来，放到指定的白色圆桌上。微波炉在吧台的右端。面向吧台时，圆桌区在吧台左端再往左、沙发背后屏风的另一侧，靠窗有两张白色圆桌；具体是哪一张见各布局的指令。先拉开微波炉门，把纸杯取出来放到旁边的台面上，关上微波炉门，再拿起纸杯放到那张圆桌上，全程不要洒出来。]
+    en: ['The guest''s milk is ready: take it out of the microwave on the bar counter and put it on the white round table you are told. The microwave is at the right end of the bar. Facing the bar, the round tables are to
+        the left, beyond the left end of the bar and on the other side of the screen behind the sofa: two white round tables by the window; each layout names its own. Open the microwave door, take the paper cup out and put
+        it on the counter next to it, close the microwave door, then pick the cup up again and set it on that round table. Do not spill it.']
+    bind:
+      obj: hot_cup
+      art: microwave
+      serve:
+        counter:
+          'on': bar_counter
+          top: 0.898
+          area: [[2.29, 4.703], [3.9846, 3.8774], [4.3131, 4.5516], [4.1198, 4.6458], [3.8899, 4.1738], [2.3885, 4.9053]]
+        cup_yaw: 130.0
+        plate_z: 0.035
+        carry: [0.5, -0.25, 1.2]
+        layouts:
+        - name: L1
+          mw:
+            xyz: [3.7595, 4.4542, 1.025]
+            yaw: -25.976
+          cup_front: [-0.02, 0.035]
+          spot: [3.8665, 4.0573]
+          place: [-3.2968, 3.5049]
+          start: [-1.2, 4.9, -26.0]
+          hub: [3.3354, 3.0813, 64.0243]
+          q_ready:
+            right_arm_joint1: -1.56346
+            right_arm_joint2: -0.71415
+            right_arm_joint3: 1.50154
+            right_arm_joint4: -1.63539
+            right_arm_joint5: 0.16289
+            right_arm_joint6: -0.65112
+            right_arm_joint7: 1.5208
+            torso_joint1: 0.25294
+            torso_joint2: -0.16893
+            torso_joint3: -0.08354
+            torso_joint4: 0.0
+          open:
+            stance: [3.1224, 3.7858, 84.0243]
+            cam: 1
+            q0:
+              torso_joint1: -0.43089
+              torso_joint2: 0.31505
+              torso_joint3: -0.36844
+              torso_joint4: 0.0
+              right_arm_joint1: -0.37426
+              right_arm_joint2: -0.42578
+              right_arm_joint3: -0.1333
+              right_arm_joint4: -0.99205
+              right_arm_joint5: -0.42931
+              right_arm_joint6: -0.35562
+              right_arm_joint7: 0.00752
+          close:
+            stance: [2.872, 3.7743, 54.0243]
+            cam: -1
+            q0:
+              torso_joint1: 0.10016
+              torso_joint2: -0.28346
+              torso_joint3: -0.30878
+              torso_joint4: 0.0
+              right_arm_joint1: -1.29447
+              right_arm_joint2: 0.03705
+              right_arm_joint3: 1.40242
+              right_arm_joint4: -1.01751
+              right_arm_joint5: 2.00628
+              right_arm_joint6: 0.06202
+              right_arm_joint7: 0.85933
+            shut: [[100.0, -0.419, 0.3671, -0.0], [95.0, -0.4344, 0.3044, -0.0], [90.0, -0.441, 0.2725, -0.0], [85.0, -0.4444, 0.2422, -0.0], [80.0, -0.4449, 0.2117, -0.0], [75.0, -0.4423, 0.1813, -0.0], [70.0, -0.4368, 0.1515,
+                -0.0], [65.0, -0.4292, 0.1241, -0.0], [60.0, -0.4181, 0.0959, -0.0], [55.0, -0.4031, 0.0673, -0.0], [50.0, -0.3878, 0.0435, -0.0], [45.0, -0.3705, 0.0212, -0.0], [40.0, -0.3526, 0.0019, -0.0], [35.0, -0.3331,
+                -0.0157, -0.0], [30.0, -0.3122, -0.0316, -0.0], [25.0, -0.2882, -0.0464, -0.0], [20.0, -0.2647, -0.0582, -0.0], [15.0, -0.2423, -0.0674, -0.0], [10.0, -0.2172, -0.0752, -0.0], [5.0, -0.1935, -0.0805, -0.0],
+              [0.0, -0.1675, -0.084, -0.0]]
+          grasp_stance: [3.1508, 3.7517, 49.0243]
+          place_stance: [-2.5551, 3.1819, 165.0]
+          routes:
+            start>hub: [[-1.2, 4.9, -26.0], [-0.7, 5.22, -25.0], [-0.14, 5.22, -20.0], [0.38, 4.98, -20.0], [0.86, 4.66, -40.0], [1.06, 4.46, -85.0], [1.62, 4.26, -110.0], [2.18, 4.06, -115.0], [2.7, 3.82, -115.0], [3.18,
+                3.46, -115.0], [3.26, 3.18, -70.0], [3.3, 3.14, -25.0], [3.3, 3.14, 20.0], [3.335, 3.081, 64.024]]
+            hub>open: [[3.335, 3.081, 64.024], [3.18, 3.62, 85.0], [3.122, 3.786, 84.024]]
+            open>hub: [[3.122, 3.786, 84.024], [3.22, 3.22, 65.0], [3.335, 3.081, 64.024]]
+            hub>close: [[3.335, 3.081, 64.024], [3.22, 3.66, 55.0], [2.872, 3.774, 54.024]]
+            close>hub: [[2.872, 3.774, 54.024], [3.26, 3.46, 55.0], [3.335, 3.081, 64.024]]
+            hub>grasp: [[3.335, 3.081, 64.024], [3.18, 3.54, 35.0], [3.151, 3.752, 49.024]]
+            grasp>place: [[3.151, 3.752, 49.024], [3.18, 3.54, 5.0], [3.3, 3.42, -40.0], [3.22, 3.42, -85.0], [2.94, 3.7, -115.0], [2.42, 3.94, -115.0], [1.9, 4.18, -115.0], [1.34, 4.34, -150.0], [1.06, 4.46, -195.0], [0.58,
+                4.82, -200.0], [0.02, 5.02, -195.0], [-0.54, 5.06, -195.0], [-1.1, 4.98, -195.0], [-1.5, 4.58, -195.0], [-1.86, 4.14, -195.0], [-2.1, 3.62, -195.0], [-2.5, 3.22, -195.0], [-2.555, 3.182, -195.0]]
+          table:
+            'on': round_table_plant
+            top: 0.7473
+            area: [[-3.194, 3.504], [-3.2015, 3.5801], [-3.2237, 3.6532], [-3.2597, 3.7207], [-3.3082, 3.7798], [-3.3673, 3.8283], [-3.4348, 3.8643], [-3.5079, 3.8865], [-3.584, 3.894], [-3.6601, 3.8865], [-3.7332, 3.8643],
+              [-3.8007, 3.8283], [-3.8598, 3.7798], [-3.9083, 3.7207], [-3.9443, 3.6532], [-3.9665, 3.5801], [-3.974, 3.504], [-3.9665, 3.4279], [-3.9443, 3.3548], [-3.9083, 3.2873], [-3.8598, 3.2282], [-3.8007, 3.1797], [
+                -3.7332, 3.1437], [-3.6601, 3.1215], [-3.584, 3.114], [-3.5079, 3.1215], [-3.4348, 3.1437], [-3.3673, 3.1797], [-3.3082, 3.2282], [-3.2597, 3.2873], [-3.2237, 3.3548], [-3.2015, 3.4279]]
+          instruction_zh: 客人的牛奶热好了，帮忙从吧台上的微波炉里拿出来，放到绿植旁边、放着纸巾盒的那张白色圆桌上。微波炉在吧台的右端。面向吧台时，圆桌区在吧台左端再往左、沙发背后屏风的另一侧，靠窗有两张白色圆桌；要放的是离吧台较远的那张，离微波炉大约 7.5 米，旁边有一盆高大的绿植，桌上有纸巾盒。先拉开微波炉门，把纸杯取出来放到旁边的台面上，关上微波炉门，再拿起纸杯放到那张圆桌上，全程不要洒出来。
+          instruction_en: 'The guest''s milk is ready: take it out of the microwave on the bar counter and put it on the white round table next to the potted plant, the one with the tissue holder on it. The microwave is at
+            the right end of the bar. Facing the bar, the round tables are to the left, beyond the left end of the bar and on the other side of the screen behind the sofa: two white round tables by the window; the one you
+            want is the farther one from the bar, about 7.5 m from the microwave, with a tall potted plant beside it and a tissue holder on it. Open the microwave door, take the paper cup out and put it on the counter next
+            to it, close the microwave door, then pick the cup up again and set it on that round table. Do not spill it.'
+          video_cams:
+          - x: [2.78, 9]
+            eye: [3.8218, 3.623, 1.5]
+            tgt: [3.6323, 4.2159, 1.0]
+          - x: [-9, 2.78]
+            eye: [-1.35, 2.35, 1.6]
+            tgt: [-3.0, 3.4, 0.85]
+        - name: L2
+          mw:
+            xyz: [3.7595, 4.4542, 1.025]
+            yaw: -10.976
+          cup_front: [-0.02, -0.02]
+          spot: [3.8801, 4.0395]
+          place: [-2.13, 5.4482]
+          start: [4.3, 0.6, 110.0]
+          hub: [3.3354, 3.0813, 79.0243]
+          q_ready:
+            right_arm_joint1: -1.56346
+            right_arm_joint2: -0.71415
+            right_arm_joint3: 1.50154
+            right_arm_joint4: -1.63539
+            right_arm_joint5: 0.16289
+            right_arm_joint6: -0.65112
+            right_arm_joint7: 1.5208
+            torso_joint1: 0.25294
+            torso_joint2: -0.16893
+            torso_joint3: -0.08354
+            torso_joint4: 0.0
+          open:
+            stance: [3.3171, 3.6436, 99.0243]
+            cam: 1
+            q0:
+              torso_joint1: -0.43089
+              torso_joint2: 0.31505
+              torso_joint3: -0.36844
+              torso_joint4: 0.0
+              right_arm_joint1: -0.37426
+              right_arm_joint2: -0.42578
+              right_arm_joint3: -0.1333
+              right_arm_joint4: -0.99205
+              right_arm_joint5: -0.42931
+              right_arm_joint6: -0.35562
+              right_arm_joint7: 0.00752
+          close:
+            stance: [3.0182, 3.7831, 59.0243]
+            cam: 1
+            q0:
+              torso_joint1: -0.11472
+              torso_joint2: 0.01791
+              torso_joint3: -0.11734
+              torso_joint4: 0.0
+              right_arm_joint1: -0.74554
+              right_arm_joint2: 0.1245
+              right_arm_joint3: 0.40974
+              right_arm_joint4: -1.20468
+              right_arm_joint5: -0.18997
+              right_arm_joint6: 0.3439
+              right_arm_joint7: -0.10631
+            shut: [[100.0, -0.3599, 0.3566, -0.0], [95.0, -0.3717, 0.3331, -0.0], [90.0, -0.381, 0.3145, -0.0], [85.0, -0.3885, 0.2912, -0.0], [80.0, -0.3938, 0.2674, -0.0], [75.0, -0.3957, 0.2394, -0.0], [70.0, -0.3941, 0.2096,
+                -0.0], [65.0, -0.3892, 0.1803, -0.0], [60.0, -0.3811, 0.1519, -0.0], [55.0, -0.3689, 0.123, -0.0], [50.0, -0.3535, 0.0958, -0.0], [45.0, -0.3351, 0.0707, -0.0], [40.0, -0.3156, 0.0492, -0.0], [35.0, -0.2971,
+                0.0323, -0.0], [30.0, -0.2805, 0.0194, -0.0], [25.0, -0.2628, 0.008, -0.0], [20.0, -0.2461, -0.0011, -0.0], [15.0, -0.2268, -0.0095, -0.0], [10.0, -0.2068, -0.0161, -0.0], [5.0, -0.1863, -0.021, -0.0], [0.0,
+                -0.1655, -0.024, -0.0]]
+          grasp_stance: [3.1644, 3.734, 49.0243]
+          place_stance: [-1.6271, 5.0192, 150.0]
+          routes:
+            start>hub: [[4.3, 0.6, 110.0], [4.3, 1.18, 110.0], [4.3, 1.78, 110.0], [4.1, 2.34, 80.0], [3.7, 2.74, 80.0], [3.335, 3.081, 79.024]]
+            hub>open: [[3.335, 3.081, 79.024], [3.317, 3.644, 99.024]]
+            open>hub: [[3.317, 3.644, 99.024], [3.335, 3.081, 79.024]]
+            hub>close: [[3.335, 3.081, 79.024], [3.26, 3.66, 60.0], [3.018, 3.783, 59.024]]
+            close>hub: [[3.018, 3.783, 59.024], [3.22, 3.58, 65.0], [3.335, 3.081, 79.024]]
+            hub>grasp: [[3.335, 3.081, 79.024], [3.18, 3.54, 50.0], [3.164, 3.734, 49.024]]
+            grasp>place: [[3.164, 3.734, 49.024], [3.18, 3.54, 5.0], [3.3, 3.42, -40.0], [3.22, 3.42, -85.0], [2.94, 3.7, -115.0], [2.42, 3.94, -115.0], [1.9, 4.18, -115.0], [1.34, 4.34, -150.0], [1.06, 4.46, -195.0], [0.58,
+                4.82, -200.0], [0.06, 5.02, -200.0], [-0.5, 5.1, -200.0], [-1.06, 5.1, -200.0], [-1.627, 5.019, -210.0]]
+          table:
+            'on': round_table
+            top: 0.7444
+            area: [[-2.083, 5.54], [-2.0905, 5.6161], [-2.1127, 5.6892], [-2.1487, 5.7567], [-2.1972, 5.8158], [-2.2563, 5.8643], [-2.3238, 5.9003], [-2.3969, 5.9225], [-2.473, 5.93], [-2.5491, 5.9225], [-2.6222, 5.9003],
+              [-2.6897, 5.8643], [-2.7488, 5.8158], [-2.7973, 5.7567], [-2.8333, 5.6892], [-2.8555, 5.6161], [-2.863, 5.54], [-2.8555, 5.4639], [-2.8333, 5.3908], [-2.7973, 5.3233], [-2.7488, 5.2642], [-2.6897, 5.2157], [
+                -2.6222, 5.1797], [-2.5491, 5.1575], [-2.473, 5.15], [-2.3969, 5.1575], [-2.3238, 5.1797], [-2.2563, 5.2157], [-2.1972, 5.2642], [-2.1487, 5.3233], [-2.1127, 5.3908], [-2.0905, 5.4639]]
+          instruction_zh: 客人的牛奶热好了，帮忙从吧台上的微波炉里拿出来，放到离吧台最近的那张白色圆桌上。微波炉在吧台的右端。面向吧台时，圆桌区在吧台左端再往左、沙发背后屏风的另一侧，靠窗有两张白色圆桌；要放的是离吧台较近的那张，离微波炉大约 6 米，桌面是空的。先拉开微波炉门，把纸杯取出来放到旁边的台面上，关上微波炉门，再拿起纸杯放到那张圆桌上，全程不要洒出来。
+          instruction_en: 'The guest''s milk is ready: take it out of the microwave on the bar counter and put it on the white round table closest to the bar counter. The microwave is at the right end of the bar. Facing the
+            bar, the round tables are to the left, beyond the left end of the bar and on the other side of the screen behind the sofa: two white round tables by the window; the one you want is the nearer one to the bar, about
+            6 m from the microwave, with nothing on it. Open the microwave door, take the paper cup out and put it on the counter next to it, close the microwave door, then pick the cup up again and set it on that round table.
+            Do not spill it.'
+          video_cams:
+          - x: [2.78, 9]
+            eye: [3.8218, 3.623, 1.5]
+            tgt: [3.6323, 4.2159, 1.0]
+          - x: [-9, 2.78]
+            eye: [-1.55, 4.05, 1.6]
+            tgt: [-1.95, 5.4, 0.85]
+layout:
+  host: local
+  per_task: 2
+  min_layouts: 2
+  n_try: 6
+  verify_rounds: 0
+  workers: 1
+physics:
+  host: mm-dev4
+  local_fallback: false
+  workers: 1
+accept:
+  oracle:
+    port_base: 26500
+llm:
+  enabled: false
+isaac:
+  cmd: tools/run_in_isaac.sh
+external:
+  bmk_repo: '{bmk_repo}'
+  bmk_mirror: '{bmk_mirror}'
+  genie_sim: '{genie_sim}'
+report:
+  name_zh: 给客人取热饮·中等（圆桌，两个布局）
