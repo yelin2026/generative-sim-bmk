@@ -4,9 +4,9 @@ name: lobby_serve_r1pro
 out: '{assets_root}/bmkgen_out/20261215_lobby_drink/lobby_serve_r1pro'
 path_map: [['{assets_root}', /geniesim_assets], ['{genie_sim}', /workspace]]
 scene:
-  usd: '{assets_root}/simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk_mw/scene.usda'
-  genie_scene_dir: simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk_mw/genie_g2
-  genie_scene_usd: simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk_mw/genie_g2/background.usda
+  usd: '{assets_root}/simready/scenes/real2sim/scene_798a54acd50446d094ec0aa1002ef19d/bmk_serve/scene.usda'
+  genie_scene_dir: simready/scenes/real2sim/scene_798a54acd50446d094ec0aa1002ef19d/bmk_serve/genie_g2
+  genie_scene_usd: simready/scenes/real2sim/scene_798a54acd50446d094ec0aa1002ef19d/bmk_serve/genie_g2/background.usda
   sim_support: false
   freeze_props: true
   provided:

@@ -1,7 +1,7 @@
 import json,os,math,yaml,sys
 L=os.path.expanduser("~/scratch_lobby_mw/"); A=os.path.expanduser("~/codes/genie_sim_assets/"); d=json.load(open(L+"serve.json")); O,U,V=(.492,5.579),(.899,-.438),(.438,.899)
 cw=lambda u,v:[round(O[0]+u*U[0]+v*V[0],4),round(O[1]+u*U[1]+v*V[1],4)]
-sm=json.load(open(L+"lobby_scene_meta.json")); SC="simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk_mw"; sm["scene_usd"]=A+SC+"/scene.usda"
+sm=json.load(open(L+"lobby_scene_meta.json")); SC="simready/scenes/real2sim/scene_798a54acd50446d094ec0aa1002ef19d/bmk_serve"; sm["scene_usd"]=A+SC+"/scene.usda"
 for s in sm["surfaces"]:
     if s["name"]=="S08": s["name"]="bar_counter"; s["top_z"]=.898
 c=(1.279,2.129); circ=lambda r:[[round(c[0]+r*math.cos(2*math.pi*k/32),4),round(c[1]+r*math.sin(2*math.pi*k/32),4)] for k in range(32)]

@@ -4,7 +4,7 @@ usage: mkproj_layouts.py <assets root> <nav grid of the round project> (reads se
 import copy, json, math, os, shutil, sys
 import yaml
 H = os.path.dirname(os.path.abspath(__file__)); A = sys.argv[1].rstrip("/") + "/"; P0 = H + "/../lobby_serve_round_r1pro.yaml"; NM = "lobby_serve_mid_r1pro"; OUT = "bmkgen_out/20261216_lobby_drink_layouts/"
-S0 = A + "bmkgen_out/20261215_lobby_drink/scene_round/"; SC = "simready/scenes/real2sim/real2sim_3661b2fc1810463097fc1cd329c9887f/bmk_mw_t2"
+S0 = A + "bmkgen_out/20261215_lobby_drink/scene_round/"; SC = "simready/scenes/real2sim/scene_798a54acd50446d094ec0aa1002ef19d/bmk_serve"
 p = yaml.safe_load(open(P0)); sv0 = p["tasks"]["capability"][0]["bind"]["serve"]
 circ = lambda c, r: [[round(c[0] + r * math.cos(2 * math.pi * k / 32), 4), round(c[1] + r * math.sin(2 * math.pi * k / 32), 4)] for k in range(32)]
 C2, Z2 = (-3.584, 3.504), .7473
