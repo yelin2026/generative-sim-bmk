@@ -25,9 +25,9 @@ EN = ("The guest's milk is ready: take it out of the microwave on the bar counte
 L1, L2 = (json.load(open(f"{H}/serve_l{k}.json")) for k in (1, 2))
 v1 = {"name": "L1", **variant(L1, [-.02, .035]), "table": {"on": "round_table_plant", "top": Z2, "area": circ(C2, .39)}, "instruction_zh": ZH.format("绿植旁边、放着纸巾盒的那张白色圆桌", "要放的是离吧台较远的那张，离微波炉大约 7.5 米，旁边有一盆高大的绿植，桌上有纸巾盒"),
       "instruction_en": EN.format("the white round table next to the potted plant, the one with the tissue holder on it", "the one you want is the farther one from the bar, about 7.5 m from the microwave, with a tall potted plant beside it and a tissue holder on it"),
-      "video_cams": [sv0["video_cams"][0], {"x": [-9, 2.78], "eye": [-1.35, 2.35, 1.6], "tgt": [-3.0, 3.4, .85]}]}
+      "video_cams": [sv0["video_cams"][0], {"x": [-9, 2.78], "eye": [-2.3, 4.6, 1.6], "tgt": [-3.1, 3.45, .9]}]}
 v2 = {"name": "L2", **variant(L2, [-.02, -.02]), "table": sv0["table"], "instruction_zh": ZH.format("离吧台最近的那张白色圆桌", "要放的是离吧台较近的那张，离微波炉大约 6 米，桌面是空的"),
-      "instruction_en": EN.format("the white round table closest to the bar counter", "the one you want is the nearer one to the bar, about 6 m from the microwave, with nothing on it"), "video_cams": sv0["video_cams"]}
+      "instruction_en": EN.format("the white round table closest to the bar counter", "the one you want is the nearer one to the bar, about 6 m from the microwave, with nothing on it"), "video_cams": [sv0["video_cams"][0], {"x": [-9, 2.78], "eye": [-2.9, 4.6, 1.6], "tgt": [-2.0, 5.35, .9]}]}
 p["name"], p["out"] = NM, "{assets_root}/" + OUT + NM; p["scene"].update(usd="{assets_root}/" + SC + "/scene.usda", genie_scene_dir=SC + "/genie_g2", genie_scene_usd=SC + "/genie_g2/background.usda", provided={"scene_meta": "{assets_root}/" + OUT + "scene/scene_meta.json"})
 t = p["tasks"]["capability"][0]; t.update(name_zh="给客人取热饮·圆桌（中等）", zh=[ZH.format("指定的白色圆桌", "具体是哪一张见各布局的指令")], en=[EN.format("the white round table you are told", "each layout names its own")])
 t["bind"]["serve"] = {**{k: sv0[k] for k in ("counter", "cup_yaw", "plate_z", "carry")}, "layouts": [v1, v2]}
