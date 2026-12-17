@@ -181,6 +181,8 @@ def patch_fast_hook(mode: str) -> None:
     if _src_sha(gh.ContactCollector, "_on_report") == ON_REPORT_SHA:
         gh.ContactCollector._on_report = _on_report_factory(verify)
         contacts = "contact paths cached"
+    elif hasattr(gh.ContactCollector, "_path"):      # evaluate_sim_bmk since 12-17: per collider sums, paths cached by the hook itself
+        contacts = "contact report: the hook's own (it caches the paths)"
     else:
         contacts = "contact report unchanged (ContactCollector._on_report differs from the replicated version)"
 

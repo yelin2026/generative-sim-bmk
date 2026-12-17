@@ -2978,11 +2978,37 @@ TIDY_GAP_M = 0.01            # hand-made poses: at least this far apart
 
 def _tidy_top(S, name, xy) -> float:
     """height things rest at on a surface: its fitted plane, plus the flat plate of scene.flat_supports"""
-    flat = bool((S.w.ctx.p.scene or {}).get("flat_supports"))
+    flat = rules.flat_support((S.w.ctx.p.scene or {}).get("flat_supports"), name)
     return float(S.w.plane_z(S.w.surface(name, S.hints), xy)) + (rules.FLAT_SUPPORT_OFFSET_M if flat else 0.0)
 
 
+def tidy_variants(chain: dict) -> list:
+    """the layouts of a tidy_chain: the chain itself, then one per entry of chain.layouts. An entry overrides start /
+    fixtures / q_ready (fixtures per asset) and, in `legs`, the given keys of each leg (same order as chain.legs)."""
+    base = {k: v for k, v in chain.items() if k != "layouts"}
+    out = [base]
+    for v in chain.get("layouts") or []:
+        bad = set(v) - {"start", "fixtures", "legs", "q_ready"}
+        lv = v.get("legs") or [{}] * len(base["legs"])
+        if bad or len(lv) != len(base["legs"]) or set(v.get("fixtures") or {}) - set(base["fixtures"]):
+            raise ValueError(f"tidy_chain layouts: bad entry {sorted(bad) or list(v)}")
+        out.append({**base, **v, "fixtures": {**base["fixtures"], **(v.get("fixtures") or {})},
+                    "legs": [{**a, **b} for a, b in zip(base["legs"], lv)]})
+    return out
+
+
 def _s_tidy(S, tp):
+    """the first of the given layouts (tidy_variants) that is not accepted yet"""
+    S5 = _S5()
+    last = None
+    for ch in tidy_variants(S.b["chain"]):
+        last = _tidy_layout(S, ch)
+        if not any(S5._similar_keys(S5._sim_key(last), k) for k in getattr(S, "acc_keys", None) or []):
+            return last
+    return last
+
+
+def _tidy_layout(S, ch):
     """N legs with fixed poses. bind.chain = {
         start: [x, y, yaw], removed: [scene prims taken out: their copies are placed as assets],
         fixtures: {asset id: [surface, x, y, yaw]},      # stay where they are (tray, kettle, tissue box)
@@ -2991,11 +3017,12 @@ def _s_tidy(S, tp):
                     | {on: surface, xy: [x, y], yaw: deg | null, area: [[x, y], ...]},    # where its centre may end
                 grasp: {pos, closing, open}, grasp_stance, grasp_route, place_stance, place_route, carry}],
         q_ready: {...} (optional posture the reference solution tries first)
+        layouts: [...]  further layouts (tidy_variants)
         video_cams: [{"x": [lo, hi], "eye": [x, y, z], "tgt": [x, y, z]}] (optional fixed cameras of the episode video by
                     robot x; the follow camera behind the robot ends up inside walls in narrow rooms)}"""
     S5 = _S5()
     w, b = S.w, S.b
-    ch, objs = b["chain"], list(b["objs"])
+    objs = list(b["objs"])
     if len(ch["legs"]) != len(objs):
         raise S5.SampleError("tidy: one leg per object")
     removed = list(ch.get("removed") or [])
@@ -3053,8 +3080,14 @@ def _s_tidy(S, tp):
 
 def _tidy_card(spec, assets, instr) -> dict:
     """sequential: lifted_1, placed_1, lifted_2, ... - 2 N scored checkpoints, so every leg shows in the progress score.
-    The order is enforced by the gate of the sequential card: lifted_i only counts after placed_(i-1)."""
+    The order is enforced by the gate of the sequential card: lifted_i only counts after placed_(i-1).
+    bind.any_order: the legs count in any order. bind.background: fixtures that are only scenery - nudging them is fine
+    (dropping one on the floor still ends the episode, like any other thing in `related`).
+    bind.any_pose: things that may end up lying down; only the place counts for them."""
     b = spec.bindings
+    lie_ok = set(b.get("any_pose") or ())
+    if lie_ok - set(b["objs"]):
+        raise ValueError(f"tidy_chain any_pose: {sorted(lie_ok - set(b['objs']))} not in objs")
     ch, objs, fx = b["chain"], list(b["objs"]), list(b["chain"]["fixtures"])
     cat = lambda aid: assets[aid].category if aid in assets else "object"  # noqa: E731
     name = lambda aid: assets[aid].name_zh if aid in assets and assets[aid].name_zh else aid  # noqa: E731
@@ -3073,22 +3106,25 @@ def _tidy_card(spec, assets, instr) -> dict:
         at_goal.append(there)
         steps += [{"id": f"lifted_{i}", "expr": {"all": [{"holding": {"obj": o}}, {"lifted": {"obj": o, "min_cm": 5}}]},
                    "keep_until": f"placed_{i}", "keep": {"holding": {"obj": o}}},
-                  {"id": f"placed_{i}", "expr": {"all": [there, {"released": {"obj": o}}, up]}, "hold_s": 1.0, "keep_until": "end"}]
+                  {"id": f"placed_{i}", "expr": {"all": [there, {"released": {"obj": o}}] + ([] if aid in lie_ok else [up])},
+                   "hold_s": 1.0, "keep_until": "end"}]
         fails[f"never_lifted_{i}"] = {"desc": f"一直没拿起{name(aid)}", "when": {"not": {"step_done": {"id": f"lifted_{i}"}}}}
         fails[f"dropped_{i}"] = {"desc": f"{name(aid)}拿起后、放到位之前掉了", "when": {"step_lost": {"id": f"lifted_{i}"}}}
         fails[f"misplaced_{i}"] = {"desc": f"{name(aid)}拿起过，最后不在指定位置",
                                    "when": {"all": [{"step_done": {"id": f"lifted_{i}"}}, {"released": {"obj": o}}, {"not": there}]}}
-        fails[f"not_upright_{i}"] = {"desc": f"{name(aid)}放下后没有立正（倾斜 ≥ {tilt:g}°）",
-                                     "when": {"all": [{"step_done": {"id": f"lifted_{i}"}}, {"released": {"obj": o}},
-                                                      {"tilted": {"obj": o, "min_deg": tilt, "absolute": True}}]}}
-    bump = {"any": [{"ever": {"moved_from_start": {"obj": f"$f{k}", "min_cm": mv}}} for k in range(1, len(fx) + 1)]
-            + [{"ever": {"tilted": {"obj": f"$f{k}", "min_deg": 30}}} for k in range(1, len(fx) + 1)]}
-    fails["fixture_disturbed"] = {"desc": f"{'、'.join(name(a) for a in fx)}被碰动 ≥ {mv:g} cm 或碰倒", "when": bump}
+        if aid not in lie_ok:
+            fails[f"not_upright_{i}"] = {"desc": f"{name(aid)}放下后没有立正（倾斜 ≥ {tilt:g}°）",
+                                         "when": {"all": [{"step_done": {"id": f"lifted_{i}"}}, {"released": {"obj": o}},
+                                                          {"tilted": {"obj": o, "min_deg": tilt, "absolute": True}}]}}
+    keep = [(k, a) for k, a in enumerate(fx, 1) if a not in (b.get("background") or ())]
+    bump = {"any": [{"ever": {"moved_from_start": {"obj": f"$f{k}", "min_cm": mv}}} for k, _ in keep]
+            + [{"ever": {"tilted": {"obj": f"$f{k}", "min_deg": 30}}} for k, _ in keep]}
+    fails["fixture_disturbed"] = {"desc": f"{'、'.join(name(a) for _, a in keep)}被碰动 ≥ {mv:g} cm 或碰倒", "when": bump}
     fails["object_on_floor"] = {"desc": "有物品掉到地上", "when": {"event": {"type": "drop_outside"}}}
     fails["not_all_placed"] = {"desc": f"回合结束时 {len(objs)} 件没有都放到位", "when": {"not": {"all": at_goal}}}
     related = [f"$d{i}" for i in range(1, len(objs) + 1)] + [f"$f{k}" for k in range(1, len(fx) + 1)]
     c = _hdr(spec, "long_horizon", params, related, instr)
-    c["order"] = "sequential"
+    c["order"] = "any" if b.get("any_order") else "sequential"
     c.update(steps=steps, goal={"all": [{"step_ok": {"id": f"placed_{i}"}} for i in range(1, len(objs) + 1)] + [{"not": bump}]},
              violations=VIOL, failure_tags={**fails, **_common_fail(related)})
     return c

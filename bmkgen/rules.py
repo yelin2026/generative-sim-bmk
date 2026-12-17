@@ -510,3 +510,8 @@ POSTURE_RULES = {
 # FRC twisting assets (tools/frc_assets.py, 12-04): articulated cap / lid / screw on a vertical revolute joint with a
 # static friction effort (PhysX has no threads). s0 accepts them as articulated and looks for no door handle.
 TWIST_ART_KEYS = ("twist_bottle", "jam_jar", "screw_board")
+
+
+def flat_support(opt, name: str) -> bool:
+    """scene.flat_supports: true = every table / counter, or the list of the surfaces that need a plate"""
+    return name in opt if isinstance(opt, (list, tuple)) else bool(opt)

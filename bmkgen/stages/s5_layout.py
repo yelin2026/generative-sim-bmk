@@ -3049,7 +3049,7 @@ def _draw(w: World, t: TaskSpec, seed: int, skip, acc_keys=None, prior=None, fea
     is folded (accepted layouts only grow), so its plan check is skipped (12-04 dfm2: 137 of 173 draws duplicates)"""
     try:
         S = Sampler(w, t, np.random.default_rng(seed))
-        S.acc_keys = list(acc_keys or [])        # templates with given layouts (serve_hot_drink) take the next one
+        S.acc_keys = list(acc_keys or [])        # templates with given layouts (serve_hot_drink, tidy_chain) take the next one
         if w.cfg.get("constraint_gen"):          # bmkgen/s5_constraints.py; a seeded share of the draws stays raw
             from .. import s5_constraints
             S.cg_on = not s5_constraints.raw_draw(w, seed)

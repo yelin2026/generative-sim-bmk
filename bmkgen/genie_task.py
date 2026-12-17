@@ -1003,7 +1003,7 @@ def flat_plates(ctx, scene: SceneMeta, moved: List[str]) -> List[dict]:
     extra = json.loads(f.read_text()) if f.exists() else {}
     out = []
     for srf in scene.surfaces:
-        if srf.kind not in ("table", "counter"):
+        if srf.kind not in ("table", "counter") or not rules.flat_support((ctx.p.scene or {}).get("flat_supports", True), srf.name):
             continue
         e = (extra.get("surfaces") or {}).get(srf.name) or {}
         plane = e.get("plane") or [0.0, 0.0, float(srf.top_z)]

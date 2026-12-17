@@ -165,3 +165,46 @@ def test_serve_turn_counts_the_whole_tour():
     assert abs(serve_turn({"routes": rt}) - 529) < 1e-6
     rt["start>hub"] = [[0, 0, -26], [0, 0, 64]]
     assert serve_turn({"routes": rt}) < 180
+
+
+def test_tidy_chain_any_order_and_background():
+    b = _bind("tidy_chain")
+    b["chain"]["fixtures"] = {"c": ["t", 0, 0, 0], "x": ["t", 0, 0, 0]}
+    b.update(any_order=True, background=["x"])
+    spec = TaskSpec(task_id="t", template="tidy_chain", name_zh="t", instructions_zh=["x"], instructions_en=["x"], bindings=b,
+                    skills=[], capabilities=["PER"], t_max_s=60.0)
+    c = C.card(spec, {k: _A("thing") for k in "abcxp"}, C.roles_count("tidy_chain", b))
+    assert c["order"] == "any"
+    txt = str(c["failure_tags"]["fixture_disturbed"])
+    assert "$f1" in txt and "$f2" not in txt and "$f2" in str(c["related"])
+
+
+def test_tidy_chain_any_pose():
+    # 12-16: a bottle lying on the counter counts as placed; the other thing still has to stand
+    b = _bind("tidy_chain")
+    n = len(b["objs"])
+    mk = lambda bb: C.card(TaskSpec(task_id="t", template="tidy_chain", name_zh="t", instructions_zh=["x"],  # noqa: E731
+                                    instructions_en=["x"], bindings=bb, skills=[], capabilities=["PER"], t_max_s=60.0),
+                           {k: _A("thing") for k in "abcxp"}, C.roles_count("tidy_chain", bb))
+    c = mk({**b, "any_pose": [b["objs"][0]]})
+    st = {s["id"]: str(s["expr"]) for s in c["steps"]}
+    assert "tilted" not in st["placed_1"] and "on_polygon" in st["placed_1"] + st[f"placed_{n}"] and "released" in st["placed_1"]
+    assert "not_upright_1" not in c["failure_tags"]
+    assert all("tilted" in st[f"placed_{i}"] and f"not_upright_{i}" in c["failure_tags"] for i in range(2, n + 1))
+    import pytest
+    with pytest.raises(ValueError):
+        mk({**b, "any_pose": ["nope"]})
+
+
+def test_tidy_variants_override_only_what_they_name():
+    import pytest
+    ch = {"start": [0, 0, 0], "fixtures": {"k": ["t", 1, 1, 0], "c": ["t", 2, 2, 0]}, "q_ready": {"j": 1},
+          "legs": [{"at": ["t", 0, 0, 0], "carry": [1]}, {"at": ["t", 1, 0, 0], "carry": [2]}],
+          "layouts": [{"start": [1, 0, 0], "fixtures": {"k": ["t", 3, 3, 0]}, "legs": [{"at": ["t", 5, 5, 0]}, {}]}]}
+    a, b = C.tidy_variants(ch)
+    assert "layouts" not in a and a["start"] == [0, 0, 0] and a["legs"] == ch["legs"]
+    assert b["start"] == [1, 0, 0] and b["fixtures"] == {"k": ["t", 3, 3, 0], "c": ["t", 2, 2, 0]} and b["q_ready"] == {"j": 1}
+    assert b["legs"] == [{"at": ["t", 5, 5, 0], "carry": [1]}, {"at": ["t", 1, 0, 0], "carry": [2]}]
+    for bad in ({"goal": 1}, {"legs": [{}]}, {"fixtures": {"new": ["t", 0, 0, 0]}}):
+        with pytest.raises(ValueError):
+            C.tidy_variants(dict(ch, layouts=[bad]))

@@ -60,6 +60,8 @@ def test_contact_report_replica_matches_hook():
     path = os.path.join(BMK_MIRROR, "bmk", "adapters", "geniesim_hook.py")
     if not os.path.exists(path):
         pytest.skip("bmk mirror not found")
+    if "def _path(" in open(path).read():
+        return                  # this hook caches the paths itself: nothing is replaced (sim_speed leaves it alone)
     assert SS._src_sha_file(path, "ContactCollector", "_on_report") == SS.ON_REPORT_SHA, \
         "geniesim_hook.ContactCollector._on_report changed: update sim_speed._on_report_factory and ON_REPORT_SHA"
 
@@ -94,6 +96,8 @@ def test_contact_report_replica_behaves_like_hook(monkeypatch):
         gh = importlib.import_module("bmk.adapters.geniesim_hook")
     except Exception as e:  # noqa: BLE001
         pytest.skip(f"geniesim_hook not importable here: {e}")
+    if hasattr(gh.ContactCollector, "_path"):
+        pytest.skip("the hook caches the paths itself: no replica in use (test_contact_report_sums_colliders)")
     import threading
     class V(tuple):            # carb.Float3: .x / .y / .z and [i] (the hook evaluates getattr(v, "x", v[0]))
         def __new__(cls, x, y, z):
@@ -116,3 +120,27 @@ def test_contact_report_replica_behaves_like_hook(monkeypatch):
         rep(b, r, data)
         assert (a.pairs, a.normals, a.peak) == (b.pairs, b.normals, b.peak)
     assert a.normals and a.peak
+
+
+def test_contact_report_sums_colliders(monkeypatch):
+    """evaluate_sim_bmk since 12-17: a pair of bodies touching with several colliders is the sum of them, and stays in contact
+    until the last one is lost"""
+    import sys
+    import types
+    from types import SimpleNamespace as NS
+    pxr = types.ModuleType("pxr")
+    pxr.PhysicsSchemaTools = NS(intToSdfPath=lambda i: f"/World/a{i}")
+    monkeypatch.setitem(sys.modules, "pxr", pxr)
+    gh = pytest.importorskip("bmk.adapters.geniesim_hook")
+    if not hasattr(gh.ContactCollector, "_path"):
+        pytest.skip("older hook")
+    V = lambda x, y, z: NS(x=x, y=y, z=z)  # noqa: E731
+    data = [NS(impulse=V(1.0, 0.0, 0.0), normal=V(0.0, 0.0, 2.0)), NS(impulse=V(0.0, 3.0, 0.0), normal=V(1.0, 0.0, 0.0))]
+    h = lambda t, col, off, n: NS(actor0=2, actor1=1, type=t, collider0=col, collider1=9, contact_data_offset=off, num_contact_data=n)  # noqa: E731
+    c, key = gh.ContactCollector(), ("/World/a1", "/World/a2")
+    c._on_report([h(0, 5, 0, 1), h(0, 6, 1, 1)], data)
+    assert c.pairs == {key: 4.0} and c.normals == {key: (-1.0, 0.0, -1.0)}
+    c._on_report([h(1, 5, 0, 0)], data)
+    assert c.pairs == {key: 3.0} and c.normals == {key: (-1.0, 0.0, 0.0)}
+    c._on_report([h(1, 6, 0, 0)], data)
+    assert c.pairs == {} and c.normals == {}
