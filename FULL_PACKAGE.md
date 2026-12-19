@@ -76,8 +76,10 @@ files under `requires`; all are present). The image contains no assets (`/genies
   (`geniesim assets`, `geniesim bootstrap`: they fetch the AgiBot GenieSim asset release from ModelScope or
   HuggingFace). No step of this delivery calls it and these tasks do not need it; do not run it into this asset root.
   (When the container starts, the image fetches only the libuipc wheel, a simulator library, not assets.)
-- Results are only comparable with ours when the asset root is the delivered one: if a model or a reference solution
-  behaves differently, first run the check above (and `bmk_docker.sh install`, which also verifies the asset root).
+- Results are only comparable with ours when the asset root is the delivered one. `bmk_docker.sh install` checks it
+  (green: only the delivered assets; yellow: extra files; red: changed or missing files). If a model or a reference
+  solution behaves differently from ours, run it first. The reference-solution replay writes nothing into the asset
+  root; the T1 export example in section 4 does, and says how to remove it again.
 
 ## 3. Replay the 7 reference solutions
 
@@ -138,7 +140,17 @@ for f in $(cd $HB/tasks/T1_room_putaway && find genie_sim_assets ref/plans repo 
 ```
 
 The files the T1 pack already installed at that place are identical to the workspace's; the copy only adds the
-generator's state. The export also writes `repo/tools/r1pro/make_video.py`, which the delivered pack leaves out, and
+generator's state (and the export writes a `pipeline.log` there). Remove those extra files afterwards, so that the
+asset root again holds only the delivered assets (otherwise `bmk_docker.sh install` warns about them):
+
+```bash
+W=$BMK_ASSETS/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro
+K=$HB/tasks/T1_room_putaway/genie_sim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro
+(cd "$W" && find . -type f) | while IFS= read -r f; do [ -e "$K/$f" ] || rm -f "$W/$f"; done
+find "$W" -mindepth 1 -type d -empty -delete
+bash tools/docker/bmk_docker.sh install    # asset root: only the delivered assets again
+```
+ The export also writes `repo/tools/r1pro/make_video.py`, which the delivered pack leaves out, and
 its own `README.md` / `BMK_PACKAGE.json` (creation time, generator commit).
 
 Generating new BMKs (`bmkgen.cli run <project>`) needs, beyond this: Isaac Sim access from the generator (the
