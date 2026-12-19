@@ -10,7 +10,7 @@ made the benchmark:
 | `code/generative_sim_bmk_src_20261219.tar.gz` | **BMK generator** `generative-sim-bmk` (Python package `bmkgen`) |
 | `code/bmk_robot_galaxea_r1pro_src_20261219.tar.gz` | **Galaxea R1 Pro robot plugin** `bmk-robot-galaxea-r1pro` (R1 Pro task builder, reference-solution server, export) |
 | `assets/HotelBench-R1Pro-20261218_benchmark.tar` | HotelBench-R1Pro benchmark (5 tasks, 7 layouts) |
-| `README_DELIVERY.md`, `TASKS_T3_T4.md`, `FULL_PACKAGE.md`, `SHA256SUMS` | instructions, the two tasks the evaluation guide does not describe (T3, T4), this file, checksums |
+| `README_DELIVERY.md`, `FULL_PACKAGE.md`, `SHA256SUMS` | delivery instructions, this file, checksums |
 
 What you can do with the two extra packages, as verified on a fresh machine with only these files:
 
@@ -50,9 +50,8 @@ Nothing else is installed: the generator and the plugin run with the image's Pyt
 
 ## 2. Set up: all five task packs
 
-As in the evaluation guide (evaluate_sim_bmk `README.md`, "Set up"), with two differences: install **all five** packs
-(the guide describes T1, T2 and T5; T3 can sweep and T4 table sweep are described in `TASKS_T3_T4.md`), and mount the
-generator into the container:
+As in the evaluation guide (evaluate_sim_bmk `README.md`, "Set up", steps 1–3: all five task packs, T2 first), with
+one difference: the generator is mounted into the container too:
 
 ```bash
 cd evaluate_sim_bmk                         # in the delivery folder
@@ -108,7 +107,7 @@ Expected (simulated time; it is deterministic up to a few hundredths of a second
 | T2 hot drink serving | L0 | `bmkgen_lobby_serve_round_r1pro_serve_hot_drink_l0` | 141.13 |
 | T3 can sweep | L0 | `bmkgen_hotel_room_tidy_r1pro_room_tidy_l0` | 19.03 |
 | T4 table sweep | L0 | `bmkgen_hotel_room_sweep_r1pro_room_sweep_l0` | 55.23 |
-| T5 coconut milk pour | L0 | `bmkgen_hotel_lobby_serve_r1pro_pour__coconut_milk_bottle__cup__S05__tray_l0` | 54.63 |
+| T5 coconut milk pour | L0 | `bmkgen_hotel_lobby_serve_r1pro_pour__coconut_milk_bottle__cup__S05__tray_l0` | 53.93 |
 
 The script ends with a table and `7/7 succeeded`. Per layout, `$BMK_DATA/ref_replay/<task>/` has `result.json`
 (`success`, `sim_s`, `end_reason`), `sim.log` (runner and judge), `oracle.log` (reference-solution server) and
