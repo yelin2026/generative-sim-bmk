@@ -6,7 +6,7 @@ made the benchmark:
 
 | file | what |
 |---|---|
-| `code/evaluate_sim_bmk_src_20261219*.tar.gz` | evaluation code, genie_sim source, runtime Dockerfile (same as the evaluation-only delivery) |
+| `code/evaluate_sim_bmk_src_20261219_v2.tar.gz` | evaluation code, genie_sim source, runtime Dockerfile (same as the evaluation-only delivery) |
 | `code/generative_sim_bmk_src_20261219.tar.gz` | **BMK generator** `generative-sim-bmk` (Python package `bmkgen`) |
 | `code/bmk_robot_galaxea_r1pro_src_20261219.tar.gz` | **Galaxea R1 Pro robot plugin** `bmk-robot-galaxea-r1pro` (R1 Pro task builder, reference-solution server, export) |
 | `assets/HotelBench-R1Pro-20261218_benchmark.tar` | HotelBench-R1Pro benchmark (5 tasks, 7 layouts) |
@@ -18,19 +18,29 @@ What you can do with the two extra packages, as verified on a fresh machine with
 2. run `python3 -m bmkgen.cli` (`--help`, `export`); exporting T1 from the included generator output gives the
    delivered T1 task pack byte for byte.
 
+Order: check, unpack and build the runtime image as in `README_DELIVERY.md` (sections 1–3); then section 1 here adds
+the generator and the plugin, section 2 sets up, section 3 replays. The evaluation guide (`evaluate_sim_bmk/README.md`)
+is the same as in the evaluation-only delivery; where it says the generator and the robot plugins are not included
+("What this package does not contain"), that refers to the evaluation-only delivery: in this full version they are
+the two extra packages in `code/`.
+
 Each source package has a `RELEASE` file with its commit, a `README.md` and a `NOTICE.md` (licenses).
 
 ## 1. Check, unpack, build the image
 
+In the delivery folder (the one with `code/`, `assets/` and `SHA256SUMS`):
+
 ```bash
 sha256sum -c SHA256SUMS                                   # every line OK (macOS: shasum -a 256 -c)
-mkdir -p work && cd work
-tar -xzf ../code/evaluate_sim_bmk_src_20261219*.tar.gz             # -> evaluate_sim_bmk/
-tar -xzf ../code/generative_sim_bmk_src_20261219.tar.gz            # -> generative-sim-bmk/
+tar -xzf code/evaluate_sim_bmk_src_20261219_v2.tar.gz              # -> evaluate_sim_bmk/
+tar -xf assets/HotelBench-R1Pro-20261218_benchmark.tar            # -> HotelBench-R1Pro-20261218/benchmark/
+tar -xzf code/generative_sim_bmk_src_20261219.tar.gz               # -> generative-sim-bmk/
 mkdir -p generative-sim-bmk/robots/galaxea_r1pro
-tar -xzf ../code/bmk_robot_galaxea_r1pro_src_20261219.tar.gz -C generative-sim-bmk/robots/galaxea_r1pro --strip-components=1
-tar -xf ../assets/HotelBench-R1Pro-20261218_benchmark.tar         # -> HotelBench-R1Pro-20261218/benchmark/
+tar -xzf code/bmk_robot_galaxea_r1pro_src_20261219.tar.gz -C generative-sim-bmk/robots/galaxea_r1pro --strip-components=1
 ```
+
+If you already unpacked `evaluate_sim_bmk/` and the benchmark while following `README_DELIVERY.md`, run only the last
+three lines.
 
 `generative-sim-bmk` must sit **next to** `evaluate_sim_bmk` (its default site expects `../evaluate_sim_bmk`), and the
 R1 Pro plugin **inside** it at `robots/galaxea_r1pro/`.
@@ -45,7 +55,7 @@ As in the evaluation guide (evaluate_sim_bmk `README.md`, "Set up"), with two di
 solutions), and mount the generator into the container:
 
 ```bash
-cd work/evaluate_sim_bmk
+cd evaluate_sim_bmk                         # in the delivery folder
 export BMK_ASSETS=/path/to/assets BMK_DATA=/path/to/bmk_data GPUS=0
 export HB=$PWD/../HotelBench-R1Pro-20261218/benchmark
 export GEN=$PWD/../generative-sim-bmk
@@ -83,7 +93,7 @@ files under `requires`; all are present). The image contains no assets (`/genies
 
 ## 3. Replay the 7 reference solutions
 
-One simulator at a time, about 25 minutes in all (Isaac start-up included):
+One simulator at a time, about 30 minutes in all (Isaac start-up included):
 
 ```bash
 bash tools/docker/bmk_docker.sh exec env CODE=$PWD \
@@ -150,8 +160,9 @@ K=$HB/tasks/T1_room_putaway/genie_sim_assets/bmkgen_out/20261215_hotel_tidy/hote
 find "$W" -mindepth 1 -type d -empty -delete
 bash tools/docker/bmk_docker.sh install    # asset root: only the delivered assets again
 ```
- The export also writes `repo/tools/r1pro/make_video.py`, which the delivered pack leaves out, and
-its own `README.md` / `BMK_PACKAGE.json` (creation time, generator commit).
+
+Besides the compared files, the export also writes `repo/tools/r1pro/make_video.py`, which the delivered pack leaves
+out, and its own `README.md` / `BMK_PACKAGE.json` (creation time, generator commit), so those differ from the pack.
 
 Generating new BMKs (`bmkgen.cli run <project>`) needs, beyond this: Isaac Sim access from the generator (the
 container), an LLM backend (`google-genai` is not in the image; or `llm.backend: off`) and assets for the new scene.
@@ -162,15 +173,14 @@ See `generative-sim-bmk/README.md` and the plugin's `README.md`.
 The T3, T4 and T5 reference solutions use plan kinds the generator's previous release did not have (`tool_sweep`,
 `pour`, two-hand plans). They were developed in a separate working copy; for this delivery that work was merged into
 both repositories (three-way merge, keeping every later fix of the main line) as one snapshot commit plus one merge
-commit each:
+commit each (commit ids of our repositories; the source packages carry no git history, only `RELEASE`):
 
 | repository | snapshot / merge | what it adds |
 |---|---|---|
 | generative-sim-bmk | `32084c9` / `38e1b3d` | `cap_tasks.py`: template `bin_hold_sweep`, sweep samplers with left-hand pan hold; `primitives.py`: pour geometry (lip, body-grasp pour step, clearance); `playbook.py`, `irm.py`, `nav.py`, `reach_check.py`: two-arm / cart routes, detours, body grasps; `genie_task.py`, `fluid.py`: liquid templates in task scenes, physics rate / iterations of the scene; `oracle_server.py`: tool and pour steps; stages s1, s3, s4, s5, s10, s11 follow; `tools/fluid_prep.py`, `fluid_settle.py`, `pour_sim_test.py`, `fluid_leak_test.py`: liquid templates and offline pour tests |
 | bmk-robot-galaxea-r1pro | `a7f1fbf` / `19e961b` | `r1pro_sweep.py` (held broom / brush strokes into the pan), `r1pro_pour.py` (body grasp, pour about the lip, stand back), `r1pro_left.py` (left hand holds the pan while the torso moves), `oracle_server.py` (executes these plans), `r1pro_task.py` / `r1pro_export.py` (builds and exports them; two-gripper runner config), `tests/test_r1pro_pour.py`, `tools/oracle_dry.py` (offline dry run of a plan) |
 
-The customer-delivery commits after that remove what is not for delivery (internal hosts and tools, G1 and G2-hand
-plugins, other projects), make the default site a single machine, and add `tools/replay_reference.sh`,
+Later commits make the default site a single machine and add `tools/replay_reference.sh`,
 `tools/replay_hotelbench.sh`, the T1 example workspace and these documents.
 
 ## 6. Versions

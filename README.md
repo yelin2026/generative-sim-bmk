@@ -12,7 +12,7 @@ It goes with:
 |---|---|---|
 | `evaluate_sim_bmk_src_<date>.tar.gz` | evaluation code, genie_sim source, runtime Dockerfile | `<work>/evaluate_sim_bmk/` (next to this repo) |
 | `bmk_robot_galaxea_r1pro_src_<date>.tar.gz` | Galaxea R1 Pro robot plugin (reference-solution server, R1 Pro task builder, export) | `<work>/generative-sim-bmk/robots/galaxea_r1pro/` |
-| HotelBench-R1Pro benchmark | scenes, objects, robot model, 5 task packs | the asset root (`/geniesim_assets` in the container) |
+| HotelBench-R1Pro benchmark | scenes, objects, robot model, 5 task packs | `<work>/HotelBench-R1Pro-20261218/benchmark/`; its `assets/` and task packs are installed into the asset root (`/geniesim_assets` in the container) |
 
 Step-by-step instructions for the whole delivery (install, replay the 7 HotelBench reference solutions, export):
 **`FULL_PACKAGE.md`**.
@@ -52,7 +52,7 @@ tests pass with both. On a plain host use Python 3.10 and `tools/setup_venv.sh` 
 ## Install
 
 ```bash
-cd <work>                                   # holds evaluate_sim_bmk/ already
+cd <work>                                   # holds evaluate_sim_bmk/ already (in the delivery: the delivery folder)
 tar -xzf generative_sim_bmk_src_<date>.tar.gz                    # -> generative-sim-bmk/
 mkdir -p generative-sim-bmk/robots/galaxea_r1pro
 tar -xzf bmk_robot_galaxea_r1pro_src_<date>.tar.gz -C generative-sim-bmk/robots/galaxea_r1pro --strip-components=1
