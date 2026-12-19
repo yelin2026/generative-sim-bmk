@@ -1,0 +1,14 @@
+#usda 1.0
+(
+    defaultPrim = "small_white_cup"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def "small_white_cup" (
+    prepend apiSchemas = ["PhysicsMassAPI"]
+    prepend references = @../../s0_ingest/small_white_cup/asset.usda@
+)
+{
+}
+

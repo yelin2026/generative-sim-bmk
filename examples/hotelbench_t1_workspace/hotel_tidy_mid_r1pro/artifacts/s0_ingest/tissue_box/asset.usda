@@ -1,0 +1,23 @@
+#usda 1.0
+(
+    defaultPrim = "tissue_box"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "tissue_box" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+)
+{
+    float physics:mass = 0.2724425
+
+    def "src" (
+        delete apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+        prepend references = @../../../../../../simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/objects/real2sim_f3779b9f030d1d6848f69fc0d05107c9/asset.usda@</Asset/Placement/Model>
+    )
+    {
+        matrix4d xformOp:transform:bmkgen = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0.0165, -0.0020000000000000018, 0, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform:bmkgen"]
+    }
+}
+

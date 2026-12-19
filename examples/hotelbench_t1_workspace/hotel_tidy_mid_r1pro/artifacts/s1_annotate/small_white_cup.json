@@ -1,0 +1,391 @@
+{
+ "asset_id": "small_white_cup",
+ "src": "/geniesim_assets/objects/ego/01M86JQFFRG8MJBDT9RQZNMQ3E/small_white_cup_1.usdz",
+ "usd": "/geniesim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/artifacts/s1_annotate/small_white_cup/asset.usda",
+ "category": "cup",
+ "name_zh": "白色小咖啡杯",
+ "aliases": [
+  "white coffee cup",
+  "small white cup"
+ ],
+ "size_m": [
+  0.111,
+  0.0868,
+  0.0616
+ ],
+ "origin": "provided",
+ "bottom_offset_m": 0.021778,
+ "mass_kg": 0.194436,
+ "com": [
+  0.0,
+  0.0,
+  0.0
+ ],
+ "static_friction": 0.42,
+ "dynamic_friction": 0.34,
+ "restitution": 0.06,
+ "collider": "convex_decomposition",
+ "articulated": false,
+ "joints": [],
+ "grasps": [
+  {
+   "pos": [
+    0.039568,
+    4e-06,
+    0.028817
+   ],
+   "approach": [
+    0.000944,
+    0.116448,
+    -0.993196
+   ],
+   "closing": [
+    -0.008052,
+    -0.993164,
+    -0.116452
+   ],
+   "width_m": 0.017136,
+   "kind": "top",
+   "score": 0.835,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.039568,
+    4e-06,
+    0.028817
+   ],
+   "approach": [
+    -0.999967,
+    0.008107,
+    0.0
+   ],
+   "closing": [
+    -0.008052,
+    -0.993164,
+    -0.116452
+   ],
+   "width_m": 0.017136,
+   "kind": "pinch",
+   "score": 0.835,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.054178,
+    1.5e-05,
+    0.00166
+   ],
+   "approach": [
+    -0.006635,
+    0.088319,
+    -0.99607
+   ],
+   "closing": [
+    -0.074618,
+    0.993271,
+    0.088568
+   ],
+   "width_m": 0.01608,
+   "kind": "top",
+   "score": 0.8205,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.054178,
+    1.5e-05,
+    0.00166
+   ],
+   "approach": [
+    -0.99719,
+    -0.074912,
+    0.0
+   ],
+   "closing": [
+    -0.074618,
+    0.993271,
+    0.088568
+   ],
+   "width_m": 0.01608,
+   "kind": "pinch",
+   "score": 0.8205,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.054876,
+    1.4e-05,
+    0.023299
+   ],
+   "approach": [
+    0.005857,
+    -0.051456,
+    -0.998658
+   ],
+   "closing": [
+    -0.112946,
+    0.992251,
+    -0.051788
+   ],
+   "width_m": 0.016886,
+   "kind": "top",
+   "score": 0.8036,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.054876,
+    1.4e-05,
+    0.023299
+   ],
+   "approach": [
+    -0.993584,
+    -0.113098,
+    0.0
+   ],
+   "closing": [
+    -0.112946,
+    0.992251,
+    -0.051788
+   ],
+   "width_m": 0.016886,
+   "kind": "pinch",
+   "score": 0.8036,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.047606,
+    0.000635,
+    0.005498
+   ],
+   "approach": [
+    -0.031415,
+    0.999506,
+    -0.0
+   ],
+   "closing": [
+    0.998812,
+    0.031393,
+    -0.037275
+   ],
+   "width_m": 0.027026,
+   "kind": "pinch",
+   "score": 0.7344,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.047563,
+    0.005499,
+    0.014711
+   ],
+   "approach": [
+    -0.041507,
+    -0.003923,
+    -0.999131
+   ],
+   "closing": [
+    0.994697,
+    0.094024,
+    -0.041692
+   ],
+   "width_m": 0.026775,
+   "kind": "top",
+   "score": 0.5176,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.047563,
+    0.005499,
+    0.014711
+   ],
+   "approach": [
+    0.094106,
+    -0.995562,
+    0.0
+   ],
+   "closing": [
+    0.994697,
+    0.094024,
+    -0.041692
+   ],
+   "width_m": 0.026775,
+   "kind": "pinch",
+   "score": 0.5176,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.046995,
+    -0.001261,
+    0.002917
+   ],
+   "approach": [
+    -0.031412,
+    -0.999507,
+    0.0
+   ],
+   "closing": [
+    0.998752,
+    -0.031388,
+    -0.038849
+   ],
+   "width_m": 0.026039,
+   "kind": "pinch",
+   "score": 0.4234,
+   "source": "code"
+  }
+ ],
+ "stable_poses": [
+  [
+   0.824906,
+   -0.56527,
+   0.0,
+   0.0,
+   0.017507,
+   0.025548,
+   0.99952,
+   0.0,
+   -0.564999,
+   -0.82451,
+   0.030971,
+   0.039862,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  [
+   -0.824906,
+   -0.56527,
+   0.0,
+   0.0,
+   0.017507,
+   -0.025548,
+   0.99952,
+   0.0,
+   -0.564999,
+   0.82451,
+   0.030971,
+   0.039862,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  [
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   -1.0,
+   0.0,
+   0.0,
+   0.0,
+   -0.0,
+   -1.0,
+   0.039822,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  [
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   0.021778,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ]
+ ],
+ "container_inner": null,
+ "source": {
+  "up_axis": "provided",
+  "units": "provided",
+  "format": "provided",
+  "size_m": "code",
+  "origin": "provided",
+  "bottom_offset_m": "code",
+  "rigid_body": "provided",
+  "mass_kg": "provided",
+  "com": "provided",
+  "collider": "provided",
+  "static_friction": "provided",
+  "dynamic_friction": "provided",
+  "restitution": "provided",
+  "category": "provided",
+  "name_zh": "provided",
+  "aliases": "provided",
+  "grasps": "code",
+  "gripper_width": "robot_card",
+  "stable_poses": "code",
+  "phys": "default"
+ },
+ "notes": [
+  "mass_kg authored in the asset USD",
+  "keep_colliders: provided colliders kept (no cavity boxes)",
+  "physics material /small_white_cup/src/Looks/ceramic_contact",
+  "friction authored in the asset USD",
+  "s1: provided ['aliases', 'category', 'name_zh']"
+ ],
+ "phys": {
+  "source": "default",
+  "votes": 1,
+  "material": "glass",
+  "material_agreement": 1.0,
+  "material_votes": {
+   "glass": 1
+  },
+  "structure": "hollow_empty",
+  "structure_agreement": 1.0,
+  "structure_votes": {
+   "hollow_empty": 1
+  },
+  "fill_fraction": 0.9,
+  "fill_sd": 0.0,
+  "volume_m3": 8.3e-05,
+  "area_m2": 0.028443,
+  "mass_kg": {
+   "lo": 0.19857,
+   "nominal": 0.20685,
+   "hi": 0.21512,
+   "per_vote": [
+    0.20685
+   ],
+   "cv": 0.0,
+   "rel_range": 0.08
+  },
+  "static_friction": {
+   "lo": 0.25,
+   "nominal": 0.4,
+   "hi": 0.5
+  },
+  "dynamic_friction": {
+   "lo": 0.1875,
+   "nominal": 0.3,
+   "hi": 0.375
+  },
+  "restitution": {
+   "lo": 0.0,
+   "nominal": 0.05,
+   "hi": 0.15
+  },
+  "uncertain": false,
+  "volume_how": "watertight"
+ }
+}

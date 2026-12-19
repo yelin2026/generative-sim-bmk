@@ -1,0 +1,554 @@
+{
+ "robot_id": "r1pro_gripper",
+ "usd": "/geniesim_assets/robot/galaxea_r1pro/r1pro_gripper.usda",
+ "urdf": "/geniesim_assets/robot/galaxea_r1pro/r1pro/urdf/r1pro_original_mirror.urdf",
+ "root_prim": "/World/Robot",
+ "mobile": true,
+ "base": "holonomic",
+ "base_height_m": 0.0,
+ "footprint_radius_m": 0.4,
+ "arms": [
+  {
+   "name": "right",
+   "base_link": "base_link",
+   "joints": [
+    "torso_joint1",
+    "torso_joint2",
+    "torso_joint3",
+    "torso_joint4",
+    "right_arm_joint1",
+    "right_arm_joint2",
+    "right_arm_joint3",
+    "right_arm_joint4",
+    "right_arm_joint5",
+    "right_arm_joint6",
+    "right_arm_joint7"
+   ],
+   "ee_link": "right_arm_link7",
+   "ee_offset": [
+    -1.0,
+    0.0,
+    0.0,
+    -0.0295,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -1.0,
+    -0.22565,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "tuck": {
+    "torso_joint1": 0.0,
+    "torso_joint2": 0.0,
+    "torso_joint3": 0.0,
+    "torso_joint4": 0.0,
+    "right_arm_joint1": -1.0,
+    "right_arm_joint2": -0.8,
+    "right_arm_joint3": 0.0,
+    "right_arm_joint4": -1.2,
+    "right_arm_joint5": 0.0,
+    "right_arm_joint6": 0.0,
+    "right_arm_joint7": 0.0
+   }
+  }
+ ],
+ "grippers": {
+  "right": {
+   "kind": "parallel",
+   "joints": [
+    "right_gripper_finger_joint1",
+    "right_gripper_finger_joint2"
+   ],
+   "max_width_m": 0.095,
+   "min_width_m": 0.0,
+   "max_force_n": 60.0,
+   "finger_length_m": null,
+   "source": "bmk_robot_galaxea_r1pro/r1pro.py hand_limits (gripper)"
+  }
+ },
+ "reach": {
+  "right": {
+   "ik": {
+    "search": {
+     "torso_joint1": [
+      -0.6,
+      1.7
+     ],
+     "torso_joint2": [
+      -2.6,
+      0.5
+     ],
+     "torso_joint3": [
+      -1.2,
+      1.2
+     ],
+     "torso_joint4": [
+      0.0,
+      0.0
+     ]
+    },
+    "arm_joints": [
+     "right_arm_joint1",
+     "right_arm_joint2",
+     "right_arm_joint3",
+     "right_arm_joint4",
+     "right_arm_joint5",
+     "right_arm_joint6",
+     "right_arm_joint7"
+    ],
+    "constraints": [],
+    "seeds": [
+     {
+      "torso_joint1": 0.0,
+      "torso_joint2": 0.0,
+      "torso_joint3": 0.0,
+      "torso_joint4": 0.0,
+      "right_arm_joint1": -1.0,
+      "right_arm_joint2": -0.8,
+      "right_arm_joint3": 0.0,
+      "right_arm_joint4": -1.2,
+      "right_arm_joint5": 0.0,
+      "right_arm_joint6": 0.0,
+      "right_arm_joint7": 0.0
+     },
+     {
+      "torso_joint1": 0.6,
+      "torso_joint2": -1.2,
+      "torso_joint3": 0.6,
+      "torso_joint4": 0.0,
+      "right_arm_joint1": -1.0,
+      "right_arm_joint2": -0.8,
+      "right_arm_joint3": 0.0,
+      "right_arm_joint4": -1.2,
+      "right_arm_joint5": 0.0,
+      "right_arm_joint6": 0.0,
+      "right_arm_joint7": 0.0
+     },
+     {
+      "torso_joint1": 0.0,
+      "torso_joint2": 0.0,
+      "torso_joint3": 0.0,
+      "torso_joint4": 0.0,
+      "right_arm_joint1": -1.4,
+      "right_arm_joint2": -0.2,
+      "right_arm_joint3": 0.0,
+      "right_arm_joint4": -1.0,
+      "right_arm_joint5": 0.0,
+      "right_arm_joint6": 0.0,
+      "right_arm_joint7": 0.0
+     }
+    ],
+    "rest": {
+     "torso_joint1": 0.0,
+     "torso_joint2": 0.0,
+     "torso_joint3": 0.0,
+     "torso_joint4": 0.0,
+     "right_arm_joint1": -1.0,
+     "right_arm_joint2": -0.8,
+     "right_arm_joint3": 0.0,
+     "right_arm_joint4": -1.2,
+     "right_arm_joint5": 0.0,
+     "right_arm_joint6": 0.0,
+     "right_arm_joint7": 0.0
+    },
+    "shoulder_link": "right_arm_link1",
+    "params": {
+     "joint_margin": 0.05
+    }
+   },
+   "grid": "/geniesim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/artifacts/s3_robot/reach_right.npz",
+   "frame": "base_link",
+   "bounds": [
+    [
+     0.0,
+     1.2
+    ],
+    [
+     -0.9,
+     0.9
+    ],
+    [
+     0.0,
+     1.9
+    ]
+   ],
+   "step": 0.04,
+   "approaches": [
+    "top",
+    "side"
+   ],
+   "summary": {
+    "top": {
+     "reachable_points": 16656,
+     "candidate_points": 66384,
+     "fraction_of_candidates": 0.251,
+     "z_range_base": [
+      0.04,
+      1.48
+     ],
+     "counter_slice_z_base": 0.84,
+     "counter_slice_x_range": [
+      0.0,
+      1.2
+     ],
+     "counter_slice_points": 576,
+     "pos_err_mm_median_ok": 0.606935
+    },
+    "side": {
+     "reachable_points": 32122,
+     "candidate_points": 66384,
+     "fraction_of_candidates": 0.484,
+     "z_range_base": [
+      0.04,
+      1.88
+     ],
+     "counter_slice_z_base": 0.84,
+     "counter_slice_x_range": [
+      0.0,
+      1.2
+     ],
+     "counter_slice_points": 791,
+     "pos_err_mm_median_ok": 0.372508
+    }
+   },
+   "keepout": {
+    "keepout_boxes": [],
+    "floor_z": 0.03,
+    "candidates": 66384
+   }
+  },
+  "checks": {
+   "counter_height": {
+    "right": {
+     "all_ok": false,
+     "n_ok": 14,
+     "n": 16,
+     "rows": [
+      {
+       "p": [
+        0.4,
+        0.0,
+        0.85
+       ],
+       "approach": "top",
+       "ok": false,
+       "residual": 0.0434
+      },
+      {
+       "p": [
+        0.4,
+        0.0,
+        0.85
+       ],
+       "approach": "side",
+       "ok": true,
+       "residual": 0.0006
+      },
+      {
+       "p": [
+        0.4,
+        -0.2,
+        0.85
+       ],
+       "approach": "top",
+       "ok": true,
+       "residual": 0.0015
+      },
+      {
+       "p": [
+        0.4,
+        -0.2,
+        0.85
+       ],
+       "approach": "side",
+       "ok": true,
+       "residual": 0.0005
+      },
+      {
+       "p": [
+        0.5,
+        0.0,
+        0.85
+       ],
+       "approach": "top",
+       "ok": false,
+       "residual": 0.033
+      },
+      {
+       "p": [
+        0.5,
+        0.0,
+        0.85
+       ],
+       "approach": "side",
+       "ok": true,
+       "residual": 0.0002
+      },
+      {
+       "p": [
+        0.5,
+        -0.2,
+        0.85
+       ],
+       "approach": "top",
+       "ok": true,
+       "residual": 0.0016
+      },
+      {
+       "p": [
+        0.5,
+        -0.2,
+        0.85
+       ],
+       "approach": "side",
+       "ok": true,
+       "residual": 0.0006
+      },
+      {
+       "p": [
+        0.6,
+        0.0,
+        0.85
+       ],
+       "approach": "top",
+       "ok": true,
+       "residual": 0.0018
+      },
+      {
+       "p": [
+        0.6,
+        0.0,
+        0.85
+       ],
+       "approach": "side",
+       "ok": true,
+       "residual": 0.0001
+      },
+      {
+       "p": [
+        0.6,
+        -0.2,
+        0.85
+       ],
+       "approach": "top",
+       "ok": true,
+       "residual": 0.0022
+      },
+      {
+       "p": [
+        0.6,
+        -0.2,
+        0.85
+       ],
+       "approach": "side",
+       "ok": true,
+       "residual": 0.0006
+      },
+      {
+       "p": [
+        0.7,
+        0.0,
+        0.85
+       ],
+       "approach": "top",
+       "ok": true,
+       "residual": 0.0018
+      },
+      {
+       "p": [
+        0.7,
+        0.0,
+        0.85
+       ],
+       "approach": "side",
+       "ok": true,
+       "residual": 0.0012
+      },
+      {
+       "p": [
+        0.7,
+        -0.2,
+        0.85
+       ],
+       "approach": "top",
+       "ok": true,
+       "residual": 0.002
+      },
+      {
+       "p": [
+        0.7,
+        -0.2,
+        0.85
+       ],
+       "approach": "side",
+       "ok": true,
+       "residual": 0.0004
+      }
+     ]
+    }
+   }
+  }
+ },
+ "control": {
+  "physics_hz": 120.0,
+  "control_hz": 30.0,
+  "physics_step": 120.0,
+  "runner": "evaluate_sim_bmk tools/r1pro/run_episode.py",
+  "interface": "r1pro-bmk/0.1",
+  "actions": [
+   {
+    "name": "q",
+    "joints": [
+     "torso_joint1",
+     "torso_joint2",
+     "torso_joint3",
+     "torso_joint4",
+     "right_arm_joint1",
+     "right_arm_joint2",
+     "right_arm_joint3",
+     "right_arm_joint4",
+     "right_arm_joint5",
+     "right_arm_joint6",
+     "right_arm_joint7",
+     "right_gripper_finger_joint1",
+     "right_gripper_finger_joint2"
+    ],
+    "note": "absolute targets (torso / right arm / hand), rows per control step"
+   },
+   {
+    "name": "base",
+    "dims": [
+     "x",
+     "y",
+     "yaw_deg"
+    ],
+    "frame": "world",
+    "note": "runner rate-limits to 0.6 m/s, 90 deg/s (virtual joints)"
+   },
+   {
+    "name": "hand",
+    "range": [
+     0.0,
+     1.0
+    ],
+    "note": "closure 0 open .. 1 closed, optional grasp_type pinch | power"
+   },
+   {
+    "name": "done"
+   }
+  ],
+  "stance_tolerance": [
+   0.01,
+   2.0
+  ],
+  "body_joints": [
+   "torso_joint1",
+   "torso_joint2",
+   "torso_joint3",
+   "torso_joint4"
+  ],
+  "base_joints": {
+   "x": "base_footprint_x_joint",
+   "y": "base_footprint_y_joint",
+   "yaw": "base_footprint_rz_joint"
+  },
+  "other_arm": {
+   "left_arm_joint1": 0.0,
+   "left_arm_joint2": 1.5,
+   "left_arm_joint4": -1.5
+  },
+  "hand": {
+   "end_effector": "gripper",
+   "grip_joint": "right_gripper_finger_joint1",
+   "open": {
+    "right_gripper_finger_joint1": 0.05,
+    "right_gripper_finger_joint2": 0.05
+   },
+   "closed": {
+    "right_gripper_finger_joint1": 0.0,
+    "right_gripper_finger_joint2": 0.0
+   },
+   "max_width_m": {
+    "power": 0.085
+   },
+   "runner_cfg": "configs/r1pro_gripper.json"
+  },
+  "init_state": {
+   "arms": {
+    "right": {
+     "right_arm_joint1": -1.0,
+     "right_arm_joint2": -0.8,
+     "right_arm_joint3": 0.0,
+     "right_arm_joint4": -1.2,
+     "right_arm_joint5": 0.0,
+     "right_arm_joint6": 0.0,
+     "right_arm_joint7": 0.0
+    },
+    "left": {
+     "left_arm_joint1": 0.0,
+     "left_arm_joint2": 1.5,
+     "left_arm_joint4": -1.5
+    }
+   },
+   "waist": {
+    "torso_joint1": 0.0,
+    "torso_joint2": 0.0,
+    "torso_joint3": 0.0,
+    "torso_joint4": 0.0
+   },
+   "hand": {
+    "right_gripper_finger_joint1": 0.05,
+    "right_gripper_finger_joint2": 0.05
+   },
+   "source": "tools/xrobot/robots/r1pro.json q_rest / other_arm / hand_open"
+  },
+  "platform": "r1pro_gripper",
+  "gripper_command": {
+   "right": {
+    "field": "hand",
+    "open": 0.0,
+    "closed": 1.0
+   }
+  },
+  "base": {
+   "footprint_fb_m": [
+    0.25,
+    0.4,
+    0.34
+   ],
+   "usd_root_z": null
+  }
+ },
+ "cameras": [],
+ "spec_sheet": {
+  "status": "skipped",
+  "reason": "llm unavailable or failed",
+  "fields": {},
+  "footprint_m": [
+   0.25,
+   0.4,
+   0.68
+  ]
+ },
+ "source": {
+  "mobile": "code",
+  "base": "code",
+  "base_height_m": "code",
+  "footprint_radius_m": "code",
+  "arms": "code",
+  "control": "code",
+  "cameras": "default",
+  "reach": "code",
+  "spec_sheet": "default"
+ },
+ "todo": [
+  "fk_check",
+  "spec_sheet"
+ ]
+}

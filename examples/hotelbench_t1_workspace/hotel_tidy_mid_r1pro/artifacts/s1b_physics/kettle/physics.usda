@@ -1,0 +1,191 @@
+#usda 1.0
+(
+    defaultPrim = "kettle"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def "kettle" (
+    prepend apiSchemas = ["PhysicsMassAPI", "PhysxRigidBodyAPI"]
+    prepend references = @../../s1_annotate/kettle/asset.usda@
+)
+{
+    float physics:mass = 0.64324
+    custom bool physxRigidBody:enableCCD = 1
+    custom float physxRigidBody:maxDepenetrationVelocity = 1
+    custom int physxRigidBody:solverPositionIterationCount = 16
+    custom int physxRigidBody:solverVelocityIterationCount = 2
+
+    over "src"
+    {
+        over "Links"
+        {
+            over "power_base"
+            {
+                over "Collisions"
+                {
+                    over "circular_power_base"
+                    {
+                        over "Geom"
+                        {
+                            over "mesh" (
+                                prepend apiSchemas = ["PhysxCollisionAPI"]
+                            )
+                            {
+                                custom float physxCollision:contactOffset = 0.004
+                                custom float physxCollision:restOffset = 0
+                            }
+                        }
+                    }
+
+                    over "base_stacked_seam"
+                    {
+                        over "Geom"
+                        {
+                            over "mesh" (
+                                prepend apiSchemas = ["PhysxCollisionAPI"]
+                            )
+                            {
+                                custom float physxCollision:contactOffset = 0.004
+                                custom float physxCollision:restOffset = 0
+                            }
+                        }
+                    }
+                }
+            }
+
+            over "jug"
+            {
+                over "Collisions"
+                {
+                    over "cream_jug_shell"
+                    {
+                        over "Geom"
+                        {
+                            over "mesh" (
+                                prepend apiSchemas = ["PhysxCollisionAPI"]
+                            )
+                            {
+                                custom float physxCollision:contactOffset = 0.004
+                                custom float physxCollision:restOffset = 0
+                            }
+                        }
+                    }
+
+                    over "jug_lower_dark_seal"
+                    {
+                        over "Geom"
+                        {
+                            over "mesh" (
+                                prepend apiSchemas = ["PhysxCollisionAPI"]
+                            )
+                            {
+                                custom float physxCollision:contactOffset = 0.004
+                                custom float physxCollision:restOffset = 0
+                            }
+                        }
+                    }
+
+                    over "visible_closed_lid"
+                    {
+                        over "Geom"
+                        {
+                            over "mesh" (
+                                prepend apiSchemas = ["PhysxCollisionAPI"]
+                            )
+                            {
+                                custom float physxCollision:contactOffset = 0.004
+                                custom float physxCollision:restOffset = 0
+                            }
+                        }
+                    }
+
+                    over "lid_central_ridge"
+                    {
+                        over "Geom"
+                        {
+                            over "mesh" (
+                                prepend apiSchemas = ["PhysxCollisionAPI"]
+                            )
+                            {
+                                custom float physxCollision:contactOffset = 0.004
+                                custom float physxCollision:restOffset = 0
+                            }
+                        }
+                    }
+
+                    over "rear_handle_with_finger_clearance"
+                    {
+                        over "Geom"
+                        {
+                            over "mesh" (
+                                prepend apiSchemas = ["PhysxCollisionAPI"]
+                            )
+                            {
+                                custom float physxCollision:contactOffset = 0.004
+                                custom float physxCollision:restOffset = 0
+                            }
+                        }
+                    }
+
+                    over "handle_top_thumb_tab"
+                    {
+                        over "Geom"
+                        {
+                            over "mesh" (
+                                prepend apiSchemas = ["PhysxCollisionAPI"]
+                            )
+                            {
+                                custom float physxCollision:contactOffset = 0.004
+                                custom float physxCollision:restOffset = 0
+                            }
+                        }
+                    }
+
+                    over "front_brown_latch"
+                    {
+                        over "Geom"
+                        {
+                            over "mesh" (
+                                prepend apiSchemas = ["PhysxCollisionAPI"]
+                            )
+                            {
+                                custom float physxCollision:contactOffset = 0.004
+                                custom float physxCollision:restOffset = 0
+                            }
+                        }
+                    }
+
+                    over "cream_front_lip"
+                    {
+                        over "Geom"
+                        {
+                            over "mesh" (
+                                prepend apiSchemas = ["PhysxCollisionAPI"]
+                            )
+                            {
+                                custom float physxCollision:contactOffset = 0.004
+                                custom float physxCollision:restOffset = 0
+                            }
+                        }
+                    }
+
+                    over "dark_front_recess"
+                    {
+                        over "Geom"
+                        {
+                            over "mesh" (
+                                prepend apiSchemas = ["PhysxCollisionAPI"]
+                            )
+                            {
+                                custom float physxCollision:contactOffset = 0.004
+                                custom float physxCollision:restOffset = 0
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

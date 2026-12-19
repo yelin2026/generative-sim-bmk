@@ -22,7 +22,7 @@ like plan_mode_prior, so which gate a draw sees depends on the fold progress whe
 eps 0.15, loo 0.8): plc3 -37 % plan-check time (0 of 12 passes skipped), slot -20 % (0 of 6), grs3 -9 % (0 of 5;
 without the leave-one-out check q 0.5 skipped 1 of 5: its features rank passes weakly, time-split AUC 0.67-0.76
 vs 0.96-0.99 for plc3 / slot); grs3 warm-started from another seed stream's 588 labelled draws: -23 % (0 of 5).
-12-08 A/B (mm-dev4b, base / feas_prior side by side, 16 workers each, same seed streams): plc3 12/12 layouts, draw
+12-08 A/B (devbox4b, base / feas_prior side by side, 16 workers each, same seed streams): plc3 12/12 layouts, draw
 CPU -22 %, plan-check time -27 % (333 skips), wall -7 %; slot 6/6, CPU -15 %; grs3 5/6 = base, CPU -11 %; hri
 3 x 6/6, gate never active (+0-1 %). Wall gains are smaller than CPU: the in-order fold window (2 x workers draws
 in flight) waits on slow plan checks while the skipped draws finish early.

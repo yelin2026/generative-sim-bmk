@@ -1,0 +1,665 @@
+{
+ "asset_id": "handbag",
+ "src": "/geniesim_assets/objects/robodojo/rigid/bag/robodojo_bag_00000/Aligned.usda",
+ "usd": "/geniesim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/artifacts/s1_annotate/handbag/asset.usda",
+ "category": "other",
+ "name_zh": "黑色手提包",
+ "aliases": [
+  "black handbag",
+  "handbag"
+ ],
+ "size_m": [
+  0.234498,
+  0.14064,
+  0.24765
+ ],
+ "origin": "center",
+ "bottom_offset_m": 0.123825,
+ "mass_kg": 0.85,
+ "com": [
+  -0.000371,
+  0.001204,
+  -0.034277
+ ],
+ "static_friction": 0.25,
+ "dynamic_friction": 0.25,
+ "restitution": 0.0,
+ "collider": "convex_decomposition",
+ "articulated": false,
+ "joints": [],
+ "grasps": [
+  {
+   "pos": [
+    -0.045676,
+    -0.01207,
+    0.051105
+   ],
+   "approach": [
+    -0.37982,
+    0.018088,
+    -0.924884
+   ],
+   "closing": [
+    0.923837,
+    -0.043995,
+    -0.38025
+   ],
+   "width_m": 0.014929,
+   "kind": "top",
+   "score": 0.8587,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.045676,
+    -0.01207,
+    0.051105
+   ],
+   "approach": [
+    0.047568,
+    0.998868,
+    -0.0
+   ],
+   "closing": [
+    0.923837,
+    -0.043995,
+    -0.38025
+   ],
+   "width_m": 0.014929,
+   "kind": "pinch",
+   "score": 0.8587,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.047409,
+    0.025008,
+    0.021521
+   ],
+   "approach": [
+    -0.29481,
+    -0.479498,
+    -0.82654
+   ],
+   "closing": [
+    0.432905,
+    0.704104,
+    -0.562878
+   ],
+   "width_m": 0.024015,
+   "kind": "top",
+   "score": 0.8547,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.047409,
+    0.025008,
+    0.021521
+   ],
+   "approach": [
+    -0.851869,
+    0.523756,
+    -0.0
+   ],
+   "closing": [
+    0.432905,
+    0.704104,
+    -0.562878
+   ],
+   "width_m": 0.024015,
+   "kind": "pinch",
+   "score": 0.8547,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.040435,
+    -0.009878,
+    0.083334
+   ],
+   "approach": [
+    -0.349618,
+    -0.055195,
+    -0.935265
+   ],
+   "closing": [
+    -0.923824,
+    -0.145845,
+    0.353948
+   ],
+   "width_m": 0.010137,
+   "kind": "top",
+   "score": 0.8424,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.040435,
+    -0.009878,
+    0.083334
+   ],
+   "approach": [
+    -0.15594,
+    0.987767,
+    0.0
+   ],
+   "closing": [
+    -0.923824,
+    -0.145845,
+    0.353948
+   ],
+   "width_m": 0.010137,
+   "kind": "pinch",
+   "score": 0.8424,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.043371,
+    0.015416,
+    0.053679
+   ],
+   "approach": [
+    -0.085508,
+    0.125751,
+    -0.98837
+   ],
+   "closing": [
+    0.55576,
+    -0.817316,
+    -0.152069
+   ],
+   "width_m": 0.016029,
+   "kind": "top",
+   "score": 0.8061,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.043371,
+    0.015416,
+    0.053679
+   ],
+   "approach": [
+    0.826934,
+    0.5623,
+    -0.0
+   ],
+   "closing": [
+    0.55576,
+    -0.817316,
+    -0.152069
+   ],
+   "width_m": 0.016029,
+   "kind": "pinch",
+   "score": 0.8061,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.034661,
+    -0.007345,
+    0.097918
+   ],
+   "approach": [
+    -0.035071,
+    0.147111,
+    -0.988498
+   ],
+   "closing": [
+    -0.229233,
+    0.961551,
+    0.151233
+   ],
+   "width_m": 0.023935,
+   "kind": "top",
+   "score": 0.7904,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.034661,
+    -0.007345,
+    0.097918
+   ],
+   "approach": [
+    0.97274,
+    0.2319,
+    -0.0
+   ],
+   "closing": [
+    -0.229233,
+    0.961551,
+    0.151233
+   ],
+   "width_m": 0.023935,
+   "kind": "pinch",
+   "score": 0.7904,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.044554,
+    0.011988,
+    0.065429
+   ],
+   "approach": [
+    -0.179391,
+    0.042539,
+    -0.982858
+   ],
+   "closing": [
+    0.956338,
+    -0.226776,
+    -0.184365
+   ],
+   "width_m": 0.011424,
+   "kind": "top",
+   "score": 0.7815,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.044554,
+    0.011988,
+    0.065429
+   ],
+   "approach": [
+    -0.230731,
+    -0.973018,
+    0.0
+   ],
+   "closing": [
+    0.956338,
+    -0.226776,
+    -0.184365
+   ],
+   "width_m": 0.011424,
+   "kind": "pinch",
+   "score": 0.7815,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.051827,
+    0.002733,
+    0.042859
+   ],
+   "approach": [
+    0.039905,
+    -0.267307,
+    -0.962785
+   ],
+   "closing": [
+    -0.142153,
+    0.952233,
+    -0.270269
+   ],
+   "width_m": 0.034443,
+   "kind": "top",
+   "score": 0.7515,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.051827,
+    0.002733,
+    0.042859
+   ],
+   "approach": [
+    -0.98904,
+    -0.147647,
+    0.0
+   ],
+   "closing": [
+    -0.142153,
+    0.952233,
+    -0.270269
+   ],
+   "width_m": 0.034443,
+   "kind": "pinch",
+   "score": 0.7515,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.046731,
+    -0.011287,
+    0.06428
+   ],
+   "approach": [
+    -0.047888,
+    0.001236,
+    -0.998852
+   ],
+   "closing": [
+    0.998519,
+    -0.025774,
+    -0.047904
+   ],
+   "width_m": 0.011574,
+   "kind": "top",
+   "score": 0.7336,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.046731,
+    -0.011287,
+    0.06428
+   ],
+   "approach": [
+    0.025804,
+    0.999667,
+    -0.0
+   ],
+   "closing": [
+    0.998519,
+    -0.025774,
+    -0.047904
+   ],
+   "width_m": 0.011574,
+   "kind": "pinch",
+   "score": 0.7336,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.050488,
+    -0.009083,
+    0.066364
+   ],
+   "approach": [
+    -0.924182,
+    0.381952,
+    0.0
+   ],
+   "closing": [
+    -0.381188,
+    -0.922334,
+    -0.06321
+   ],
+   "width_m": 0.025612,
+   "kind": "pinch",
+   "score": 0.7153,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.001294,
+    -0.008199,
+    0.115789
+   ],
+   "approach": [
+    -0.00314,
+    0.353004,
+    -0.935617
+   ],
+   "closing": [
+    -0.008322,
+    0.93558,
+    0.353018
+   ],
+   "width_m": 0.02334,
+   "kind": "top",
+   "score": 0.7115,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.001294,
+    -0.008199,
+    0.115789
+   ],
+   "approach": [
+    0.99996,
+    0.008895,
+    -0.0
+   ],
+   "closing": [
+    -0.008322,
+    0.93558,
+    0.353018
+   ],
+   "width_m": 0.02334,
+   "kind": "pinch",
+   "score": 0.7115,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.046179,
+    0.011374,
+    0.069632
+   ],
+   "approach": [
+    0.175576,
+    -0.024256,
+    -0.984167
+   ],
+   "closing": [
+    -0.974908,
+    0.134682,
+    -0.177243
+   ],
+   "width_m": 0.010586,
+   "kind": "top",
+   "score": 0.6887,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.046179,
+    0.011374,
+    0.069632
+   ],
+   "approach": [
+    -0.136849,
+    -0.990592,
+    0.0
+   ],
+   "closing": [
+    -0.974908,
+    0.134682,
+    -0.177243
+   ],
+   "width_m": 0.010586,
+   "kind": "pinch",
+   "score": 0.6887,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.048115,
+    0.011275,
+    0.049583
+   ],
+   "approach": [
+    -0.362493,
+    -0.107082,
+    -0.925815
+   ],
+   "closing": [
+    -0.887885,
+    -0.262284,
+    0.377978
+   ],
+   "width_m": 0.016094,
+   "kind": "top",
+   "score": 0.6287,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.048115,
+    0.011275,
+    0.049583
+   ],
+   "approach": [
+    -0.283301,
+    0.959031,
+    0.0
+   ],
+   "closing": [
+    -0.887885,
+    -0.262284,
+    0.377978
+   ],
+   "width_m": 0.016094,
+   "kind": "pinch",
+   "score": 0.6287,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.044577,
+    0.010345,
+    0.071591
+   ],
+   "approach": [
+    0.60211,
+    0.798413,
+    -0.0
+   ],
+   "closing": [
+    -0.788415,
+    0.59457,
+    0.157761
+   ],
+   "width_m": 0.010632,
+   "kind": "pinch",
+   "score": 0.6122,
+   "source": "code"
+  }
+ ],
+ "stable_poses": [
+  [
+   0.997333,
+   0.07299,
+   0.0,
+   0.0,
+   0.018399,
+   -0.251405,
+   0.967707,
+   0.0,
+   0.070633,
+   -0.965126,
+   -0.252078,
+   0.05196,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  [
+   -0.999893,
+   -0.0146,
+   0.0,
+   0.0,
+   -0.004202,
+   0.287791,
+   0.957684,
+   0.0,
+   -0.013982,
+   0.957582,
+   -0.287821,
+   0.051157,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  [
+   0.994707,
+   -0.102754,
+   0.0,
+   0.0,
+   0.102754,
+   0.994707,
+   0.000156,
+   0.0,
+   -1.6e-05,
+   -0.000155,
+   1.0,
+   0.123821,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ]
+ ],
+ "container_inner": null,
+ "source": {
+  "up_axis": "provided",
+  "units": "provided",
+  "format": "provided",
+  "size_m": "code",
+  "origin": "provided",
+  "bottom_offset_m": "code",
+  "rigid_body": "provided",
+  "mass_kg": "provided",
+  "collider": "provided",
+  "static_friction": "provided",
+  "dynamic_friction": "provided",
+  "restitution": "provided",
+  "category": "provided",
+  "aliases": "provided",
+  "name_zh": "provided",
+  "com": "code",
+  "grasps": "code",
+  "gripper_width": "robot_card",
+  "stable_poses": "code",
+  "phys": "default"
+ },
+ "notes": [
+  "keep_colliders: provided colliders kept (no cavity boxes)",
+  "physics material /handbag/src/RoboDojoPhysicsMaterial",
+  "s1: provided ['aliases', 'category', 'dynamic_friction', 'mass_kg', 'name_zh', 'static_friction']"
+ ],
+ "phys": {
+  "source": "default",
+  "votes": 1,
+  "material": "plastic",
+  "material_agreement": 1.0,
+  "material_votes": {
+   "plastic": 1
+  },
+  "structure": "solid",
+  "structure_agreement": 1.0,
+  "structure_votes": {
+   "solid": 1
+  },
+  "fill_fraction": 0.9,
+  "fill_sd": 0.0,
+  "volume_m3": 0.003922,
+  "area_m2": 0.138493,
+  "mass_kg": {
+   "lo": 3.5298,
+   "nominal": 4.1181,
+   "hi": 5.4908,
+   "per_vote": [
+    4.1181
+   ],
+   "cv": 0.0,
+   "rel_range": 0.476
+  },
+  "static_friction": {
+   "lo": 0.3,
+   "nominal": 0.5,
+   "hi": 0.6
+  },
+  "dynamic_friction": {
+   "lo": 0.24,
+   "nominal": 0.4,
+   "hi": 0.48
+  },
+  "restitution": {
+   "lo": 0.0,
+   "nominal": 0.05,
+   "hi": 0.15
+  },
+  "uncertain": false,
+  "volume_how": "convex_hull"
+ }
+}

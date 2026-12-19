@@ -1,0 +1,10 @@
+{
+ "status": "skipped",
+ "reason": "llm unavailable or failed",
+ "fields": {},
+ "footprint_m": [
+  0.25,
+  0.4,
+  0.68
+ ]
+}

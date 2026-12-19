@@ -30,13 +30,13 @@ import numpy as np
 
 _GENIE_POUR = ("source/geniesim_benchmark/src/geniesim_benchmark/benchmark/config/llm_task/"
                "pour_50ml_into_graduated_cylinder_g2_omnipicker/0/scene.usda")
-# genie's pour scene: yelin's workstation checkout, else this repo's genie copy, else the geniesim image (/workspace);
+# genie's pour scene: the workstation checkout, else this repo's genie copy, else the geniesim image (/workspace);
 # BMKGEN_GENIE_POUR_TPL overrides (12-15: on a Merlin job only the repo copy exists)
 GENIE_TPL = os.environ.get("BMKGEN_GENIE_POUR_TPL") or next(
-    (str(q) for q in (Path("/home/yelin/codes/genie_sim") / _GENIE_POUR,
+    (str(q) for q in (Path("/data/genie_sim") / _GENIE_POUR,
                       Path(__file__).resolve().parents[1] / "evaluate_sim_bmk/genie_sim_maxinsights" / _GENIE_POUR,
                       Path("/workspace") / _GENIE_POUR) if q.exists()),
-    str(Path("/home/yelin/codes/genie_sim") / _GENIE_POUR))
+    str(Path("/data/genie_sim") / _GENIE_POUR))
 FLUID_WALL_T = 0.004        # wall box radial thickness (m)
 FLUID_WALL_GAP = 0.0005     # wall inner face this far outside the fillable radius
 FLUID_SEGS = 24

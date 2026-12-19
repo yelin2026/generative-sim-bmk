@@ -117,9 +117,9 @@ def main():
     ap.add_argument("--short", type=float, default=0.22, help="short side to hold while the height varies")
     ap.add_argument("--heights", default="0.06,0.09,0.12,0.16,0.20")
     ap.add_argument("--work", default="/tmp/asset_envelope")
-    ap.add_argument("--mirror", default="/home/yelin/codes/genie_sim_assets/objects/bmkgen_envelope")
+    ap.add_argument("--mirror", default="/data/genie_sim_assets/objects/bmkgen_envelope")
     ap.add_argument("--remote-mirror",
-                    default="mm-dev8:/mnt/training/robot_learning/users/yelin/sim/genie_sim_assets/objects/bmkgen_envelope")
+                    default="devbox8:/shared/sim/genie_sim_assets/objects/bmkgen_envelope")
     ap.add_argument("--name", default="envelope_probe")
     ap.add_argument("--out-tpl", default="{assets_root}/bmkgen_out/envelope_probe")
     a = ap.parse_args()

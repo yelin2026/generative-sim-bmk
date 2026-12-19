@@ -1,0 +1,507 @@
+{
+ "s0_ingest": {
+  "status": "ok",
+  "result": {
+   "ok": true,
+   "assets": {
+    "small_white_cup": {
+     "size_m": [
+      0.111,
+      0.0868,
+      0.0616
+     ],
+     "mass_kg": 0.194,
+     "collider": "convex_decomposition",
+     "articulated": false
+    },
+    "mineral_water": {
+     "size_m": [
+      0.0663,
+      0.0663,
+      0.2286
+     ],
+     "mass_kg": 0.573,
+     "collider": "sdf",
+     "articulated": false
+    },
+    "handbag": {
+     "size_m": [
+      0.2345,
+      0.1406,
+      0.2476
+     ],
+     "mass_kg": 0.85,
+     "collider": "convex_decomposition",
+     "articulated": false
+    },
+    "kettle": {
+     "size_m": [
+      0.1637,
+      0.2604,
+      0.193
+     ],
+     "mass_kg": 0.643,
+     "collider": "convex_decomposition",
+     "articulated": false
+    },
+    "tissue_box": {
+     "size_m": [
+      0.157,
+      0.117,
+      0.1294
+     ],
+     "mass_kg": 0.272,
+     "collider": "sdf",
+     "articulated": false
+    }
+   },
+   "failed": []
+  },
+  "in_hash": "c06f50786dce30ce",
+  "out_hash": "40044774261a915d",
+  "sec": 0.0
+ },
+ "s3_robot": {
+  "status": "ok",
+  "result": {
+   "ok": true,
+   "profile": "r1pro",
+   "fk_check": {
+    "ok": null,
+    "reason": "R1 Pro URDF (OmniGibson r1pro_original_mirror) + the gripper TCP; xrobot replays track it to 0.3 cm in Isaac"
+   },
+   "grippers": {
+    "right": 0.095
+   },
+   "base_height_m": 0.0,
+   "footprint": null,
+   "reach": {
+    "right": {
+     "top": {
+      "reachable_points": 16656,
+      "fraction_of_candidates": 0.251,
+      "counter_slice_x_range": [
+       0.0,
+       1.2
+      ]
+     },
+     "side": {
+      "reachable_points": 32122,
+      "fraction_of_candidates": 0.484,
+      "counter_slice_x_range": [
+       0.0,
+       1.2
+      ]
+     }
+    }
+   },
+   "counter_checks": {
+    "right": "14/16"
+   },
+   "spec_sheet": "skipped",
+   "todo": 2,
+   "png_slices": 48,
+   "sec_reach": 0.0,
+   "sec": 3.3
+  },
+  "in_hash": "4f8db01d855abd5d",
+  "out_hash": "dcb20194ba12903e",
+  "sec": 0.0
+ },
+ "s1_annotate": {
+  "status": "ok",
+  "result": {
+   "ok": true,
+   "assets": {
+    "small_white_cup": {
+     "category": "cup",
+     "name_zh": "\u767d\u8272\u5c0f\u5496\u5561\u676f",
+     "mass_kg": 0.194,
+     "mass_range": [
+      0.18665,
+      0.20221
+     ],
+     "mu_range": [
+      0.2625,
+      0.525
+     ],
+     "mass_estimate": [
+      0.19857,
+      0.21512
+     ],
+     "material": "glass",
+     "agreement": 1.0,
+     "grasps": 10,
+     "min_grasp_w": 0.0161,
+     "container": false
+    },
+    "mineral_water": {
+     "category": "bottle",
+     "name_zh": "\u77ff\u6cc9\u6c34",
+     "mass_kg": 0.573,
+     "mass_range": [
+      0.49479,
+      0.66005
+     ],
+     "mu_range": [
+      0.3,
+      0.6
+     ],
+     "mass_estimate": [
+      0.53945,
+      0.71963
+     ],
+     "material": "plastic",
+     "agreement": 1.0,
+     "grasps": 24,
+     "min_grasp_w": 0.0542,
+     "container": false
+    },
+    "handbag": {
+     "category": "other",
+     "name_zh": "\u9ed1\u8272\u624b\u63d0\u5305",
+     "mass_kg": 0.85,
+     "mass_range": [
+      0.72857,
+      1.13333
+     ],
+     "mu_range": [
+      0.15,
+      0.3
+     ],
+     "mass_estimate": [
+      3.5298,
+      5.4908
+     ],
+     "material": "plastic",
+     "agreement": 1.0,
+     "grasps": 24,
+     "min_grasp_w": 0.0101,
+     "container": false
+    },
+    "kettle": {
+     "category": "appliance",
+     "name_zh": "\u70e7\u6c34\u58f6",
+     "mass_kg": 0.643,
+     "mass_range": [
+      0.17368,
+      1.77853
+     ],
+     "mu_range": [
+      0.3125,
+      0.75
+     ],
+     "mass_estimate": [
+      0.04158,
+      0.42578
+     ],
+     "material": "metal",
+     "agreement": 1.0,
+     "grasps": 24,
+     "min_grasp_w": 0.0114,
+     "container": false
+    },
+    "tissue_box": {
+     "category": "box",
+     "name_zh": "\u7eb8\u5dfe\u76d2",
+     "mass_kg": 0.093,
+     "mass_range": [
+      0.06625,
+      0.11924
+     ],
+     "mu_range": [
+      0.33333,
+      0.58333
+     ],
+     "mass_estimate": [
+      0.06625,
+      0.11924
+     ],
+     "material": "paper",
+     "agreement": 1.0,
+     "grasps": 12,
+     "min_grasp_w": 0.0395,
+     "container": false
+    }
+   },
+   "failed": [],
+   "gripper_max_width_m": 0.095,
+   "gripper_source": "robot_card",
+   "llm_votes": 3
+  },
+  "in_hash": "27fcae7b127d0c70",
+  "out_hash": "267d0608dfe44004",
+  "sec": 0.0
+ },
+ "s1b_physics": {
+  "status": "ok",
+  "result": {
+   "ok": true,
+   "assets": {
+    "small_white_cup": {
+     "values": {
+      "mass_kg": 0.1944,
+      "static_friction": 0.42,
+      "dynamic_friction": 0.34,
+      "restitution": 0.06
+     },
+     "ranges": {
+      "mass_kg": [
+       0.18666,
+       0.20221
+      ],
+      "static_friction": [
+       0.2625,
+       0.525
+      ],
+      "dynamic_friction": [
+       0.2125,
+       0.425
+      ],
+      "restitution": [
+       0.0,
+       0.15
+      ]
+     },
+     "solver": "small_rigid",
+     "range_pass": {
+      "lo": true,
+      "hi": true
+     },
+     "tests": {
+      "settle": true,
+      "incline": true
+     },
+     "rounds": 1,
+     "adjusted": [],
+     "verified": true
+    },
+    "mineral_water": {
+     "values": {
+      "mass_kg": 0.5735,
+      "static_friction": 0.5,
+      "dynamic_friction": 0.35,
+      "restitution": 0.03
+     },
+     "ranges": {
+      "mass_kg": [
+       0.49479,
+       0.57349
+      ],
+      "static_friction": [
+       0.3,
+       0.5
+      ],
+      "dynamic_friction": [
+       0.21,
+       0.35
+      ],
+      "restitution": [
+       0.0,
+       0.03
+      ]
+     },
+     "solver": "small_rigid",
+     "range_pass": {
+      "lo": true,
+      "hi": false
+     },
+     "tests": {
+      "settle": false,
+      "incline": true
+     },
+     "rounds": 1,
+     "adjusted": [
+      "mass_kg"
+     ],
+     "verified": false
+    },
+    "handbag": {
+     "values": {
+      "mass_kg": 0.85,
+      "static_friction": 0.25,
+      "dynamic_friction": 0.25,
+      "restitution": 0.0
+     },
+     "ranges": {
+      "mass_kg": [
+       0.72857,
+       1.13333
+      ],
+      "static_friction": [
+       0.15,
+       0.3
+      ],
+      "dynamic_friction": [
+       0.15,
+       0.3
+      ],
+      "restitution": [
+       0.0,
+       0.15
+      ]
+     },
+     "solver": "small_rigid",
+     "range_pass": {
+      "lo": true,
+      "hi": true
+     },
+     "tests": {
+      "settle": true,
+      "incline": true
+     },
+     "rounds": 1,
+     "adjusted": [],
+     "verified": true
+    },
+    "kettle": {
+     "values": {
+      "mass_kg": 0.6432,
+      "static_friction": 0.5,
+      "dynamic_friction": 0.35,
+      "restitution": 0.02
+     },
+     "ranges": {
+      "mass_kg": [
+       0.17368,
+       1.77853
+      ],
+      "static_friction": [
+       0.3125,
+       0.75
+      ],
+      "dynamic_friction": [
+       0.21875,
+       0.525
+      ],
+      "restitution": [
+       0.0,
+       0.15
+      ]
+     },
+     "solver": "small_rigid",
+     "range_pass": {
+      "lo": true,
+      "hi": true
+     },
+     "tests": {
+      "settle": true,
+      "incline": false
+     },
+     "rounds": 1,
+     "adjusted": [
+      "mass_kg"
+     ],
+     "verified": false
+    },
+    "tissue_box": {
+     "values": {
+      "static_friction": 0.5,
+      "dynamic_friction": 0.35,
+      "restitution": 0.02,
+      "mass_kg": 0.0927
+     },
+     "ranges": {
+      "static_friction": [
+       0.33333,
+       0.58333
+      ],
+      "dynamic_friction": [
+       0.23333,
+       0.40833
+      ],
+      "restitution": [
+       0.0,
+       0.15
+      ],
+      "mass_kg": [
+       0.06625,
+       0.11924
+      ]
+     },
+     "solver": "small_rigid",
+     "range_pass": {
+      "lo": true,
+      "hi": true
+     },
+     "tests": {
+      "settle": true,
+      "incline": true
+     },
+     "rounds": 1,
+     "adjusted": [],
+     "verified": true
+    }
+   },
+   "failed": [],
+   "review": [
+    "s1b.kettle.incline",
+    "s1b.mineral_water.range_hi",
+    "s1b.mineral_water.settle"
+   ],
+   "sim_sec": 106.4,
+   "physics_hz": 120.0,
+   "base_mode": "free_base"
+  },
+  "in_hash": "856715aec4ffc89b",
+  "out_hash": "7c8cd6ead357611a",
+  "sec": 0.0
+ },
+ "s2_scene": {
+  "in_hash": "d8dd77c8b9155e1a",
+  "out_hash": "640277dc19b7e476",
+  "status": "provided",
+  "sec": 0.0
+ },
+ "s4_tasks": {
+  "status": "ok",
+  "result": {
+   "ok": true,
+   "candidates": 1,
+   "tasks": 1,
+   "mobile": 1,
+   "by_template": {
+    "tidy_chain": 1
+   },
+   "language": "project",
+   "skipped": []
+  },
+  "in_hash": "90e1fed2a51885b2",
+  "out_hash": "572df650ebb79108",
+  "sec": 0.1
+ },
+ "s5_layout": {
+  "status": "ok",
+  "result": {
+   "ok": true,
+   "kept": 1,
+   "dropped": 0,
+   "accepted": {
+    "hotel_tidy_mid": 3
+   },
+   "negative_controls": []
+  },
+  "sim_version": "8d5ce6d459e6",
+  "in_hash": "6af15e3fb5776743",
+  "out_hash": "a4862c39a4d7502d",
+  "sec": 1.3
+ },
+ "s6_build": {
+  "status": "ok",
+  "result": {
+   "ok": true,
+   "r1pro_tasks": 3,
+   "failed": {},
+   "no_plan": [],
+   "tasks": [
+    "bmkgen_hotel_tidy_mid_r1pro_hotel_tidy_mid_l0",
+    "bmkgen_hotel_tidy_mid_r1pro_hotel_tidy_mid_l1",
+    "bmkgen_hotel_tidy_mid_r1pro_hotel_tidy_mid_l2"
+   ]
+  },
+  "sim_version": "8d5ce6d459e6",
+  "in_hash": "2754f0e13e016a3d",
+  "out_hash": "b137ad2eb162315b",
+  "sec": 0.1
+ }
+}

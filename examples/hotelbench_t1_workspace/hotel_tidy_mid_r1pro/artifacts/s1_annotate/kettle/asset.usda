@@ -1,0 +1,15 @@
+#usda 1.0
+(
+    defaultPrim = "kettle"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def "kettle" (
+    prepend apiSchemas = ["PhysicsMassAPI"]
+    prepend references = @../../s0_ingest/kettle/asset.usda@
+)
+{
+    point3f physics:centerOfMass = (0.0149758775, 0.011881042, 0.0588824)
+}
+

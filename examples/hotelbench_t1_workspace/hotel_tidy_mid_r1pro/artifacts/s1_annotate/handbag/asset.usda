@@ -1,0 +1,15 @@
+#usda 1.0
+(
+    defaultPrim = "handbag"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def "handbag" (
+    prepend apiSchemas = ["PhysicsMassAPI"]
+    prepend references = @../../s0_ingest/handbag/asset.usda@
+)
+{
+    point3f physics:centerOfMass = (-0.00037059607, 0.0012035662, -0.034276783)
+}
+

@@ -390,7 +390,7 @@ def build(project_path: str, select: str = "passed", variants: bool = False, des
         "reference_solution": "off" if base and all((x["ref"] or {}).get("reference") == "off" for x in base) else
                               ("mixed" if any((x["ref"] or {}).get("reference") == "off" for x in base) else "all"),
         "platform": sorted({x["platform"] for x in entries}), "gripper_force": gf,
-        "generator": {"repo": "https://github.com/yelin2026/generative-sim-bmk", "commit": _code_version(REPO)},
+        "generator": {"repo": "generative-sim-bmk", "commit": _code_version(REPO)},
         "sim_version": sv.get("id") or sv, "requires": sorted(clo.outside), "ships_mdl": shipped_mdl,
         "genie_registry": [{"file": REGISTRY_REL, "block": "genie_sim_registry/robot_init_states.block.py",
                             "begin": begin, "end": end}],

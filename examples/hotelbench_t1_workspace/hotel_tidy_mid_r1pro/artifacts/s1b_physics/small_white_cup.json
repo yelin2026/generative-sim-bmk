@@ -1,0 +1,257 @@
+{
+ "asset_id": "small_white_cup",
+ "params": {
+  "mass_kg": {
+   "value": 0.19444,
+   "source": "provided",
+   "code": null,
+   "llm": null,
+   "provided": 0.194436,
+   "bounds": [
+    0.19444,
+    0.19444
+   ],
+   "range": [
+    0.18666,
+    0.20221
+   ],
+   "initial": 0.19444
+  },
+  "static_friction": {
+   "value": 0.42,
+   "source": "provided",
+   "code": null,
+   "llm": null,
+   "provided": 0.42,
+   "bounds": [
+    0.42,
+    0.42
+   ],
+   "range": [
+    0.2625,
+    0.525
+   ],
+   "initial": 0.42
+  },
+  "dynamic_friction": {
+   "value": 0.34,
+   "source": "provided",
+   "code": null,
+   "llm": null,
+   "provided": 0.34,
+   "bounds": [
+    0.34,
+    0.34
+   ],
+   "range": [
+    0.2125,
+    0.425
+   ],
+   "initial": 0.34
+  },
+  "restitution": {
+   "value": 0.06,
+   "source": "provided",
+   "code": null,
+   "llm": null,
+   "provided": 0.06,
+   "bounds": [
+    0.06,
+    0.06
+   ],
+   "range": [
+    0.0,
+    0.15
+   ],
+   "initial": 0.06
+  }
+ },
+ "tests": {
+  "settle": {
+   "speed_end": 0.0024,
+   "ang_speed_end": 0.0001,
+   "jitter_mm": 0.0,
+   "penetration_mm": 0.0,
+   "tilt_deg": 0.0,
+   "support": "table",
+   "pass": true,
+   "sec": 0.5
+  },
+  "incline": {
+   "mu_static": 0.42,
+   "expected_deg": 22.78,
+   "event": {
+    "angle_deg": 20.02,
+    "rot_deg": 1.2,
+    "mode": "slide"
+   },
+   "mu_effective": 0.364,
+   "mu_dynamic": 0.34,
+   "pass": true,
+   "sec": 0.9
+  }
+ },
+ "rounds": [
+  {
+   "round": 0,
+   "values": {
+    "mass_kg": 0.19444,
+    "static_friction": 0.42,
+    "dynamic_friction": 0.34,
+    "restitution": 0.06
+   },
+   "tests": {
+    "settle": {
+     "speed_end": 0.0024,
+     "ang_speed_end": 0.0001,
+     "jitter_mm": 0.0,
+     "penetration_mm": 0.0,
+     "tilt_deg": 0.0,
+     "support": "table",
+     "pass": true,
+     "sec": 0.5
+    },
+    "incline": {
+     "mu_static": 0.42,
+     "expected_deg": 22.78,
+     "event": {
+      "angle_deg": 20.02,
+      "rot_deg": 1.2,
+      "mode": "slide"
+     },
+     "mu_effective": 0.364,
+     "mu_dynamic": 0.34,
+     "pass": true,
+     "sec": 0.9
+    }
+   }
+  }
+ ],
+ "calibrated": true,
+ "provided": {
+  "tests_skipped": false,
+  "usd": false
+ },
+ "solver": {
+  "class": "small_rigid",
+  "pos_iters": 64,
+  "vel_iters": 1,
+  "ccd": true,
+  "max_depenetration": 1.0,
+  "contact_offset": 0.004,
+  "rest_offset": 0.0
+ },
+ "range_tests": {
+  "sides": {
+   "lo": {
+    "pass": true,
+    "narrowed": 0,
+    "values": {
+     "mass_kg": 0.18666,
+     "static_friction": 0.2625,
+     "dynamic_friction": 0.2125,
+     "restitution": 0.0
+    },
+    "tests_short": {
+     "settle": {
+      "pass": true
+     }
+    }
+   },
+   "hi": {
+    "pass": true,
+    "narrowed": 0,
+    "values": {
+     "mass_kg": 0.20221,
+     "static_friction": 0.525,
+     "dynamic_friction": 0.425,
+     "restitution": 0.15
+    },
+    "tests_short": {
+     "settle": {
+      "pass": true
+     }
+    }
+   }
+  },
+  "final": {
+   "mass_kg": [
+    0.18666,
+    0.20221
+   ],
+   "static_friction": [
+    0.2625,
+    0.525
+   ],
+   "dynamic_friction": [
+    0.2125,
+    0.425
+   ],
+   "restitution": [
+    0.0,
+    0.15
+   ]
+  },
+  "grasps": 0,
+  "sec": 1.2
+ },
+ "physics_hz": 120.0,
+ "base_mode": "free_base",
+ "estimate_s1": {
+  "source": "default",
+  "votes": 1,
+  "material": "glass",
+  "material_agreement": 1.0,
+  "material_votes": {
+   "glass": 1
+  },
+  "structure": "hollow_empty",
+  "structure_agreement": 1.0,
+  "structure_votes": {
+   "hollow_empty": 1
+  },
+  "fill_fraction": 0.9,
+  "fill_sd": 0.0,
+  "volume_m3": 8.3e-05,
+  "area_m2": 0.028443,
+  "mass_kg": {
+   "lo": 0.19857,
+   "nominal": 0.20685,
+   "hi": 0.21512,
+   "per_vote": [
+    0.20685
+   ],
+   "cv": 0.0,
+   "rel_range": 0.08
+  },
+  "static_friction": {
+   "lo": 0.25,
+   "nominal": 0.4,
+   "hi": 0.5
+  },
+  "dynamic_friction": {
+   "lo": 0.1875,
+   "nominal": 0.3,
+   "hi": 0.375
+  },
+  "restitution": {
+   "lo": 0.0,
+   "nominal": 0.05,
+   "hi": 0.15
+  },
+  "uncertain": false,
+  "volume_how": "watertight"
+ },
+ "adjusted": [],
+ "usd": "/geniesim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/artifacts/s1b_physics/small_white_cup/physics.usda",
+ "used_by_tasks": true,
+ "volume_m3": 8.273874779435677e-05,
+ "volume_how": "watertight",
+ "density_kg_m3": 2350.047652198839,
+ "mass_per_bbox_kg_m3": 327.61380687647966,
+ "plausibility": {},
+ "llm": null,
+ "levers_m": {},
+ "notes": [],
+ "wheeled": false
+}

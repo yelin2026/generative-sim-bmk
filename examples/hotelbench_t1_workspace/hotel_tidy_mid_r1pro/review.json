@@ -1,0 +1,160 @@
+[
+ {
+  "id": "s1.tissue_box.mass",
+  "stage": "s1_annotate",
+  "question": "tissue_box: mass 0.093 kg = hollow_empty paper (100% of 1 answers; default), convex_hull volume 1.92 L, range 0.066-0.119 kg; USD authored 0.272 kg is outside the estimate x/÷ 1.5",
+  "proposed": 0.0927,
+  "source": "code",
+  "evidence": {
+   "volume_m3": 0.0019197952566439946,
+   "how": "convex_hull",
+   "estimate": {
+    "lo": 0.06625,
+    "nominal": 0.09274,
+    "hi": 0.11924,
+    "per_vote": [
+     0.09274
+    ],
+    "cv": 0.0,
+    "rel_range": 0.571
+   },
+   "authored": 0.272442
+  },
+  "blocking": false,
+  "decision": null,
+  "value": null,
+  "note": ""
+ },
+ {
+  "id": "s1b.kettle.incline",
+  "stage": "s1b_physics",
+  "question": "kettle: physics test incline still fails after 0 calibration round(s) (parameters at their bounds or none responsible)",
+  "proposed": null,
+  "source": "code",
+  "evidence": {
+   "result": {
+    "mu_static": 0.5,
+    "expected_deg": 26.57,
+    "event": {
+     "angle_deg": 40.8,
+     "rot_deg": 4.7,
+     "mode": "slide"
+    },
+    "mu_effective": 0.863,
+    "mu_dynamic": 0.35,
+    "pass": false,
+    "sec": 1.2
+   },
+   "values": {
+    "mass_kg": 0.64324,
+    "static_friction": 0.5,
+    "dynamic_friction": 0.35,
+    "restitution": 0.02
+   }
+  },
+  "blocking": true,
+  "decision": null,
+  "value": null,
+  "note": ""
+ },
+ {
+  "id": "s1b.mineral_water.range_hi",
+  "stage": "s1b_physics",
+  "question": "mineral_water: tests ['settle'] fail at the hi corner of the parameter ranges even after narrowing 2 times; that side is fixed to the nominal value",
+  "proposed": null,
+  "source": "code",
+  "evidence": {
+   "corner": {
+    "mass_kg": 0.59513,
+    "static_friction": 0.525,
+    "dynamic_friction": 0.3675,
+    "restitution": 0.06
+   },
+   "tests": {
+    "settle": {
+     "pass": false
+    }
+   }
+  },
+  "blocking": false,
+  "decision": null,
+  "value": null,
+  "note": ""
+ },
+ {
+  "id": "s1b.mineral_water.settle",
+  "stage": "s1b_physics",
+  "question": "mineral_water: physics test settle still fails after 0 calibration round(s) (parameters at their bounds or none responsible)",
+  "proposed": null,
+  "source": "code",
+  "evidence": {
+   "result": {
+    "speed_end": 0.0986,
+    "ang_speed_end": 1.0264,
+    "jitter_mm": 1.1,
+    "penetration_mm": -0.0,
+    "tilt_deg": 3.34,
+    "support": "table",
+    "pass": false,
+    "sec": 1.4
+   },
+   "values": {
+    "mass_kg": 0.57349,
+    "static_friction": 0.5,
+    "dynamic_friction": 0.35,
+    "restitution": 0.03
+   }
+  },
+  "blocking": true,
+  "decision": null,
+  "value": null,
+  "note": ""
+ },
+ {
+  "id": "s3_robot.fk_check",
+  "stage": "s3_robot",
+  "question": "FK of the URDF chain was not confirmed against the simulator's FK",
+  "proposed": {
+   "ok": null,
+   "reason": "R1 Pro URDF (OmniGibson r1pro_original_mirror) + the gripper TCP; xrobot replays track it to 0.3 cm in Isaac"
+  },
+  "source": "code",
+  "evidence": {},
+  "blocking": false,
+  "decision": null,
+  "value": null,
+  "note": ""
+ },
+ {
+  "id": "s3_robot.spec_sheet",
+  "stage": "s3_robot",
+  "question": "Official spec sheet not looked up (LLM unavailable or failed): fill the fields of SPEC_KEYS with source URLs",
+  "proposed": {
+   "model_name": null,
+   "dimensions_m": null,
+   "mass_kg": null,
+   "max_base_speed_mps": null,
+   "payload_per_arm_kg": null,
+   "arm_dof": null,
+   "waist_body_dof": null,
+   "total_dof": null,
+   "arm_reach_m": null,
+   "gripper_stroke_mm": null,
+   "gripper_force_n": null,
+   "head_sensors": null,
+   "wrist_sensors": null,
+   "base_sensors": null,
+   "battery_runtime_h": null,
+   "compute": null,
+   "interfaces": null
+  },
+  "source": "default",
+  "evidence": {
+   "llm_enabled": false
+  },
+  "blocking": false,
+  "decision": null,
+  "value": null,
+  "note": ""
+ }
+]

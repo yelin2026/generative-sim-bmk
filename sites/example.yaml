@@ -1,32 +1,29 @@
 # Template for a new machine: copy to ~/.config/bmkgen/site.yaml (or point BMKGEN_SITE at it) and edit.
-# Only the keys you write here change; everything else comes from the built-in defaults (bmkgen/sitecfg.py), which
-# describe the MaxInsights workstation. Remove its remote hosts unless you can reach them.
+# Only the keys you write here change; everything else comes from the built-in defaults (bmkgen/sitecfg.py: one
+# machine, no remote hosts, this repo next to evaluate_sim_bmk). Strings may use {home}, {repo} (this checkout),
+# {genie_sim}, {assets_root} and, inside a host entry, {sim_root}.
 name: my_machine
 paths:
-  genie_sim: "{repo}/evaluate_sim_bmk/genie_sim_maxinsights"   # nested submodule (git clone --recurse-submodules); or your own checkout
-  assets_root: "{home}/codes/genie_sim_assets"
-  bmk_repo: "{repo}/evaluate_sim_bmk"   # submodule (git clone --recurse-submodules)
+  genie_sim: "{repo}/../evaluate_sim_bmk/genie_sim_maxinsights"   # genie_sim source shipped inside evaluate_sim_bmk
+  assets_root: "{home}/genie_sim_assets"                          # genie_sim assets root (= /geniesim_assets in the container)
+  bmk_repo: "{repo}/../evaluate_sim_bmk"                          # evaluate_sim_bmk next to this repo
   bmk_mirror: "{genie_sim}/output/evaluate_sim_bmk"
-  g1_loco: "{repo}/evaluate_sim_bmk/unitree_g1_loco"      # Unitree G1 locomotion (robot.preset g1); or e.g. ~/g1_loco_share/g1_loco_20261130
-  curobo_python: "{home}/venvs/curobo_bmk/bin/python"     # optional; missing = CPU fallback
+  curobo_python: "{home}/venvs/curobo_bmk/bin/python"            # optional; missing = CPU fallback
 container:
-  name: geniesim4                                         # docker container running the genie_sim / Isaac Sim 6.2 image
-  path_map:                                               # this machine's dir -> mount point in the container
+  name: geniesim4                                                 # docker container running the Isaac Sim 6.2 / genie_sim image
+  path_map:                                                       # this machine's dir -> mount point in the container
     - ["{assets_root}", /geniesim_assets]
     - ["{genie_sim}", /workspace]
 llm:
-  backend: gemini                                         # gemini | claude_code | api | off
+  backend: gemini                                                 # gemini | api | off  (README: "LLM")
   gcp:
     credentials: ~/.config/gcloud/application_default_credentials.json
-    project: null                                         # your Vertex project (null: ADC quota_project_id)
-# accept_host: local                                    # default here: no remote host -> s7-s9 in the local container
-hosts:
-  gpu8: null                                              # drop the workstation's remote hosts
-  gpu4: null
-  gpu8b: null
-  # my-gpu-box:                                           # a remote multi-GPU host for batch runs (sim_batch) / s5 / s1b
+    project: null                                                 # your Vertex project (null: ADC quota_project_id)
+accept_host: local                                                # s7-s9 in the local container
+hosts: {}
+  # my-gpu-box:                                                   # a remote multi-GPU host for batch runs (sim_batch) / s5 / s1b
   #   ssh: me@gpu-box
-  #   kind: hostenv                                       # ctr (containerd + rootfs) | hostenv (image rootfs on the host)
+  #   kind: hostenv                                               # ctr (containerd + rootfs) | hostenv (image rootfs on the host)
   #   sim_root: /data/me/sim
   #   bmkgen_python: "{sim_root}/venvs/bmkgen/bin/python"
   #   isaac_python: "{sim_root}/bin/geniesim-host-env.sh python3"
@@ -36,4 +33,4 @@ hosts:
   #   isaac_path_map: [["{assets_root}", /geniesim_assets]]
   #   gpus: [0, 1]
   #   genie_versions: "{sim_root}/genie_sim_versions"
-  #   max_slots_per_gpu: 2                              # optional batch cap per GPU
+  #   max_slots_per_gpu: 2

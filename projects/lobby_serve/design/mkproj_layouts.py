@@ -31,7 +31,7 @@ v2 = {"name": "L2", **variant(L2, [-.02, -.02]), "table": sv0["table"], "instruc
 p["name"], p["out"] = NM, "{assets_root}/" + OUT + NM; p["scene"].update(usd="{assets_root}/" + SC + "/scene.usda", genie_scene_dir=SC + "/genie_g2", genie_scene_usd=SC + "/genie_g2/background.usda", provided={"scene_meta": "{assets_root}/" + OUT + "scene/scene_meta.json"})
 t = p["tasks"]["capability"][0]; t.update(name_zh="给客人取热饮·圆桌（中等）", zh=[ZH.format("指定的白色圆桌", "具体是哪一张见各布局的指令")], en=[EN.format("the white round table you are told", "each layout names its own")])
 t["bind"]["serve"] = {**{k: sv0[k] for k in ("counter", "cup_yaw", "plate_z", "carry")}, "layouts": [v1, v2]}
-p["layout"].update(per_task=2, min_layouts=2, n_try=6, workers=1); p["physics"]["host"] = "mm-dev4"; p["accept"]["oracle"]["port_base"] = 26500; p["report"]["name_zh"] = "给客人取热饮·中等（圆桌，两个布局）"
+p["layout"].update(per_task=2, min_layouts=2, n_try=6, workers=1); p["physics"]["host"] = "local"; p["accept"]["oracle"]["port_base"] = 26500; p["report"]["name_zh"] = "给客人取热饮·中等（圆桌，两个布局）"
 class Dm(yaml.SafeDumper):
     def ignore_aliases(self, data): return True
 Dm.add_representer(list, lambda s, x: s.represent_sequence("tag:yaml.org,2002:seq", x, flow_style=all(not isinstance(e, dict) for e in x)))

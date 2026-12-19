@@ -92,7 +92,7 @@ def run(ctx, jobs: List[dict], cfg: dict, log=print) -> List[dict]:
                                                   "robot": _remap(str(robot), rc["path_map"])}).encode()))
     need = int(cfg.get("gpu_free_mb", 14000))
     # the GPU: the site host's allowed GPUs (gpus minus forbidden_gpus), the one with most free memory (before 12-01
-    # always GPU 0 - another session's batch GPU on mm-dev4b)
+    # always GPU 0 - another session's batch GPU on devbox4b)
     try:
         sh = sitecfg.host(sitecfg.canon_host(cfg["host"]))
         bad = set(sitecfg.forbidden_gpus(sitecfg.canon_host(cfg["host"])))

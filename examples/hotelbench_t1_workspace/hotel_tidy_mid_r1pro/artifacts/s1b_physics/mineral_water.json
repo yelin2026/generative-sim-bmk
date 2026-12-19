@@ -1,0 +1,260 @@
+{
+ "asset_id": "mineral_water",
+ "params": {
+  "mass_kg": {
+   "value": 0.57349,
+   "source": "calibrated",
+   "code": null,
+   "llm": null,
+   "provided": 0.573494,
+   "bounds": [
+    0.57349,
+    0.57349
+   ],
+   "range": [
+    0.49479,
+    0.57349
+   ],
+   "initial": 0.573494
+  },
+  "static_friction": {
+   "value": 0.5,
+   "source": "provided",
+   "code": null,
+   "llm": null,
+   "provided": 0.5,
+   "bounds": [
+    0.5,
+    0.5
+   ],
+   "range": [
+    0.3,
+    0.5
+   ],
+   "initial": 0.5
+  },
+  "dynamic_friction": {
+   "value": 0.35,
+   "source": "provided",
+   "code": null,
+   "llm": null,
+   "provided": 0.35,
+   "bounds": [
+    0.35,
+    0.35
+   ],
+   "range": [
+    0.21,
+    0.35
+   ],
+   "initial": 0.35
+  },
+  "restitution": {
+   "value": 0.03,
+   "source": "provided",
+   "code": null,
+   "llm": null,
+   "provided": 0.03,
+   "bounds": [
+    0.03,
+    0.03
+   ],
+   "range": [
+    0.0,
+    0.03
+   ],
+   "initial": 0.03
+  }
+ },
+ "tests": {
+  "settle": {
+   "speed_end": 0.0986,
+   "ang_speed_end": 1.0264,
+   "jitter_mm": 1.1,
+   "penetration_mm": -0.0,
+   "tilt_deg": 3.34,
+   "support": "table",
+   "pass": false,
+   "sec": 1.4
+  },
+  "incline": {
+   "mu_static": 0.5,
+   "expected_deg": 26.57,
+   "event": {
+    "angle_deg": 5.1,
+    "rot_deg": 27.3,
+    "mode": "roll_or_tip"
+   },
+   "pass": true,
+   "note": "rolls / tips before it slides (friction not observable; see place_roll)",
+   "sec": 1.4
+  }
+ },
+ "rounds": [
+  {
+   "round": 0,
+   "values": {
+    "mass_kg": 0.573494,
+    "static_friction": 0.5,
+    "dynamic_friction": 0.35,
+    "restitution": 0.03
+   },
+   "tests": {
+    "settle": {
+     "speed_end": 0.0986,
+     "ang_speed_end": 1.0264,
+     "jitter_mm": 1.1,
+     "penetration_mm": -0.0,
+     "tilt_deg": 3.34,
+     "support": "table",
+     "pass": false,
+     "sec": 1.4
+    },
+    "incline": {
+     "mu_static": 0.5,
+     "expected_deg": 26.57,
+     "event": {
+      "angle_deg": 5.1,
+      "rot_deg": 27.3,
+      "mode": "roll_or_tip"
+     },
+     "pass": true,
+     "note": "rolls / tips before it slides (friction not observable; see place_roll)",
+     "sec": 1.4
+    }
+   }
+  }
+ ],
+ "calibrated": false,
+ "provided": {
+  "tests_skipped": false,
+  "usd": false
+ },
+ "solver": {
+  "class": "small_rigid",
+  "pos_iters": 64,
+  "vel_iters": 1,
+  "ccd": true,
+  "max_depenetration": 1.0,
+  "contact_offset": 0.004,
+  "rest_offset": 0.0
+ },
+ "range_tests": {
+  "sides": {
+   "lo": {
+    "pass": true,
+    "narrowed": 0,
+    "values": {
+     "mass_kg": 0.49479,
+     "static_friction": 0.3,
+     "dynamic_friction": 0.21,
+     "restitution": 0.0
+    },
+    "tests_short": {
+     "settle": {
+      "pass": true
+     }
+    }
+   },
+   "hi": {
+    "pass": false,
+    "narrowed": 2,
+    "failed": [
+     "settle"
+    ],
+    "values": {
+     "mass_kg": 0.59513,
+     "static_friction": 0.525,
+     "dynamic_friction": 0.3675,
+     "restitution": 0.06
+    },
+    "tests_short": {
+     "settle": {
+      "pass": false
+     }
+    }
+   }
+  },
+  "final": {
+   "mass_kg": [
+    0.49479,
+    0.573494
+   ],
+   "static_friction": [
+    0.3,
+    0.5
+   ],
+   "dynamic_friction": [
+    0.21,
+    0.35
+   ],
+   "restitution": [
+    0.0,
+    0.03
+   ]
+  },
+  "grasps": 0,
+  "sec": 6.0
+ },
+ "physics_hz": 120.0,
+ "base_mode": "free_base",
+ "estimate_s1": {
+  "source": "default",
+  "votes": 1,
+  "material": "plastic",
+  "material_agreement": 1.0,
+  "material_votes": {
+   "plastic": 1
+  },
+  "structure": "filled_liquid",
+  "structure_agreement": 1.0,
+  "structure_votes": {
+   "filled_liquid": 1
+  },
+  "fill_fraction": 0.9,
+  "fill_sd": 0.0,
+  "volume_m3": 0.000671,
+  "area_m2": 0.046791,
+  "mass_kg": {
+   "lo": 0.53945,
+   "nominal": 0.62526,
+   "hi": 0.71963,
+   "per_vote": [
+    0.62526
+   ],
+   "cv": 0.0,
+   "rel_range": 0.288
+  },
+  "static_friction": {
+   "lo": 0.3,
+   "nominal": 0.5,
+   "hi": 0.6
+  },
+  "dynamic_friction": {
+   "lo": 0.24,
+   "nominal": 0.4,
+   "hi": 0.48
+  },
+  "restitution": {
+   "lo": 0.0,
+   "nominal": 0.05,
+   "hi": 0.15
+  },
+  "uncertain": false,
+  "volume_how": "convex_hull"
+ },
+ "adjusted": [
+  "mass_kg"
+ ],
+ "usd": "/geniesim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/artifacts/s1b_physics/mineral_water/physics.usda",
+ "used_by_tasks": true,
+ "volume_m3": 0.0006713906373986843,
+ "volume_how": "convex_hull",
+ "density_kg_m3": 854.1823017103692,
+ "mass_per_bbox_kg_m3": 570.6032088055584,
+ "plausibility": {},
+ "llm": null,
+ "levers_m": {},
+ "notes": [],
+ "wheeled": false
+}

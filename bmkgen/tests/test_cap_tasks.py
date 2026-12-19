@@ -43,6 +43,8 @@ def _bind(t):
          "mat": "c", "pan": "c", "marker": "c", "frame": "c"}
     if t == "rep_count_report":
         b = {"count_obj": "a", "count": [2, 4], "objs": ["b"], "card_id": "K40"}
+    if t == "bin_hold_sweep":
+        b["sweep"] = ["x"]
     if t == "tidy_chain":
         b["chain"] = {"fixtures": {"c": ["t", 0, 0, 0]}, "legs": [{"goal": {"in": "c"}}, {"goal": {"on": "t"}}]}
     return b

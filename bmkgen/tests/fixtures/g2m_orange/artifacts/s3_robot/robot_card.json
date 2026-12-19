@@ -1,6 +1,6 @@
 {
  "robot_id": "g2_crsb_90d",
- "usd": "/home/yelin/codes/genie_sim_assets/robot/G2_crsB_90d/robot_full_body_collision.usda",
+ "usd": "/data/genie_sim_assets/robot/G2_crsB_90d/robot_full_body_collision.usda",
  "urdf": "",
  "root_prim": "/World/Robot",
  "mobile": true,

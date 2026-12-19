@@ -1,6 +1,6 @@
 {
  "scene_id": "kosmo_appliances",
- "scene_usd": "/home/yelin/codes/genie_sim_assets/background/kosmo_appliances/scene.usda",
+ "scene_usd": "/data/genie_sim_assets/background/kosmo_appliances/scene.usda",
  "collision_usd": "",
  "units": "m",
  "up_axis": "Z",

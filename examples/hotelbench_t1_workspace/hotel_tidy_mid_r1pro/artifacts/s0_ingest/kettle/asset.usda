@@ -1,0 +1,23 @@
+#usda 1.0
+(
+    defaultPrim = "kettle"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "kettle" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+)
+{
+    float physics:mass = 0.6432346
+
+    def "src" (
+        delete apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+        prepend references = @../../../../../../simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/objects/real2sim_23e8d29871a13bca204e230256777631/asset.usda@</Asset/Placement/Model>
+    )
+    {
+        matrix4d xformOp:transform:bmkgen = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0.0007674984931945808, 0.002058499116450549, 0, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform:bmkgen"]
+    }
+}
+

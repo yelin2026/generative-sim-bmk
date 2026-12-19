@@ -1,0 +1,14 @@
+#usda 1.0
+(
+    defaultPrim = "mineral_water"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def "mineral_water" (
+    prepend apiSchemas = ["PhysicsMassAPI"]
+    prepend references = @../../s0_ingest/mineral_water/asset.usda@
+)
+{
+}
+

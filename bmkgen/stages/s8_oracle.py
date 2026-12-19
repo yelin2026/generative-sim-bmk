@@ -321,7 +321,7 @@ def run_episodes(ctx, e: dict, policy: str = "oracle", tags: Optional[list] = No
     stopped = None
     groot = os.environ.get("BMKGEN_GENIE_ROOT") or "/workspace"
     # timeout -k: Isaac installs its own SIGTERM handler and can hang inside it, and plain `timeout` then waits for
-    # ever (12-11: a stand_still episode held a mm-dev4 slot for 35 h, every other batch queued behind it)
+    # ever (12-11: a stand_still episode held a devbox4 slot for 35 h, every other batch queued behind it)
     inner = "cd %s && timeout -k 60 %d %s 2>&1" % (shlex.quote(groot), int(tmo), " ".join(shlex.quote(c) for c in cmd))
     if cfg.get("log_collapse", True):
         inner = "set -o pipefail; " + inner + " | " + LOG_COLLAPSE + " > " + shlex.quote(str(W / "sim.log"))

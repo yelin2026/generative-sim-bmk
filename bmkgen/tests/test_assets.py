@@ -15,6 +15,7 @@ from bmkgen.schema import AssetMeta
 
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = ROOT / "projects" / "kosmo_teahouse.yaml"
+pytestmark = pytest.mark.skipif(not PROJECT.exists(), reason="the G2 Kosmo project is not part of this package")
 
 
 def _project(tmp, assets=None):

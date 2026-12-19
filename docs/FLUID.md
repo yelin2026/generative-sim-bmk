@@ -23,11 +23,11 @@ tools/pour_check.py mug/ppdqbj bowl/hynhgz       # 单独一对
 还有两条经验值，没写成规则但选资产时先看一眼：接收容器用搅拌盆 / 大碗这类敞口件（内口半径 0.08–0.12 m）
 最稳；源容器越浅越宽，倒空需要的倾角越大（见第 3 条）。
 
-## 2. 烘焙资产：`tools/fluid_prep.py`，产物要同步到 CPFS
+## 2. 烘焙资产：`tools/fluid_prep.py`
 
 每个源 / 接收容器都要 `tools/fluid_prep.py` 生成 `<id>_fluid.usda`（壁面碰撞环）和 `<id>_fluid_tpl.usda`
-（PBD 粒子模板），打印出来的 `rim r` 就是上面口径比用的半径。生成完 **rsync 到
-`mm-dev8:/mnt/training/robot_learning/users/yelin/sim/genie_sim_assets/objects/...`**，否则仿真机找不到。
+（PBD 粒子模板），打印出来的 `rim r` 就是上面口径比用的半径。仿真在别的机器上跑时，生成完要同步到
+那台机器资产根目录下的同一相对路径（`objects/...`），否则仿真机找不到。
 
 容器的水漏光、水停在原地不跟着容器走 → 是壁面碰撞没烘好，重跑 `fluid_prep`，不是运动问题
 （doctor 的 `fluid_container_leak`）。

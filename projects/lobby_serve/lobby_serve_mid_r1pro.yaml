@@ -236,7 +236,7 @@ layout:
   verify_rounds: 0
   workers: 1
 physics:
-  host: gpu8b
+  host: local
   local_fallback: false
   workers: 1
 accept:

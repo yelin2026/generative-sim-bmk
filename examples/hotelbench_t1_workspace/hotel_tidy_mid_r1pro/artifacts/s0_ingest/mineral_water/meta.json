@@ -1,0 +1,52 @@
+{
+ "asset_id": "mineral_water",
+ "src": "/geniesim_assets/simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/objects/real2sim_cac08325136228959dc7cd59defc8881/asset.usda",
+ "usd": "/geniesim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/artifacts/s0_ingest/mineral_water/asset.usda",
+ "category": "unknown",
+ "name_zh": "",
+ "aliases": [],
+ "size_m": [
+  0.066333,
+  0.066295,
+  0.22855
+ ],
+ "origin": "bottom",
+ "bottom_offset_m": -0.0,
+ "mass_kg": 0.573494,
+ "com": [
+  3.1e-05,
+  4.9e-05,
+  0.093605
+ ],
+ "static_friction": 0.5,
+ "dynamic_friction": 0.35,
+ "restitution": 0.03,
+ "collider": "sdf",
+ "articulated": false,
+ "joints": [],
+ "grasps": [],
+ "stable_poses": [],
+ "container_inner": null,
+ "source": {
+  "up_axis": "provided",
+  "units": "provided",
+  "format": "provided",
+  "size_m": "code",
+  "origin": "provided",
+  "bottom_offset_m": "code",
+  "rigid_body": "provided",
+  "mass_kg": "provided",
+  "com": "provided",
+  "collider": "provided",
+  "static_friction": "provided",
+  "dynamic_friction": "provided",
+  "restitution": "provided"
+ },
+ "notes": [
+  "mass_kg authored in the asset USD",
+  "keep_colliders: provided colliders kept (no cavity boxes)",
+  "physics material /mineral_water/src/PhysicsMaterials/plastic_contact",
+  "friction authored in the asset USD"
+ ],
+ "phys": {}
+}

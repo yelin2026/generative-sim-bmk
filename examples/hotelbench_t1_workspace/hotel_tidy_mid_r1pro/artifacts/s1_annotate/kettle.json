@@ -1,0 +1,685 @@
+{
+ "asset_id": "kettle",
+ "src": "/geniesim_assets/simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/objects/real2sim_23e8d29871a13bca204e230256777631/asset.usda",
+ "usd": "/geniesim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/artifacts/s1_annotate/kettle/asset.usda",
+ "category": "appliance",
+ "name_zh": "烧水壶",
+ "aliases": [
+  "electric kettle",
+  "kettle"
+ ],
+ "size_m": [
+  0.163735,
+  0.260438,
+  0.193
+ ],
+ "origin": "bottom",
+ "bottom_offset_m": -0.0,
+ "mass_kg": 0.643235,
+ "com": [
+  0.014976,
+  0.011881,
+  0.058882
+ ],
+ "static_friction": 0.5,
+ "dynamic_friction": 0.35,
+ "restitution": 0.02,
+ "collider": "convex_decomposition",
+ "articulated": false,
+ "joints": [],
+ "grasps": [
+  {
+   "pos": [
+    0.005634,
+    -0.036727,
+    0.096384
+   ],
+   "approach": [
+    -0.0,
+    0.003637,
+    -0.999993
+   ],
+   "closing": [
+    -0.0,
+    0.999993,
+    0.003637
+   ],
+   "width_m": 0.011447,
+   "kind": "top",
+   "score": 0.9075,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.005634,
+    -0.036727,
+    0.096384
+   ],
+   "approach": [
+    1.0,
+    0.0,
+    -0.0
+   ],
+   "closing": [
+    -0.0,
+    0.999993,
+    0.003637
+   ],
+   "width_m": 0.011447,
+   "kind": "pinch",
+   "score": 0.9075,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.031952,
+    -0.036721,
+    0.09499
+   ],
+   "approach": [
+    0.0,
+    0.004006,
+    -0.999992
+   ],
+   "closing": [
+    -0.0,
+    -0.999992,
+    -0.004006
+   ],
+   "width_m": 0.011447,
+   "kind": "top",
+   "score": 0.9066,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.031952,
+    -0.036721,
+    0.09499
+   ],
+   "approach": [
+    -1.0,
+    0.0,
+    0.0
+   ],
+   "closing": [
+    -0.0,
+    -0.999992,
+    -0.004006
+   ],
+   "width_m": 0.011447,
+   "kind": "pinch",
+   "score": 0.9066,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.016879,
+    -0.036738,
+    0.099396
+   ],
+   "approach": [
+    0.0,
+    0.004006,
+    -0.999992
+   ],
+   "closing": [
+    -0.0,
+    -0.999992,
+    -0.004006
+   ],
+   "width_m": 0.011446,
+   "kind": "top",
+   "score": 0.9062,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.016879,
+    -0.036738,
+    0.099396
+   ],
+   "approach": [
+    -1.0,
+    0.0,
+    0.0
+   ],
+   "closing": [
+    -0.0,
+    -0.999992,
+    -0.004006
+   ],
+   "width_m": 0.011446,
+   "kind": "pinch",
+   "score": 0.9062,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.020805,
+    -0.036786,
+    0.111864
+   ],
+   "approach": [
+    0.0,
+    0.004006,
+    -0.999992
+   ],
+   "closing": [
+    -0.0,
+    -0.999992,
+    -0.004006
+   ],
+   "width_m": 0.011441,
+   "kind": "top",
+   "score": 0.8964,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.020805,
+    -0.036786,
+    0.111864
+   ],
+   "approach": [
+    -1.0,
+    0.0,
+    0.0
+   ],
+   "closing": [
+    -0.0,
+    -0.999992,
+    -0.004006
+   ],
+   "width_m": 0.011441,
+   "kind": "pinch",
+   "score": 0.8964,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.030205,
+    -0.0368,
+    0.115496
+   ],
+   "approach": [
+    0.0,
+    0.004006,
+    -0.999992
+   ],
+   "closing": [
+    -0.0,
+    -0.999992,
+    -0.004006
+   ],
+   "width_m": 0.01144,
+   "kind": "top",
+   "score": 0.892,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.030205,
+    -0.0368,
+    0.115496
+   ],
+   "approach": [
+    -1.0,
+    0.0,
+    0.0
+   ],
+   "closing": [
+    -0.0,
+    -0.999992,
+    -0.004006
+   ],
+   "width_m": 0.01144,
+   "kind": "pinch",
+   "score": 0.892,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.010273,
+    -0.036853,
+    0.129399
+   ],
+   "approach": [
+    -0.0,
+    0.003637,
+    -0.999993
+   ],
+   "closing": [
+    -0.0,
+    0.999993,
+    0.003637
+   ],
+   "width_m": 0.011435,
+   "kind": "top",
+   "score": 0.8814,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.010273,
+    -0.036853,
+    0.129399
+   ],
+   "approach": [
+    1.0,
+    0.0,
+    -0.0
+   ],
+   "closing": [
+    -0.0,
+    0.999993,
+    0.003637
+   ],
+   "width_m": 0.011435,
+   "kind": "pinch",
+   "score": 0.8814,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.023911,
+    -0.036855,
+    0.130081
+   ],
+   "approach": [
+    0.0,
+    0.004006,
+    -0.999992
+   ],
+   "closing": [
+    -0.0,
+    -0.999992,
+    -0.004006
+   ],
+   "width_m": 0.011435,
+   "kind": "top",
+   "score": 0.8804,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.023911,
+    -0.036855,
+    0.130081
+   ],
+   "approach": [
+    -1.0,
+    0.0,
+    0.0
+   ],
+   "closing": [
+    -0.0,
+    -0.999992,
+    -0.004006
+   ],
+   "width_m": 0.011435,
+   "kind": "pinch",
+   "score": 0.8804,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.018767,
+    -0.044153,
+    0.081908
+   ],
+   "approach": [
+    -0.0,
+    0.0,
+    -1.0
+   ],
+   "closing": [
+    1.0,
+    -0.0,
+    0.0
+   ],
+   "width_m": 0.029,
+   "kind": "top",
+   "score": 0.8721,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.018767,
+    -0.044153,
+    0.081908
+   ],
+   "approach": [
+    0.0,
+    1.0,
+    -0.0
+   ],
+   "closing": [
+    1.0,
+    -0.0,
+    0.0
+   ],
+   "width_m": 0.029,
+   "kind": "pinch",
+   "score": 0.8721,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.018767,
+    -0.047994,
+    0.071456
+   ],
+   "approach": [
+    -0.0,
+    -0.0,
+    -1.0
+   ],
+   "closing": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "width_m": 0.029,
+   "kind": "top",
+   "score": 0.8714,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.018767,
+    -0.047994,
+    0.071456
+   ],
+   "approach": [
+    -0.0,
+    1.0,
+    -0.0
+   ],
+   "closing": [
+    1.0,
+    0.0,
+    0.0
+   ],
+   "width_m": 0.029,
+   "kind": "pinch",
+   "score": 0.8714,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.015649,
+    -0.076899,
+    0.097266
+   ],
+   "approach": [
+    -0.0,
+    0.004006,
+    -0.999992
+   ],
+   "closing": [
+    -0.0,
+    0.999992,
+    0.004006
+   ],
+   "width_m": 0.011422,
+   "kind": "top",
+   "score": 0.8694,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.015649,
+    -0.076899,
+    0.097266
+   ],
+   "approach": [
+    -1.0,
+    -0.0,
+    0.0
+   ],
+   "closing": [
+    -0.0,
+    0.999992,
+    0.004006
+   ],
+   "width_m": 0.011422,
+   "kind": "pinch",
+   "score": 0.8694,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.031506,
+    -0.076895,
+    0.096229
+   ],
+   "approach": [
+    -0.0,
+    0.004006,
+    -0.999992
+   ],
+   "closing": [
+    -0.0,
+    0.999992,
+    0.004006
+   ],
+   "width_m": 0.011422,
+   "kind": "top",
+   "score": 0.8683,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.031506,
+    -0.076895,
+    0.096229
+   ],
+   "approach": [
+    -1.0,
+    -0.0,
+    0.0
+   ],
+   "closing": [
+    -0.0,
+    0.999992,
+    0.004006
+   ],
+   "width_m": 0.011422,
+   "kind": "pinch",
+   "score": 0.8683,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.011522,
+    -0.076923,
+    0.103455
+   ],
+   "approach": [
+    1.0,
+    0.0,
+    -0.0
+   ],
+   "closing": [
+    -0.0,
+    0.999992,
+    0.004006
+   ],
+   "width_m": 0.011424,
+   "kind": "pinch",
+   "score": 0.8664,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.01469,
+    -0.076943,
+    0.108908
+   ],
+   "approach": [
+    -0.0,
+    0.004006,
+    -0.999992
+   ],
+   "closing": [
+    -0.0,
+    0.999992,
+    0.004006
+   ],
+   "width_m": 0.011426,
+   "kind": "top",
+   "score": 0.8637,
+   "source": "code"
+  }
+ ],
+ "stable_poses": [
+  [
+   -0.383575,
+   0.92351,
+   0.0,
+   0.0,
+   0.201585,
+   0.083727,
+   0.975886,
+   0.0,
+   0.90124,
+   0.374325,
+   -0.218282,
+   0.073535,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  [
+   -0.420412,
+   -0.907333,
+   0.0,
+   0.0,
+   -0.043838,
+   0.020312,
+   0.998832,
+   0.0,
+   -0.906274,
+   0.419921,
+   -0.048315,
+   0.073675,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  [
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   -0.0,
+   0.0,
+   -0.0,
+   0.0,
+   1.0,
+   -0.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  [
+   0.794356,
+   0.607453,
+   0.0,
+   0.0,
+   0.605604,
+   -0.791937,
+   0.077971,
+   0.0,
+   0.047363,
+   -0.061936,
+   -0.996956,
+   0.18876,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ]
+ ],
+ "container_inner": null,
+ "source": {
+  "up_axis": "provided",
+  "units": "provided",
+  "format": "provided",
+  "size_m": "code",
+  "origin": "provided",
+  "bottom_offset_m": "code",
+  "rigid_body": "provided",
+  "mass_kg": "provided",
+  "collider": "provided",
+  "static_friction": "provided",
+  "dynamic_friction": "provided",
+  "restitution": "provided",
+  "category": "provided",
+  "name_zh": "provided",
+  "aliases": "provided",
+  "com": "code",
+  "grasps": "code",
+  "gripper_width": "robot_card",
+  "stable_poses": "code",
+  "phys": "default"
+ },
+ "notes": [
+  "keep_colliders: provided colliders kept (no cavity boxes)",
+  "physics material /kettle/src/PhysicsMaterials/plastic_contact",
+  "friction authored in the asset USD",
+  "mass_kg from asset library metadata",
+  "s1: provided ['aliases', 'category', 'mass_kg', 'name_zh']"
+ ],
+ "phys": {
+  "source": "default",
+  "votes": 1,
+  "material": "metal",
+  "material_agreement": 1.0,
+  "material_votes": {
+   "metal": 1
+  },
+  "structure": "appliance",
+  "structure_agreement": 1.0,
+  "structure_votes": {
+   "appliance": 1
+  },
+  "fill_fraction": 0.9,
+  "fill_sd": 0.0,
+  "volume_m3": 0.00077,
+  "area_m2": 0.145387,
+  "mass_kg": {
+   "lo": 0.04158,
+   "nominal": 0.15399,
+   "hi": 0.42578,
+   "per_vote": [
+    0.15399
+   ],
+   "cv": 0.0,
+   "rel_range": 2.495
+  },
+  "static_friction": {
+   "lo": 0.25,
+   "nominal": 0.4,
+   "hi": 0.6
+  },
+  "dynamic_friction": {
+   "lo": 0.1875,
+   "nominal": 0.3,
+   "hi": 0.45
+  },
+  "restitution": {
+   "lo": 0.0,
+   "nominal": 0.05,
+   "hi": 0.15
+  },
+  "uncertain": true,
+  "volume_how": "watertight"
+ }
+}

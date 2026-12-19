@@ -1,0 +1,107 @@
+#usda 1.0
+(
+    defaultPrim = "mineral_water"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def "mineral_water" (
+    prepend apiSchemas = ["PhysicsMassAPI", "PhysxRigidBodyAPI"]
+    prepend references = @../../s1_annotate/mineral_water/asset.usda@
+)
+{
+    float physics:mass = 0.57349
+    custom bool physxRigidBody:enableCCD = 1
+    custom float physxRigidBody:maxDepenetrationVelocity = 1
+    custom int physxRigidBody:solverPositionIterationCount = 64
+    custom int physxRigidBody:solverVelocityIterationCount = 1
+
+    over "src"
+    {
+        over "Links"
+        {
+            over "bottle_body"
+            {
+                over "Collisions"
+                {
+                    over "PET_shell"
+                    {
+                        over "Geom"
+                        {
+                            over "mesh" (
+                                prepend apiSchemas = ["PhysxCollisionAPI"]
+                            )
+                            {
+                                custom float physxCollision:contactOffset = 0.004
+                                custom float physxCollision:restOffset = 0
+                            }
+                        }
+                    }
+
+                    over "label_film"
+                    {
+                        over "Geom"
+                        {
+                            over "mesh" (
+                                prepend apiSchemas = ["PhysxCollisionAPI"]
+                            )
+                            {
+                                custom float physxCollision:contactOffset = 0.004
+                                custom float physxCollision:restOffset = 0
+                            }
+                        }
+                    }
+
+                    over "tamper_collar"
+                    {
+                        over "Geom"
+                        {
+                            over "mesh" (
+                                prepend apiSchemas = ["PhysxCollisionAPI"]
+                            )
+                            {
+                                custom float physxCollision:contactOffset = 0.004
+                                custom float physxCollision:restOffset = 0
+                            }
+                        }
+                    }
+
+                    over "mouth_bead"
+                    {
+                        over "Geom"
+                        {
+                            over "mesh" (
+                                prepend apiSchemas = ["PhysxCollisionAPI"]
+                            )
+                            {
+                                custom float physxCollision:contactOffset = 0.004
+                                custom float physxCollision:restOffset = 0
+                            }
+                        }
+                    }
+                }
+            }
+
+            over "bottle_cap"
+            {
+                over "Collisions"
+                {
+                    over "cap_shell"
+                    {
+                        over "Geom"
+                        {
+                            over "mesh" (
+                                prepend apiSchemas = ["PhysxCollisionAPI"]
+                            )
+                            {
+                                custom float physxCollision:contactOffset = 0.004
+                                custom float physxCollision:restOffset = 0
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

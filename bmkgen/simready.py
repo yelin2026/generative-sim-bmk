@@ -23,7 +23,7 @@ What bmkgen expects and how this module closes the gap (README "资产自带的�
   * scene objects     -> bmk/simready_import.json: instance prim -> library asset id / names / category (objects.json
                          points at the library entries, the scene references copies under scene_data/).
 Run:
-  python -m bmkgen.simready fetch --server http://192.168.30.56:8796 --dest <dir> <id> [<id> ...]   # download + unpack
+  python -m bmkgen.simready fetch --server http://ASSET_SERVER:8796 --dest <dir> <id> [<id> ...]   # download + unpack
   python -m bmkgen.simready unpack --dest <dir> --id <id> <zip>                                      # ZIP fetched elsewhere
   python -m bmkgen.simready import <entry dir> [...]                                                 # sidecars + scene wrappers
 """

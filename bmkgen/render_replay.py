@@ -63,7 +63,7 @@ GRIP_LINK = {"left": "gripper_l_center_link", "right": "gripper_r_center_link"}
 HOLD_S = 2.0                 # seconds of the final state kept after the episode's early stop
 WARMUP_RENDERS = 40          # renders before the first frame (shader compile, texture streaming)
 # Renders per video frame. The rgb annotator returns the image of the state set ~5 renders earlier, and after a camera
-# move the RTX lighting / denoiser needs more renders to settle (12-10 NAV-1 on mm-dev8: 1, 2, 4 renders -> the previous
+# move the RTX lighting / denoiser needs more renders to settle (12-10 NAV-1 on devbox8: 1, 2, 4 renders -> the previous
 # frame's image, 5 -> a half-way blend, 6 -> current but a grey veil / a bright disc on the floor while the robot drives,
 # 12 -> clean; async rendering / waitIdle / sampled lighting settings make no difference). With the old fixed 2 every
 # frame showed the state 2-3 frames back and now and then a blend or an empty buffer: judder, objects shaking while the
@@ -626,7 +626,7 @@ class Encoder:
         env = dict(os.environ)
         r = env.get("GENIESIM_ROOTFS")
         if r:   # devbox host mode: the image ffmpeg links pulseaudio / blas / lapack from subdirectories the host env
-            #     LD_LIBRARY_PATH does not list (exit 127 -> BrokenPipe on the first frame, mm-dev4 12-03)
+            #     LD_LIBRARY_PATH does not list (exit 127 -> BrokenPipe on the first frame, devbox4 12-03)
             sub = [f"{r}/usr/lib/x86_64-linux-gnu/{d}" for d in ("pulseaudio", "blas", "lapack", "atlas")]
             env["LD_LIBRARY_PATH"] = ":".join([env.get("LD_LIBRARY_PATH", "")] + sub).strip(":")
         self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, env=env)
@@ -700,7 +700,7 @@ class Replay:
                     en = prim.GetAttribute("physics:rigidBodyEnabled")
                     if en and en.HasAuthoredValue() and not en.Get():
                         # static furniture with a disabled rigid body (the store work table): PhysX has no body for it, a
-                        # SingleRigidPrim on it left the physics view None ('max_shapes', mm-dev4 12-03); shown as authored
+                        # SingleRigidPrim on it left the physics view None ('max_shapes', devbox4 12-03); shown as authored
                         break
                     self.objects[name] = self.world.scene.add(SingleRigidPrim(path, name=f"o_{name}", reset_xform_properties=False))
                     break

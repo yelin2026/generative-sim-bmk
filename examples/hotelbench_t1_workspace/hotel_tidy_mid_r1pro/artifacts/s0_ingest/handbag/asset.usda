@@ -1,0 +1,23 @@
+#usda 1.0
+(
+    defaultPrim = "handbag"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "handbag" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+)
+{
+    float physics:mass = 0.85
+
+    def "src" (
+        delete apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+        prepend references = @../../../../../../objects/robodojo/rigid/bag/robodojo_bag_00000/Aligned.usda@</World/entity>
+    )
+    {
+        matrix4d xformOp:transform:bmkgen = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform:bmkgen"]
+    }
+}
+

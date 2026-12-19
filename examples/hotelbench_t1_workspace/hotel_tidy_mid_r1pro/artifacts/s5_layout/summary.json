@@ -1,0 +1,75 @@
+{
+ "tasks_source": "/geniesim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/artifacts/s4_tasks/tasks.json",
+ "reach_model": "kin",
+ "tasks": {
+  "hotel_tidy_mid": {
+   "template": "tidy_chain",
+   "mobile": true,
+   "accepted": 3,
+   "tries": 3,
+   "rejected": {},
+   "first_leg_m": [
+    5.213,
+    5.316,
+    5.257
+   ],
+   "plan_unsupported": [],
+   "why": {}
+  }
+ },
+ "input_key": "6af15e3fb5776743",
+ "incremental": false,
+ "applied_rejections": [],
+ "plan_check": {
+  "plan_check": true,
+  "verify_expand": false,
+  "reject_unsupported": false,
+  "verify_rounds": 0,
+  "workers": 1,
+  "verify_reserve": 1,
+  "give_up_any": null,
+  "plan_attempts_max": 8,
+  "plan_carry_replans_max": 3,
+  "drive_clearance": false,
+  "irm": false,
+  "host": "local",
+  "verify_host": null,
+  "verify_procs": 0,
+  "plan_timeout_s": null,
+  "plan_mode_prior": false,
+  "plan_prior_attempts": 2,
+  "plan_prior_min_acc": 3,
+  "plan_prior_share": 0.75,
+  "feas_prior": true,
+  "feas_warm": false,
+  "feas_q": 0.5,
+  "feas_eps": 0.15,
+  "feas_min_pos": 3,
+  "feas_min_n": 100,
+  "feas_refit": 25,
+  "feas_l2": 1.0,
+  "feas_loo": 0.8,
+  "plan_precheck": true,
+  "cand_prefilter": true,
+  "fit_retries": 8,
+  "hinge_card": false,
+  "constraint_gen": true,
+  "constraint_raw_share": 0.15,
+  "ik_backend": "cpu",
+  "ik_seed_lib": null,
+  "ik_seed_rand": 0,
+  "ik_seed_gate_m": 0.0
+ },
+ "timing": {
+  "sample_s": 0.6
+ },
+ "negative_controls": [],
+ "sim_version": {
+  "id": "8d5ce6d459e6",
+  "commit": "11d377cac9a1",
+  "dirty": false,
+  "dirty_hash": null,
+  "genie_digest": "928f422fda5b5b89",
+  "assets_digest": "dd802610795d193b"
+ }
+}

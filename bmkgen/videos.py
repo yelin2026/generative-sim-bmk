@@ -170,7 +170,7 @@ def _hostenv_cmd(ctx, jf: Path, stamp: str, log=print, slot: int = 0):
 def _fetch_back(h: dict, rows: List[dict], log=print) -> int:
     """copy the videos (+ receipts) a hostenv job wrote under the host's assets root back to the workstation run dirs"""
     # one file per rsync, several at once: the cloud -> workstation direction is per-flow limited (measured
-    # 12-14 pulling 16 MB from mm-dev4: 21.2 KB/s on one stream, 67.9 on four, 112.1 on eight), so a batch of
+    # 12-14 pulling 16 MB from devbox4: 21.2 KB/s on one stream, 67.9 on four, 112.1 on eight), so a batch of
     # videos comes back about as many times faster as there are files. A single large .mp4 is still one
     # stream - rsync cannot split a file. --partial so a transfer that times out resumes.
     pairs = []

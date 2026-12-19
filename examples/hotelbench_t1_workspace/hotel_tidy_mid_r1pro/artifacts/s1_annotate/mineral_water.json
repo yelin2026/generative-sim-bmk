@@ -1,0 +1,612 @@
+{
+ "asset_id": "mineral_water",
+ "src": "/geniesim_assets/simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/objects/real2sim_cac08325136228959dc7cd59defc8881/asset.usda",
+ "usd": "/geniesim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/artifacts/s1_annotate/mineral_water/asset.usda",
+ "category": "bottle",
+ "name_zh": "矿泉水",
+ "aliases": [
+  "mineral water",
+  "water bottle"
+ ],
+ "size_m": [
+  0.066333,
+  0.066295,
+  0.22855
+ ],
+ "origin": "bottom",
+ "bottom_offset_m": -0.0,
+ "mass_kg": 0.573494,
+ "com": [
+  -1e-06,
+  -1e-06,
+  0.093605
+ ],
+ "static_friction": 0.5,
+ "dynamic_friction": 0.35,
+ "restitution": 0.03,
+ "collider": "sdf",
+ "articulated": false,
+ "joints": [],
+ "grasps": [
+  {
+   "pos": [
+    -0.000352,
+    -0.000358,
+    0.079695
+   ],
+   "approach": [
+    0.004395,
+    -0.00412,
+    -0.999982
+   ],
+   "closing": [
+    -0.729559,
+    0.683891,
+    -0.006025
+   ],
+   "width_m": 0.054188,
+   "kind": "top",
+   "score": 0.8631,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.000352,
+    -0.000358,
+    0.079695
+   ],
+   "approach": [
+    0.683903,
+    0.729573,
+    -0.0
+   ],
+   "closing": [
+    -0.729559,
+    0.683891,
+    -0.006025
+   ],
+   "width_m": 0.054188,
+   "kind": "pinch",
+   "score": 0.8631,
+   "source": "code"
+  },
+  {
+   "pos": [
+    6.5e-05,
+    0.000222,
+    0.075056
+   ],
+   "approach": [
+    0.881964,
+    -0.471317,
+    0.0
+   ],
+   "closing": [
+    0.469094,
+    0.877804,
+    -0.097006
+   ],
+   "width_m": 0.055026,
+   "kind": "pinch",
+   "score": 0.8517,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.000458,
+    0.000243,
+    0.073451
+   ],
+   "approach": [
+    -0.729348,
+    -0.684143,
+    0.0
+   ],
+   "closing": [
+    -0.679783,
+    0.7247,
+    0.112719
+   ],
+   "width_m": 0.055309,
+   "kind": "pinch",
+   "score": 0.8494,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.000304,
+    3.2e-05,
+    0.074915
+   ],
+   "approach": [
+    -0.77308,
+    0.634308,
+    -0.0
+   ],
+   "closing": [
+    0.631303,
+    0.769418,
+    -0.097227
+   ],
+   "width_m": 0.055036,
+   "kind": "pinch",
+   "score": 0.8478,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.000409,
+    0.0006,
+    0.061957
+   ],
+   "approach": [
+    0.014892,
+    -0.009263,
+    -0.999846
+   ],
+   "closing": [
+    -0.84902,
+    0.528069,
+    -0.017538
+   ],
+   "width_m": 0.057901,
+   "kind": "top",
+   "score": 0.8242,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.000409,
+    0.0006,
+    0.061957
+   ],
+   "approach": [
+    -0.52815,
+    -0.849151,
+    0.0
+   ],
+   "closing": [
+    -0.84902,
+    0.528069,
+    -0.017538
+   ],
+   "width_m": 0.057901,
+   "kind": "pinch",
+   "score": 0.8242,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.000628,
+    -0.00054,
+    0.061602
+   ],
+   "approach": [
+    -0.683801,
+    0.729668,
+    0.0
+   ],
+   "closing": [
+    -0.727994,
+    -0.682232,
+    -0.067706
+   ],
+   "width_m": 0.057878,
+   "kind": "pinch",
+   "score": 0.8052,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.000372,
+    0.000815,
+    0.134003
+   ],
+   "approach": [
+    0.055678,
+    -0.029743,
+    -0.998006
+   ],
+   "closing": [
+    0.880275,
+    -0.470246,
+    0.063124
+   ],
+   "width_m": 0.055777,
+   "kind": "top",
+   "score": 0.796,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.000372,
+    0.000815,
+    0.134003
+   ],
+   "approach": [
+    -0.471186,
+    -0.882034,
+    0.0
+   ],
+   "closing": [
+    0.880275,
+    -0.470246,
+    0.063124
+   ],
+   "width_m": 0.055777,
+   "kind": "pinch",
+   "score": 0.796,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.000723,
+    -0.000544,
+    0.049762
+   ],
+   "approach": [
+    -0.017143,
+    0.02717,
+    -0.999484
+   ],
+   "closing": [
+    -0.533343,
+    0.845289,
+    0.032126
+   ],
+   "width_m": 0.061208,
+   "kind": "top",
+   "score": 0.7856,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.000723,
+    -0.000544,
+    0.049762
+   ],
+   "approach": [
+    0.845725,
+    0.533619,
+    -0.0
+   ],
+   "closing": [
+    -0.533343,
+    0.845289,
+    0.032126
+   ],
+   "width_m": 0.061208,
+   "kind": "pinch",
+   "score": 0.7856,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -5.1e-05,
+    0.000311,
+    0.043758
+   ],
+   "approach": [
+    0.290221,
+    -0.95696,
+    -0.0
+   ],
+   "closing": [
+    -0.956906,
+    -0.290205,
+    -0.010545
+   ],
+   "width_m": 0.063384,
+   "kind": "pinch",
+   "score": 0.785,
+   "source": "code"
+  },
+  {
+   "pos": [
+    2e-06,
+    6.9e-05,
+    0.043695
+   ],
+   "approach": [
+    0.910927,
+    -0.412568,
+    0.0
+   ],
+   "closing": [
+    0.412536,
+    0.910857,
+    -0.012402
+   ],
+   "width_m": 0.063385,
+   "kind": "pinch",
+   "score": 0.7848,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.00026,
+    0.00021,
+    0.043622
+   ],
+   "approach": [
+    -0.812886,
+    -0.582423,
+    0.0
+   ],
+   "closing": [
+    0.58239,
+    -0.81284,
+    -0.010651
+   ],
+   "width_m": 0.063387,
+   "kind": "pinch",
+   "score": 0.7847,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.00158,
+    -0.001275,
+    0.137234
+   ],
+   "approach": [
+    -0.991778,
+    0.127971,
+    -0.0
+   ],
+   "closing": [
+    0.123854,
+    0.959869,
+    -0.25162
+   ],
+   "width_m": 0.059329,
+   "kind": "pinch",
+   "score": 0.774,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.00119,
+    0.001136,
+    0.149762
+   ],
+   "approach": [
+    -0.276863,
+    0.156955,
+    -0.948004
+   ],
+   "closing": [
+    0.824701,
+    -0.467526,
+    -0.318258
+   ],
+   "width_m": 0.065044,
+   "kind": "top",
+   "score": 0.766,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.00119,
+    0.001136,
+    0.149762
+   ],
+   "approach": [
+    -0.493169,
+    -0.869934,
+    0.0
+   ],
+   "closing": [
+    0.824701,
+    -0.467526,
+    -0.318258
+   ],
+   "width_m": 0.065044,
+   "kind": "pinch",
+   "score": 0.766,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.000327,
+    -0.000255,
+    0.128773
+   ],
+   "approach": [
+    0.163032,
+    0.986621,
+    -0.0
+   ],
+   "closing": [
+    0.981384,
+    -0.162166,
+    0.102898
+   ],
+   "width_m": 0.055322,
+   "kind": "pinch",
+   "score": 0.7657,
+   "source": "code"
+  },
+  {
+   "pos": [
+    3.8e-05,
+    0.000188,
+    0.033528
+   ],
+   "approach": [
+    0.022576,
+    -0.003723,
+    -0.999738
+   ],
+   "closing": [
+    -0.986419,
+    0.162649,
+    -0.022881
+   ],
+   "width_m": 0.063895,
+   "kind": "top",
+   "score": 0.7655,
+   "source": "code"
+  },
+  {
+   "pos": [
+    3.8e-05,
+    0.000188,
+    0.033528
+   ],
+   "approach": [
+    -0.162692,
+    -0.986677,
+    0.0
+   ],
+   "closing": [
+    -0.986419,
+    0.162649,
+    -0.022881
+   ],
+   "width_m": 0.063895,
+   "kind": "pinch",
+   "score": 0.7655,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.000217,
+    -0.000565,
+    0.033454
+   ],
+   "approach": [
+    0.352591,
+    0.935777,
+    -0.0
+   ],
+   "closing": [
+    -0.935542,
+    0.352502,
+    -0.022437
+   ],
+   "width_m": 0.063897,
+   "kind": "pinch",
+   "score": 0.7655,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.000162,
+    0.000404,
+    0.129053
+   ],
+   "approach": [
+    0.683399,
+    -0.730045,
+    0.0
+   ],
+   "closing": [
+    0.726195,
+    0.679795,
+    0.102569
+   ],
+   "width_m": 0.055371,
+   "kind": "pinch",
+   "score": 0.7648,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.000614,
+    0.002703,
+    0.148886
+   ],
+   "approach": [
+    0.915381,
+    -0.402588,
+    0.0
+   ],
+   "closing": [
+    0.360073,
+    0.818711,
+    0.447281
+   ],
+   "width_m": 0.067601,
+   "kind": "pinch",
+   "score": 0.7621,
+   "source": "code"
+  }
+ ],
+ "stable_poses": [],
+ "container_inner": null,
+ "source": {
+  "up_axis": "provided",
+  "units": "provided",
+  "format": "provided",
+  "size_m": "code",
+  "origin": "provided",
+  "bottom_offset_m": "code",
+  "rigid_body": "provided",
+  "mass_kg": "provided",
+  "com": "provided",
+  "collider": "provided",
+  "static_friction": "provided",
+  "dynamic_friction": "provided",
+  "restitution": "provided",
+  "category": "provided",
+  "name_zh": "provided",
+  "aliases": "provided",
+  "grasps": "code",
+  "gripper_width": "robot_card",
+  "stable_poses": "code",
+  "phys": "default"
+ },
+ "notes": [
+  "keep_colliders: provided colliders kept (no cavity boxes)",
+  "physics material /mineral_water/src/PhysicsMaterials/plastic_contact",
+  "friction authored in the asset USD",
+  "mass_kg from asset library metadata",
+  "s1: provided ['aliases', 'category', 'com', 'mass_kg', 'name_zh']"
+ ],
+ "phys": {
+  "source": "default",
+  "votes": 1,
+  "material": "plastic",
+  "material_agreement": 1.0,
+  "material_votes": {
+   "plastic": 1
+  },
+  "structure": "filled_liquid",
+  "structure_agreement": 1.0,
+  "structure_votes": {
+   "filled_liquid": 1
+  },
+  "fill_fraction": 0.9,
+  "fill_sd": 0.0,
+  "volume_m3": 0.000671,
+  "area_m2": 0.046791,
+  "mass_kg": {
+   "lo": 0.53945,
+   "nominal": 0.62526,
+   "hi": 0.71963,
+   "per_vote": [
+    0.62526
+   ],
+   "cv": 0.0,
+   "rel_range": 0.288
+  },
+  "static_friction": {
+   "lo": 0.3,
+   "nominal": 0.5,
+   "hi": 0.6
+  },
+  "dynamic_friction": {
+   "lo": 0.24,
+   "nominal": 0.4,
+   "hi": 0.48
+  },
+  "restitution": {
+   "lo": 0.0,
+   "nominal": 0.05,
+   "hi": 0.15
+  },
+  "uncertain": false,
+  "volume_how": "convex_hull"
+ }
+}

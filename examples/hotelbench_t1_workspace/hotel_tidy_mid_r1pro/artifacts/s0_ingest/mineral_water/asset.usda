@@ -1,0 +1,24 @@
+#usda 1.0
+(
+    defaultPrim = "mineral_water"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "mineral_water" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+)
+{
+    point3f physics:centerOfMass = (0.00003092502, 0.00004913543, 0.09360491)
+    float physics:mass = 0.5734944
+
+    def "src" (
+        delete apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+        prepend references = @../../../../../../simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/objects/real2sim_cac08325136228959dc7cd59defc8881/asset.usda@</Asset/Placement/Model>
+    )
+    {
+        matrix4d xformOp:transform:bmkgen = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0.000031499192118644714, 0.00005050003528594971, 0, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform:bmkgen"]
+    }
+}
+

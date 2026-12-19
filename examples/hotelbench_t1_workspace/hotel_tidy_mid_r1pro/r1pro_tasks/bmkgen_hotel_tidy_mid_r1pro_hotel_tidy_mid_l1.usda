@@ -1,0 +1,69 @@
+#usda 1.0
+(
+    customLayerData = {
+        dictionary init_joint_positions_deg = {
+            double left_arm_joint1 = 0
+            double left_arm_joint2 = 85.944
+            double left_arm_joint4 = -85.944
+            double right_arm_joint1 = -57.296
+            double right_arm_joint2 = -45.837
+            double right_arm_joint3 = 0
+            double right_arm_joint4 = -68.755
+            double right_arm_joint5 = 0
+            double right_arm_joint6 = 0
+            double right_arm_joint7 = 0
+            double right_gripper_finger_joint1 = 2.865
+            double right_gripper_finger_joint2 = 2.865
+            double torso_joint1 = 0
+            double torso_joint2 = 0
+            double torso_joint3 = 0
+            double torso_joint4 = 0
+        }
+        string layout_json = '{"task_id": "hotel_tidy_mid", "layout": "L1", "stances": {"src": [-1.13, -0.685, 0.0], "site1": [-3.467, -1.0, 270.0], "site2": [-1.093, -0.778, 345.0], "site3": [-6.118, -1.153, 285.0]}}'
+        string robot = "r1pro_gripper"
+        string source = "generative-sim-bmk bmk_robot_galaxea_r1pro/r1pro_task.py"
+    }
+    defaultPrim = "World"
+    metersPerUnit = 1
+    subLayers = [
+        @/geniesim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/r1pro_tasks/bmkgen_hotel_tidy_mid_r1pro_hotel_tidy_mid_l1/scene.usda@,
+        @/geniesim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/scenes/bmkgen_hotel_tidy_mid_r1pro_hotel_tidy_mid_l1.usda@
+    ]
+    upAxis = "Z"
+)
+
+def "World"
+{
+    def Scope "Task" (
+        customData = {
+            dictionary task = {
+                string instruction_en = "Put the mineral water from the round table on the tea counter, and put the handbag from the round table on the board directly above the slippers in the narrow open cabinet right next to the door, not on the cushioned bench under the bathrobes. Do not knock over or move the electric kettle on the tea counter."
+                string instruction_zh = "把圆桌上的矿泉水放到茶水台上，把圆桌上的手提包放到紧挨房门的窄柜里、拖鞋正上方的那层隔板上，不要放在旁边挂浴袍的长凳上。不要碰倒或移动茶水台上的烧水壶。"
+                string layout = "L1"
+                string project = "hotel_tidy_mid_r1pro"
+                string robot_xy = "[-2.31, -0.83]"
+                double robot_yaw_deg = 0
+                string source = "generative-sim-bmk"
+                string task_id = "hotel_tidy_mid"
+            }
+        }
+    )
+    {
+    }
+
+    def Xform "Robot" (
+        customData = {
+            dictionary r1pro = {
+                string base_joints = '{"x": "base_footprint_x_joint", "y": "base_footprint_y_joint", "yaw": "base_footprint_rz_joint"}'
+                string note = "base on the virtual joints, relative to this Xform"
+                double[] start = [-2.31, -0.83, 0]
+            }
+        }
+        prepend references = @/geniesim_assets/robot/galaxea_r1pro/r1pro_gripper.usda@
+    )
+    {
+        matrix4d xformOp:transform:pose = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (-2.31, -0.83, 0, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform:pose"]
+    }
+}
+

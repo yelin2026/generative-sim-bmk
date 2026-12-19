@@ -1,0 +1,259 @@
+{
+ "asset_id": "kettle",
+ "params": {
+  "mass_kg": {
+   "value": 0.64324,
+   "source": "calibrated",
+   "code": null,
+   "llm": null,
+   "provided": 0.643235,
+   "bounds": [
+    0.64324,
+    0.64324
+   ],
+   "range": [
+    0.17368,
+    1.77853
+   ],
+   "initial": 0.643235
+  },
+  "static_friction": {
+   "value": 0.5,
+   "source": "provided",
+   "code": null,
+   "llm": null,
+   "provided": 0.5,
+   "bounds": [
+    0.5,
+    0.5
+   ],
+   "range": [
+    0.3125,
+    0.75
+   ],
+   "initial": 0.5
+  },
+  "dynamic_friction": {
+   "value": 0.35,
+   "source": "provided",
+   "code": null,
+   "llm": null,
+   "provided": 0.35,
+   "bounds": [
+    0.35,
+    0.35
+   ],
+   "range": [
+    0.21875,
+    0.525
+   ],
+   "initial": 0.35
+  },
+  "restitution": {
+   "value": 0.02,
+   "source": "provided",
+   "code": null,
+   "llm": null,
+   "provided": 0.02,
+   "bounds": [
+    0.02,
+    0.02
+   ],
+   "range": [
+    0.0,
+    0.15
+   ],
+   "initial": 0.02
+  }
+ },
+ "tests": {
+  "settle": {
+   "speed_end": 0.0004,
+   "ang_speed_end": 0.0002,
+   "jitter_mm": 0.0,
+   "penetration_mm": -0.0,
+   "tilt_deg": 0.0,
+   "support": "table",
+   "pass": true,
+   "sec": 0.7
+  },
+  "incline": {
+   "mu_static": 0.5,
+   "expected_deg": 26.57,
+   "event": {
+    "angle_deg": 40.8,
+    "rot_deg": 4.7,
+    "mode": "slide"
+   },
+   "mu_effective": 0.863,
+   "mu_dynamic": 0.35,
+   "pass": false,
+   "sec": 1.2
+  }
+ },
+ "rounds": [
+  {
+   "round": 0,
+   "values": {
+    "mass_kg": 0.643235,
+    "static_friction": 0.5,
+    "dynamic_friction": 0.35,
+    "restitution": 0.02
+   },
+   "tests": {
+    "settle": {
+     "speed_end": 0.0004,
+     "ang_speed_end": 0.0002,
+     "jitter_mm": 0.0,
+     "penetration_mm": -0.0,
+     "tilt_deg": 0.0,
+     "support": "table",
+     "pass": true,
+     "sec": 0.7
+    },
+    "incline": {
+     "mu_static": 0.5,
+     "expected_deg": 26.57,
+     "event": {
+      "angle_deg": 40.8,
+      "rot_deg": 4.7,
+      "mode": "slide"
+     },
+     "mu_effective": 0.863,
+     "mu_dynamic": 0.35,
+     "pass": false,
+     "sec": 1.2
+    }
+   }
+  }
+ ],
+ "calibrated": false,
+ "provided": {
+  "tests_skipped": false,
+  "usd": false
+ },
+ "solver": {
+  "class": "small_rigid",
+  "pos_iters": 16,
+  "vel_iters": 2,
+  "ccd": true,
+  "max_depenetration": 1.0,
+  "contact_offset": 0.004,
+  "rest_offset": 0.0
+ },
+ "range_tests": {
+  "sides": {
+   "lo": {
+    "pass": true,
+    "narrowed": 0,
+    "values": {
+     "mass_kg": 0.17368,
+     "static_friction": 0.3125,
+     "dynamic_friction": 0.21875,
+     "restitution": 0.0
+    },
+    "tests_short": {
+     "settle": {
+      "pass": true
+     }
+    }
+   },
+   "hi": {
+    "pass": true,
+    "narrowed": 0,
+    "values": {
+     "mass_kg": 1.77853,
+     "static_friction": 0.75,
+     "dynamic_friction": 0.525,
+     "restitution": 0.15
+    },
+    "tests_short": {
+     "settle": {
+      "pass": true
+     }
+    }
+   }
+  },
+  "final": {
+   "mass_kg": [
+    0.17368,
+    1.77853
+   ],
+   "static_friction": [
+    0.3125,
+    0.75
+   ],
+   "dynamic_friction": [
+    0.21875,
+    0.525
+   ],
+   "restitution": [
+    0.0,
+    0.15
+   ]
+  },
+  "grasps": 0,
+  "sec": 1.3
+ },
+ "physics_hz": 120.0,
+ "base_mode": "free_base",
+ "estimate_s1": {
+  "source": "default",
+  "votes": 1,
+  "material": "metal",
+  "material_agreement": 1.0,
+  "material_votes": {
+   "metal": 1
+  },
+  "structure": "appliance",
+  "structure_agreement": 1.0,
+  "structure_votes": {
+   "appliance": 1
+  },
+  "fill_fraction": 0.9,
+  "fill_sd": 0.0,
+  "volume_m3": 0.00077,
+  "area_m2": 0.145387,
+  "mass_kg": {
+   "lo": 0.04158,
+   "nominal": 0.15399,
+   "hi": 0.42578,
+   "per_vote": [
+    0.15399
+   ],
+   "cv": 0.0,
+   "rel_range": 2.495
+  },
+  "static_friction": {
+   "lo": 0.25,
+   "nominal": 0.4,
+   "hi": 0.6
+  },
+  "dynamic_friction": {
+   "lo": 0.1875,
+   "nominal": 0.3,
+   "hi": 0.45
+  },
+  "restitution": {
+   "lo": 0.0,
+   "nominal": 0.05,
+   "hi": 0.15
+  },
+  "uncertain": true,
+  "volume_how": "watertight"
+ },
+ "adjusted": [
+  "mass_kg"
+ ],
+ "usd": "/geniesim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/artifacts/s1b_physics/kettle/physics.usda",
+ "used_by_tasks": true,
+ "volume_m3": 0.0007699504972828801,
+ "volume_how": "watertight",
+ "density_kg_m3": 835.4303325602938,
+ "mass_per_bbox_kg_m3": 78.15735589328007,
+ "plausibility": {},
+ "llm": null,
+ "levers_m": {},
+ "notes": [],
+ "wheeled": false
+}

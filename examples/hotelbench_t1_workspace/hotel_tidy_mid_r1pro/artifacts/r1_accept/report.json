@@ -1,0 +1,153 @@
+{
+ "hotel_tidy_mid": {
+  "template": "tidy_chain",
+  "accepted_layouts": [
+   "L0",
+   "L1",
+   "L2"
+  ],
+  "n_accepted": 3,
+  "n_layouts": 3,
+  "nulls_ok": true,
+  "nulls": {
+   "declare_done": {
+    "layout": "L0",
+    "ok": true,
+    "success": false,
+    "end_reason": "episode_ended",
+    "failure_tags": [
+     "episode_ended",
+     "first_fail:lifted_1",
+     "never_lifted_1",
+     "never_lifted_2",
+     "not_all_placed",
+     "goal_never_met",
+     "goal_unmet:placed_1",
+     "goal_unmet:placed_2"
+    ],
+    "run_dir": "/shared/sim/genie_sim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/r1_runs/bmkgen_hotel_tidy_mid_r1pro_hotel_tidy_mid_l0/null_declare_done"
+   },
+   "stand_still": {
+    "layout": "L0",
+    "ok": true,
+    "success": false,
+    "end_reason": "episode_ended",
+    "failure_tags": [
+     "episode_ended",
+     "first_fail:lifted_1",
+     "never_lifted_1",
+     "never_lifted_2",
+     "not_all_placed",
+     "goal_never_met",
+     "goal_unmet:placed_1",
+     "goal_unmet:placed_2"
+    ],
+    "run_dir": "/shared/sim/genie_sim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/r1_runs/bmkgen_hotel_tidy_mid_r1pro_hotel_tidy_mid_l0/null_stand_still"
+   },
+   "flail": {
+    "layout": "L0",
+    "ok": true,
+    "success": false,
+    "end_reason": "episode_ended",
+    "failure_tags": [
+     "episode_ended",
+     "first_fail:lifted_1",
+     "never_lifted_1",
+     "never_lifted_2",
+     "not_all_placed",
+     "goal_never_met",
+     "goal_unmet:placed_1",
+     "goal_unmet:placed_2"
+    ],
+    "run_dir": "/shared/sim/genie_sim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/r1_runs/bmkgen_hotel_tidy_mid_r1pro_hotel_tidy_mid_l0/null_flail"
+   }
+  },
+  "validate": true,
+  "compile": true,
+  "validate_out": null,
+  "compile_out": null,
+  "t_max_s": 200.0,
+  "oracle_max_s": 95.3,
+  "card_t_max_s": 270.0,
+  "layouts": {
+   "L0": {
+    "task": "bmkgen_hotel_tidy_mid_r1pro_hotel_tidy_mid_l0",
+    "ok": true,
+    "tries": 2,
+    "successes": 2,
+    "runs": [
+     {
+      "success": true,
+      "end_reason": "success",
+      "failure_tags": [],
+      "steps_used": 2860,
+      "wall_s": 341,
+      "run_dir": "/shared/sim/genie_sim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/r1_runs/bmkgen_hotel_tidy_mid_r1pro_hotel_tidy_mid_l0/oracle_0",
+      "first_failed_step": null
+     },
+     {
+      "success": true,
+      "end_reason": "success",
+      "failure_tags": [],
+      "steps_used": 2860,
+      "wall_s": 378,
+      "run_dir": "/shared/sim/genie_sim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/r1_runs/bmkgen_hotel_tidy_mid_r1pro_hotel_tidy_mid_l0/oracle_1",
+      "first_failed_step": null
+     }
+    ]
+   },
+   "L1": {
+    "task": "bmkgen_hotel_tidy_mid_r1pro_hotel_tidy_mid_l1",
+    "ok": true,
+    "tries": 2,
+    "successes": 2,
+    "runs": [
+     {
+      "success": true,
+      "end_reason": "success",
+      "failure_tags": [],
+      "steps_used": 2860,
+      "wall_s": 1044,
+      "run_dir": "/shared/sim/genie_sim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/r1_runs/bmkgen_hotel_tidy_mid_r1pro_hotel_tidy_mid_l1/oracle_0",
+      "first_failed_step": null
+     },
+     {
+      "success": true,
+      "end_reason": "success",
+      "failure_tags": [],
+      "steps_used": 2860,
+      "wall_s": 373,
+      "run_dir": "/shared/sim/genie_sim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/r1_runs/bmkgen_hotel_tidy_mid_r1pro_hotel_tidy_mid_l1/oracle_1",
+      "first_failed_step": null
+     }
+    ]
+   },
+   "L2": {
+    "task": "bmkgen_hotel_tidy_mid_r1pro_hotel_tidy_mid_l2",
+    "ok": true,
+    "tries": 2,
+    "successes": 2,
+    "runs": [
+     {
+      "success": true,
+      "end_reason": "success",
+      "failure_tags": [],
+      "steps_used": 2817,
+      "wall_s": 1037,
+      "run_dir": "/shared/sim/genie_sim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/r1_runs/bmkgen_hotel_tidy_mid_r1pro_hotel_tidy_mid_l2/oracle_0",
+      "first_failed_step": null
+     },
+     {
+      "success": true,
+      "end_reason": "success",
+      "failure_tags": [],
+      "steps_used": 2817,
+      "wall_s": 268,
+      "run_dir": "/shared/sim/genie_sim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/r1_runs/bmkgen_hotel_tidy_mid_r1pro_hotel_tidy_mid_l2/oracle_1",
+      "first_failed_step": null
+     }
+    ]
+   }
+  }
+ }
+}

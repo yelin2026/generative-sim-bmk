@@ -1,0 +1,17 @@
+# Site for running bmkgen INSIDE the evaluation container (evaluate_sim_bmk tools/docker/bmk_docker.sh), with this
+# repo unpacked next to evaluate_sim_bmk and mounted at the same path (BMK_EXTRA_MOUNTS). Use:
+#   BMKGEN_SITE=sites/docker.yaml python3 -m bmkgen.cli ...
+# genie_sim is the container's /workspace, the assets root is /geniesim_assets; no LLM, no remote hosts.
+name: docker
+paths:
+  genie_sim: /workspace
+  assets_root: /geniesim_assets
+  bmk_repo: "{repo}/../evaluate_sim_bmk"
+  bmk_mirror: "{repo}/../evaluate_sim_bmk"
+container:
+  name: none                                                      # already inside the container
+  path_map: [[/geniesim_assets, /geniesim_assets], [/workspace, /workspace]]
+llm:
+  backend: "off"
+accept_host: local
+hosts: {}

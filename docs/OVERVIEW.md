@@ -52,7 +52,6 @@
 | genie_sim 资产 | `paths.assets_root`（kosmo 场景、G2 机器人 USD、物体） | 资产包下载 / 同步 |
 | evaluate_sim_bmk | `paths.bmk_repo`，容器里的副本 `paths.bmk_mirror` | git checkout + 同步到 `<genie_sim>/output/` |
 | 大模型 | Gemini（Vertex AI，ADC）；可选 Claude Code CLI / Anthropic API / 关闭 | `gcloud auth application-default login` |
-| 远程算力（内部可选） | 8 卡云 GPU 机（8×RTX PRO 6000，可用 GPU 0/2/3/6/7）、4 卡开发机（4 GPU devbox） | ssh 访问 + 远程 sim_root 下的镜像 / 资产副本；见 `docs/SITE.md` |
 
 机器相关设置全部在站点文件（`~/.config/bmkgen/site.yaml` 或 `$BMKGEN_SITE`，模板 `sites/example.yaml`）。
 

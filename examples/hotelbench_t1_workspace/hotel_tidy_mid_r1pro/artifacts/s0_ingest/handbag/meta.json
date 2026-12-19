@@ -1,0 +1,51 @@
+{
+ "asset_id": "handbag",
+ "src": "/geniesim_assets/objects/robodojo/rigid/bag/robodojo_bag_00000/Aligned.usda",
+ "usd": "/geniesim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/artifacts/s0_ingest/handbag/asset.usda",
+ "category": "unknown",
+ "name_zh": "",
+ "aliases": [],
+ "size_m": [
+  0.234498,
+  0.14064,
+  0.24765
+ ],
+ "origin": "center",
+ "bottom_offset_m": 0.123825,
+ "mass_kg": 0.85,
+ "com": [
+  0.0,
+  0.0,
+  0.0
+ ],
+ "static_friction": 0.25,
+ "dynamic_friction": 0.25,
+ "restitution": 0.0,
+ "collider": "convex_decomposition",
+ "articulated": false,
+ "joints": [],
+ "grasps": [],
+ "stable_poses": [],
+ "container_inner": null,
+ "source": {
+  "up_axis": "provided",
+  "units": "provided",
+  "format": "provided",
+  "size_m": "code",
+  "origin": "provided",
+  "bottom_offset_m": "code",
+  "rigid_body": "provided",
+  "mass_kg": "provided",
+  "collider": "provided",
+  "static_friction": "provided",
+  "dynamic_friction": "provided",
+  "restitution": "provided"
+ },
+ "notes": [
+  "mass_kg authored in the asset USD",
+  "keep_colliders: provided colliders kept (no cavity boxes)",
+  "physics material /handbag/src/RoboDojoPhysicsMaterial",
+  "friction authored in the asset USD"
+ ],
+ "phys": {}
+}

@@ -1,0 +1,217 @@
+id: K10
+version: 0.1.0
+level: task
+kind: long_horizon
+name_zh: 酒店客房物品归位（中等）
+capabilities:
+- PLN
+- DEX
+- SPA
+- MOB
+params:
+  geo:
+    type: text
+  d1:
+    type: object_ref
+    category:
+    - bottle
+  d2:
+    type: object_ref
+    category:
+    - other
+  f1:
+    type: object_ref
+    category:
+    - appliance
+  f2:
+    type: object_ref
+    category:
+    - cup
+  f3:
+    type: object_ref
+    category:
+    - box
+related: &id004
+- $d1
+- $d2
+- $f1
+- $f2
+- $f3
+init: []
+t_max: 270.0
+t_hold: 2.0
+instructions:
+- 把圆桌上的矿泉水放到茶水台上，把圆桌上的手提包放到紧挨房门的窄柜里、拖鞋正上方的那层隔板上，不要放在旁边挂浴袍的长凳上。不要碰倒或移动茶水台上的烧水壶。
+body:
+  embodiments:
+  - wheeled
+order: any
+steps:
+- id: lifted_1
+  expr:
+    all:
+    - holding:
+        obj: $d1
+    - lifted:
+        obj: $d1
+        min_cm: 5
+  keep_until: placed_1
+  keep:
+    holding:
+      obj: $d1
+- id: placed_1
+  expr:
+    all:
+    - &id001
+      on_polygon:
+        obj: $d1
+        polygon: $geo.goal_poly_1
+        top_z: $geo.goal_top_1
+        gap_cm: 2.0
+    - released:
+        obj: $d1
+  hold_s: 1.0
+  keep_until: end
+- id: lifted_2
+  expr:
+    all:
+    - holding:
+        obj: $d2
+    - lifted:
+        obj: $d2
+        min_cm: 5
+  keep_until: placed_2
+  keep:
+    holding:
+      obj: $d2
+- id: placed_2
+  expr:
+    all:
+    - &id002
+      on_polygon:
+        obj: $d2
+        polygon: $geo.goal_poly_2
+        top_z: $geo.goal_top_2
+        gap_cm: 2.0
+    - released:
+        obj: $d2
+    - not:
+        tilted:
+          obj: $d2
+          min_deg: 15.0
+          absolute: true
+  hold_s: 1.0
+  keep_until: end
+goal:
+  all:
+  - step_ok:
+      id: placed_1
+  - step_ok:
+      id: placed_2
+  - not: &id003
+      any:
+      - ever:
+          moved_from_start:
+            obj: $f1
+            min_cm: 3.0
+      - ever:
+          tilted:
+            obj: $f1
+            min_deg: 30
+violations:
+- knock_over
+- push:
+    push_cm: 2.0
+- drop_outside
+- fallen
+failure_tags:
+  never_lifted_1:
+    desc: 一直没拿起矿泉水
+    when:
+      not:
+        step_done:
+          id: lifted_1
+  dropped_1:
+    desc: 矿泉水拿起后、放到位之前掉了
+    when:
+      step_lost:
+        id: lifted_1
+  misplaced_1:
+    desc: 矿泉水拿起过，最后不在指定位置
+    when:
+      all:
+      - step_done:
+          id: lifted_1
+      - released:
+          obj: $d1
+      - not: *id001
+  never_lifted_2:
+    desc: 一直没拿起黑色手提包
+    when:
+      not:
+        step_done:
+          id: lifted_2
+  dropped_2:
+    desc: 黑色手提包拿起后、放到位之前掉了
+    when:
+      step_lost:
+        id: lifted_2
+  misplaced_2:
+    desc: 黑色手提包拿起过，最后不在指定位置
+    when:
+      all:
+      - step_done:
+          id: lifted_2
+      - released:
+          obj: $d2
+      - not: *id002
+  not_upright_2:
+    desc: 黑色手提包放下后没有立正（倾斜 ≥ 15°）
+    when:
+      all:
+      - step_done:
+          id: lifted_2
+      - released:
+          obj: $d2
+      - tilted:
+          obj: $d2
+          min_deg: 15.0
+          absolute: true
+  fixture_disturbed:
+    desc: 烧水壶被碰动 ≥ 3 cm 或碰倒
+    when: *id003
+  object_on_floor:
+    desc: 有物品掉到地上
+    when:
+      event:
+        type: drop_outside
+  not_all_placed:
+    desc: 回合结束时 2 件没有都放到位
+    when:
+      not:
+        all:
+        - *id001
+        - *id002
+  others_disturbed:
+    desc: 其他物体被碰动 ≥ 2 cm
+    when:
+      ever:
+        others_moved:
+          exclude: *id004
+          min_cm: 2.0
+  robot_hit_furniture:
+    desc: 机器人底盘压进台面 / 家具投影 10 cm 以内（撞台）
+    when:
+      ever:
+        robot_in_polygons:
+          polygons: $geo.furniture
+          radius_m: 0.1
+  robot_fell:
+    desc: 机器人跌倒
+    when:
+      event:
+        type: fallen
+answers:
+  task_done:
+    type: bool
+    desc: 认为任务已完成时提交 true；判定器当场按仿真真值核对，没做到就以 false_claim 结束

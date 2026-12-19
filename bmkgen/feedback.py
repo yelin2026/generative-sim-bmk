@@ -1,7 +1,7 @@
 """Outcome feedback from the oracle (s8) to the acceptance batch (RoboGen / GenSim style: simulation outcomes filter
 what gets generated and run next, instead of every failed layout only being dropped).
 
-What the data said (583 historical oracle episodes, 11-26..11-30, /data/yelin/feas_logs/fb_hist.jsonl):
+What the data said (583 historical oracle episodes, 11-26..11-30, /data/feas_logs/fb_hist.jsonl):
   - inside one task, failed and successful layouts do not differ in layout geometry: object position / distance /
     yaw in the stance frame, stance clearance (nearest-neighbour permutation test, p 0.4-0.98). A geometric s5 prior
     (down-weight candidates near failed layouts) has nothing to learn; the IRM sampler already removed the side /

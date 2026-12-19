@@ -1,0 +1,16 @@
+#usda 1.0
+(
+    defaultPrim = "tissue_box"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def "tissue_box" (
+    prepend apiSchemas = ["PhysicsMassAPI"]
+    prepend references = @../../s0_ingest/tissue_box/asset.usda@
+)
+{
+    point3f physics:centerOfMass = (-0.000222115, 0.00025975032, 0.05484016)
+    float physics:mass = 0.0927
+}
+

@@ -84,7 +84,7 @@ tasks:
             carry: [0.52, -0.3, 1.15]
           q_ready: {"right_arm_joint1": 0.0258, "right_arm_joint2": -3.0916, "right_arm_joint3": -0.0467, "right_arm_joint4": -1.9093, "right_arm_joint5": -0.0312, "right_arm_joint6": -0.7615, "right_arm_joint7": 0.0799, "torso_joint1": 0.6409, "torso_joint2": -1.1706, "torso_joint3": -0.9748, "torso_joint4": 0.0}
 layout: {host: local, per_task: 1, min_layouts: 1, n_try: 3, verify_rounds: 0}
-physics: {host: mm-dev4, local_fallback: false, workers: 1}
+physics: {host: local, local_fallback: false, workers: 1}
 accept: {oracle: {port_base: 24700}}
 llm: {enabled: false}
 isaac:

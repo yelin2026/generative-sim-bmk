@@ -1,0 +1,24 @@
+#usda 1.0
+(
+    defaultPrim = "small_white_cup"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "small_white_cup" (
+    prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+)
+{
+    point3f physics:centerOfMass = (0, 0, 0)
+    float physics:mass = 0.19443604
+
+    def "src" (
+        delete apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
+        prepend references = @../../../../../../objects/ego/01M86JQFFRG8MJBDT9RQZNMQ3E/small_white_cup_1.usdz@</small_white_cup>
+    )
+    {
+        matrix4d xformOp:transform:bmkgen = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+        uniform token[] xformOpOrder = ["xformOp:transform:bmkgen"]
+    }
+}
+

@@ -1,0 +1,126 @@
+{
+  "layout": {
+    "MineralWater_2": {
+      "description": {
+        "semantic_name": [
+          "MineralWater_2"
+        ]
+      },
+      "keywords": [],
+      "tags": [],
+      "usd": "mineral_water",
+      "xyz": [
+        -0.43,
+        -0.885,
+        0.755
+      ],
+      "xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    "Handbag_2": {
+      "description": {
+        "semantic_name": [
+          "Handbag_2"
+        ]
+      },
+      "keywords": [],
+      "tags": [],
+      "usd": "handbag",
+      "xyz": [
+        -0.42,
+        -1.165,
+        0.8814
+      ],
+      "xyzw": [
+        0.0,
+        0.0,
+        -0.13052619222005157,
+        0.9914448613738104
+      ]
+    },
+    "Kettle_2": {
+      "description": {
+        "semantic_name": [
+          "Kettle_2"
+        ]
+      },
+      "keywords": [],
+      "tags": [],
+      "usd": "kettle",
+      "xyz": [
+        -3.5165,
+        -1.6492,
+        0.8958
+      ],
+      "xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    "SmallWhiteCup_2": {
+      "description": {
+        "semantic_name": [
+          "SmallWhiteCup_2"
+        ]
+      },
+      "keywords": [],
+      "tags": [],
+      "usd": "small_white_cup",
+      "xyz": [
+        -0.63,
+        -1.02,
+        0.7773
+      ],
+      "xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    "TissueBox_2": {
+      "description": {
+        "semantic_name": [
+          "TissueBox_2"
+        ]
+      },
+      "keywords": [],
+      "tags": [],
+      "usd": "tissue_box",
+      "xyz": [
+        -0.17,
+        -1.04,
+        0.7572
+      ],
+      "xyzw": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    }
+  },
+  "relations": {
+    "graph": {
+      "directed": true,
+      "graph": {
+        "rankdir": "LR"
+      },
+      "links": [],
+      "multigraph": false,
+      "nodes": [
+        {
+          "id": "root_scene"
+        }
+      ]
+    }
+  },
+  "scene_id": "hotel_tidy_mid_r1pro_bmkgen_hotel_tidy_mid_r1pro_hotel_tidy_mid_l1",
+  "seed": 1
+}

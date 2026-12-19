@@ -145,9 +145,9 @@ def test_multi_host_args(monkeypatch, tmp_path):
     assert a.host_gpus_map == {"gpu8": "0 2 3 6 7", "gpu4": "0 1"} and a.host_slots_map == {"gpu4": 4}
     assert a.parallel == 5 * 3 + 2 * 4
     with pytest.raises(SystemExit):
-        m.main(["run", "x.yaml", "--host", "p110,mm-dev4", "--host-gpus", "p110=0 1"])     # old host names (aliases); GPU 1 of the 8-GPU host is not ours
+        m.main(["run", "x.yaml", "--host", "cloud8,devbox4", "--host-gpus", "cloud8=0 1"])     # old host names (aliases); GPU 1 of the 8-GPU host is not ours
     with pytest.raises(SystemExit):
-        m.main(["run", "x.yaml", "--host", "p110,mm-dev4", "--mode", "container"])
+        m.main(["run", "x.yaml", "--host", "cloud8,devbox4", "--mode", "container"])
 
 
 def test_cand_order_round_in_base_frame():

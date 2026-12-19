@@ -1,0 +1,114 @@
+# Test-only site: the shape of a lab with a GPU workstation, one cloud host in containers and two host-mode devboxes on
+# a shared filesystem. Every name, address and path here is a placeholder (203.0.113.0/24 is a documentation range).
+# bmkgen/tests/conftest.py points BMKGEN_SITE at this file for the whole test run.
+name: lab_ws
+paths:
+  genie_sim: /data/genie_sim
+  assets_root: /data/genie_sim_assets
+  bmk_repo: '{repo}/evaluate_sim_bmk'
+  bmk_mirror: '{genie_sim}/output/evaluate_sim_bmk'
+  curobo_python: /data/venvs/curobo_bmk/bin/python
+  scene_cache: ~/.cache/bmkgen/scene_cloud
+container:
+  name: geniesim4
+  user: isaac-sim
+  path_map:
+  - - '{assets_root}'
+    - /geniesim_assets
+  - - '{genie_sim}'
+    - /workspace
+llm:
+  backend: gemini
+  gcp:
+    credentials: ~/.config/gcloud/application_default_credentials.json
+    project: null
+    location: global
+accept_host: gpu4
+hosts:
+  gpu8:
+    ssh: root@203.0.113.10
+    kind: ctr
+    sim_root: /srv/sim
+    rootfs: /srv/geniesim4/rootfs
+    image_config: /srv/geniesim4/config.json
+    host_python: /opt/conda/bin/python3.10
+    chown: 1234:1234
+    path_map:
+    - - '{assets_root}'
+      - '{sim_root}/genie_sim_assets'
+    - - '{genie_sim}'
+      - '{sim_root}/genie_sim'
+    genie_versions: '{sim_root}/genie_sim_versions'
+    gpus:
+    - 0
+    - 2
+    - 3
+    - 6
+    - 7
+    forbidden_gpus:
+    - 1
+    - 4
+    - 5
+  gpu4:
+    ssh: devbox4
+    kind: hostenv
+    sim_root: /shared/sim
+    host_python: python3
+    bmkgen_python: '{sim_root}/venvs/bmkgen/bin/python'
+    isaac_python: '{sim_root}/bin/geniesim-host-env.sh python3'
+    host_env: '{sim_root}/bin/geniesim-host-env.sh'
+    tmp_root: '{sim_root}/tmp'
+    genie_versions: '{sim_root}/genie_sim_versions'
+    path_map:
+    - - '{assets_root}'
+      - '{sim_root}/genie_sim_assets'
+    - - '{genie_sim}'
+      - '{sim_root}/codes/genie_sim'
+    isaac_path_map:
+    - - '{assets_root}'
+      - /geniesim_assets
+    gpus:
+    - 0
+    - 1
+    - 2
+    - 3
+    forbidden_gpus: []
+    max_slots_per_gpu: 3
+    s5_workers: 64
+    s5_verify_procs: 48
+  gpu8b:
+    ssh: devbox8
+    kind: hostenv
+    sim_root: /shared/sim
+    host_python: python3
+    bmkgen_python: '{sim_root}/venvs/bmkgen/bin/python'
+    isaac_python: '{sim_root}/bin/geniesim-host-env.sh python3'
+    host_env: '{sim_root}/bin/geniesim-host-env.sh'
+    tmp_root: '{sim_root}/tmp'
+    genie_versions: '{sim_root}/genie_sim_versions'
+    path_map:
+    - - '{assets_root}'
+      - '{sim_root}/genie_sim_assets'
+    - - '{genie_sim}'
+      - '{sim_root}/codes/genie_sim'
+    isaac_path_map:
+    - - '{assets_root}'
+      - /geniesim_assets
+    gpus:
+    - 1
+    - 2
+    - 3
+    - 4
+    - 5
+    - 7
+    forbidden_gpus:
+    - 0
+    - 6
+    max_slots_per_gpu: 3
+    s5_workers: 64
+    s5_verify_procs: 48
+host_aliases:
+  cloud8: gpu8
+  devbox4: gpu4
+  devbox4b: gpu8b
+  gpu4b: gpu8b

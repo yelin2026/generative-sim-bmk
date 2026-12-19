@@ -1,0 +1,94 @@
+version: bmkgen-0.1
+source: generative-sim-bmk bmk_robot_galaxea_r1pro/r1pro_task.py (foreground objects,
+  Galaxea R1 Pro + Wuji runner)
+floor_z: 0.0
+grip_nominal_n: 0
+grip_delta: 0.03
+robot_radius_m: 0.4
+control_hz: 30.0
+categories:
+  appliance:
+    instances:
+    - id: Kettle
+      name_zh: 烧水壶
+      prim: /World/Objects/Kettle
+      attrs:
+        asset_id: kettle
+    - id: Kettle_2
+      name_zh: 烧水壶
+      prim: /World/Objects/Kettle_2
+      attrs:
+        asset_id: kettle
+    - id: Kettle_3
+      name_zh: 烧水壶
+      prim: /World/Objects/Kettle_3
+      attrs:
+        asset_id: kettle
+  bottle:
+    instances:
+    - id: MineralWater
+      name_zh: 矿泉水
+      prim: /World/Objects/MineralWater
+      attrs:
+        asset_id: mineral_water
+    - id: MineralWater_2
+      name_zh: 矿泉水
+      prim: /World/Objects/MineralWater_2
+      attrs:
+        asset_id: mineral_water
+    - id: MineralWater_3
+      name_zh: 矿泉水
+      prim: /World/Objects/MineralWater_3
+      attrs:
+        asset_id: mineral_water
+  box:
+    instances:
+    - id: TissueBox
+      name_zh: 纸巾盒
+      prim: /World/Objects/TissueBox
+      attrs:
+        asset_id: tissue_box
+    - id: TissueBox_2
+      name_zh: 纸巾盒
+      prim: /World/Objects/TissueBox_2
+      attrs:
+        asset_id: tissue_box
+    - id: TissueBox_3
+      name_zh: 纸巾盒
+      prim: /World/Objects/TissueBox_3
+      attrs:
+        asset_id: tissue_box
+  cup:
+    instances:
+    - id: SmallWhiteCup
+      name_zh: 白色小咖啡杯
+      prim: /World/Objects/SmallWhiteCup
+      attrs:
+        asset_id: small_white_cup
+    - id: SmallWhiteCup_2
+      name_zh: 白色小咖啡杯
+      prim: /World/Objects/SmallWhiteCup_2
+      attrs:
+        asset_id: small_white_cup
+    - id: SmallWhiteCup_3
+      name_zh: 白色小咖啡杯
+      prim: /World/Objects/SmallWhiteCup_3
+      attrs:
+        asset_id: small_white_cup
+  other:
+    instances:
+    - id: Handbag
+      name_zh: 黑色手提包
+      prim: /World/Objects/Handbag
+      attrs:
+        asset_id: handbag
+    - id: Handbag_2
+      name_zh: 黑色手提包
+      prim: /World/Objects/Handbag_2
+      attrs:
+        asset_id: handbag
+    - id: Handbag_3
+      name_zh: 黑色手提包
+      prim: /World/Objects/Handbag_3
+      attrs:
+        asset_id: handbag

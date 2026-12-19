@@ -53,10 +53,6 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 SIMHOST=${BMKGEN_SIMHOST:-}
-# environment names before 2026-11-30 (P110_* / BMKGEN_P110_*) are still read when the new name is unset
-for _v in GPUS SLOTS_PER_GPU SLOT_IDS; do _o=P110_$_v; _n=SIM_$_v; [ -n "${!_n:-}" ] || [ -z "${!_o:-}" ] || export "$_n=${!_o}"; done
-for _v in ATTACH MIN_FREE_MB EPISODE_MB MAX_UTIL RETRIES NO_SYNC FULL_SYNC FETCH_STATES; do _o=BMKGEN_P110_$_v; _n=BMKGEN_SIM_$_v
-  [ -n "${!_n:-}" ] || [ -z "${!_o:-}" ] || export "$_n=${!_o}"; done; unset _v _o _n
 BMK_MIRROR_NAME=${BMKGEN_BMK_MIRROR_NAME:-evaluate_sim_bmk}   # dir of the evaluate_sim_bmk mirror under genie_sim/output
 # Host settings from the site (bmkgen/sitecfg.py hosts.<SIMHOST>, `python -m bmkgen.sitecfg sim-host <name>`; the built-in
 # defaults are what this script had): P (ssh), SIM (sim_root), KIND (ctr = containerd on a shared geniesim4 rootfs,
@@ -69,9 +65,8 @@ _SPY=${BMKGEN_PY:-}
 [ -n "$_SPY" ] || { [ -x "$HERE/.venv/bin/python" ] && _SPY=$HERE/.venv/bin/python; } || _SPY=python3
 _SITE=$(cd "$HERE" && "$_SPY" -m bmkgen.sitecfg sim-host "$SIMHOST") || { echo "[simhost] site settings for BMKGEN_SIMHOST=$SIMHOST failed" >&2; exit 2; }
 eval "$_SITE"; unset _SITE _SPY
-# BMKGEN_SIMHOST_SSH overrides the ssh target (old names, still read: BMKGEN_P110 for a ctr host, BMKGEN_MMDEV4 for a
-# hostenv host)
-if [ "$KIND" = ctr ]; then P=${BMKGEN_SIMHOST_SSH:-${BMKGEN_P110:-$P}}; else P=${BMKGEN_SIMHOST_SSH:-${BMKGEN_MMDEV4:-$P}}; fi
+# BMKGEN_SIMHOST_SSH overrides the ssh target
+P=${BMKGEN_SIMHOST_SSH:-$P}
 GENIE_SHARED=$(echo "$CTR_TO_HOST" | tr ' ' '\n' | sed -n 's#^/workspace=##p')    # the copy other windows use
 ASSETS_SHARED=$(echo "$CTR_TO_HOST" | tr ' ' '\n' | sed -n 's#^/geniesim_assets=##p')
 GV=${BMKGEN_GENIE_VERSION:-}; GV_DIR=""
@@ -635,7 +630,7 @@ if [ "${BMKGEN_SIM_NO_SYNC:-0}" != 1 ]; then
     # .bmkgen_rsync_*: a sync's own --files-from list (sim_batch writes them outside the tree since 12-12; an older
     # run may still have left one here). Listing one and finding it gone mid-transfer ended this sync 23 on every retry
     "${RSYNC[@]}" -a -u ${CHOWN:+--chown=$CHOWN} -e "$RSH" "${LATER[@]}" --exclude=/runs --exclude=/llm_cache --exclude=/cache --exclude='/tmp_*' --exclude='.bmkgen_rsync_*' --exclude=/pipeline.log \
-      --exclude=/sim_logs --exclude=/p110_logs "$WS_OUT/" "$P:$P_OUT/"
+      --exclude=/sim_logs "$WS_OUT/" "$P:$P_OUT/"
   fi
   # the files the sims read by absolute path (plan / spec / contract / cards / task USDs) must equal the workstation's:
   # sha256 on the host, mismatches re-sent with --checksum (not -u), checked again; still different -> stop

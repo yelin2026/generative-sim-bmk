@@ -62,7 +62,7 @@ and records them) to ~/.cache/bmkgen/genie_versions/<id>, synced to each sim hos
 (tools/sim_host_run.sh --genie-sync, digest verified there) and every worker runs with /workspace = that dir (the shared
 genie_sim copies other windows use are not touched). <batch>/sim_version.json and summary.json record the id, commit,
 dirty state and each host's verification. --genie-version shared = the old behaviour (the host's shared copy, unverified).
-Files: <out>/batches/<id>/ (batches before the rename: <out>/p110_batch/<id>/) progress.json, progress.txt (done/total, ETA, per-GPU), units/<unit>.<attempt>.log,
+Files: <out>/batches/<id>/ progress.json, progress.txt (done/total, ETA, per-GPU), units/<unit>.<attempt>.log,
 driver.log, summary.json at the end (skipped units with reasons, timing). Results land where the stages write them
 (artifacts/s7_physics, s8_oracle, s9_judge, runs/).
 """
@@ -604,7 +604,6 @@ class Batch:
         if getattr(self.a, "slot_ids", None):
             e["SIM_SLOT_IDS"] = self.a.slot_ids
         e.pop("BMKGEN_SIM_ATTACH", None)
-        e.pop("BMKGEN_P110_ATTACH", None)
         e.pop("BMKGEN_GENIE_VERSION", None)
         if (getattr(self, "simv", None) or {}).get("id"):
             e["BMKGEN_GENIE_VERSION"] = self.simv["id"]
@@ -958,7 +957,7 @@ class Batch:
             txt = Path(u["log"]).read_text(errors="ignore")
         except OSError:
             return
-        m = re.search(r"\[(?:simhost|p110|devbox) (\d{8}_\d{6}_\d+)\]", txt)   # p110: logs of older runs
+        m = re.search(r"\[(?:simhost|cloud8|devbox) (\d{8}_\d{6}_\d+)\]", txt)   # cloud8: logs of older runs
         if m and not u.get("run_id"):
             u["run_id"] = m.group(1)
         m = re.search(r"on GPU (\d+) slot (\d+)", txt)
@@ -1210,7 +1209,7 @@ class Batch:
             except Exception as ex:  # noqa: BLE001 - the unit is retried below when its results are missing
                 self.log(f"sync back of {n} failed: {type(ex).__name__}: {ex}")
             self.finalize(u, u.get("job_rc", 2))
-        # a unit far past its budget: its sim is wedged (12-11: a stand_still episode held a mm-dev4 slot for 35 h and
+        # a unit far past its budget: its sim is wedged (12-11: a stand_still episode held a devbox4 slot for 35 h and
         # every other batch queued behind it). Stop the worker; the loop below retries the unit and restarts it
         for u in list(self.units.values()):
             if u["state"] != "running" or not u.get("started") or not u.get("worker"):
@@ -1698,7 +1697,7 @@ def batch_owner(d: Path) -> str:
 def newest(p: dict, batch_dir=None) -> Path:
     if batch_dir:
         return Path(batch_dir)
-    ds = sorted([*(Path(p["out"]) / "batches").glob("*/progress.json"), *(Path(p["out"]) / "p110_batch").glob("*/progress.json")],
+    ds = sorted([*(Path(p["out"]) / "batches").glob("*/progress.json")],
                 key=lambda f: f.parent.name)
     if not ds:
         sys.exit("no batch")
@@ -1717,8 +1716,8 @@ def add_run_args(r):
     r.add_argument("--mode", choices=["worker", "container"], default="worker",
                    help="worker: persistent worker per slot (default); container: one container per unit (earlier mode)")
     r.add_argument("--gpus", help="default SIM_GPUS or the host's GPUs (8-GPU host: 0 2 3 6 7, 4-GPU devbox: 0 1 2 3)")
-    r.add_argument("--slots", type=int, default=int(os.environ.get("SIM_SLOTS_PER_GPU") or os.environ.get("P110_SLOTS_PER_GPU") or "1"))
-    r.add_argument("--slot-ids", default=os.environ.get("SIM_SLOT_IDS") or os.environ.get("P110_SLOT_IDS"),
+    r.add_argument("--slots", type=int, default=int(os.environ.get("SIM_SLOTS_PER_GPU") or "1"))
+    r.add_argument("--slot-ids", default=os.environ.get("SIM_SLOT_IDS"),
                    help="slot numbers to use (default 0..slots-1), e.g. '3 4' next to a batch that holds 0..2")
     r.add_argument("--runner", default="tools/sim_host_run.sh",
                    help="container mode: unit runner (repo-relative): tools/sim_host_run.sh (8-GPU host) or tools/devbox_run.sh (driver on the devbox)")
@@ -1786,7 +1785,7 @@ def main(argv=None):
     kind = {h: sitecfg.host(h).get("kind") for h in hosts}
     on_devbox = (len(hosts) == 1 and kind[hosts[0]] == "hostenv") or not a.runner.endswith("sim_host_run.sh")
     devbox_gpus = DEFAULT_GPUS[hosts[0]] if kind[hosts[0]] == "hostenv" else DEFAULT_GPUS.get(sitecfg.devbox_host() or "", "0 1 2 3")
-    a.gpus = a.gpus or ((os.environ.get("SIM_GPUS") or os.environ.get("P110_GPUS")) if kind[hosts[0]] == "ctr" else None) or \
+    a.gpus = a.gpus or (os.environ.get("SIM_GPUS") if kind[hosts[0]] == "ctr" else None) or \
         (devbox_gpus if on_devbox else DEFAULT_GPUS[hosts[0]])
     a.gpus = a.gpus.replace(",", " ").replace(";", " ")   # --gpus 1,2,3 is a natural spelling; the GPU list is
                                                          # space-separated everywhere below and on the host (12-11)

@@ -11,7 +11,7 @@ import os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from bmkgen.fluid import pour_feasible                                      # noqa: E402
 
-A = "/home/yelin/codes/genie_sim_assets/objects/behavior1k_dec"
+A = "/data/genie_sim_assets/objects/behavior1k_dec"
 MARK = {"ok": "ok  ", "warn": "WARN", "fail": "FAIL"}
 
 

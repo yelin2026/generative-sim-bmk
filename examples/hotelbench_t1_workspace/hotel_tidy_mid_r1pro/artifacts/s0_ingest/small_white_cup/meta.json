@@ -1,0 +1,64 @@
+{
+ "asset_id": "small_white_cup",
+ "src": "/geniesim_assets/objects/ego/01M86JQFFRG8MJBDT9RQZNMQ3E/small_white_cup_1.usdz",
+ "usd": "/geniesim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/artifacts/s0_ingest/small_white_cup/asset.usda",
+ "category": "unknown",
+ "name_zh": "",
+ "aliases": [],
+ "size_m": [
+  0.111,
+  0.0868,
+  0.0616
+ ],
+ "origin": "provided",
+ "bottom_offset_m": 0.021778,
+ "mass_kg": 0.194436,
+ "com": [
+  0.0,
+  0.0,
+  0.0
+ ],
+ "static_friction": 0.42,
+ "dynamic_friction": 0.34,
+ "restitution": 0.06,
+ "collider": "convex_decomposition",
+ "articulated": false,
+ "joints": [],
+ "grasps": [],
+ "stable_poses": [],
+ "container_inner": {
+  "lo": [
+   -0.041545,
+   -0.036167,
+   -0.012963
+  ],
+  "hi": [
+   0.030789,
+   0.036167,
+   0.039822
+  ]
+ },
+ "source": {
+  "up_axis": "provided",
+  "units": "provided",
+  "format": "provided",
+  "size_m": "code",
+  "origin": "provided",
+  "bottom_offset_m": "code",
+  "rigid_body": "provided",
+  "mass_kg": "provided",
+  "com": "provided",
+  "container_inner": "code",
+  "collider": "provided",
+  "static_friction": "provided",
+  "dynamic_friction": "provided",
+  "restitution": "provided"
+ },
+ "notes": [
+  "mass_kg authored in the asset USD",
+  "keep_colliders: provided colliders kept (no cavity boxes)",
+  "physics material /small_white_cup/src/Looks/ceramic_contact",
+  "friction authored in the asset USD"
+ ],
+ "phys": {}
+}

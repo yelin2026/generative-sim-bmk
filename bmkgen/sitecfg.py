@@ -2,10 +2,9 @@
 remote sim hosts (ssh target, remote roots, path maps, GPU allowlists, slots), the cuRobo venv and the LLM credentials.
 
 Lookup (first hit wins, later ones are not merged):
-  1. $BMKGEN_SITE                       a YAML file (absolute, or relative to the repo, e.g. sites/maxinsights_ws.yaml)
+  1. $BMKGEN_SITE                       a YAML file (absolute, or relative to the repo, e.g. sites/docker.yaml)
   2. ~/.config/bmkgen/site.yaml
-  3. none: the built-in DEFAULTS below = today's MaxInsights workstation (sites/maxinsights_ws.yaml holds the same values,
-     bmkgen/tests/test_sitecfg.py keeps the two equal), so code that reads the site behaves exactly as before the site existed.
+  3. none: the built-in DEFAULTS below (one machine, no remote hosts; the tests use bmkgen/tests/fixtures/site_lab.yaml).
 A site file is deep-merged over DEFAULTS (dicts merge key by key, lists and scalars replace), so a file only needs the
 keys that differ. `hosts: {gpu8: null}` removes a host. Strings may use {home}, {repo} (this checkout), {genie_sim}, {assets_root} and, inside a
 host entry, {sim_root}; ~ is expanded.
@@ -33,20 +32,20 @@ from typing import Any, Dict, List, Optional
 REPO = Path(__file__).resolve().parents[1]
 USER_FILE = Path("~/.config/bmkgen/site.yaml")
 
-# Today's values (2026-11-28) of the constants that used to be spread over the code; see docs/SITE.md for which
-# file:line each key replaces.
+# Built-in defaults: one machine, no remote hosts. The generator repo, evaluate_sim_bmk and genie_sim's assets sit
+# side by side; Isaac Sim runs in a local docker container (or, with sites/docker.yaml, the code already runs inside
+# the evaluation container). Every value can be overridden by a site file (see sites/example.yaml).
 DEFAULTS: Dict[str, Any] = {
-    "name": "maxinsights_ws",
+    "name": "default",
     "paths": {
-        "genie_sim": "/home/yelin/codes/genie_sim",                     # genie_sim checkout (= /workspace in the container)
-        "assets_root": "/home/yelin/codes/genie_sim_assets",            # genie_sim assets (= /geniesim_assets in the container)
-        "bmk_repo": "{repo}/evaluate_sim_bmk",                       # evaluate_sim_bmk submodule (bmk spec, judge hook, runner)
-        "bmk_mirror": "{genie_sim}/output/evaluate_sim_bmk",       # the copy the container runs
-        "g1_loco": "{repo}/evaluate_sim_bmk/unitree_g1_loco",       # Unitree G1 locomotion (robot.preset g1): nested submodule
-        "curobo_python": "/home/yelin/codes/venvs/curobo_bmk/bin/python",   # optional cuRobo venv (requirements-curobo.txt)
+        "genie_sim": "{repo}/../evaluate_sim_bmk/genie_sim_maxinsights",   # genie_sim source (= /workspace in the container)
+        "assets_root": "{home}/genie_sim_assets",                          # genie_sim assets (= /geniesim_assets in the container)
+        "bmk_repo": "{repo}/../evaluate_sim_bmk",                          # evaluate_sim_bmk (bmk spec, judge hook, runner)
+        "bmk_mirror": "{genie_sim}/output/evaluate_sim_bmk",               # the copy the container runs
+        "curobo_python": "{home}/venvs/curobo_bmk/bin/python",             # optional cuRobo venv (requirements-curobo.txt)
         "scene_cache": "~/.cache/bmkgen/scene_cloud",
     },
-    "container": {                                                      # local Isaac Sim (tools/run_in_isaac.sh)
+    "container": {                                                          # local Isaac Sim (tools/run_in_isaac.sh)
         "name": "geniesim4",
         "user": "isaac-sim",
         "path_map": [["{assets_root}", "/geniesim_assets"], ["{genie_sim}", "/workspace"]],
@@ -57,60 +56,9 @@ DEFAULTS: Dict[str, Any] = {
                 "project": None,                                        # None: the ADC file's quota_project_id
                 "location": "global"},
     },
-    "accept_host": "gpu4",                                              # bmkgen.cli accept --host default; "local" (or a host
-                                                                        # missing from hosts) = s7-s9 in the local container
-    "hosts": {                                                          # remote sim hosts by the name used in --host / layout.host
-        "gpu8": {                                                       # 8-GPU cloud host, ctr containers on a shared geniesim4 rootfs
-            "ssh": "root@47.85.126.110",
-            "kind": "ctr",
-            "sim_root": "/mnt/data/yelin/sim",
-            "rootfs": "/mnt/data/yelin/geniesim4/rootfs",
-            "image_config": "/mnt/data/yelin/geniesim4/config.json",
-            "host_python": "/mnt/data/conda/bin/python3.10",            # python on the host itself (parses image_config)
-            "chown": "1234:1234",
-            "path_map": [["{assets_root}", "{sim_root}/genie_sim_assets"], ["{genie_sim}", "{sim_root}/genie_sim"]],
-            "genie_versions": "{sim_root}/genie_sim_versions",
-            "gpus": [0, 2, 3, 6, 7],                                    # GPUs we may use
-            "forbidden_gpus": [1, 4, 5],                                # other people's GPUs: refuse even when asked
-        },
-        "gpu4": {                                                       # 4-GPU devbox, geniesim4 image in host mode
-            "ssh": "mm-dev4",                                           # ~/.ssh/config alias
-            "kind": "hostenv",
-            "sim_root": "/mnt/training/robot_learning/users/yelin/sim",
-            "host_python": "python3",
-            "bmkgen_python": "{sim_root}/venvs/bmkgen/bin/python",       # host venv for s5 sampling (numpy/scipy/shapely/trimesh/pxr)
-            "isaac_python": "{sim_root}/bin/geniesim-host-env.sh python3",
-            "host_env": "{sim_root}/bin/geniesim-host-env.sh",
-            "tmp_root": "{sim_root}/tmp",                               # s5 / s1b job dirs (created and removed per call)
-            "genie_versions": "{sim_root}/genie_sim_versions",          # genie_sim version dirs (sim_version, sim_host_run.sh --genie-sync)
-            "path_map": [["{assets_root}", "{sim_root}/genie_sim_assets"], ["{genie_sim}", "{sim_root}/codes/genie_sim"]],
-            "isaac_path_map": [["{assets_root}", "/geniesim_assets"]],
-            "gpus": [0, 1, 2, 3],
-            "forbidden_gpus": [],
-            "max_slots_per_gpu": 3,                                     # batch cap when --host-slots does not name it (pid limit)
-            "s5_workers": 64,                                           # devbox pid limit, see s5_remote
-            "s5_verify_procs": 48,
-        },
-        "gpu8b": {                                                    # 8-GPU devbox mm-dev8 (12-07, R1 Pro BMKs), same CPFS sim_root
-            "ssh": "mm-dev8",
-            "kind": "hostenv",
-            "sim_root": "/mnt/training/robot_learning/users/yelin/sim",
-            "host_python": "python3",
-            "bmkgen_python": "{sim_root}/venvs/bmkgen/bin/python",
-            "isaac_python": "{sim_root}/bin/geniesim-host-env.sh python3",
-            "host_env": "{sim_root}/bin/geniesim-host-env.sh",
-            "tmp_root": "{sim_root}/tmp",
-            "genie_versions": "{sim_root}/genie_sim_versions",
-            "path_map": [["{assets_root}", "{sim_root}/genie_sim_assets"], ["{genie_sim}", "{sim_root}/codes/genie_sim"]],
-            "isaac_path_map": [["{assets_root}", "/geniesim_assets"]],
-            "gpus": [1, 2, 3, 4, 5, 7],
-            "forbidden_gpus": [0, 6],
-            "max_slots_per_gpu": 3,
-            "s5_workers": 64,
-            "s5_verify_procs": 48,
-        },
-    },
-    "host_aliases": {"p110": "gpu8", "mm-dev4": "gpu4", "mm-dev4b": "gpu8b", "gpu4b": "gpu8b"},     # old host names (project files / commands); gpu4b = mm-dev4b released 2026-12-09 -> mm-dev8
+    "accept_host": "local",                                             # bmkgen.cli accept --host default: s7-s9 in the local container
+    "hosts": {},                                                        # remote sim hosts by name (--host / layout.host); see sites/example.yaml
+    "host_aliases": {},                                                 # other names of those hosts
 }
 
 _cache: Optional[Dict[str, Any]] = None
@@ -270,7 +218,7 @@ def shell_env(devbox: Optional[str] = None) -> Dict[str, str]:
     return {k: str(v) for k, v in e.items() if v}
 
 
-PROJECT_VARS = ("home", "genie_sim", "assets_root", "bmk_repo", "bmk_mirror", "g1_loco")
+PROJECT_VARS = ("home", "genie_sim", "assets_root", "bmk_repo", "bmk_mirror")
 
 
 def project_vars() -> Dict[str, str]:
@@ -280,7 +228,7 @@ def project_vars() -> Dict[str, str]:
 
 
 def expand_project(d: Dict[str, Any]) -> Dict[str, Any]:
-    """a project dict with {genie_sim} {assets_root} {bmk_repo} {bmk_mirror} {g1_loco} {home} replaced by the site's values
+    """a project dict with {genie_sim} {assets_root} {bmk_repo} {bmk_mirror} {home} replaced by the site's values
     (other {...} text is left alone), path_map defaulting to the site's container.path_map and external.{bmk_repo,
     bmk_mirror, genie_sim} to the site paths. A project written with absolute paths comes back unchanged."""
     v = project_vars()

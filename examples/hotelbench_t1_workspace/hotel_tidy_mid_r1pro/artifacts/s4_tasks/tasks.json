@@ -1,0 +1,1154 @@
+[
+ {
+  "task_id": "hotel_tidy_mid",
+  "template": "tidy_chain",
+  "name_zh": "酒店客房物品归位（中等）",
+  "instructions_zh": [
+   "把圆桌上的矿泉水放到茶水台上，把圆桌上的手提包放到紧挨房门的窄柜里、拖鞋正上方的那层隔板上，不要放在旁边挂浴袍的长凳上。不要碰倒或移动茶水台上的烧水壶。"
+  ],
+  "instructions_en": [
+   "Put the mineral water from the round table on the tea counter, and put the handbag from the round table on the board directly above the slippers in the narrow open cabinet right next to the door, not on the cushioned bench under the bathrobes. Do not knock over or move the electric kettle on the tea counter."
+  ],
+  "bindings": {
+   "objs": [
+    "mineral_water",
+    "handbag"
+   ],
+   "any_order": true,
+   "any_pose": [
+    "mineral_water"
+   ],
+   "background": [
+    "small_white_cup",
+    "tissue_box"
+   ],
+   "end_tilt_deg": 15,
+   "fixture_move_cm": 3,
+   "chain": {
+    "start": [
+     -2.0,
+     -0.95,
+     0
+    ],
+    "removed": [
+     "/World/Objects/Object_03",
+     "/World/Objects/Object_05",
+     "/World/Objects/Object_06",
+     "/World/Objects/Object_07"
+    ],
+    "fixtures": {
+     "kettle": [
+      "south_cabinet_top",
+      -3.5165,
+      -1.6492,
+      0
+     ],
+     "small_white_cup": [
+      "round_side_table",
+      -0.62,
+      -1.09,
+      0
+     ],
+     "tissue_box": [
+      "round_side_table",
+      -0.17,
+      -1.22,
+      0
+     ]
+    },
+    "video_cams": [
+     {
+      "x": [
+       -1.9,
+       9
+      ],
+      "eye": [
+       -0.05,
+       0.15,
+       1.9
+      ],
+      "tgt": [
+       -0.62,
+       -1.0,
+       0.85
+      ]
+     },
+     {
+      "x": [
+       -4.0,
+       -1.9
+      ],
+      "eye": [
+       -4.5,
+       -0.85,
+       2.0
+      ],
+      "tgt": [
+       -3.35,
+       -1.5,
+       0.95
+      ]
+     },
+     {
+      "x": [
+       -9,
+       -4.0
+      ],
+      "eye": [
+       -4.75,
+       -0.95,
+       2.0
+      ],
+      "tgt": [
+       -6.2,
+       -1.7,
+       0.95
+      ]
+     }
+    ],
+    "legs": [
+     {
+      "at": [
+       "round_side_table",
+       -0.454,
+       -1.167,
+       0
+      ],
+      "goal": {
+       "on": "south_cabinet_top",
+       "xy": [
+        -3.667,
+        -1.6
+       ],
+       "yaw": 195,
+       "area": [
+        [
+         -3.72,
+         -1.91
+        ],
+        [
+         -3.15,
+         -1.87
+        ],
+        [
+         -3.18,
+         -1.42
+        ],
+        [
+         -3.72,
+         -1.45
+        ]
+       ]
+      },
+      "grasp": {
+       "pos": [
+        0,
+        0,
+        0.168
+       ],
+       "closing": null
+      },
+      "grasp_stance": [
+       -1.078,
+       -0.793,
+       345
+      ],
+      "grasp_route": [
+       [
+        -2.0,
+        -0.95,
+        0.0
+       ],
+       [
+        -1.87,
+        -0.79,
+        0.0
+       ],
+       [
+        -1.15,
+        -0.79,
+        -10.0
+       ],
+       [
+        -1.078,
+        -0.793,
+        -15.0
+       ]
+      ],
+      "place_stance": [
+       -3.467,
+       -1.0,
+       270
+      ],
+      "place_route": [
+       [
+        -1.078,
+        -0.793,
+        345.0
+       ],
+       [
+        -1.67,
+        -0.75,
+        320.0
+       ],
+       [
+        -2.19,
+        -0.87,
+        285.0
+       ],
+       [
+        -2.79,
+        -0.87,
+        270.0
+       ],
+       [
+        -3.15,
+        -0.87,
+        265.0
+       ],
+       [
+        -3.23,
+        -0.87,
+        260.0
+       ],
+       [
+        -3.39,
+        -0.87,
+        260.0
+       ],
+       [
+        -3.47,
+        -0.95,
+        265.0
+       ],
+       [
+        -3.467,
+        -1.0,
+        270.0
+       ]
+      ],
+      "carry": [
+       0.5,
+       -0.25,
+       1.2
+      ]
+     },
+     {
+      "at": [
+       "round_side_table",
+       -0.4,
+       -0.9,
+       0
+      ],
+      "goal": {
+       "on": "door_shelf_mid",
+       "xy": [
+        -6.28,
+        -1.9
+       ],
+       "yaw": 90,
+       "area": [
+        [
+         -6.46,
+         -1.97
+        ],
+        [
+         -6.22,
+         -1.97
+        ],
+        [
+         -6.22,
+         -1.82
+        ],
+        [
+         -6.46,
+         -1.82
+        ]
+       ]
+      },
+      "grasp": {
+       "pos": [
+        0,
+        0,
+        0.102
+       ],
+       "closing": [
+        0,
+        1
+       ]
+      },
+      "grasp_stance": [
+       -1.15,
+       -0.7,
+       0
+      ],
+      "grasp_route": [
+       [
+        -3.467,
+        -1.0,
+        270.0
+       ],
+       [
+        -1.75,
+        -0.87,
+        285.0
+       ],
+       [
+        -1.43,
+        -0.67,
+        330.0
+       ],
+       [
+        -1.43,
+        -0.67,
+        335.0
+       ],
+       [
+        -1.15,
+        -0.7,
+        360.0
+       ]
+      ],
+      "place_stance": [
+       -6.118,
+       -1.153,
+       285
+      ],
+      "place_route": [
+       [
+        -1.15,
+        -0.7,
+        0.0
+       ],
+       [
+        -2.31,
+        -0.83,
+        0.0
+       ],
+       [
+        -4.43,
+        -0.91,
+        0.0
+       ],
+       [
+        -4.55,
+        -1.03,
+        -40.0
+       ],
+       [
+        -4.63,
+        -1.07,
+        -115.0
+       ],
+       [
+        -4.83,
+        -1.07,
+        -120.0
+       ],
+       [
+        -5.07,
+        -1.07,
+        -120.0
+       ],
+       [
+        -5.11,
+        -1.11,
+        -120.0
+       ],
+       [
+        -5.47,
+        -1.03,
+        -120.0
+       ],
+       [
+        -5.99,
+        -1.11,
+        -95.0
+       ],
+       [
+        -6.07,
+        -1.07,
+        -80.0
+       ],
+       [
+        -6.11,
+        -1.15,
+        -80.0
+       ],
+       [
+        -6.118,
+        -1.153,
+        -75.0
+       ]
+      ],
+      "carry": [
+       0.52,
+       -0.3,
+       1.15
+      ]
+     }
+    ],
+    "layouts": [
+     {
+      "start": [
+       -2.31,
+       -0.83,
+       0
+      ],
+      "fixtures": {
+       "small_white_cup": [
+        "round_side_table",
+        -0.63,
+        -1.02,
+        0
+       ],
+       "tissue_box": [
+        "round_side_table",
+        -0.17,
+        -1.04,
+        0
+       ]
+      },
+      "legs": [
+       {
+        "at": [
+         "round_side_table",
+         -0.43,
+         -0.885,
+         0
+        ],
+        "grasp_stance": [
+         -1.13,
+         -0.685,
+         0
+        ],
+        "grasp_route": [
+         [
+          -2.31,
+          -0.83,
+          0.0
+         ],
+         [
+          -1.13,
+          -0.685,
+          0.0
+         ]
+        ],
+        "place_route": [
+         [
+          -1.13,
+          -0.685,
+          0.0
+         ],
+         [
+          -2.39,
+          -0.87,
+          -80.0
+         ],
+         [
+          -2.79,
+          -0.87,
+          -90.0
+         ],
+         [
+          -3.15,
+          -0.87,
+          -95.0
+         ],
+         [
+          -3.23,
+          -0.87,
+          -100.0
+         ],
+         [
+          -3.39,
+          -0.87,
+          -100.0
+         ],
+         [
+          -3.47,
+          -0.95,
+          -95.0
+         ],
+         [
+          -3.467,
+          -1.0,
+          -90.0
+         ]
+        ]
+       },
+       {
+        "at": [
+         "round_side_table",
+         -0.42,
+         -1.165,
+         -15
+        ],
+        "grasp_stance": [
+         -1.093,
+         -0.778,
+         345
+        ],
+        "grasp_route": [
+         [
+          -3.467,
+          -1.0,
+          270.0
+         ],
+         [
+          -1.75,
+          -0.87,
+          285.0
+         ],
+         [
+          -1.43,
+          -0.67,
+          330.0
+         ],
+         [
+          -1.43,
+          -0.67,
+          335.0
+         ],
+         [
+          -1.093,
+          -0.778,
+          345.0
+         ]
+        ],
+        "place_route": [
+         [
+          -1.093,
+          -0.778,
+          345.0
+         ],
+         [
+          -1.83,
+          -0.79,
+          360.0
+         ],
+         [
+          -4.43,
+          -0.91,
+          360.0
+         ],
+         [
+          -4.55,
+          -1.03,
+          320.0
+         ],
+         [
+          -4.63,
+          -1.07,
+          245.0
+         ],
+         [
+          -4.83,
+          -1.07,
+          240.0
+         ],
+         [
+          -5.07,
+          -1.07,
+          240.0
+         ],
+         [
+          -5.11,
+          -1.11,
+          240.0
+         ],
+         [
+          -5.47,
+          -1.03,
+          240.0
+         ],
+         [
+          -5.99,
+          -1.11,
+          265.0
+         ],
+         [
+          -6.07,
+          -1.07,
+          280.0
+         ],
+         [
+          -6.11,
+          -1.15,
+          280.0
+         ],
+         [
+          -6.118,
+          -1.153,
+          285.0
+         ]
+        ]
+       }
+      ]
+     },
+     {
+      "start": [
+       -2.0,
+       -0.87,
+       -20
+      ],
+      "fixtures": {
+       "small_white_cup": [
+        "round_side_table",
+        -0.52,
+        -1.25,
+        0
+       ],
+       "tissue_box": [
+        "round_side_table",
+        -0.22,
+        -1.21,
+        0
+       ],
+       "kettle": [
+        "south_cabinet_top",
+        -3.3,
+        -1.65,
+        0
+       ]
+      },
+      "legs": [
+       {
+        "at": [
+         "round_side_table",
+         -0.5,
+         -1.06,
+         -10
+        ],
+        "grasp_stance": [
+         -1.154,
+         -0.742,
+         350
+        ],
+        "grasp_route": [
+         [
+          -2.0,
+          -0.87,
+          340.0
+         ],
+         [
+          -1.51,
+          -0.79,
+          355.0
+         ],
+         [
+          -1.154,
+          -0.742,
+          350.0
+         ]
+        ],
+        "place_route": [
+         [
+          -1.154,
+          -0.742,
+          350.0
+         ],
+         [
+          -1.63,
+          -0.67,
+          315.0
+         ],
+         [
+          -2.07,
+          -0.83,
+          285.0
+         ],
+         [
+          -2.99,
+          -0.83,
+          270.0
+         ],
+         [
+          -3.35,
+          -0.87,
+          270.0
+         ],
+         [
+          -3.467,
+          -1.0,
+          270.0
+         ]
+        ]
+       },
+       {
+        "at": [
+         "round_side_table",
+         -0.36,
+         -0.87,
+         10
+        ],
+        "grasp_stance": [
+         -1.133,
+         -0.803,
+         10
+        ],
+        "grasp_route": [
+         [
+          -3.467,
+          -1.0,
+          270.0
+         ],
+         [
+          -1.133,
+          -0.803,
+          370.0
+         ]
+        ],
+        "place_route": [
+         [
+          -1.133,
+          -0.803,
+          10.0
+         ],
+         [
+          -4.43,
+          -0.91,
+          -5.0
+         ],
+         [
+          -4.55,
+          -1.03,
+          -35.0
+         ],
+         [
+          -4.59,
+          -1.07,
+          -115.0
+         ],
+         [
+          -4.87,
+          -1.07,
+          -120.0
+         ],
+         [
+          -5.07,
+          -1.07,
+          -120.0
+         ],
+         [
+          -5.11,
+          -1.11,
+          -120.0
+         ],
+         [
+          -5.47,
+          -1.03,
+          -120.0
+         ],
+         [
+          -5.99,
+          -1.11,
+          -95.0
+         ],
+         [
+          -6.07,
+          -1.07,
+          -80.0
+         ],
+         [
+          -6.11,
+          -1.15,
+          -80.0
+         ],
+         [
+          -6.118,
+          -1.153,
+          -75.0
+         ]
+        ]
+       }
+      ]
+     }
+    ],
+    "q_ready": {
+     "right_arm_joint1": 0.0258,
+     "right_arm_joint2": -3.0916,
+     "right_arm_joint3": -0.0467,
+     "right_arm_joint4": -1.9093,
+     "right_arm_joint5": -0.0312,
+     "right_arm_joint6": -0.7615,
+     "right_arm_joint7": 0.0799,
+     "torso_joint1": 0.6409,
+     "torso_joint2": -1.1706,
+     "torso_joint3": -0.9748,
+     "torso_joint4": 0.0
+    }
+   },
+   "src": "round_side_table",
+   "dst": "south_cabinet_top",
+   "geo_keys": "all",
+   "card_id": "K10"
+  },
+  "skills": [
+   "navigate(src)"
+  ],
+  "capabilities": [
+   "PLN",
+   "DEX",
+   "SPA",
+   "MOB"
+  ],
+  "requires_mobile": true,
+  "success": {
+   "all": [
+    {
+     "step_ok": {
+      "id": "placed_1"
+     }
+    },
+    {
+     "step_ok": {
+      "id": "placed_2"
+     }
+    },
+    {
+     "not": {
+      "any": [
+       {
+        "ever": {
+         "moved_from_start": {
+          "obj": "$f1",
+          "min_cm": 3.0
+         }
+        }
+       },
+       {
+        "ever": {
+         "tilted": {
+          "obj": "$f1",
+          "min_deg": 30
+         }
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "checkpoints": [
+   {
+    "id": "lifted_1",
+    "expr": {
+     "all": [
+      {
+       "holding": {
+        "obj": "$d1"
+       }
+      },
+      {
+       "lifted": {
+        "obj": "$d1",
+        "min_cm": 5
+       }
+      }
+     ]
+    },
+    "keep_until": "placed_1",
+    "keep": {
+     "holding": {
+      "obj": "$d1"
+     }
+    }
+   },
+   {
+    "id": "placed_1",
+    "expr": {
+     "all": [
+      {
+       "on_polygon": {
+        "obj": "$d1",
+        "polygon": "$geo.goal_poly_1",
+        "top_z": "$geo.goal_top_1",
+        "gap_cm": 2.0
+       }
+      },
+      {
+       "released": {
+        "obj": "$d1"
+       }
+      }
+     ]
+    },
+    "hold_s": 1.0,
+    "keep_until": "end"
+   },
+   {
+    "id": "lifted_2",
+    "expr": {
+     "all": [
+      {
+       "holding": {
+        "obj": "$d2"
+       }
+      },
+      {
+       "lifted": {
+        "obj": "$d2",
+        "min_cm": 5
+       }
+      }
+     ]
+    },
+    "keep_until": "placed_2",
+    "keep": {
+     "holding": {
+      "obj": "$d2"
+     }
+    }
+   },
+   {
+    "id": "placed_2",
+    "expr": {
+     "all": [
+      {
+       "on_polygon": {
+        "obj": "$d2",
+        "polygon": "$geo.goal_poly_2",
+        "top_z": "$geo.goal_top_2",
+        "gap_cm": 2.0
+       }
+      },
+      {
+       "released": {
+        "obj": "$d2"
+       }
+      },
+      {
+       "not": {
+        "tilted": {
+         "obj": "$d2",
+         "min_deg": 15.0,
+         "absolute": true
+        }
+       }
+      }
+     ]
+    },
+    "hold_s": 1.0,
+    "keep_until": "end"
+   }
+  ],
+  "failure_tags": {
+   "never_lifted_1": {
+    "desc": "一直没拿起矿泉水",
+    "when": {
+     "not": {
+      "step_done": {
+       "id": "lifted_1"
+      }
+     }
+    }
+   },
+   "dropped_1": {
+    "desc": "矿泉水拿起后、放到位之前掉了",
+    "when": {
+     "step_lost": {
+      "id": "lifted_1"
+     }
+    }
+   },
+   "misplaced_1": {
+    "desc": "矿泉水拿起过，最后不在指定位置",
+    "when": {
+     "all": [
+      {
+       "step_done": {
+        "id": "lifted_1"
+       }
+      },
+      {
+       "released": {
+        "obj": "$d1"
+       }
+      },
+      {
+       "not": {
+        "on_polygon": {
+         "obj": "$d1",
+         "polygon": "$geo.goal_poly_1",
+         "top_z": "$geo.goal_top_1",
+         "gap_cm": 2.0
+        }
+       }
+      }
+     ]
+    }
+   },
+   "never_lifted_2": {
+    "desc": "一直没拿起黑色手提包",
+    "when": {
+     "not": {
+      "step_done": {
+       "id": "lifted_2"
+      }
+     }
+    }
+   },
+   "dropped_2": {
+    "desc": "黑色手提包拿起后、放到位之前掉了",
+    "when": {
+     "step_lost": {
+      "id": "lifted_2"
+     }
+    }
+   },
+   "misplaced_2": {
+    "desc": "黑色手提包拿起过，最后不在指定位置",
+    "when": {
+     "all": [
+      {
+       "step_done": {
+        "id": "lifted_2"
+       }
+      },
+      {
+       "released": {
+        "obj": "$d2"
+       }
+      },
+      {
+       "not": {
+        "on_polygon": {
+         "obj": "$d2",
+         "polygon": "$geo.goal_poly_2",
+         "top_z": "$geo.goal_top_2",
+         "gap_cm": 2.0
+        }
+       }
+      }
+     ]
+    }
+   },
+   "not_upright_2": {
+    "desc": "黑色手提包放下后没有立正（倾斜 ≥ 15°）",
+    "when": {
+     "all": [
+      {
+       "step_done": {
+        "id": "lifted_2"
+       }
+      },
+      {
+       "released": {
+        "obj": "$d2"
+       }
+      },
+      {
+       "tilted": {
+        "obj": "$d2",
+        "min_deg": 15.0,
+        "absolute": true
+       }
+      }
+     ]
+    }
+   },
+   "fixture_disturbed": {
+    "desc": "烧水壶被碰动 ≥ 3 cm 或碰倒",
+    "when": {
+     "any": [
+      {
+       "ever": {
+        "moved_from_start": {
+         "obj": "$f1",
+         "min_cm": 3.0
+        }
+       }
+      },
+      {
+       "ever": {
+        "tilted": {
+         "obj": "$f1",
+         "min_deg": 30
+        }
+       }
+      }
+     ]
+    }
+   },
+   "object_on_floor": {
+    "desc": "有物品掉到地上",
+    "when": {
+     "event": {
+      "type": "drop_outside"
+     }
+    }
+   },
+   "not_all_placed": {
+    "desc": "回合结束时 2 件没有都放到位",
+    "when": {
+     "not": {
+      "all": [
+       {
+        "on_polygon": {
+         "obj": "$d1",
+         "polygon": "$geo.goal_poly_1",
+         "top_z": "$geo.goal_top_1",
+         "gap_cm": 2.0
+        }
+       },
+       {
+        "on_polygon": {
+         "obj": "$d2",
+         "polygon": "$geo.goal_poly_2",
+         "top_z": "$geo.goal_top_2",
+         "gap_cm": 2.0
+        }
+       }
+      ]
+     }
+    }
+   },
+   "others_disturbed": {
+    "desc": "其他物体被碰动 ≥ 2 cm",
+    "when": {
+     "ever": {
+      "others_moved": {
+       "exclude": [
+        "$d1",
+        "$d2",
+        "$f1",
+        "$f2",
+        "$f3"
+       ],
+       "min_cm": 2.0
+      }
+     }
+    }
+   },
+   "robot_hit_furniture": {
+    "desc": "机器人底盘压进台面 / 家具投影 10 cm 以内（撞台）",
+    "when": {
+     "ever": {
+      "robot_in_polygons": {
+       "polygons": "$geo.furniture",
+       "radius_m": 0.1
+      }
+     }
+    }
+   },
+   "robot_fell": {
+    "desc": "机器人跌倒",
+    "when": {
+     "event": {
+      "type": "fallen"
+     }
+    }
+   }
+  },
+  "t_max_s": 270.0,
+  "t_hold_s": 2.0,
+  "card_yaml": "/geniesim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/artifacts/s4_tasks/cards/hotel_tidy_mid.yaml",
+  "source": {
+   "selection": "project (tasks.capability)",
+   "instructions": "project",
+   "card": "code (cap_tasks)",
+   "t_max": "default (s9 recalibrates from the oracle: x T_MAX_FACTOR)"
+  }
+ }
+]

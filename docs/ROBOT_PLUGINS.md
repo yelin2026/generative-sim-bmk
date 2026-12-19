@@ -1,19 +1,12 @@
 # Robot plugins (`bmkgen/robot_api.py`)
 
-Robot-specific code that is not the default robot lives in its own repository, a git submodule under `robots/`:
+Robot-specific code that is not the default robot lives in its own package, `robots/<dir>/bmk_robot_*/`, found by
+`bmkgen/robot_api.py` at import time.
 
-| submodule | repository | plugin | robots |
-|---|---|---|---|
-| `robots/galaxea_r1pro` | `yelin2026/bmk-robot-galaxea-r1pro` (private) | `galaxea_r1pro` | Galaxea R1 Pro + its gripper (preset `r1pro`) or Wuji Hand 2.2 (`hand: wuji`) |
-| `robots/agibot_g2` | `yelin2026/bmk-robot-agibot-g2` (private) | `agibot_g2` | Agibot G2 + Sharpa Wave (`robot.hand: sharpa`), + Wuji (`wuji`, experimental) |
-| `robots/unitree_g1` | `yelin2026/bmk-robot-unitree-g1` (private) | `unitree_g1` | Unitree G1 + Dex1 gripper (preset `g1`; dexterous hands not supported) |
-
-```bash
-git submodule update --init robots/galaxea_r1pro robots/agibot_g2 robots/unitree_g1
-```
-
-Without plugins create_bmk behaves as before for its own robots: **G2 + 90d gripper (default), own URDF robots**
-(the Unitree G1 is a plugin since 12-08: `robots/unitree_g1`). No plugin is imported for those (`robot_api.plugin_for()` returns None without looking).
+**This delivery ships one plugin: Galaxea R1 Pro** (`bmk_robot_galaxea_r1pro_src_<date>.tar.gz`, unpacked into
+`robots/galaxea_r1pro/`; see FULL_PACKAGE.md). The Agibot G2 dexterous-hand plugin and the Unitree G1 plugin are not part
+of the delivery; where they appear below they only illustrate the plugin interface. Without a plugin the generator
+still builds BMKs for its built-in robot (Agibot G2 + 90d gripper) and for a robot given by its own URDF.
 
 ## Selecting a robot
 

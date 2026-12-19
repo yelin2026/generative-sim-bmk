@@ -51,6 +51,8 @@ def test_load_sidecar_inline_and_digest(tmp_path):
 
 @pytest.fixture
 def orange(tmp_path):
+    if not PROJECT.exists():
+        pytest.skip("the G2 Kosmo project is not part of this package")
     d = sitecfg.expand_project(yaml.safe_load(PROJECT.read_text()))
     a = next(x for x in d["assets"] if x["id"] == "orange")
     if not Path(a["path"]).exists():

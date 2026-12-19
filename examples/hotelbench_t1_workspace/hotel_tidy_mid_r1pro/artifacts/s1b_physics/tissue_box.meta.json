@@ -1,0 +1,452 @@
+{
+ "asset_id": "tissue_box",
+ "src": "/geniesim_assets/simready/scenes/real2sim/real2sim_f2b7e02130594369a6872b74d59cae57/objects/real2sim_f3779b9f030d1d6848f69fc0d05107c9/asset.usda",
+ "usd": "/geniesim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/artifacts/s1b_physics/tissue_box/physics.usda",
+ "category": "box",
+ "name_zh": "纸巾盒",
+ "aliases": [
+  "tissue box"
+ ],
+ "size_m": [
+  0.157,
+  0.117,
+  0.1294
+ ],
+ "origin": "bottom",
+ "bottom_offset_m": -0.0,
+ "mass_kg": 0.0927,
+ "com": [
+  -0.000222,
+  0.00026,
+  0.05484
+ ],
+ "static_friction": 0.5,
+ "dynamic_friction": 0.35,
+ "restitution": 0.02,
+ "collider": "sdf",
+ "articulated": false,
+ "joints": [],
+ "grasps": [
+  {
+   "pos": [
+    -0.008527,
+    -0.03575,
+    0.093069
+   ],
+   "approach": [
+    0.0,
+    -0.0,
+    -1.0
+   ],
+   "closing": [
+    -0.0,
+    1.0,
+    -0.0
+   ],
+   "width_m": 0.0455,
+   "kind": "top",
+   "score": 0.8136,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.008527,
+    -0.03575,
+    0.093069
+   ],
+   "approach": [
+    1.0,
+    0.0,
+    -0.0
+   ],
+   "closing": [
+    -0.0,
+    1.0,
+    -0.0
+   ],
+   "width_m": 0.0455,
+   "kind": "pinch",
+   "score": 0.8136,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.011303,
+    0.035716,
+    0.09321
+   ],
+   "approach": [
+    0.0,
+    -0.0,
+    -1.0
+   ],
+   "closing": [
+    -0.001701,
+    0.999999,
+    -0.0
+   ],
+   "width_m": 0.045502,
+   "kind": "top",
+   "score": 0.813,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.011303,
+    0.035716,
+    0.09321
+   ],
+   "approach": [
+    -0.999999,
+    -0.001701,
+    0.0
+   ],
+   "closing": [
+    -0.001701,
+    0.999999,
+    -0.0
+   ],
+   "width_m": 0.045502,
+   "kind": "pinch",
+   "score": 0.813,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.001828,
+    0.035701,
+    0.095564
+   ],
+   "approach": [
+    0.0,
+    -0.0,
+    -1.0
+   ],
+   "closing": [
+    -0.001701,
+    0.999999,
+    -0.0
+   ],
+   "width_m": 0.045517,
+   "kind": "top",
+   "score": 0.8121,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.001828,
+    0.035701,
+    0.095564
+   ],
+   "approach": [
+    0.999999,
+    0.001701,
+    -0.0
+   ],
+   "closing": [
+    -0.001701,
+    0.999999,
+    -0.0
+   ],
+   "width_m": 0.045517,
+   "kind": "pinch",
+   "score": 0.8121,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.023674,
+    0.035676,
+    0.092558
+   ],
+   "approach": [
+    -0.0,
+    0.0,
+    -1.0
+   ],
+   "closing": [
+    0.000552,
+    -1.0,
+    -0.0
+   ],
+   "width_m": 0.045542,
+   "kind": "top",
+   "score": 0.8073,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.023674,
+    0.035676,
+    0.092558
+   ],
+   "approach": [
+    1.0,
+    0.000552,
+    -0.0
+   ],
+   "closing": [
+    0.000552,
+    -1.0,
+    -0.0
+   ],
+   "width_m": 0.045542,
+   "kind": "pinch",
+   "score": 0.8073,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.023563,
+    0.035729,
+    0.092921
+   ],
+   "approach": [
+    -0.0,
+    0.0,
+    -1.0
+   ],
+   "closing": [
+    0.000552,
+    -1.0,
+    -0.0
+   ],
+   "width_m": 0.045488,
+   "kind": "top",
+   "score": 0.8067,
+   "source": "code"
+  },
+  {
+   "pos": [
+    0.023563,
+    0.035729,
+    0.092921
+   ],
+   "approach": [
+    -1.0,
+    -0.000552,
+    0.0
+   ],
+   "closing": [
+    0.000552,
+    -1.0,
+    -0.0
+   ],
+   "width_m": 0.045488,
+   "kind": "pinch",
+   "score": 0.8067,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.058717,
+    -0.000427,
+    0.096454
+   ],
+   "approach": [
+    0.0,
+    0.0,
+    -1.0
+   ],
+   "closing": [
+    -0.999583,
+    -0.028872,
+    -0.0
+   ],
+   "width_m": 0.039501,
+   "kind": "top",
+   "score": 0.793,
+   "source": "code"
+  },
+  {
+   "pos": [
+    -0.058717,
+    -0.000427,
+    0.096454
+   ],
+   "approach": [
+    0.028872,
+    -0.999583,
+    -0.0
+   ],
+   "closing": [
+    -0.999583,
+    -0.028872,
+    -0.0
+   ],
+   "width_m": 0.039501,
+   "kind": "pinch",
+   "score": 0.793,
+   "source": "code"
+  }
+ ],
+ "stable_poses": [
+  [
+   1.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0,
+   -0.0,
+   0.0,
+   -0.0,
+   0.0,
+   1.0,
+   -0.0,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  [
+   1.0,
+   0.000552,
+   0.0,
+   0.0,
+   -1.5e-05,
+   0.027916,
+   0.99961,
+   0.0,
+   0.000551,
+   -0.99961,
+   0.027916,
+   0.055855,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  [
+   -1.0,
+   -0.0,
+   0.0,
+   0.0,
+   0.0,
+   -0.027922,
+   0.99961,
+   0.0,
+   -0.0,
+   0.99961,
+   0.027922,
+   0.055894,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  [
+   -0.000762,
+   1.0,
+   0.0,
+   0.0,
+   -0.01674,
+   -1.3e-05,
+   0.99986,
+   0.0,
+   0.99986,
+   0.000762,
+   0.01674,
+   0.076901,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ],
+  [
+   0.000762,
+   -1.0,
+   0.0,
+   0.0,
+   0.01674,
+   1.3e-05,
+   0.99986,
+   0.0,
+   -0.99986,
+   -0.000762,
+   0.01674,
+   0.076901,
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ]
+ ],
+ "container_inner": null,
+ "source": {
+  "up_axis": "provided",
+  "units": "provided",
+  "format": "provided",
+  "size_m": "code",
+  "origin": "provided",
+  "bottom_offset_m": "code",
+  "rigid_body": "provided",
+  "mass_kg": "code",
+  "collider": "provided",
+  "static_friction": "provided",
+  "dynamic_friction": "provided",
+  "restitution": "provided",
+  "category": "provided",
+  "name_zh": "provided",
+  "aliases": "provided",
+  "com": "code",
+  "grasps": "code",
+  "gripper_width": "robot_card",
+  "stable_poses": "code",
+  "phys": "default"
+ },
+ "notes": [
+  "mass_kg authored in the asset USD",
+  "keep_colliders: provided colliders kept (no cavity boxes)",
+  "physics material /tissue_box/src/PhysicsMaterials/plastic_contact",
+  "friction authored in the asset USD",
+  "s1: provided ['aliases', 'category', 'name_zh']",
+  "tissue_box: mass 0.093 kg = hollow_empty paper (100% of 1 answers; default), convex_hull volume 1.92 L, range 0.066-0.119 kg; USD authored 0.272 kg is outside the estimate x/÷ 1.5",
+  "s1b_physics: verified"
+ ],
+ "phys": {
+  "source": "default",
+  "votes": 1,
+  "material": "paper",
+  "material_agreement": 1.0,
+  "material_votes": {
+   "paper": 1
+  },
+  "structure": "hollow_empty",
+  "structure_agreement": 1.0,
+  "structure_votes": {
+   "hollow_empty": 1
+  },
+  "fill_fraction": 0.9,
+  "fill_sd": 0.0,
+  "volume_m3": 0.00192,
+  "area_m2": 0.088327,
+  "mass_kg": {
+   "lo": 0.06625,
+   "nominal": 0.09274,
+   "hi": 0.11924,
+   "per_vote": [
+    0.09274
+   ],
+   "cv": 0.0,
+   "rel_range": 0.571
+  },
+  "static_friction": {
+   "lo": 0.4,
+   "nominal": 0.6,
+   "hi": 0.7
+  },
+  "dynamic_friction": {
+   "lo": 0.332,
+   "nominal": 0.498,
+   "hi": 0.581
+  },
+  "restitution": {
+   "lo": 0.0,
+   "nominal": 0.05,
+   "hi": 0.15
+  },
+  "uncertain": false,
+  "volume_how": "convex_hull"
+ }
+}

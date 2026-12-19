@@ -12,7 +12,7 @@ import pytest
 
 from bmkgen import mechanism as M
 
-REAL = Path("/home/yelin/codes/genie_sim_assets/bmkgen_out/20261210_dfm_table")
+REAL = Path("/data/genie_sim_assets/bmkgen_out/20261210_dfm_table")
 real_only = pytest.mark.skipif(not REAL.exists(), reason="the 12-10 dfm_table output dir is not on this machine")
 
 

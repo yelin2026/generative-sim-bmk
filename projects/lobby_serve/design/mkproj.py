@@ -24,7 +24,7 @@ p={"name":"lobby_serve_r1pro","out":"{assets_root}/bmkgen_out/20261215_lobby_dri
    "zh":["客人的咖啡热好了，帮忙从微波炉里拿出来，送到沙发前的茶几上。先拉开微波炉门，把纸杯取出来放到旁边的台面上，关上微波炉门，再拿起纸杯送到茶几上，全程杯子不能倒，咖啡不要洒出来。"],
    "en":["The guest's coffee is ready: take it out of the microwave and bring it to the coffee table in front of the sofa. Open the microwave door, take the paper cup out and put it on the counter next to it, close the microwave door, then pick the cup up again and set it on the coffee table. The cup must not tip over and the coffee must not spill."],
    "bind":{"obj":"hot_cup","art":"microwave","serve":sv}}]},
- "layout":{"host":"local","per_task":1,"min_layouts":1,"n_try":3,"verify_rounds":0},"physics":{"host":"mm-dev8","local_fallback":False,"workers":1},"accept":{"oracle":{"port_base":25700}},"llm":{"enabled":False},
+ "layout":{"host":"local","per_task":1,"min_layouts":1,"n_try":3,"verify_rounds":0},"physics":{"host":"local","local_fallback":False,"workers":1},"accept":{"oracle":{"port_base":25700}},"llm":{"enabled":False},
  "isaac":{"cmd":"tools/run_in_isaac.sh"},"external":{"bmk_repo":"{bmk_repo}","bmk_mirror":"{bmk_mirror}","genie_sim":"{genie_sim}"},"report":{"name_zh":"给客人取热饮（酒店大厅，R1 Pro）"}}
 R=os.path.expanduser("~/codes/create_bmk_wt/lobby_mw/projects/lobby_serve"); os.makedirs(R,exist_ok=True)
 class Dm(yaml.SafeDumper): pass

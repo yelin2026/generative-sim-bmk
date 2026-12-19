@@ -1,0 +1,72 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    doc = "bmkgen hotel_tidy_mid_r1pro hotel_tidy_mid L2 (R1 Pro)"
+)
+
+def "World"
+{
+    def "Objects"
+    {
+        def Xform "MineralWater_3" (
+            prepend apiSchemas = ["PhysxContactReportAPI"]
+            prepend payload = @/geniesim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/artifacts/s1b_physics/mineral_water/physics.usda@
+        )
+        {
+            float physxContactReport:threshold = 0
+            quatf xformOp:orient = (0.9961947, 0, -0, -0.087155744)
+            float3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (-0.5, -1.06, 0.7563)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+
+        def Xform "Handbag_3" (
+            prepend apiSchemas = ["PhysxContactReportAPI"]
+            prepend payload = @/geniesim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/artifacts/s1b_physics/handbag/physics.usda@
+        )
+        {
+            float physxContactReport:threshold = 0
+            quatf xformOp:orient = (0.9961947, 0, 0, 0.087155744)
+            float3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (-0.36, -0.87, 0.8789)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+
+        def Xform "Kettle_3" (
+            prepend apiSchemas = ["PhysxContactReportAPI"]
+            prepend payload = @/geniesim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/artifacts/s1b_physics/kettle/physics.usda@
+        )
+        {
+            float physxContactReport:threshold = 0
+            quatf xformOp:orient = (1, 0, 0, 0)
+            float3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (-3.3, -1.65, 0.8958)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+
+        def Xform "SmallWhiteCup_3" (
+            prepend apiSchemas = ["PhysxContactReportAPI"]
+            prepend payload = @/geniesim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/artifacts/s1b_physics/small_white_cup/physics.usda@
+        )
+        {
+            float physxContactReport:threshold = 0
+            quatf xformOp:orient = (1, 0, 0, 0)
+            float3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (-0.52, -1.25, 0.7798)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+
+        def Xform "TissueBox_3" (
+            prepend apiSchemas = ["PhysxContactReportAPI"]
+            prepend payload = @/geniesim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/artifacts/s1b_physics/tissue_box/physics.usda@
+        )
+        {
+            float physxContactReport:threshold = 0
+            quatf xformOp:orient = (1, 0, 0, 0)
+            float3 xformOp:scale = (1, 1, 1)
+            double3 xformOp:translate = (-0.22, -1.21, 0.7586)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+    }
+}
+

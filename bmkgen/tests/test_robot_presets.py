@@ -20,7 +20,9 @@ def test_default_and_presets():
 
 
 def test_section_without_preset_is_unchanged():
-    old = yaml.safe_load((REPO / "projects" / "feas3_fine_grip.yaml").read_text())["robot"]
+    old = {"id": "g2_crsb_90d", "platform": "g2_crsb_90d", "robot_cfg": "G2_crsB_90d_wbc.json", "mobile": True,   # a G2 project's section
+           "urdf": "{genie_sim}/source/geniesim_benchmark/src/geniesim_benchmark/app/robot_cfg/G2_crsB_90D/G2_crsB_90D.urdf",
+           "usd": "{assets_root}/robot/G2_crsB_90d/robot_full_body_collision.usda"}
     assert R.expand(old) == old and R.kind(old) == "g2" and R.level(old) == "sim"
     own = {"id": "my_arm", "urdf": "/r.urdf", "usd": "/r.usd"}
     assert R.expand(own) == own and R.kind(own) == "generic" and R.level(own) == "kinematic"

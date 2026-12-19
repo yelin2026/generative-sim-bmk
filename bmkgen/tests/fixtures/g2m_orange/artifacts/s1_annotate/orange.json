@@ -1,7 +1,7 @@
 {
  "asset_id": "orange",
- "src": "/home/yelin/codes/genie_sim_assets/background/kosmo_appliances/assets/fruit/orange/orange.usd",
- "usd": "/home/yelin/codes/genie_sim_assets/background/kosmo_appliances/assets/fruit/orange/orange.usd",
+ "src": "/data/genie_sim_assets/background/kosmo_appliances/assets/fruit/orange/orange.usd",
+ "usd": "/data/genie_sim_assets/background/kosmo_appliances/assets/fruit/orange/orange.usd",
  "category": "orange",
  "name_zh": "橘子",
  "aliases": [

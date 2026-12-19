@@ -1,0 +1,673 @@
+{
+ "assets": {
+  "small_white_cup": {
+   "asset_id": "small_white_cup",
+   "values": {
+    "mass_kg": 0.19444,
+    "static_friction": 0.42,
+    "dynamic_friction": 0.34,
+    "restitution": 0.06
+   },
+   "tests": {
+    "settle": {
+     "speed_end": 0.0024,
+     "ang_speed_end": 0.0001,
+     "jitter_mm": 0.0,
+     "penetration_mm": 0.0,
+     "tilt_deg": 0.0,
+     "support": "table",
+     "pass": true,
+     "sec": 0.5
+    },
+    "incline": {
+     "mu_static": 0.42,
+     "expected_deg": 22.78,
+     "event": {
+      "angle_deg": 20.02,
+      "rot_deg": 1.2,
+      "mode": "slide"
+     },
+     "mu_effective": 0.364,
+     "mu_dynamic": 0.34,
+     "pass": true,
+     "sec": 0.9
+    }
+   },
+   "rounds": [
+    {
+     "round": 0,
+     "values": {
+      "mass_kg": 0.19444,
+      "static_friction": 0.42,
+      "dynamic_friction": 0.34,
+      "restitution": 0.06
+     },
+     "tests": {
+      "settle": {
+       "speed_end": 0.0024,
+       "ang_speed_end": 0.0001,
+       "jitter_mm": 0.0,
+       "penetration_mm": 0.0,
+       "tilt_deg": 0.0,
+       "support": "table",
+       "pass": true,
+       "sec": 0.5
+      },
+      "incline": {
+       "mu_static": 0.42,
+       "expected_deg": 22.78,
+       "event": {
+        "angle_deg": 20.02,
+        "rot_deg": 1.2,
+        "mode": "slide"
+       },
+       "mu_effective": 0.364,
+       "mu_dynamic": 0.34,
+       "pass": true,
+       "sec": 0.9
+      }
+     }
+    }
+   ],
+   "passed": true,
+   "sec_nominal": 1.5,
+   "physics_hz": 120.0,
+   "ranges": {
+    "sides": {
+     "lo": {
+      "pass": true,
+      "narrowed": 0,
+      "values": {
+       "mass_kg": 0.18666,
+       "static_friction": 0.2625,
+       "dynamic_friction": 0.2125,
+       "restitution": 0.0
+      },
+      "tests_short": {
+       "settle": {
+        "pass": true
+       }
+      }
+     },
+     "hi": {
+      "pass": true,
+      "narrowed": 0,
+      "values": {
+       "mass_kg": 0.20221,
+       "static_friction": 0.525,
+       "dynamic_friction": 0.425,
+       "restitution": 0.15
+      },
+      "tests_short": {
+       "settle": {
+        "pass": true
+       }
+      }
+     }
+    },
+    "final": {
+     "mass_kg": [
+      0.18666,
+      0.20221
+     ],
+     "static_friction": [
+      0.2625,
+      0.525
+     ],
+     "dynamic_friction": [
+      0.2125,
+      0.425
+     ],
+     "restitution": [
+      0.0,
+      0.15
+     ]
+    },
+    "grasps": 0,
+    "sec": 1.2
+   },
+   "sec": 2.7,
+   "base_mode": "free_base"
+  },
+  "mineral_water": {
+   "asset_id": "mineral_water",
+   "values": {
+    "mass_kg": 0.573494,
+    "static_friction": 0.5,
+    "dynamic_friction": 0.35,
+    "restitution": 0.03
+   },
+   "tests": {
+    "settle": {
+     "speed_end": 0.0986,
+     "ang_speed_end": 1.0264,
+     "jitter_mm": 1.1,
+     "penetration_mm": -0.0,
+     "tilt_deg": 3.34,
+     "support": "table",
+     "pass": false,
+     "sec": 1.4
+    },
+    "incline": {
+     "mu_static": 0.5,
+     "expected_deg": 26.57,
+     "event": {
+      "angle_deg": 5.1,
+      "rot_deg": 27.3,
+      "mode": "roll_or_tip"
+     },
+     "pass": true,
+     "note": "rolls / tips before it slides (friction not observable; see place_roll)",
+     "sec": 1.4
+    }
+   },
+   "rounds": [
+    {
+     "round": 0,
+     "values": {
+      "mass_kg": 0.573494,
+      "static_friction": 0.5,
+      "dynamic_friction": 0.35,
+      "restitution": 0.03
+     },
+     "tests": {
+      "settle": {
+       "speed_end": 0.0986,
+       "ang_speed_end": 1.0264,
+       "jitter_mm": 1.1,
+       "penetration_mm": -0.0,
+       "tilt_deg": 3.34,
+       "support": "table",
+       "pass": false,
+       "sec": 1.4
+      },
+      "incline": {
+       "mu_static": 0.5,
+       "expected_deg": 26.57,
+       "event": {
+        "angle_deg": 5.1,
+        "rot_deg": 27.3,
+        "mode": "roll_or_tip"
+       },
+       "pass": true,
+       "note": "rolls / tips before it slides (friction not observable; see place_roll)",
+       "sec": 1.4
+      }
+     }
+    }
+   ],
+   "passed": false,
+   "sec_nominal": 2.8,
+   "physics_hz": 120.0,
+   "ranges": {
+    "sides": {
+     "lo": {
+      "pass": true,
+      "narrowed": 0,
+      "values": {
+       "mass_kg": 0.49479,
+       "static_friction": 0.3,
+       "dynamic_friction": 0.21,
+       "restitution": 0.0
+      },
+      "tests_short": {
+       "settle": {
+        "pass": true
+       }
+      }
+     },
+     "hi": {
+      "pass": false,
+      "narrowed": 2,
+      "failed": [
+       "settle"
+      ],
+      "values": {
+       "mass_kg": 0.59513,
+       "static_friction": 0.525,
+       "dynamic_friction": 0.3675,
+       "restitution": 0.06
+      },
+      "tests_short": {
+       "settle": {
+        "pass": false
+       }
+      }
+     }
+    },
+    "final": {
+     "mass_kg": [
+      0.49479,
+      0.573494
+     ],
+     "static_friction": [
+      0.3,
+      0.5
+     ],
+     "dynamic_friction": [
+      0.21,
+      0.35
+     ],
+     "restitution": [
+      0.0,
+      0.03
+     ]
+    },
+    "grasps": 0,
+    "sec": 6.0
+   },
+   "sec": 8.8,
+   "base_mode": "free_base"
+  },
+  "handbag": {
+   "asset_id": "handbag",
+   "values": {
+    "mass_kg": 0.85,
+    "static_friction": 0.25,
+    "dynamic_friction": 0.25,
+    "restitution": 0.0
+   },
+   "tests": {
+    "settle": {
+     "speed_end": 0.0001,
+     "ang_speed_end": 0.0005,
+     "jitter_mm": 0.0,
+     "penetration_mm": 0.85,
+     "tilt_deg": 0.4,
+     "support": "table",
+     "pass": true,
+     "sec": 12.5
+    },
+    "incline": {
+     "mu_static": 0.25,
+     "expected_deg": 14.04,
+     "event": {
+      "angle_deg": 15.53,
+      "rot_deg": 2.7,
+      "mode": "slide"
+     },
+     "mu_effective": 0.278,
+     "mu_dynamic": 0.25,
+     "pass": true,
+     "sec": 12.7
+    }
+   },
+   "rounds": [
+    {
+     "round": 0,
+     "values": {
+      "mass_kg": 0.85,
+      "static_friction": 0.25,
+      "dynamic_friction": 0.25,
+      "restitution": 0.0
+     },
+     "tests": {
+      "settle": {
+       "speed_end": 0.0001,
+       "ang_speed_end": 0.0005,
+       "jitter_mm": 0.0,
+       "penetration_mm": 0.85,
+       "tilt_deg": 0.4,
+       "support": "table",
+       "pass": true,
+       "sec": 12.5
+      },
+      "incline": {
+       "mu_static": 0.25,
+       "expected_deg": 14.04,
+       "event": {
+        "angle_deg": 15.53,
+        "rot_deg": 2.7,
+        "mode": "slide"
+       },
+       "mu_effective": 0.278,
+       "mu_dynamic": 0.25,
+       "pass": true,
+       "sec": 12.7
+      }
+     }
+    }
+   ],
+   "passed": true,
+   "sec_nominal": 25.2,
+   "physics_hz": 120.0,
+   "ranges": {
+    "sides": {
+     "lo": {
+      "pass": true,
+      "narrowed": 0,
+      "values": {
+       "mass_kg": 0.72857,
+       "static_friction": 0.15,
+       "dynamic_friction": 0.15,
+       "restitution": 0.0
+      },
+      "tests_short": {
+       "settle": {
+        "pass": true
+       }
+      }
+     },
+     "hi": {
+      "pass": true,
+      "narrowed": 0,
+      "values": {
+       "mass_kg": 1.13333,
+       "static_friction": 0.3,
+       "dynamic_friction": 0.3,
+       "restitution": 0.15
+      },
+      "tests_short": {
+       "settle": {
+        "pass": true
+       }
+      }
+     }
+    },
+    "final": {
+     "mass_kg": [
+      0.72857,
+      1.13333
+     ],
+     "static_friction": [
+      0.15,
+      0.3
+     ],
+     "dynamic_friction": [
+      0.15,
+      0.3
+     ],
+     "restitution": [
+      0.0,
+      0.15
+     ]
+    },
+    "grasps": 0,
+    "sec": 24.0
+   },
+   "sec": 49.2,
+   "base_mode": "free_base"
+  },
+  "kettle": {
+   "asset_id": "kettle",
+   "values": {
+    "mass_kg": 0.643235,
+    "static_friction": 0.5,
+    "dynamic_friction": 0.35,
+    "restitution": 0.02
+   },
+   "tests": {
+    "settle": {
+     "speed_end": 0.0004,
+     "ang_speed_end": 0.0002,
+     "jitter_mm": 0.0,
+     "penetration_mm": -0.0,
+     "tilt_deg": 0.0,
+     "support": "table",
+     "pass": true,
+     "sec": 0.7
+    },
+    "incline": {
+     "mu_static": 0.5,
+     "expected_deg": 26.57,
+     "event": {
+      "angle_deg": 40.8,
+      "rot_deg": 4.7,
+      "mode": "slide"
+     },
+     "mu_effective": 0.863,
+     "mu_dynamic": 0.35,
+     "pass": false,
+     "sec": 1.2
+    }
+   },
+   "rounds": [
+    {
+     "round": 0,
+     "values": {
+      "mass_kg": 0.643235,
+      "static_friction": 0.5,
+      "dynamic_friction": 0.35,
+      "restitution": 0.02
+     },
+     "tests": {
+      "settle": {
+       "speed_end": 0.0004,
+       "ang_speed_end": 0.0002,
+       "jitter_mm": 0.0,
+       "penetration_mm": -0.0,
+       "tilt_deg": 0.0,
+       "support": "table",
+       "pass": true,
+       "sec": 0.7
+      },
+      "incline": {
+       "mu_static": 0.5,
+       "expected_deg": 26.57,
+       "event": {
+        "angle_deg": 40.8,
+        "rot_deg": 4.7,
+        "mode": "slide"
+       },
+       "mu_effective": 0.863,
+       "mu_dynamic": 0.35,
+       "pass": false,
+       "sec": 1.2
+      }
+     }
+    }
+   ],
+   "passed": false,
+   "sec_nominal": 1.9,
+   "physics_hz": 120.0,
+   "ranges": {
+    "sides": {
+     "lo": {
+      "pass": true,
+      "narrowed": 0,
+      "values": {
+       "mass_kg": 0.17368,
+       "static_friction": 0.3125,
+       "dynamic_friction": 0.21875,
+       "restitution": 0.0
+      },
+      "tests_short": {
+       "settle": {
+        "pass": true
+       }
+      }
+     },
+     "hi": {
+      "pass": true,
+      "narrowed": 0,
+      "values": {
+       "mass_kg": 1.77853,
+       "static_friction": 0.75,
+       "dynamic_friction": 0.525,
+       "restitution": 0.15
+      },
+      "tests_short": {
+       "settle": {
+        "pass": true
+       }
+      }
+     }
+    },
+    "final": {
+     "mass_kg": [
+      0.17368,
+      1.77853
+     ],
+     "static_friction": [
+      0.3125,
+      0.75
+     ],
+     "dynamic_friction": [
+      0.21875,
+      0.525
+     ],
+     "restitution": [
+      0.0,
+      0.15
+     ]
+    },
+    "grasps": 0,
+    "sec": 1.3
+   },
+   "sec": 3.2,
+   "base_mode": "free_base"
+  },
+  "tissue_box": {
+   "asset_id": "tissue_box",
+   "values": {
+    "static_friction": 0.5,
+    "dynamic_friction": 0.35,
+    "restitution": 0.02,
+    "mass_kg": 0.0927
+   },
+   "tests": {
+    "settle": {
+     "speed_end": 0.0008,
+     "ang_speed_end": 0.0006,
+     "jitter_mm": 0.0,
+     "penetration_mm": 0.0,
+     "tilt_deg": 0.0,
+     "support": "table",
+     "pass": true,
+     "sec": 0.5
+    },
+    "incline": {
+     "mu_static": 0.5,
+     "expected_deg": 26.57,
+     "event": {
+      "angle_deg": 21.92,
+      "rot_deg": 0.0,
+      "mode": "slide"
+     },
+     "mu_effective": 0.402,
+     "mu_dynamic": 0.35,
+     "pass": true,
+     "sec": 0.8
+    }
+   },
+   "rounds": [
+    {
+     "round": 0,
+     "values": {
+      "static_friction": 0.5,
+      "dynamic_friction": 0.35,
+      "restitution": 0.02,
+      "mass_kg": 0.0927
+     },
+     "tests": {
+      "settle": {
+       "speed_end": 0.0008,
+       "ang_speed_end": 0.0006,
+       "jitter_mm": 0.0,
+       "penetration_mm": 0.0,
+       "tilt_deg": 0.0,
+       "support": "table",
+       "pass": true,
+       "sec": 0.5
+      },
+      "incline": {
+       "mu_static": 0.5,
+       "expected_deg": 26.57,
+       "event": {
+        "angle_deg": 21.92,
+        "rot_deg": 0.0,
+        "mode": "slide"
+       },
+       "mu_effective": 0.402,
+       "mu_dynamic": 0.35,
+       "pass": true,
+       "sec": 0.8
+      }
+     }
+    }
+   ],
+   "passed": true,
+   "sec_nominal": 1.3,
+   "physics_hz": 120.0,
+   "ranges": {
+    "sides": {
+     "lo": {
+      "pass": true,
+      "narrowed": 0,
+      "values": {
+       "static_friction": 0.33333,
+       "dynamic_friction": 0.23333,
+       "restitution": 0.0,
+       "mass_kg": 0.06625
+      },
+      "tests_short": {
+       "settle": {
+        "pass": true
+       }
+      }
+     },
+     "hi": {
+      "pass": true,
+      "narrowed": 0,
+      "values": {
+       "static_friction": 0.58333,
+       "dynamic_friction": 0.40833,
+       "restitution": 0.15,
+       "mass_kg": 0.11924
+      },
+      "tests_short": {
+       "settle": {
+        "pass": true
+       }
+      }
+     }
+    },
+    "final": {
+     "mass_kg": [
+      0.06625,
+      0.11924
+     ],
+     "static_friction": [
+      0.33333,
+      0.58333
+     ],
+     "dynamic_friction": [
+      0.23333,
+      0.40833
+     ],
+     "restitution": [
+      0.0,
+      0.15
+     ]
+    },
+    "grasps": 0,
+    "sec": 1.1
+   },
+   "sec": 2.4,
+   "base_mode": "free_base"
+  }
+ },
+ "rig": {
+  "arm": "right",
+  "drive_joint": "",
+  "center_link": "",
+  "base_link": "",
+  "pad_links": [],
+  "robot_base_link": "base_link",
+  "max_width_m": 0.0,
+  "drive_max_force": 0.0,
+  "solver": {
+   "pos_iters": 32,
+   "vel_iters": 1,
+   "ccd": false,
+   "max_depenetration": null,
+   "contact_offset": null,
+   "rest_offset": null
+  },
+  "table": null
+ },
+ "sec": 106.4,
+ "host": "devbox4",
+ "physics_hz": 120.0,
+ "workers": 1
+}

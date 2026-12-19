@@ -1,0 +1,259 @@
+{
+ "asset_id": "tissue_box",
+ "params": {
+  "static_friction": {
+   "value": 0.5,
+   "source": "provided",
+   "code": null,
+   "llm": null,
+   "provided": 0.5,
+   "bounds": [
+    0.5,
+    0.5
+   ],
+   "range": [
+    0.33333,
+    0.58333
+   ],
+   "initial": 0.5
+  },
+  "dynamic_friction": {
+   "value": 0.35,
+   "source": "provided",
+   "code": null,
+   "llm": null,
+   "provided": 0.35,
+   "bounds": [
+    0.35,
+    0.35
+   ],
+   "range": [
+    0.23333,
+    0.40833
+   ],
+   "initial": 0.35
+  },
+  "restitution": {
+   "value": 0.02,
+   "source": "provided",
+   "code": null,
+   "llm": null,
+   "provided": 0.02,
+   "bounds": [
+    0.02,
+    0.02
+   ],
+   "range": [
+    0.0,
+    0.15
+   ],
+   "initial": 0.02
+  },
+  "mass_kg": {
+   "value": 0.0927,
+   "source": "code",
+   "code": 0.0927,
+   "llm": null,
+   "provided": null,
+   "bounds": [
+    0.0927,
+    0.1854
+   ],
+   "range": [
+    0.06625,
+    0.11924
+   ],
+   "initial": 0.0927
+  }
+ },
+ "tests": {
+  "settle": {
+   "speed_end": 0.0008,
+   "ang_speed_end": 0.0006,
+   "jitter_mm": 0.0,
+   "penetration_mm": 0.0,
+   "tilt_deg": 0.0,
+   "support": "table",
+   "pass": true,
+   "sec": 0.5
+  },
+  "incline": {
+   "mu_static": 0.5,
+   "expected_deg": 26.57,
+   "event": {
+    "angle_deg": 21.92,
+    "rot_deg": 0.0,
+    "mode": "slide"
+   },
+   "mu_effective": 0.402,
+   "mu_dynamic": 0.35,
+   "pass": true,
+   "sec": 0.8
+  }
+ },
+ "rounds": [
+  {
+   "round": 0,
+   "values": {
+    "static_friction": 0.5,
+    "dynamic_friction": 0.35,
+    "restitution": 0.02,
+    "mass_kg": 0.0927
+   },
+   "tests": {
+    "settle": {
+     "speed_end": 0.0008,
+     "ang_speed_end": 0.0006,
+     "jitter_mm": 0.0,
+     "penetration_mm": 0.0,
+     "tilt_deg": 0.0,
+     "support": "table",
+     "pass": true,
+     "sec": 0.5
+    },
+    "incline": {
+     "mu_static": 0.5,
+     "expected_deg": 26.57,
+     "event": {
+      "angle_deg": 21.92,
+      "rot_deg": 0.0,
+      "mode": "slide"
+     },
+     "mu_effective": 0.402,
+     "mu_dynamic": 0.35,
+     "pass": true,
+     "sec": 0.8
+    }
+   }
+  }
+ ],
+ "calibrated": true,
+ "provided": {
+  "tests_skipped": false,
+  "usd": false
+ },
+ "solver": {
+  "class": "small_rigid",
+  "pos_iters": 16,
+  "vel_iters": 2,
+  "ccd": true,
+  "max_depenetration": 1.0,
+  "contact_offset": 0.004,
+  "rest_offset": 0.0
+ },
+ "range_tests": {
+  "sides": {
+   "lo": {
+    "pass": true,
+    "narrowed": 0,
+    "values": {
+     "static_friction": 0.33333,
+     "dynamic_friction": 0.23333,
+     "restitution": 0.0,
+     "mass_kg": 0.06625
+    },
+    "tests_short": {
+     "settle": {
+      "pass": true
+     }
+    }
+   },
+   "hi": {
+    "pass": true,
+    "narrowed": 0,
+    "values": {
+     "static_friction": 0.58333,
+     "dynamic_friction": 0.40833,
+     "restitution": 0.15,
+     "mass_kg": 0.11924
+    },
+    "tests_short": {
+     "settle": {
+      "pass": true
+     }
+    }
+   }
+  },
+  "final": {
+   "mass_kg": [
+    0.06625,
+    0.11924
+   ],
+   "static_friction": [
+    0.33333,
+    0.58333
+   ],
+   "dynamic_friction": [
+    0.23333,
+    0.40833
+   ],
+   "restitution": [
+    0.0,
+    0.15
+   ]
+  },
+  "grasps": 0,
+  "sec": 1.1
+ },
+ "physics_hz": 120.0,
+ "base_mode": "free_base",
+ "estimate_s1": {
+  "source": "default",
+  "votes": 1,
+  "material": "paper",
+  "material_agreement": 1.0,
+  "material_votes": {
+   "paper": 1
+  },
+  "structure": "hollow_empty",
+  "structure_agreement": 1.0,
+  "structure_votes": {
+   "hollow_empty": 1
+  },
+  "fill_fraction": 0.9,
+  "fill_sd": 0.0,
+  "volume_m3": 0.00192,
+  "area_m2": 0.088327,
+  "mass_kg": {
+   "lo": 0.06625,
+   "nominal": 0.09274,
+   "hi": 0.11924,
+   "per_vote": [
+    0.09274
+   ],
+   "cv": 0.0,
+   "rel_range": 0.571
+  },
+  "static_friction": {
+   "lo": 0.4,
+   "nominal": 0.6,
+   "hi": 0.7
+  },
+  "dynamic_friction": {
+   "lo": 0.332,
+   "nominal": 0.498,
+   "hi": 0.581
+  },
+  "restitution": {
+   "lo": 0.0,
+   "nominal": 0.05,
+   "hi": 0.15
+  },
+  "uncertain": false,
+  "volume_how": "convex_hull"
+ },
+ "adjusted": [],
+ "usd": "/geniesim_assets/bmkgen_out/20261215_hotel_tidy/hotel_tidy_mid_r1pro/artifacts/s1b_physics/tissue_box/physics.usda",
+ "used_by_tasks": true,
+ "volume_m3": 0.0019197952566439946,
+ "volume_how": "convex_hull",
+ "density_kg_m3": 48.28639912469073,
+ "mass_per_bbox_kg_m3": 38.9995812277977,
+ "plausibility": {
+  "code.mass_kg": "density 48 kg/m3 outside 50.0-3000.0"
+ },
+ "llm": null,
+ "levers_m": {},
+ "notes": [],
+ "wheeled": false
+}
