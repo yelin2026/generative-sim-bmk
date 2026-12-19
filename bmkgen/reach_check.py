@@ -852,6 +852,22 @@ class HostPlanner:
             if s["op"] in ("grasp", "grasp_handle", "hold"):
                 j = next((k for k in range(i + 1, len(steps)) if steps[k]["op"] == "release"), len(steps) - 1)
                 cart = s["op"] == "hold" and hasattr(self.PR, "_plan_cart")
+                side = ("left" if str(s["arm"]).lower().startswith("l") else "right") if s.get("arm") else self.side
+                if side != self.side and not cart:
+                    # the other hand's grasp block (build_plan bind.arm_of, primitives.expand): that arm's tracker
+                    # from its home posture; the planning arm's joints q stay as they are
+                    keep = (self.side, self.T, self.home)
+                    try:
+                        self.side = side
+                        self.T, self.home = self.tracker(side)
+                        r = self.block(steps[i:j + 1], stance, self.home.copy())
+                    finally:
+                        self.side, self.T, self.home = keep
+                    if not r["ok"]:
+                        return dict(r, error=f"{side} arm: " + r.get("error", ""))
+                    stance = r["stance"]
+                    i = j + 1
+                    continue
                 r = self.cart(steps[i:j + 1], stance, q) if cart else self.block(steps[i:j + 1], stance, q)
                 if not r["ok"]:
                     return r

@@ -171,16 +171,20 @@ def run(ctx) -> dict:
         s6 = ctx.art / "s6_build"
         from .s6_build import load_inputs
         scene, assets, card = _inputs(ctx, load_inputs)
+        from .. import robot_api
+        plug = robot_api.plugin_for(ctx.p.robot)
+        own = getattr(plug, "build_variant", None)        # a robot with its own runner writes its own task files
         for t, V in eval_layouts:
             try:
-                man.append(genie_task.build_layout(ctx, t, V, scene, assets, card))
+                man.append((own(ctx, t, V, scene, assets, card) if own else None) or genie_task.build_layout(ctx, t, V, scene, assets, card))
             except Exception as e:
                 ctx.review.add(f"s10.build.{t.task_id}.{V.name}", "s10_variants", f"genie build failed: {type(e).__name__}: {e}",
                                source="code")
-        base = json.loads((ctx.out / "manifest_g2m.json").read_text()) if (ctx.out / "manifest_g2m.json").exists() else []
-        rc = genie_task.robot_cfg(ctx.p, card)
-        gs = __import__("pathlib").Path(ctx.local(str(genie_task.gs_root(ctx.p))))
-        genie_task.update_init_states(gs, ctx.p.name, [e["task"] for e in base] + [e["task"] for e in man], rc)
+        if not own:
+            base = json.loads((ctx.out / "manifest_g2m.json").read_text()) if (ctx.out / "manifest_g2m.json").exists() else []
+            rc = genie_task.robot_cfg(ctx.p, card)
+            gs = __import__("pathlib").Path(ctx.local(str(genie_task.gs_root(ctx.p))))
+            genie_task.update_init_states(gs, ctx.p.name, [e["task"] for e in base] + [e["task"] for e in man], rc)
         (ctx.out / "manifest_variants.json").write_text(json.dumps(man, indent=1, ensure_ascii=False))
     tot = sum(v["accepted"] for v in splits.values())
     return {"ok": bool(tasks) and tot > 0, "tasks": len(tasks), "variants": tot, "eval_genie_tasks": len(man),

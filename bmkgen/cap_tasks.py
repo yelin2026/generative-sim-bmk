@@ -97,6 +97,17 @@ CAP_TEMPLATES: Dict[str, dict] = {
                        "desc": "one hand holds a dustpan in the air just past the table edge while the other "
                                "sweeps the bits off the edge into it with a brush (the bits are never touched "
                                "by hand and the pan is never put down)"},
+    # 12-16 hotel room tidy, ONE task: one hand bins the trash on its side of the table, then holds the dustpan
+    # on the table while the other hand sweeps the paper into it (bind.arm_of sets the hand per trash item)
+    "bin_hold_sweep": {"caps": ["BIM", "DEX", "TOOL", "NPH"], "sampler": "bin_sweep", "card": "bin_sweep", "t_max": 1080,
+                       "null": ["not_all_in", "not_swept"],
+                       "skills": ["navigate(src)",
+                                  "for o in objs: grasp(o), lift(o), transit(container), place_in(o, container), release(o)",
+                                  "navigate(pan)", "hold_pan(pan)", "grasp(tool)", "lift(tool)",
+                                  "for o in sweep: push(o, pan)",
+                                  "place(tool, src)", "release(tool)"],
+                       "desc": "put the trash items into the bin on the table (bind.arm_of: which hand), then hold the "
+                               "dustpan with the left hand while the right sweeps the bits into it with a brush"},
     "bim_handover": {"caps": ["BIM", "DEX"], "sampler": "bim_handover", "card": "bim_handover", "t_max": 300,
                      "null": ["no_handover"],
                      "skills": ["navigate(src)", "handover(obj)", "place_in2(obj, container)", "release_hand(obj)"],
@@ -363,7 +374,7 @@ def sample(S):
         from .robots import g1_layouts
         fn = g1_layouts.SAMPLERS.get(tp["sampler"], fn)
     L = fn(S, tp)
-    if tp["sampler"] in IRM_RESTANCE:
+    if tp["sampler"] in IRM_RESTANCE and not S.b.get("fixed"):     # bind.fixed: the stance is the hand-set one
         L = _irm_restance(S, L)
     return L
 
@@ -402,8 +413,18 @@ def _irm_restance(S, L):
     # picks among the best IRM_TOP of those (12-05 lng_indirect on bar_inner_low_counter: k=IRM_TOP -> 41 % of draws
     # "no IRM stance with the target within 55 deg", s5 0/8 in 1500 tries)
     gxy = next((t.xyz[:2] for t in tg if t.kind == "grasp"), None)
+    work = [t.xyz for t in tg]                 # where the hands work: grasps, places, and drops into a container
+    for t in sites[0]["targets"]:              # (place_in: kind "drop" at the container's opening, not in tg)
+        if t.get("kind") == "drop" and t.get("obj") in plc:
+            c = plc[t["obj"]]
+            yw, lo = math.radians(c.yaw_deg), t.get("local") or [0.0, 0.0, 0.0]
+            work.append([c.xyz[0] + math.cos(yw) * lo[0] - math.sin(yw) * lo[1],
+                         c.xyz[1] + math.sin(yw) * lo[0] + math.cos(yw) * lo[1]])
+    gsup = next((p.support for p in L.placements if p.prim == next((t.get("obj") for t in sites[0]["targets"]
+                                                                       if t.get("kind") == "grasp"), None)), None)
     cands = M.stances(tg, grid=w.grid, fp=w.fp, k=S5.IRM_SCENE_TOP, scene=w.scene(), walkable=w.on_main,
-                      scene_top=S5.IRM_SCENE_TOP, robust=True, bearing=S.bearing(gxy) if gxy is not None else None)
+                      scene_top=S5.IRM_SCENE_TOP, robust=True, bearing=S.bearing(gxy) if gxy is not None else None,
+                      face=S.face(w.surface(gsup), work) if gsup else None)
     if not cands:
         raise S5.SampleError("no IRM stance for all grasps")
     _, st = S._irm_pick(cands, gxy)
@@ -573,8 +594,14 @@ def _place_items(S, src, st, aids, removed, polys=(), taken=()):
         if p is None:
             raise S5.SampleError(f"no free spot for {aid} on {src.name}")
         z = w.plane_z(src, p) - a.lo[2] + 0.002
-        out.append(S5.Placement(S.uprim(aid), aid, (round(p[0], 4), round(p[1], 4), round(z, 4)),
-                                round(float(S.rng.uniform(-180, 180)), 2), src.name))
+        yaw = float(S.rng.uniform(-180, 180))
+        yr = (S.b or {}).get("item_yaw_to_robot_deg")
+        if yr:     # bind.item_yaw_to_robot_deg [lo, hi]: the item's +x this far from the direction to the robot (12-16 hotel
+            # lobby: a coffee cup held by its handle, handle along +x; random yaws turned it away from the arm and 1500
+            # draws gave no layout)
+            yaw = math.degrees(math.atan2(st[1] - p[1], st[0] - p[0])) + float(S.rng.uniform(float(yr[0]), float(yr[1])))
+            yaw = (yaw + 180.0) % 360.0 - 180.0
+        out.append(S5.Placement(S.uprim(aid), aid, (round(p[0], 4), round(p[1], 4), round(z, 4)), round(yaw, 2), src.name))
         taken.append((p, a.radius))
     return out
 
@@ -678,8 +705,17 @@ def _s_put(S, tp):
     ids = set(movers + distract + pre + [cid])
     removed = sum((w.scene_prims_of(a) for a in ids), [])
     rmax = max(w.asset(o).radius for o in movers + distract)
-    st = S.stance(src, need_area=_need(S, movers + distract) + (0.0 if ca.on_floor else CONT_NEED_SHARE * float(ca.size[0] * ca.size[1])),
-                  removed=removed, radius=min(rmax, 0.06))
+    need = _need(S, movers + distract) + (0.0 if ca.on_floor else CONT_NEED_SHARE * float(ca.size[0] * ca.size[1]))
+    if b.get("need_area_m2") is not None:       # bind.need_area_m2: the stance pre-filter's free-sector area, set by hand
+        need = float(b["need_area_m2"])         # (12-16 hotel: a 0.77 m round table, bin + can + bottle asked 0.036 m2,
+                                                # no sector held it; the placement / reach / plan checks still apply)
+    fx = b.get("fixed")      # bind.fixed {stance, at}: hand-set stance and poses (12-16 hotel bottles_into_bin: the robot
+    if fx:                   # must face the table, and a 0.77 m round table with bin + can + bottle had no sampled layout
+        if ca.on_floor or pre or distract or tp.get("lie") or b.get("stand"):
+            raise S5.SampleError("put bind.fixed: a table container and movers only")
+        st = fixed_stance(S, src, fx)
+    else:
+        st = S.stance(src, need_area=need, removed=removed, radius=min(rmax, 0.06))
     cprim = S.uprim(cid)
     floor, plc = {}, []
     if ca.on_floor:
@@ -691,7 +727,13 @@ def _s_put(S, tp):
         cpl = Placement(cprim, cid, (floor[cprim]["xy"][0], floor[cprim]["xy"][1], floor[cprim]["z"]), floor[cprim]["yaw_deg"], "floor")
     polys = []
     if not ca.on_floor:
-        if tp.get("lie"):                                # the in-hand turn happens over the container: close in front
+        if fx:
+            fp = fixed_placements(S, src, st, fx, prims={cid: cprim})
+            _fixed_check(S, src, fp, removed, gap=float(fx.get("gap", PUSH_FIXED_GAP_M)))
+            cpl = next(q for q in fp if q.asset_id == cid)
+            mv = [next(q for q in fp if q.asset_id == m) for m in movers]
+            cpoly = S5.rect_poly(cpl.xyz[:2], math.radians(cpl.yaw_deg), ca.lo, ca.hi)
+        elif tp.get("lie"):                              # the in-hand turn happens over the container: close in front
             cpl, cpoly = _place_container(S, src, st, cid, removed, prim=cprim, zone_r=LIE_CONT_ZONE_R,
                                           zone_deg=LIE_CONT_ZONE_DEG)
             mv = _place_items(S, src, st, movers, removed, [cpoly])
@@ -3233,7 +3275,18 @@ def _s_sweep(S, tp):
         if p_.asset_id in objs:
             tg.append({"kind": "touch", "obj": None, "xyz": [float(p_.xyz[0]), float(p_.xyz[1]), float(p_.xyz[2])],
                        "approach": "top"})
-    tg.append({"kind": "touch", "obj": None, "xyz": [float(g[0]), float(g[1]), float(src.top_z)], "approach": "top"})
+    # 12-16 hotel room, four kinds of litter: bind.pan_goals {asset: [f, l]} gives a bit its own spot in the pan (same
+    # frame as pan_goal), so that the later bits do not end on top of the first ones
+    goals = {}
+    r1_only = [k_ for k_ in ("pan_goals", "tool_face", "tool_lead", "pan_rim", "left_hold", "swept_with") if b.get(k_)]
+    if r1_only and getattr(w, "plan_model", "g2") != "r1pro":      # the genie (G2) sweep does not read these
+        raise S5.SampleError(f"tool_sweep: {r1_only} are only planned for the R1 Pro")
+    for aid, o_ in (b.get("pan_goals") or {}).items():
+        if aid not in objs or not pid:
+            raise S5.SampleError(f"tool_sweep: pan_goals names {aid}, which is not swept into a pan")
+        goals[aid] = (ppl.xyz[0] + c * float(o_[0]) - s_ * float(o_[1]), ppl.xyz[1] + s_ * float(o_[0]) + c * float(o_[1]))
+    for q_ in [g] + list(goals.values()):
+        tg.append({"kind": "touch", "obj": None, "xyz": [float(q_[0]), float(q_[1]), float(src.top_z)], "approach": "top"})
     geo = _common_geo(S, src, st, pprim, pa) if pid else _common_geo(S, src, st)
     geo["goal_xy"] = [round(g[0], 4), round(g[1], 4)]
     geo["n_required"] = int(b.get("n_required") or max(1, len(objs) - 1))
@@ -3246,8 +3299,25 @@ def _s_sweep(S, tp):
         for p_ in by_id.get(aid, []):
             k += 1
             roles[f"d{k}"] = p_.prim
+            if aid in goals:
+                L.params["targets"][f"d{k}"] = [round(goals[aid][0], 4), round(goals[aid][1], 4), round(src.top_z, 4)]
+            if b.get("tool_face"):     # tool frame: {push: the side that leads, lead: its point behind the bit}; a bit's own
+                f_ = b["tool_face"]    # lead in tool_lead {asset: [x, y]}
+                L.params.setdefault("tool_face", {})[f"d{k}"] = {
+                    "push": [float(v) for v in f_["push"]], "lead": [float(v) for v in (b.get("tool_lead") or {}).get(aid) or f_["lead"]]}
+    if b.get("pan_rim") and pid:       # {at: [f, l] of the mouth from the pan's origin, n: [f, l] inward, rise_m}: stance frame
+        r_ = b["pan_rim"]
+        (mx, my), (nx, ny) = [[float(v) for v in r_[k_]] for k_ in ("at", "n")]
+        L.params["pan_rim"] = {"xy": [round(ppl.xyz[0] + c * mx - s_ * my, 4), round(ppl.xyz[1] + s_ * mx + c * my, 4)],
+                               "n": [round(c * nx - s_ * ny, 5), round(s_ * nx + c * ny, 5)], "rise_m": float(r_["rise_m"])}
     L.params["card_objs"] = roles
+    if b.get("swept_with"):            # {bit: bit}: the first stands beside the second and goes in with its stroke
+        num = {aid: i + 1 for i, aid in enumerate(objs)}
+        L.params["swept_with"] = {f"d{num[x]}": f"d{num[y]}" for x, y in b["swept_with"].items()}
     L.params["pinned"] = [pprim] if pprim is not None else []
+    if b.get("left_hold") and pid:     # {handle, axis: the pan's bar (its own frame)[, tilt, side]}: the left hand holds the
+        L.params["left_hold"] = dict(b["left_hold"], obj=pprim)     # pan while the right one sweeps - nothing pins it
+        L.params["pinned"] = []
     L.params["min_object_gap_m"] = float(b.get("gap_m") or 0.015)
     L.params["flush_prims"] = [p.prim for p in plc if p.asset_id in set((b.get("fixed") or {}).get("sink") or ())]
     L.params["tool_clear_m"] = float(b.get("tool_clear_m") or 0.002)   # the broom head runs 2 mm over the table
@@ -3285,8 +3355,26 @@ def _s_bim_sweep(S, tp):
     tpl_, ppl = by_id[tid][0], by_id[pid][0]
     pa = w.asset(pid)
     hv = b.get("hold")
+    ha = b.get("hold_at")
     rim = None
-    if hv is None:                                       # held flat where it stands (the default)
+    if ha is not None:                                   # 12-16 room_tidy: picked up and set down again ON the
+        hxy = fixed_xy(st, ha)                           # table at hold_at [forward, left] (stance frame, footprint
+        hold_yaw = float(ppl.yaw_deg) - math.degrees(st[2])   # centre), still held; its yaw does not change
+        hold_xyz = [round(hxy[0], 4), round(hxy[1], 4), round(float(ppl.xyz[2]), 4)]
+        hp = S5.rect_poly(hxy, math.radians(math.degrees(st[2]) + hold_yaw), pa.lo, pa.hi)
+        from shapely.geometry import Polygon as _Poly
+        if not _Poly(src.polygon).buffer(1e-3).contains(hp):
+            raise S5.SampleError("hold_at: the set-down pan sticks out over the table edge")
+        for p_ in plc:                                   # the pan's new place is clear of everything but itself
+            if p_.asset_id == pid:
+                continue
+            a_ = w.asset(p_.asset_id)
+            d = hp.distance(S5.rect_poly(p_.xyz[:2], math.radians(p_.yaw_deg), a_.lo, a_.hi))
+            if d < float(b.get("gap_m") or 0.015):
+                raise S5.SampleError(f"hold_at: the set-down pan is {d * 100:.1f} cm from {p_.asset_id}")
+        off = b.get("pan_goal") or [0.0, 0.0]            # stroke goal, offset from the held pan's centre
+        g = fixed_xy(st, [float(ha[0]) + float(off[0]), float(ha[1]) + float(off[1])])
+    elif hv is None:                                     # held flat where it stands (the default)
         hold_xyz, hold_yaw = None, float(ppl.yaw_deg) - math.degrees(st[2])
         off = b.get("pan_goal") or [0.0, 0.0]            # stroke goal, offset from the pan's origin (tool_sweep)
         cg, sg = math.cos(st[2]), math.sin(st[2])
@@ -3330,13 +3418,91 @@ def _s_bim_sweep(S, tp):
     handle = [float(v) for v in (b.get("handle") or [0.0, 0.0, 0.0])]
     L.params["pan_handle"] = handle
     if hold_xyz is not None:
-        L.params["pan_hold"] = {"xyz": hold_xyz, "yaw": hold_yaw, "handle": handle}
+        L.params["pan_hold"] = {"xyz": hold_xyz, "yaw": hold_yaw, "handle": handle,
+                                **({"on_table": True} if ha is not None else {})}
     roles = {"tool": tprim, "pan": pprim}
     k = 0
     for aid in objs:
         for p_ in by_id.get(aid, []):
             k += 1
             roles[f"d{k}"] = p_.prim
+    L.params["card_objs"] = roles
+    L.params["min_object_gap_m"] = float(b.get("gap_m") or 0.015)
+    L.params["tool_clear_m"] = float(b.get("tool_clear_m") or 0.002)
+    return L
+
+
+def _s_bin_sweep(S, tp):
+    """bin_hold_sweep (12-16 hotel room tidy): everything at hand-set poses (bind.fixed {stance, at}) on one table:
+    the bin + the trash items (bind.objs), the dustpan, the brush and the bits to sweep (bind.sweep). The trash goes
+    into the bin with the hand bind.arm_of names (default the planning arm), then the left hand holds the pan where
+    it stands and the right sweeps the bits into it (bim_hold_sweep). Reach targets: only the planning arm's (the
+    other hand's blocks are checked by the planner replay, reach_check / primitives.expand)."""
+    S5 = _S5()
+    w, b = S.w, S.b
+    src = S.surf("src")
+    movers, bits = list(b["objs"]), list(b["sweep"])
+    cid, tid, pid = b["container"], b["tool"], b["pan"]
+    fx = b.get("fixed")
+    if not fx:
+        raise S5.SampleError("bin_hold_sweep needs bind.fixed {stance, at}")
+    ids = set(movers + bits + [cid, tid, pid])
+    removed = sum((w.scene_prims_of(x) for x in ids), [])
+    st = fixed_stance(S, src, fx)
+    cprim, pprim, tprim = S.uprim(cid), S.uprim(pid), S.uprim(tid)
+    # bind.fixed.stance2 + at2: the sweep is done from a second stance (the robot drives there after the bin; one
+    # stance's reach band on a 0.77 m round table holds the bin or the sweep, not both: 12-16 geometry scan);
+    # at2 = the pan / tool / bits in that stance's frame, at = the rest in the first one's
+    st2 = fixed_stance(S, src, {"stance": fx["stance2"]}) if fx.get("stance2") else None
+    plc = fixed_placements(S, src, st, fx, prims={cid: cprim, pid: pprim, tid: tprim})
+    if st2 is not None:
+        plc += fixed_placements(S, src, st2, dict(fx, at=fx["at2"]), prims={cid: cprim, pid: pprim, tid: tprim})
+    _fixed_check(S, src, plc, removed, gap=float(fx.get("gap", b.get("gap_m") or PUSH_FIXED_GAP_M)))
+    by_id = {}
+    for p_ in plc:
+        by_id.setdefault(p_.asset_id, []).append(p_)
+    cpl, ppl, tpl_ = by_id[cid][0], by_id[pid][0], by_id[tid][0]
+    ca, pa = w.asset(cid), w.asset(pid)
+    sw = st2 if st2 is not None else st                 # the stance the sweep is done from
+    off = b.get("pan_goal") or [0.0, 0.0]               # stroke goal, offset from the pan's origin (stance frame)
+    cg, sg = math.cos(sw[2]), math.sin(sw[2])
+    g = (ppl.xyz[0] + cg * float(off[0]) - sg * float(off[1]), ppl.xyz[1] + sg * float(off[0]) + cg * float(off[1]))
+    plan_side = "left" if str((getattr(w, "rc", None) or {}).get("arm", "right")).lower().startswith("l") else "right"
+    arm_of = {k: ("left" if str(v).lower().startswith("l") else "right") for k, v in (b.get("arm_of") or {}).items()}
+    tg1 = []
+    mine = [p_ for p_ in plc if p_.asset_id in movers and arm_of.get(p_.asset_id, plan_side) == plan_side]
+    tg1 += [_grasp_tg(S, p_) for p_ in mine]
+    if mine:
+        tg1.append(_drop_tg(S, ca, cprim))
+    tg = [] if st2 is not None else tg1
+    tg.append(_grasp_tg(S, tpl_))
+    for p_ in plc:
+        if p_.asset_id in bits:
+            tg.append({"kind": "touch", "obj": None, "xyz": [float(p_.xyz[0]), float(p_.xyz[1]), float(p_.xyz[2])],
+                       "approach": "top"})
+    tg.append({"kind": "touch", "obj": None, "xyz": [float(g[0]), float(g[1]), float(src.top_z)], "approach": "top"})
+    geo = _common_geo(S, src, st, cprim, ca)            # box_lo / box_hi: the bin
+    plo, phi = _box_of(pa)
+    geo.update(pan_lo=plo, pan_hi=phi, goal_xy=[round(g[0], 4), round(g[1], 4)],
+               n_required=int(b.get("n_required") or len(bits)), n_inside_end=len(movers))
+    first = by_id[movers[0]][0]
+    sites = [{"stance": S5._st(st), "targets": tg}] if st2 is None else \
+        [{"stance": S5._st(st), "targets": tg1}, {"stance": S5._st(st2), "targets": tg}]
+    L = S._layout(st, plc, sites, geo, removed=removed, primary=first.xyz[:2])
+    L.params["targets"] = {"container": _container_target(S, ca, cpl),
+                           "pan": [round(g[0], 4), round(g[1], 4), round(src.top_z, 4)],
+                           "src": [float(tpl_.xyz[0]), float(tpl_.xyz[1]), round(src.top_z, 4)]}
+    if b.get("place_edge_margin_m") is not None:
+        L.params["place_edge_margin_m"] = float(b["place_edge_margin_m"])
+    L.params["pan_handle"] = [float(v) for v in (b.get("handle") or [0.0, 0.0, 0.0])]
+    roles = {"container": cprim, "tool": tprim, "pan": pprim}
+    for i, aid in enumerate(movers, 1):
+        roles[f"d{i}"] = by_id[aid][0].prim
+    k = 0
+    for aid in bits:
+        for p_ in by_id.get(aid, []):
+            k += 1
+            roles[f"s{k}"] = p_.prim
     L.params["card_objs"] = roles
     L.params["min_object_gap_m"] = float(b.get("gap_m") or 0.015)
     L.params["tool_clear_m"] = float(b.get("tool_clear_m") or 0.002)
@@ -4127,6 +4293,8 @@ def card(spec, assets, n_roles: dict) -> dict:
                  violations=["human_contact_force", "knock_over", "drop_outside", "fallen"],
                  failure_tags={**fails, **_common_fail(["$obj"])})
         return c
+    if kind == "sweep" and b.get("left_hold"):     # 12-16 R1 Pro room_sweep: the same two-hand judgement as BIM-2, held in place
+        kind = "bim_sweep"
     if kind == "bim_sweep":      # BIM-2 (12-13): one hand holds the pan off the table edge, the other sweeps into it
         nd = n_roles["d"]
         params = {"tool": _ref(cat(b["tool"])), "pan": _ref(cat(b["pan"])), "geo": {"type": "text"}}
@@ -4136,7 +4304,8 @@ def card(spec, assets, n_roles: dict) -> dict:
             movers.append(f"$d{i}")
         need = int(b.get("n_required") or max(1, nd - 1))
         up = float(b.get("pan_up_cm") or BIM_PAN_UP_CM)
-        carried = b.get("hold") is not None      # carried out past the edge, or held flat where it stands
+        carried = b.get("hold") is not None or b.get("hold_at") is not None   # carried (past the edge, or to
+        # another spot on the table: hold_at), or held flat where it stands
         in_pan = {"local_box_count_ge": {"objs": movers, "frame": "$pan", "lo": "$geo.box_lo", "hi": "$geo.box_hi",
                                          "n": need}}
         # Held: the pan is in the hand. When it is carried off the edge it must also have left where it stood --
@@ -4151,7 +4320,8 @@ def card(spec, assets, n_roles: dict) -> dict:
                  {"id": "tool_grasped", "expr": {"holding": {"obj": "$tool"}}},
                  {"id": "swept", "expr": {"all": [in_pan, held]}, "hold_s": 1.0, "keep_until": "end"}]
         goal = {"all": [{"step_ok": {"id": "swept"}}, {"not": hand_item}]}
-        fails = {"no_pan": {"desc": (f"没把簸箕端到桌沿外（离开原位 {up:.0f} cm 以上）" if carried
+        fails = {"no_pan": {"desc": (f"没把簸箕拿起来挪到位（离开原位 {up:.0f} cm 以上）" if b.get("hold_at") is not None
+                                     else f"没把簸箕端到桌沿外（离开原位 {up:.0f} cm 以上）" if carried
                                      else "全程没有一只手握住簸箕"),
                             "when": {"not": {"step_done": {"id": "pan_held"}}}},
                  "no_tool": {"desc": "没拿扫帚 / 刷子", "when": {"not": {"step_done": {"id": "tool_grasped"}}}},
@@ -4168,6 +4338,52 @@ def card(spec, assets, n_roles: dict) -> dict:
         c = _hdr(spec, "basic", params, ["$tool", "$pan"] + movers, instr)
         c.update(steps=steps, goal=goal, violations=["knock_over", "fallen"],
                  failure_tags={**fails, **_common_fail(["$tool", "$pan"] + movers, cm=5.0)})
+        return c
+    if kind == "bin_sweep":      # 12-16 hotel room tidy: trash into the bin, then hold the pan and sweep into it
+        nd, ns = len(b["objs"]), len(b["sweep"])
+        params = {"container": _ref(cat(b["container"])), "tool": _ref(cat(b["tool"])), "pan": _ref(cat(b["pan"])),
+                  "geo": {"type": "text"}}
+        movers, bits, steps = [], [], []
+        for i in range(1, nd + 1):
+            o = f"$d{i}"
+            params[f"d{i}"] = _ref(cat(b["objs"][i - 1]))
+            movers.append(o)
+            steps += [{"id": f"grasp_{i}", "expr": {"holding": {"obj": o}}, "keep_until": f"in_{i}",
+                       "keep": {"holding": {"obj": o}}},
+                      {"id": f"in_{i}", "expr": {"all": [_inbox(o, "$container"), {"released": {"obj": o}}]},
+                       "hold_s": 1.0, "keep_until": "end"}]
+        for i in range(1, ns + 1):
+            params[f"s{i}"] = _ref(cat(b["sweep"][i - 1]))
+            bits.append(f"$s{i}")
+        need = int(b.get("n_required") or ns)
+        in_pan = {"local_box_count_ge": {"objs": bits, "frame": "$pan", "lo": "$geo.pan_lo", "hi": "$geo.pan_hi",
+                                         "n": need}}
+        held = {"holding": {"obj": "$pan"}}
+        hand_bit = {"ever": {"any": [{"lifted": {"obj": o, "min_cm": 4}} for o in bits]}}
+        steps += [{"id": "pan_held", "expr": held},
+                  {"id": "tool_grasped", "expr": {"holding": {"obj": "$tool"}}},
+                  {"id": "swept", "expr": {"all": [in_pan, held]}, "hold_s": 1.0, "keep_until": "end"}]
+        all_in = {"local_box_count_ge": {"objs": movers, "frame": "$container", "lo": "$geo.box_lo",
+                                         "hi": "$geo.box_hi", "n": nd}}
+        goal = {"all": [{"step_ok": {"id": f"in_{i}"}} for i in range(1, nd + 1)]
+                + [{"step_ok": {"id": "swept"}}, {"not": hand_bit},
+                   {"not": {"tilted": {"obj": "$container", "min_deg": 15, "absolute": True}}}]}
+        fails = {"item_on_floor": {"desc": "有东西掉到地上", "when": {"event": {"type": "drop_outside"}}},
+                 "dropped_in_transit": {"desc": "垃圾抓起后、放进桶前掉了",
+                                        "when": {"any": [{"step_lost": {"id": f"grasp_{i}"}} for i in range(1, nd + 1)]}},
+                 "not_all_in": {"desc": f"回合结束时垃圾桶里不足 {nd} 件", "when": {"not": all_in}},
+                 "no_pan": {"desc": "全程没有一只手握住簸箕", "when": {"not": {"step_done": {"id": "pan_held"}}}},
+                 "no_tool": {"desc": "没拿扫帚", "when": {"not": {"step_done": {"id": "tool_grasped"}}}},
+                 "not_swept": {"desc": f"回合结束时簸箕里不足 {need} 个", "when": {"not": in_pan}},
+                 "pan_put_down": {"desc": "簸箕中途松手了（要求扫的时候一直握着）",
+                                  "when": {"all": [{"step_done": {"id": "pan_held"}}, {"not": held}]}},
+                 "pan_moved": {"desc": "簸箕被扫跑了 ≥ 5 cm（没握住）",
+                               "when": {"ever": {"moved_from_start": {"obj": "$pan", "min_cm": 5.0}}}},
+                 "hand_on_item": {"desc": "直接用手拿了纸团（要求用扫帚扫）", "when": hand_bit}}
+        related = ["$container", "$tool", "$pan"] + movers + bits
+        c = _hdr(spec, "long_horizon", params, related, instr)
+        c.update(steps=steps, goal=goal, violations=["knock_over", "fallen"],
+                 failure_tags={**fails, **_common_fail(related, cm=5.0)})
         return c
     if kind == "sweep":          # TSW-1 (12-11): bits swept into the dustpan with a held tool
         nd = n_roles["d"]

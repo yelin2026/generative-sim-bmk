@@ -1,7 +1,7 @@
 """What building these benchmarks has taught us, written down so the next one does not re-learn it.
 
 Two layers. "any" rules are about how to find a working design at all, and hold for any task family; "hinge"
-rules are about doors. Every rule carries the run that produced it - add one only with its measurement, because
+rules are about doors, "fluid" rules about pouring particle liquid. Every rule carries the run that produced it - add one only with its measurement, because
 a rule nobody measured is a guess that will outlive the person who guessed it.
 
 Used three ways: as defaults where a rule has no downside, as the prior the planning agent is given
@@ -278,10 +278,85 @@ RULES: List[dict] = [
      "why": "otherwise the only stances that reach the handle are inside the table footprint",
      "seen": "12-13 a 0.394 m mini fridge on a 0.6 m table left the robot 4 cm inside the table whatever the "
              "yaw; a 0.86 m fridge on a 0.766 m table puts its top at 1.63 m, over the G2's shoulder"},
+    # ---------------------------------------------------------------- fluid: pouring PBD liquid
+    {"family": "fluid", "id": "settle_the_liquid_template",
+     "when": "a container gets a new particle template (tools/fluid_prep.py)",
+     "do": "settle it in its container before use (tools/fluid_settle.py) and judge the pour by the settled fill, "
+           "not by the grid it was laid on",
+     "why": "genie's PBD liquid rests at ~1.2 mm between particles, far denser than 2 x fluidRestOffset; a looser "
+            "grid collapses in the first tenth of a second of every episode, whatever the material",
+     "seen": "12-15 cola_bottle/oyqdtz: a 2 mm grid fell from 76 to 28 mm in 0.25 s (cohesion 0.01: 34 mm, "
+             "viscosity 1.7e-6: 25 mm, the water preset: 32.5 mm); a 1.4 mm grid 77 -> 72 mm"},
+    {"family": "fluid", "id": "settle_under_the_material_you_run",
+     "when": "the liquid's PBD material changes (the water preset instead of genie's syrup)",
+     "do": "settle a template under that material (tools/fluid_settle.py --pbd) from a grid near its rest density",
+     "why": "water rests looser than the syrup (~3.7 vs 3.0 mm^3 a particle): a syrup-settled or too-dense start "
+            "bursts and drives particles through the walls",
+     "seen": "12-15 cola: the syrup-settled template under water lost 55 % while standing upright; water from 1.4 / "
+             "1.5 mm grids burst; from 1.55 mm (overfill 1.05) 5 of 37577 particles splashed out"},
+    {"family": "fluid", "id": "aim_the_stream",
+     "when": "pouring a thin liquid (water preset)",
+     "do": "pull the lip back from the mouth centre and lower it once past 90 deg (pour_sim_test --sweep over tilt, "
+           "lip_back, lower); do not aim the lip at the centre",
+     "why": "the stream leaves fast and flies past the receiver; the syrup was slow enough to fall where aimed",
+     "seen": "12-15 cola -> smoked glass: lip over the centre 1-6 % in, spill all on the far side; lip_back 5 cm + "
+             "lower 8 cm at 120 deg 95 % in, 0.1 % spilled; lip_back 6 cm spills on the near side; the aim belongs to the "
+             "pair: those numbers into a smaller coffee cup (12-16) spill, 112 deg / 3.5 cm / 10 cm gives 93 % in, 0 spilled"},
+    {"family": "fluid", "id": "liquid_rate_and_iterations",
+     "when": "a scene has liquid, or a container leaks through its bottom or walls",
+     "do": "240 Hz on every PhysicsScene of the stage (a scanned background ships its own, at 60 Hz by default) and "
+           "physxScene:maxPositionIterationCount = the particle system's own count (20); check a container with "
+           "tools/fluid_leak_test.py before touching its wall bake",
+     "why": "the GPU solver runs the whole scene at the largest iteration count of any body (robots and BEHAVIOR-1K "
+            "articulations author 32), and both that and a coarse step push PBD particles through a 5 mm bottom",
+     "seen": "12-16 cola bottle standing 4 s: 120 Hz 0 % lost, next to a 32-iteration body 50 %, capped at 20 0 %, 60 Hz "
+             "61 %; carried by the R1 Pro: 120 Hz 25 % lost (slower lift, CCD off, 20 iterations alike), 240 Hz 0"},
+    # ---------------------------------------------------------------- sweeping into a held dustpan (12-16 hotel room, R1 Pro)
+    {"family": "sweep", "id": "press_the_pan_down",
+     "when": "a hand holds the dustpan while the other sweeps into it",
+     "do": "pinch the pan's rear wall from above, over the area the pan stands on, and push down a few mm after closing; do "
+           "not hold it by its handle",
+     "why": "two flat pads on a thin handle do not stop the pan from turning about the line between them, and a push behind "
+            "the area it stands on lifts the mouth: litter then wedges itself under the lip",
+     "seen": "12-16 room_sweep: by the handle the pan came up 34-46 deg in the first stroke, 0/4 with the litter moved by "
+             "1 cm; by the rear wall, 4 mm down, it moved 1 mm or less, 5/5"},
+    {"family": "sweep", "id": "bristle_side_level_and_over_the_lip",
+     "when": "pushing with a held broom",
+     "do": "lead with the bristle side, level the broom by the tilt measured after the lift, raise it 1 cm before the pan's "
+           "lip, and back off 3 cm before lifting it",
+     "why": "the jaw turns the handle by the same angle every time; a tilted head runs one end on the table and the other over "
+            "the small litter, catches on the lip, and a straight lift takes the litter back out",
+     "seen": "12-16 room_sweep: 11.7 deg of tilt in every grasp; one end of the bristles 5 cm up passed over a 4 cm paper ball; "
+             "the low end stopped on a 6 mm lip and the broom turned 28 deg in the hand"},
+    {"family": "sweep", "id": "rows_not_single_pieces",
+     "when": "several pieces have to go in on a small table",
+     "do": "set them in rows as wide as the broom's head, one stroke a row, and sweep again what is left",
+     "why": "one stroke per piece needs a free lane past every piece still waiting; rows one behind the other need none",
+     "seen": "12-16 room_sweep, four pieces: single strokes had no layout with both hands in about 900 tries; two rows of "
+             "two gave 77 clean ones, 35 s instead of 58 s; 3 of 5 runs needed the second look"},
+    {"family": "any", "id": "one_posture_for_two_hands",
+     "when": "one hand holds while the other works on a robot with a shared torso",
+     "do": "fix the torso in a posture that serves both hands and search the layout at that posture",
+     "why": "each arm's own IK picks its own torso; the working arm's choice may put the holding hand out of reach",
+     "seen": "12-16 R1 Pro room_sweep: the right arm's solver stood upright, where the left hand never reached the pan (0 of "
+             "127); leaning by torso 0.4 / 0 / -0.2 rad both did"},
+    {"family": "any", "id": "the_arm_has_an_elbow",
+     "when": "a stance stands beside a wall or tall furniture",
+     "do": "measure every arm link against the scene's collision surface over the whole planned motion, not the hand at its "
+           "targets; turn robot and objects away from the wall together",
+     "why": "the base and the targets can be clear while the forearm slides along the wall, and that looks like a bad grasp",
+     "seen": "12-16 room_sweep: wall 0.58 m to the right of the stance, links 3-7 reached it in every run and the broom was "
+             "turned or knocked out of the hand; three versions were tuned before anybody looked; turned 35 deg: 7 cm clear"},
+    {"family": "any", "id": "repeats_are_not_robustness",
+     "when": "a reference solution succeeds and is about to be accepted",
+     "do": "also run it with the movable objects shifted by 1 cm and turned by 15 deg, a few seeds",
+     "why": "the simulation is deterministic: three repeats of one layout are one sample",
+     "seen": "12-16 room_sweep: 1742 control steps in every repeat of a layout that then passed 1 of 4 shifted ones"},
 ]
 
 
-FAMILY_BY_TEMPLATE = {"art_put_close": "hinge", "art_open": "hinge", "cooler_pick": "hinge"}
+FAMILY_BY_TEMPLATE = {"art_put_close": "hinge", "art_open": "hinge", "cooler_pick": "hinge", "pour": "fluid", "tool_sweep": "sweep", "bim_hold_sweep": "sweep",
+                      "bin_hold_sweep": "sweep"}
 
 
 def family_of(template: Optional[str]) -> Optional[str]:

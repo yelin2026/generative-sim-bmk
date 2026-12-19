@@ -1017,6 +1017,20 @@ def flat_plates(ctx, scene: SceneMeta, moved: List[str]) -> List[dict]:
     return out
 
 
+def physics_scenes(scene_path: str) -> List[str]:
+    """PhysicsScene prims of a background. The SimReady real2sim scans ship a bare /World/PhysicsScene: no rate, so
+    PhysX takes its default 60 Hz for it whatever app.physics_step says, next to genie's own /physicsScene (sim.log:
+    "Physics scenes stepping is not the same"), and the robot's 32 solver iterations apply. Either one drives PBD
+    particles through a container's bottom (bmkgen/fluid.py FLUID_MAX_POS_ITERS): 12-16 hotel lobby, the cola bottle
+    lost 59 % standing on the table before the arm moved."""
+    try:
+        from pxr import Usd, UsdPhysics
+        st = Usd.Stage.Open(scene_path, Usd.Stage.LoadNone)
+        return [str(p.GetPath()) for p in st.Traverse() if p.IsA(UsdPhysics.Scene)] if st else []
+    except Exception:  # noqa: BLE001 - unreadable here (asset on another host): the scene keeps its own rate
+        return []
+
+
 def world_xform(scene_path: str):
     """local-to-world matrix of /World in a scene layer (row-vector Gf.Matrix4d list), None for identity / unreadable"""
     try:
@@ -1141,9 +1155,11 @@ def disabled_colliders(ctx, scene_usd: str) -> List[str]:
 
 
 def write_wrapper(ctx, name: str, scene_usd: str, moved: List[str], freeze: Optional[List[str]] = None,
-                  enable: Optional[List[str]] = None, lock: Optional[dict] = None, plates: Optional[List[dict]] = None) -> str:
+                  enable: Optional[List[str]] = None, lock: Optional[dict] = None, plates: Optional[List[dict]] = None,
+                  physics_hz: Optional[float] = None) -> str:
     """<out>/scenes/<name>.usda = genie background + `active = false` on the moved scene prims (+ kinematic on the
-    `freeze` prims: project scene.freeze_props); returns the path relative to the assets root (genie's convention)"""
+    `freeze` prims: project scene.freeze_props); returns the path relative to the assets root (genie's convention)
+    physics_hz: the background's own PhysicsScene prims step at this rate (liquid tasks, see physics_scenes)"""
     from pxr import Sdf
     assets_root_ctr = "/geniesim_assets"
     host_root = next((h for h, c in ctx.p.path_map if c == assets_root_ctr), None)
@@ -1188,6 +1204,12 @@ def write_wrapper(ctx, name: str, scene_usd: str, moved: List[str], freeze: Opti
         ps = _over(prim)
         a = ps.attributes.get("physics:kinematicEnabled") or Sdf.AttributeSpec(ps, "physics:kinematicEnabled", Sdf.ValueTypeNames.Bool)
         a.default = True
+    from .fluid import FLUID_MAX_POS_ITERS
+    for prim in (physics_scenes(str(Path(host_root) / scene_usd) if host_root else scene_usd) if physics_hz else []):
+        ps = _over(prim)
+        ps.SetInfo("apiSchemas", Sdf.TokenListOp.Create(prependedItems=["PhysxSceneAPI"]))
+        Sdf.AttributeSpec(ps, "physxScene:timeStepsPerSecond", Sdf.ValueTypeNames.UInt).default = int(round(physics_hz))
+        Sdf.AttributeSpec(ps, "physxScene:maxPositionIterationCount", Sdf.ValueTypeNames.UInt).default = FLUID_MAX_POS_ITERS
     if plates:                          # scene.flat_supports (flat_plates)
         from pxr import Vt
         root = Sdf.CreatePrimInLayer(layer, "/World/BmkFlatSupports")
@@ -1318,15 +1340,21 @@ def build_layout(ctx, task: TaskSpec, layout: Layout, scene: SceneMeta, assets: 
         for o, pl in zip(objs, layout.placements):
             if pl.support in on:
                 o["xyz"][2] = round(o["xyz"][2] + on[pl.support], 5)
-    if moved or freeze or enable or lock or plates:     # scene objects re-placed by s5 (e.g. the microwave): deactivate them in a per-layout scene wrapper
-        scene_usd = write_wrapper(ctx, name, scene_usd, moved, freeze, enable, lock, plates)
-    ov = p.scene.get("physics_overrides")
     bnd = task_bindings(task, layout)
+    # liquid: the background's own PhysicsScene at the task's rate too, or the particles leak through the container
+    hz = float(rc["physics_step"]) if task.template == "pour" or (bnd.get("fluid") or {}).get("template") else None
+    if moved or freeze or enable or lock or plates or hz:     # scene objects re-placed by s5 (e.g. the microwave): deactivate them in a per-layout scene wrapper
+        scene_usd = write_wrapper(ctx, name, scene_usd, moved, freeze, enable, lock, plates, hz)
+    ov = p.scene.get("physics_overrides")
     fl, app = None, None
     if task.template == "pour" or (bnd.get("fluid") or {}).get("template"):     # pour / liq_carry: the filled source
         fc = bnd.get("fluid") or {}
         pl = placement_for(layout, bnd["obj"])
-        fl = {"tpl": fluid_template(fc), "xyz": list(pl.xyz), "yaw": pl.yaw_deg}
+        # the source's pose as written for the simulator: with scene.flat_supports the object starts on the plate,
+        # plate offset higher than s5 placed it; the particles have to move with it (12-16 hotel lobby: they stayed
+        # at pl.xyz, inside the bottle's base, and kicked the bottle 3 cm across the table before the robot moved)
+        o_src = next((o for o, q in zip(objs, layout.placements) if q.prim == pl.prim), None)
+        fl = {"tpl": fluid_template(fc), "xyz": list(o_src["xyz"] if o_src is not None else pl.xyz), "yaw": pl.yaw_deg}
         app = {"enable_gpu_dynamics": True}     # PBD particles only simulate on the GPU (rate: project robot.physics_step)
     # before the first shared file is written: write_task_files checks too, but by then this project had already
     # overwritten the other project's llm_task scene (12-14 review)

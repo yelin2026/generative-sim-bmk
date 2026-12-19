@@ -175,6 +175,39 @@ class NavGrid:
                     occ[ij] = True
         return NavGrid(self.origin, self.res, occ, self.floor, np.concatenate(pts), self.floor_z)
 
+    def tucked(self, poly_xy, inset: float, step: float = 0.02, lip: float = 0.04) -> "NavGrid":
+        """copy in which the base may go under a table top: every obstacle inside the top's outline `poly_xy` is
+        replaced by the outline shrunk by `inset`. The grid is one band (NAV_BAND_LO .. robot height), so a high top
+        on a slim pedestal blocks its whole outline, although the chassis (G2: below 0.35 m) fits under it; only the
+        torso has to stay off the edge. inset = how far the chassis front sticks out past the torso at the top's
+        height (G2: 0.38 - 0.23 = 0.15 m), so the usual start clearance keeps the torso that far off the real edge.
+        The shrunk outline still covers the pedestal; check that it does (12-16 room_tidy, round table S04).
+        lip: the scanned top sticks out past s2's surface outline (S04: by 1-4 cm), so obstacles that far outside it
+        are the top too and go with it (without this the tuck moved the base 0 cm)."""
+        from shapely.geometry import Point, Polygon
+        core = Polygon(poly_xy).buffer(-float(inset))
+        poly = Polygon(poly_xy).buffer(float(lip))
+        keep = np.array([not poly.contains(Point(p)) for p in self.obst_xy], bool) if len(self.obst_xy) else np.zeros(0, bool)
+        occ = self.occ.copy()
+        x0, y0, x1, y1 = poly.bounds
+        i0, j0 = self.to_cell((x0, y0))
+        i1, j1 = self.to_cell((x1, y1))
+        add = []
+        for i in range(max(0, i0), min(self.shape[0], i1 + 1)):
+            for j in range(max(0, j0), min(self.shape[1], j1 + 1)):
+                c = Point(self.to_world((i, j)))
+                if poly.contains(c):
+                    occ[i, j] = False
+                if not core.is_empty and core.contains(c):
+                    occ[i, j] = True
+        if not core.is_empty:
+            cx0, cy0, cx1, cy1 = core.bounds
+            xs, ys = np.meshgrid(np.arange(cx0, cx1 + step, step), np.arange(cy0, cy1 + step, step), indexing="ij")
+            add = [p for p in np.stack([xs.ravel(), ys.ravel()], 1) if core.buffer(1e-6).contains(Point(p))]
+            add += [tuple(p) for p in np.asarray(core.exterior.coords)]
+        pts = np.concatenate([self.obst_xy[keep], np.asarray(add, float).reshape(-1, 2)]) if add else self.obst_xy[keep]
+        return NavGrid(self.origin, self.res, occ, self.floor, pts, self.floor_z)
+
     # ------------------------------------------------------------------ exact clearance
     def _kd(self):
         if self._tree is None:

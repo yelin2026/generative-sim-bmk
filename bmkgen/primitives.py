@@ -48,6 +48,7 @@ FINGER_SWEEP_R_M = 0.012              # finger cross-section as a disc (half its
 FINGER_NB_CLEAR_M = 0.005             # extra clearance to a neighbour
 FINGER_UP_M = 0.035                   # finger checked from the tip to this far back towards the palm
 TOP_GRASP_FWD_M = 0.01        # top grasp of a round object: 1 cm forward in the base frame so the pads close below the equator
+DROP_SLOT_WALL_M = 0.005          # place_in of several items into one container: drop slot clear of the cavity wall
 LIFT_M = rules.LIFT_M         # 0.10
 DRIVE_STALL_CALLS = 10        # oracle drive waypoint: no progress over this many inferences -> move on (as max_n would)
 DRIVE_STALL_M = 0.005         # ... progress = the distance to the goal shrank by this much
@@ -425,7 +426,16 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                 out["neighbors"] = nb
         return out
 
-    for prim, args in expand_skills(task.skills, b):
+    prog = list(expand_skills(task.skills, b))
+    # several items into one container (place_in objs [a, b]): each its own drop point in the cavity. 12-15 hotel
+    # bottles_into_bin: both bottles went to the cavity centre, the second landed on the first (a 23 cm bottle
+    # standing 8 cm over a 15 cm bin), the hand stalled on it, shoved the bin and let go on top: 1/5 oracle runs
+    n_into = {}
+    for p_, a_ in prog:
+        if p_ == "place_in" and len(a_) > 1:
+            n_into[a_[1]] = n_into.get(a_[1], 0) + 1
+    k_into = {}
+    for prim, args in prog:
         if prim == "navigate":
             site = args[0]
             st = stances.get(site)
@@ -595,6 +605,15 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                 inner = (assets[hid].container_inner or {}) if hid in assets else {}
                 lo, hi = inner.get("lo", [0, 0, 0]), inner.get("hi", [0, 0, 0])
                 c = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2]
+                n_in = n_into.get(site, 1)
+                if n_in > 1 and am is not None:          # slot k of n on an ellipse inside the cavity, first one at +45 deg
+                    k_ = k_into.get(site, 0)
+                    k_into[site] = k_ + 1
+                    r_ = 0.5 * max(float(am.size_m[0]), float(am.size_m[1]))
+                    ax = max(0.0, (hi[0] - lo[0]) / 2 - r_ - DROP_SLOT_WALL_M)
+                    ay = max(0.0, (hi[1] - lo[1]) / 2 - r_ - DROP_SLOT_WALL_M)
+                    th = math.radians(45.0 + 360.0 * k_ / n_in)
+                    c = [c[0] + ax * math.cos(th), c[1] + ay * math.sin(th)]
                 yw = math.radians(pl.yaw_deg)
                 tgt = [pl.xyz[0] + math.cos(yw) * c[0] - math.sin(yw) * c[1],
                        pl.xyz[1] + math.sin(yw) * c[0] + math.cos(yw) * c[1], pl.xyz[2] + lo[2]]
@@ -649,6 +668,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
                 steps[-1]["late_drop"] = float(b["fluid"]["late_drop_m"])
             if (b.get("fluid") or {}).get("lip_back_m") is not None:
                 steps[-1]["lip_back"] = float(b["fluid"]["lip_back_m"])
+            if (b.get("fluid") or {}).get("late_drop_deg") is not None:
+                steps[-1]["late_drop_deg"] = float(b["fluid"]["late_drop_deg"])
             for k in ("tilt_deg", "min_tilt_deg"):         # tasks.pour.tilt_deg / min_tilt_deg: narrow-neck pourers
                 if (b.get("fluid") or {}).get(k) is not None:  # (carafe: nothing leaves at 90 deg, slow at 105)
                     steps[-1][k] = float(b["fluid"][k])
@@ -823,7 +844,8 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
             s.update(op="hold_pan", inner=dict((am.container_inner if am else None) or {}),
                      handle=[float(v) for v in (hold.get("handle") or P.get("pan_handle") or [0.0, 0.09, 0.018])])
             if hold:                 # carried to a hold pose of its own (held out past the table edge)
-                s.update(hold=[float(v) for v in hold["xyz"]], hold_yaw=float(hold["yaw"]))
+                s.update(hold=[float(v) for v in hold["xyz"]], hold_yaw=float(hold["yaw"]),
+                         **({"on_table": True} if hold.get("on_table") else {}))
                 steps.append(s)
                 moved[(aid, k)] = {"xyz": [float(v) for v in hold["xyz"]], "yaw": float(s["yaw"])}
             else:                    # held flat where it stands: the grip itself is the job (12-13), nothing moves
@@ -868,6 +890,10 @@ def build_plan(task, layout, scene, assets, rc: dict) -> dict:
         for x in steps:
             if x.get("op") == "grasp" and x.get("asset_id") == b.get("obj"):
                 x["grasp_pref"], x["pour_grasp"] = "pour", "body"
+    arm_of = b.get("arm_of") or {}        # bind.arm_of {asset id: left | right}: that object's grasp .. release block
+    for x in steps:                       # is planned and executed with that hand (12-16 hotel room tidy)
+        if x.get("op") == "grasp" and arm_of.get(x.get("asset_id")):
+            x["arm"] = "left" if str(arm_of[x["asset_id"]]).lower().startswith("l") else "right"
     return {"task_id": task.task_id, "layout": layout.name, "template": task.template, "arm": rc["arm"],
             "ik_cfg": rc["ik_cfg"], "init_state": rc["init_state"], "start": start, "steps": steps,
             **({"spawn_body_state": rc["spawn_body_state"]} if rc.get("spawn_body_state") else {}),
@@ -1124,6 +1150,9 @@ POUR_RIM_CLEAR_M = 0.015      # body grasp: pre-pour lip this far outside the re
 POUR_RIM_V_CLEAR_M = 0.01     # and this far above its rim while it moves in over it
 
 
+NECK_RATIO = 0.6              # source mouth radius below this share of its body radius: a necked container (bottle)
+
+
 def _r_out(ra, hid, assets) -> float:
     """the receiver's outer *shell* radius: how far the pre-pour source must stay from the mouth centre not to touch
     it. The footprint's half-width is exact for a round body and right for a handled one too (the handle is one axis).
@@ -1205,6 +1234,9 @@ def pour_step(aid, hid, src_pl, dst_pl, assets, mode: str = "side") -> dict:
     if mode == "body":
         cc = sc["c"] if sc else [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2]
         r_rim = min(hi[0] - lo[0], hi[1] - lo[1]) / 2
+        if sc and float(sc.get("r_in") or 0.0) > 0 and sc["r_in"] < NECK_RATIO * r_rim:
+            r_rim = float(sc["r_in"])       # a bottle pours over its mouth, not its body (12-16 cola bottle: body 3.5 cm,
+            #                                 mouth 1.2 cm: the planned lip was 2.3 cm off the one pour_sim_test aimed)
         lip = [cc[0] + d[0] * r_rim, cc[1] + d[1] * r_rim, hi[2]]
     else:
         ext = max((x * d[0] + y * d[1]) for x in (lo[0], hi[0]) for y in (lo[1], hi[1]))
@@ -1988,15 +2020,43 @@ def arm_capsules(L):
     return np.array(pts), np.full(len(pts), ARM_LINK_RADIUS_M)
 
 
-def _detour(arm, arms_all: dict, qa, qb):
+CART_ROUTE_TAIL_HAND_M = 0.02   # _cart_route: the joint move from the line's end onto the target posture (same hand
+                                # pose, another IK solution) may take the hand this far off the target. 12-16 cup_into_tray
+                                # L0: 0.38 rad apart, the hand moved 4.8 mm
+
+
+def _cart_route(arm, qa, qb):
+    """qa -> qb with the hand on a straight line (IK along it, seeded from qa, the hand turning on the way), then a joint
+    move onto qb where the line ended in another IK solution of the same pose; densified to Arm.interp's joint step.
+    12-16 cup_into_tray L0: the straight joint path from the tucked arm crossed the midline (posture cross), and the
+    shoulder-first detour turned the shoulder 150 deg with the elbow still folded: the hand went back to the chest
+    (x 0.38 -> 0.01 m) and up to 1.35 m before reaching out, and the arm stalled there in all 5 oracle runs. This line:
+    0.41 m of hand path, never behind x 0.39 m (docs/ARM_APPROACH.md)"""
+    import numpy as np
+    pa, Ra = arm.fk(qa)
+    pb, Rb = arm.fk(qb)
+    line = arm.march(pa, pb, Rb, qa, R0=Ra)
+    tail = arm.interp(line[-1], qb)
+    off = max((float(np.linalg.norm(np.asarray(arm.fk(x)[0]) - pb)) for x in tail), default=0.0)
+    if off > CART_ROUTE_TAIL_HAND_M:
+        raise PlanError(f"cartesian route: hand {off:.3f} m off the target joining the IK branch")
+    out, prev = [], qa
+    for x in line + tail:
+        out += arm.interp(prev, x)
+        prev = x
+    return out
+
+
+def _detour(arm, arms_all: dict, qa, qb, cart: bool = False):
     """joint path qa -> qb of one arm that keeps rules.ARM_ARM_CLEAR_M from the other arm (held as in qa): the straight
-    joint interpolation first, then two-leg detours that move the shoulder (first 2 / 3 / 4 joints) or the wrist first.
+    joint interpolation first, then (cart) the hand on a straight line (_cart_route), then two-leg detours that move
+    the shoulder (first 2 / 3 / 4 joints) or the wrist first.
     12-09 DFM-1 / DFM-3: the right hand crossed to y +0.22 halfway through home -> pre-grasp, through the resting left
     arm, although both end postures were clear. Returns the straight path when none clears (the caller's check rejects)"""
     import numpy as np
     qa, qb = np.asarray(qa, float), np.asarray(qb, float)
     idx = list(range(arm.sl.start, arm.sl.stop))
-    tries, first_err = [None], None
+    tries, first_err = [None] + (["cart"] if cart else []), None
     for k in (2, 3, 4):
         tries += [idx[:k], idx[k:]]
     straight = None
@@ -2005,6 +2065,8 @@ def _detour(arm, arms_all: dict, qa, qb):
             if sub is None:
                 path = arm.interp(qa, qb)
                 straight = path
+            elif sub == "cart":
+                path = _cart_route(arm, qa, qb)
             else:
                 qm = qa.copy()
                 qm[sub] = qb[sub]
@@ -3106,6 +3168,7 @@ def expand(plan: dict, log=print) -> List[dict]:
     st = plan["init_state"]
     home = np.array(st["init_arm"], float)
     arm = Arm(plan["arm"], st["body_state"], plan["ik_cfg"], plan.get("posture"))
+    others: dict = {}                     # the other hand's model, for grasp steps with their own "arm" (bind.arm_of)
     steps = plan["steps"]
     stance = list(plan["start"])
     q = home.copy()
@@ -3137,6 +3200,12 @@ def expand(plan: dict, log=print) -> List[dict]:
                                from_deg=float(fj.get("open_deg", 70.0)))
                 out.append(_home_over_door(arm, nxt, stance, q, home, log))
                 q = home.copy()
+            for sd, oa in others.items():     # the other hand worked last (bind.arm_of): fold it in before driving
+                if np.abs(q[oa.sl] - home[oa.sl]).max() > 1e-3:
+                    qh = q.copy()
+                    qh[oa.sl] = home[oa.sl]
+                    out.append(dict(_jt(oa.interp(q, qh), "arm_home"), arm=sd))
+                    q = qh
             out += [_drive(w, 0.03) for w in s["path"]]
             out[-1]["tol"] = 0.015
             stance = list(s["path"][-1])
@@ -3207,6 +3276,18 @@ def expand(plan: dict, log=print) -> List[dict]:
             continue
         if s["op"] in ("grasp", "grasp_handle", "hold"):
             j = next((k for k in range(i + 1, len(steps)) if steps[k]["op"] == "release"), len(steps) - 1)
+            side = "left" if str(s.get("arm") or arm.side).lower().startswith("l") else "right"
+            if side != arm.side:
+                # a grasp step of the other hand (build_plan: bind.arm_of, 12-16 hotel room: the left hand bins the
+                # trash on its own side, the right sweeps): the same block planner on that arm's model; the steps
+                # carry "arm" so the oracle moves and grips that hand (oracle_server ARM switch)
+                oa = others.get(side) or others.setdefault(side, Arm(side, st["body_state"], plan["ik_cfg"],
+                                                                      plan.get("posture")))
+                block, stance, q = _plan_block(oa, steps[i:j + 1], stance, q, home, log)
+                block = [dict(x, arm=side) if x.get("kind") in ("jt", "grip") else x for x in block]
+                out += block
+                i = j + 1
+                continue
             block, stance, q = _plan_block(arm, steps[i:j + 1], stance, q, home, log)
             out += block
             if s["op"] == "grasp_handle" and j + 1 < len(steps):
@@ -3434,9 +3515,9 @@ def _approach_route(arm, q, path, pre, Rc, keep, log=print, ckeep=None):
     import numpy as np
     # 12-09: the moving arm also keeps rules.ARM_ARM_CLEAR_M from the other (resting) arm; G2 has no self-collision
     # in genie (PLC-3 L11 / FRC-2 L3 / HRI L1 / HRI-1 L3 swept through it). _detour: straight joint path first, then
-    # shoulder-first / wrist-first legs; a branch without a clear route is rejected (next grasp branch)
+    # the hand on a straight line (_cart_route, 12-16), then shoulder-first / wrist-first legs; a branch without a clear route is rejected (next grasp branch)
     pair = arm_pair(arm)
-    approach = _detour(arm, pair, q, path[0])
+    approach = _detour(arm, pair, q, path[0], cart=True)
     La = [arm.link_points(x) for x in approach]
     d = max(approach_object_intrusion(La, keep), approach_object_intrusion(La, ckeep))
     if d <= 0 and arms_clear(arm, approach):
@@ -3448,7 +3529,7 @@ def _approach_route(arm, q, path, pre, Rc, keep, log=print, ckeep=None):
     for h in rules.APPROACH_HOVER_M:
         try:
             up = arm.chain(path[0], [np.asarray(pre, float), np.asarray(pre, float) + [0, 0, h]], Rc)
-            route = _detour(arm, pair, q, up[-1])
+            route = _detour(arm, pair, q, up[-1], cart=True)
         except PlanError as e:
             err = f"approach hover {h}: {e}"[:120]
             continue
@@ -3926,7 +4007,9 @@ def pour_lip(s, T, d, th: float):
     f = max(0.0, 1.0 - th / float(s["descend_deg"]))
     # late_drop (tasks.pour.late_drop_m, 12-05 nine_liq2): from 90 to 100 deg (the bottom of the source is above the lip
     # by then) the lip goes down by this much: the clear kept for the table at the descend angle is a 3 cm fall
-    g = min(1.0, max(0.0, (th - 90.0) / 10.0)) * float(s.get("late_drop", 0.0))
+    # late_drop_deg (tasks.pour.late_drop_deg): the drop spread over this many degrees past 90 (12-16 hotel cola: tested
+    # 90 -> 120 in tools/pour_sim_test.py --lower 0.08, 95 % in the cup; 10 deg is the nine_liq2 default)
+    g = min(1.0, max(0.0, (th - 90.0) / max(1.0, float(s.get("late_drop_deg", 10.0))))) * float(s.get("late_drop", 0.0))
     return np.asarray(T, float) + np.array([0.0, 0.0, s.get("pre_up", 0.0) * f - g]) - np.asarray(d, float) * (s.get("pre_back", 0.0) * f)
 
 

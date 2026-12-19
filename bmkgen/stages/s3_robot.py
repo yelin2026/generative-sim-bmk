@@ -602,6 +602,27 @@ def spec_sheet(ctx, card: RobotCard, gw: dict) -> dict:
 
 
 # ----------------------------------------------------------------------------- stage
+def _provided_gripper(ctx, side: str):
+    """the provided card's gripper of this side when it was measured (source code / measured), else None"""
+    p = _provided_mod.robot(ctx).get("card")
+    try:
+        if isinstance(p, dict):
+            pc = RobotCard.from_dict(p)
+        elif p and Path(ctx.local(p)).exists():
+            pc = RobotCard.load(ctx.local(p))
+        else:
+            return None
+    except Exception:
+        return None
+    g = pc.grippers.get(side)
+    if g is None or not g.max_width_m or str(g.source) == "default":
+        return None
+    import copy
+    g = copy.deepcopy(g)
+    g.source = f"provided card ({g.source})"
+    return g
+
+
 def provided(ctx) -> bool:
     """the robot ships a complete RobotCard (sidecar / robot.provided.card / robot.card: path or dict; arms, grippers,
     reach maps) -> copy it and skip"""
@@ -688,6 +709,14 @@ def run(ctx) -> dict:
         if w:
             pz = w["open_q"]["pad_z"]
             flen = round(pz[1] - pz[0], 4)
+        pgw = _provided_gripper(ctx, side) if mx is None else None
+        if pgw is not None:
+            # 12-16 hotel (devbox): the genie_sim_robot_model submodule (the finger meshes) is not checked out, the URDF
+            # gives no opening and the 0.08 default made a 6.98 cm cola bottle ungraspable; the provided card (incomplete
+            # here only because its reach grids live on another host) measured this gripper on a full checkout
+            card.grippers[side] = pgw
+            gw_all[side] = {"max_width_m": pgw.max_width_m, "pads": g.get("pads"), "command": g.get("command"), "measure": {}}
+            continue
         if mx is None:
             ctx.review.add(f"{STAGE}.gripper_{side}", STAGE, f"{side} gripper opening could not be measured from the URDF",
                            proposed=0.08, source="default", blocking=True)

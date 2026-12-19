@@ -61,9 +61,13 @@ def _roots(p) -> Tuple[Path, Path]:
     """(assets root, genie_sim root) on this machine: the host sides of the project's path_map entries for
     /geniesim_assets and /workspace (sitecfg puts them there), else the site paths"""
     assets = genie = None
+    out = str(getattr(p, "out", "") or "")
     for host, ctr in p.path_map:
         if ctr.rstrip("/") == "/geniesim_assets":
-            assets = Path(host)
+            # several host roots may stand for it (a merged root plus the shared library): the one the project's out dir
+            # is in. The last one won, every file counted as outside and the package was empty (12-16 hotel lobby)
+            if assets is None or not (out and out.startswith(str(assets).rstrip("/") + "/")):
+                assets = Path(host)
         elif ctr.rstrip("/") == "/workspace":
             genie = Path(host)
     genie = Path(p.external.get("genie_sim") or genie or "")
