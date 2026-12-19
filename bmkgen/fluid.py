@@ -6,6 +6,9 @@ genie_sim (pour_50ml_into_graduated_cylinder_*, 2026-11) bakes the fluid into th
 (PhysxParticleSetAPI, fluid, 22500 particles of 1 mm, 0.18 kg total, world-frame positions resting inside the
 measuring jug) and a PBD material. genie needs no code to create it: the sub-scene is referenced to /Workspace and
 the app yaml turns on GPU dynamics (app.enable_gpu_dynamics; PBD particles only simulate on the GPU).
+That is the genie (G2) path, where the whole scene then runs on the GPU. R1 Pro tasks run in the evaluate_sim_bmk runner,
+which keeps the robot and objects on CPU PhysX and simulates the liquid alone on the GPU (12-19: robot and objects on
+GPU PhysX let fingers sink 1-4 cm into contacts).
 app/controllers/fluid_reset.py snapshots / restores the particles between episodes on its own.
 
 Host side (s6, pxr only):

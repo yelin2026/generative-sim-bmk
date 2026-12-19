@@ -79,6 +79,10 @@ files under `requires`; all are present). The image contains no assets (`/genies
   not rebuild the robot model: `robot/galaxea_r1pro/` is the model the reference solutions were accepted with. The
   plugin's `tools/download_assets.sh` and `tools/build_r1pro_wuji.py` (for new robots) refuse to replace an existing
   model unless forced.
+- The lobby scene (T2, T5) comes as two files that only work together: the collision mesh
+  `scene_data/collision/collision_clear_tabletops.usdc` and T2's `bmk_serve/serve.usdc`, which holds the mesh's face
+  indices. Do not replace one of them alone: with a mismatched pair the lobby collision is scrambled and the robot breaks
+  apart within half a second. `bmk_docker.sh install` and the checksums below catch a changed file.
 - `replay_hotelbench.sh` (below) first checks the base assets against the benchmark's `SHA256SUMS` and stops if one
   was changed; it also names any top-level folder that is not part of the delivery.
 - The genie_sim source inside the evaluation package keeps upstream genie_sim's own asset downloader
@@ -123,6 +127,13 @@ How it works: the plugin's `oracle_server.py` reads the layout's plan (the pack'
 `configs/bmkgen/<project>/`) and serves joint targets over the runner's policy protocol; `evaluate_sim_bmk`
 `tools/r1pro/run_episode.py` runs the scene and judges it online with the pack's judge card, contract and bindings,
 exactly as for a model under test. Motion planning is IK + interpolation (`ORACLE_CUROBO=0`, the image has no cuRobo).
+
+Physics: the replay uses the runner's physics, the same as an evaluation. The robot and every object run on CPU PhysX
+(CCD on), the liquid of T5 alone on GPU PhysX in a physics scene of its own; the runner refuses other settings. What we
+measured: on CPU, CCD on or off gives frame-identical results with at most about 0.2 mm of penetration; with the robot
+and objects on GPU PhysX the fingers sink 1–4 cm into the microwave door. So do not move them to the GPU, in the runner
+or in the plugin's test tools (`tools/gripper_subtests.py`: use `--canonical`). The generator's own genie path for
+liquid tasks (other robots, `bmkgen/fluid.py`) still runs the whole scene on the GPU; R1 Pro tasks do not use it.
 
 ## 4. The generator: `bmkgen.cli`
 
