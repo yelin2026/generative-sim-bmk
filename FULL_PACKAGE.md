@@ -10,7 +10,7 @@ made the benchmark:
 | `code/generative_sim_bmk_src_20261219.tar.gz` | **BMK generator** `generative-sim-bmk` (Python package `bmkgen`) |
 | `code/bmk_robot_galaxea_r1pro_src_20261219.tar.gz` | **Galaxea R1 Pro robot plugin** `bmk-robot-galaxea-r1pro` (R1 Pro task builder, reference-solution server, export) |
 | `assets/HotelBench-R1Pro-20261218_benchmark.tar` | HotelBench-R1Pro benchmark (5 tasks, 7 layouts) |
-| `README_DELIVERY.md`, `FULL_PACKAGE.md`, `SHA256SUMS` | instructions, this file, checksums |
+| `README_DELIVERY.md`, `TASKS_T3_T4.md`, `FULL_PACKAGE.md`, `SHA256SUMS` | instructions, the two tasks the evaluation guide does not describe (T3, T4), this file, checksums |
 
 What you can do with the two extra packages, as verified on a fresh machine with only these files:
 
@@ -51,8 +51,8 @@ Nothing else is installed: the generator and the plugin run with the image's Pyt
 ## 2. Set up: all five task packs
 
 As in the evaluation guide (evaluate_sim_bmk `README.md`, "Set up"), with two differences: install **all five** packs
-(the guide evaluates T1, T2 and T5; T3 can sweep and T4 table sweep are installed here for their reference
-solutions), and mount the generator into the container:
+(the guide describes T1, T2 and T5; T3 can sweep and T4 table sweep are described in `TASKS_T3_T4.md`), and mount the
+generator into the container:
 
 ```bash
 cd evaluate_sim_bmk                         # in the delivery folder
