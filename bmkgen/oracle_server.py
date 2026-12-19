@@ -76,6 +76,7 @@ PLAN = json.load(open(a.plan))
 from bmkgen import rules as RULES  # noqa: E402
 PROP_YAW = bool(getattr(RULES, "DRIVE_YAW_PROPORTIONAL", False))
 ARM = PLAN.get("arm", "right")
+PLAN_ARM = ARM       # ARM = the hand the current step moves: PLAN_ARM unless a step carries its own "arm" (use_arm)
 LOG = open(a.log, "a") if a.log else None
 
 
@@ -91,6 +92,7 @@ STEPS = []
 STEPS0 = []          # the plan as built; every episode starts from a copy of it
 STEPS_BY_EP = None
 ARM_IK = None
+ARM_IKS = {}
 HOME_ARM = None
 if (a.policy == "oracle" or a.check) and PLAN.get("error"):
     log(event="plan_error", error="build_plan: " + PLAN["error"])
@@ -133,6 +135,7 @@ if a.policy == "oracle" or a.check:
         log(event="plan_error", error=str(e))
         sys.exit(2)
     ARM_IK = PR.Arm(ARM, PLAN["init_state"]["body_state"], PLAN["ik_cfg"], PLAN.get("posture"))
+    ARM_IKS = {ARM: ARM_IK}
     HOME_ARM = np.array(PLAN["init_state"]["init_arm"], float)
     log(event="plan", sec=round(time.time() - t0, 1), n=len(STEPS),
         kinds=[s["kind"] + (":" + s["name"] if s["kind"] == "jt" else "") for s in STEPS])
@@ -467,6 +470,23 @@ def pour_fix(w, tg, traj):
     return traj
 
 
+def use_arm(side: str):
+    """make `side` the hand the following steps move and grip (primitives.expand tags the jt / grip steps of another
+    hand's grasp block with "arm", 12-16 hotel room tidy). st["grip"] is always the active hand's gripper and
+    st["grip_other"] the other's, so they swap with it; the descend fix / lift / place helpers read ARM / ARM_IK"""
+    global ARM, ARM_IK
+    side = "left" if str(side).lower().startswith("l") else "right"
+    if side == ARM:
+        return
+    st["grip"], st["grip_other"] = st["grip_other"], st["grip"]
+    ARM = side
+    if side not in ARM_IKS and ARM_IK is not None:
+        from bmkgen import primitives as _PR
+        ARM_IKS[side] = _PR.Arm(side, PLAN["init_state"]["body_state"], PLAN["ik_cfg"], PLAN.get("posture"))
+    ARM_IK = ARM_IKS.get(side)
+    log(event="arm", side=side, i=st["i"])
+
+
 def step(req):
     global st, STEPS
     ep = req.get("params", {}).get("episode_idx")
@@ -478,6 +498,7 @@ def step(req):
                 STEPS = copy.deepcopy(STEPS_BY_EP[min(k, len(STEPS_BY_EP) - 1)])
             else:
                 STEPS = copy.deepcopy(STEPS0)
+            use_arm(PLAN_ARM)
             st = new_state()
             log(event="episode", idx=ep, policy=cur_policy())
         EPISODE[0] = ep
@@ -507,6 +528,8 @@ def step(req):
         base_hold(res, tg, n)
         return res
     w = STEPS[st["i"]]
+    if w["kind"] in ("jt", "grip"):
+        use_arm(w.get("arm") or PLAN_ARM)
     bp, Rb, byaw = base_pose(tg)
     if st["obj0"] is None and tg.get("objects"):       # object points at the episode start (descend fix reference)
         st["obj0"] = {k: bp + Rb @ np.array(v, float) for k, v in tg["objects"].items()}

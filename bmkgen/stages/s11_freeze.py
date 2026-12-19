@@ -81,7 +81,9 @@ def build_manifest(ctx) -> dict:
         if ctx.p.scene.get(key):
             _usd_deps(ctx.local(ctx.p.scene[key]), files)
     for pat in ("tasks/**/*.usd*", "artifacts/s4_tasks/cards/*.yaml", "contract.yaml", "manifest_g2m.json",
-                "artifacts/s8_oracle/**/*_plan.json", "artifacts/s0_ingest/**/asset.usda"):
+                "artifacts/s8_oracle/**/*_plan.json", "artifacts/s0_ingest/**/asset.usda",
+                # robots with their own runner (R1 Pro)
+                "manifest_r1pro.json", "r1pro_tasks/**/*.usd*", "artifacts/s6_build/**/*_plan_r1pro.json"):
         for f in out.glob(pat):
             if f.is_file():
                 files.add(str(f.resolve()))
@@ -157,6 +159,7 @@ def build_report(ctx, man: dict, n_cards: int) -> Path:
     phys = ctx.art / "s7_physics"
     oracle = ctx.art / "s8_oracle"
     variants = _jl(ctx.art / "s10_variants" / "splits.json") or {}
+    own = _jl(ctx.art / "r1_accept" / "report.json") or {}      # s7-s9 of a robot with its own runner (tools/r1_accept.py)
     rows = []
     for t in tasks:
         tid = t["task_id"]
@@ -164,6 +167,11 @@ def build_report(ctx, man: dict, n_cards: int) -> Path:
         ph = [_jl(p) for p in sorted((phys / tid).glob("*.json"))] if (phys / tid).exists() else []
         orc = [_jl(p) for p in sorted((oracle / tid).glob("*_summary.json"))] if (oracle / tid).exists() else []
         j = judge.get(tid, {})
+        if tid in own:
+            o = own[tid]
+            orc = [{"ok": x.get("ok")} for x in (o.get("layouts") or {}).values()]
+            ph = [{"ok": x.get("ok")} for x in (o.get("layouts") or {}).values()]       # start pose is part of every episode
+            j = {"ok": bool(o.get("nulls_ok") and o.get("validate") and o.get("compile"))}
         rows.append(
             f"<tr><td><b>{html.escape(t['name_zh'])}</b><br><code>{html.escape(tid)}</code><br>"
             f"<span class='m'>{html.escape(t['bindings'].get('card_id', ''))} · {t['template']} · {'移动+操作' if t['requires_mobile'] else '原地操作'}</span></td>"

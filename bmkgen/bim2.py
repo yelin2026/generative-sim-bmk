@@ -504,9 +504,12 @@ def plan_hold_pan(plan: dict, s: dict, stance0, q0, home, log=print):
     z = np.array([0.0, 0.0, -1.0])
     # the jaws close across the handle either way round: both wrist rolls are the same grip, and the one the
     # arm can still carry under the table lip is not always the first (12-13: +-x differ by ~2 cm of reach)
+    # G2's jaws open along the grasp frame's y axis, so x runs ALONG the handle (the pan's own y): 12-16 room_tidy
+    # sim, with x across the handle the pads came down 12 cm apart along it -- one on the handle root, one past its
+    # end -- the hand stopped on top, and the pan was lifted 7 mm and slipped out (first_fail pan_held)
     Rgs = [Rot.from_matrix(np.column_stack([x, np.cross(z, x), z]))
-           for x in (np.array([math.cos(yaw0), math.sin(yaw0), 0.0]),
-                     np.array([-math.cos(yaw0), -math.sin(yaw0), 0.0]))]
+           for x in (np.array([-math.sin(yaw0), math.cos(yaw0), 0.0]),
+                     np.array([math.sin(yaw0), -math.cos(yaw0), 0.0]))]
     pre = g0 + np.array([0.0, 0.0, PAN_PRE_M])
     errs: List[str] = []
     for Rg, path in [(R, pp) for R in Rgs for pp in AL.branches(g0, R, [pre], q0, n=PAN_SEEDS)[:PAN_BRANCHES]]:
@@ -516,6 +519,10 @@ def plan_hold_pan(plan: dict, s: dict, stance0, q0, home, log=print):
             what = "carry"
             if flat:
                 up = [np.asarray(path[-1], float)]        # nothing to carry: the hand closes and stays
+                raise _Flat
+            if s.get("on_table"):     # 12-16 room_tidy: up, across, and down again onto the table, still held
+                lift = np.array([0.0, 0.0, PAN_LIFT_M])
+                up = AL.chain(path[-1], [g0, g0 + lift, tgt + lift, tgt], Rg)
                 raise _Flat
             out_xy = tgt - np.array([PAN_OUT_M, 0.0, 0.0])          # same pose, pulled back clear of the table
             w2 = np.array([out_xy[0], out_xy[1], float(g0[2]) + PAN_LIFT_M])

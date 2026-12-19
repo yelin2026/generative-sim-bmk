@@ -1,6 +1,7 @@
 """Make a BEHAVIOR-1K container usable as a bmkgen fluid container (bmkgen/fluid.py) and bake a fluid template in it.
 
     python tools/fluid_prep.py <asset.usd> [--scale 0.8] [--fill-h 0.04] [--color water|coffee] [--walls-only]
+        [--spacing 0.0014] [--overfill 1.08] [--tpl-out <path>]
 
 Writes next to the asset USD:
   <id>_fluid.usda   a layer over the asset: its own colliders off, the OmniGibson fillable meta link deactivated,
@@ -10,29 +11,42 @@ Writes next to the asset USD:
                     rings follow the profile, fluid.cavity's smallest-ring radius would be the bottom's)
   <id>_fluid_tpl.usda  (unless --walls-only) a fluid template scene for tasks.pour.template / bind.fluid.template:
                     /World/Objects/jug = the container frame (identity), /World/Objects/liquid = genie's pour_50ml
-                    PBD liquid (copied) with particles on a FLUID_SPACING_M grid filling the cavity up to --fill-h,
-                    mass 8 mg each (genie's 0.18 kg / 22500), the colour set
+                    PBD liquid (copied) with particles on a FLUID_SPACING_M grid filling the cavity up to
+                    FLUID_OVERFILL x --fill-h, mass 1000 kg/m^3 x the cavity volume to --fill-h, the colour set.
+                    Then settle it: tools/run_in_isaac.sh tools/fluid_settle.py <id>_fluid_tpl.usda (trims to
+                    --fill-h, writes the settled particles back: the liquid starts at rest)
 Why: BEHAVIOR containers ship convex-decomposition colliders (gaps for 1 mm PBD particles, 12-04) and genie's baked
 fluid exists only for its measuring jug; the jug's 1.5 cm handle bar was the 11-30 pour's failure (G2 side pinch).
 """
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import math
 from pathlib import Path
 
 import numpy as np
 
-GENIE_TPL = ("/home/yelin/codes/genie_sim/source/geniesim_benchmark/src/geniesim_benchmark/benchmark/config/llm_task/"
-             "pour_50ml_into_graduated_cylinder_g2_omnipicker/0/scene.usda")
+_GENIE_POUR = ("source/geniesim_benchmark/src/geniesim_benchmark/benchmark/config/llm_task/"
+               "pour_50ml_into_graduated_cylinder_g2_omnipicker/0/scene.usda")
+# genie's pour scene: yelin's workstation checkout, else this repo's genie copy, else the geniesim image (/workspace);
+# BMKGEN_GENIE_POUR_TPL overrides (12-15: on a Merlin job only the repo copy exists)
+GENIE_TPL = os.environ.get("BMKGEN_GENIE_POUR_TPL") or next(
+    (str(q) for q in (Path("/home/yelin/codes/genie_sim") / _GENIE_POUR,
+                      Path(__file__).resolve().parents[1] / "evaluate_sim_bmk/genie_sim_maxinsights" / _GENIE_POUR,
+                      Path("/workspace") / _GENIE_POUR) if q.exists()),
+    str(Path("/home/yelin/codes/genie_sim") / _GENIE_POUR))
 FLUID_WALL_T = 0.004        # wall box radial thickness (m)
 FLUID_WALL_GAP = 0.0005     # wall inner face this far outside the fillable radius
 FLUID_SEGS = 24
 FLUID_LAYER_H = 0.012
-FLUID_SPACING_M = 0.002     # genie's fluidRestOffset 1 mm -> 2 mm rest spacing (22500 x 8e-6 kg = 0.18 kg)
+# grid spacing. Not 2 x fluidRestOffset (2 mm): genie's PBD liquid rests at ~1.2 mm nearest neighbour, and a 2 mm
+# grid collapsed from 76 to 28 mm in the first 0.25 s (12-15 cola_bottle/oyqdtz, tools/fluid_settle.py). On 1.4 mm an
+# 8 cm column still settles ~7 % (77 -> 72 mm), which FLUID_OVERFILL makes up for an unsettled template.
+FLUID_SPACING_M = 0.0014
+FLUID_OVERFILL = 1.08
 FLUID_EDGE_M = 0.0025       # particles this far inside the wall / above the floor
-PARTICLE_KG = 8e-6
 COLORS = {"water": (0.55, 0.75, 0.95), "coffee": (0.26, 0.1, 0.035), "orange": (0.98, 0.55, 0.08), "tea": (0.55, 0.3, 0.08)}
 
 
@@ -152,13 +166,16 @@ def lift_floor(slabs, floor):
     return slabs[k:], (slabs[k][0] if k else floor)
 
 
-def write_walls(usd: str, scale: float, bottom_t: float = 0.005, bottom_up: float = 0.0) -> Path:
+def write_walls(usd: str, scale: float, bottom_t: float = 0.005, bottom_up: float = 0.0,
+                wall_t: float = FLUID_WALL_T, out: str = None) -> Path:
     from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
     st, root, c, slabs, floor, top = profile(usd)
     src = Path(usd)
-    out = src.with_name(src.stem + "_fluid.usda")
+    out = Path(out) if out else src.with_name(src.stem + "_fluid.usda")
+    if out.exists():
+        out.unlink()
     lay = Sdf.Layer.CreateNew(str(out))
-    lay.subLayerPaths.append(src.name)
+    lay.subLayerPaths.append(src.name if out.parent.resolve() == src.parent.resolve() else str(src.resolve()))
     lay.defaultPrim = root.GetName()
     ost = Usd.Stage.Open(lay)
     ost.SetEditTarget(lay)
@@ -187,8 +204,8 @@ def write_walls(usd: str, scale: float, bottom_t: float = 0.005, bottom_up: floa
         g.AddTransformOp().Set(Gf.Matrix4d(np.linalg.inv(W).tolist()))
     k = 0
     for li, (z0, z1, rr) in enumerate(slabs):
-        rc = rr + FLUID_WALL_GAP + FLUID_WALL_T / 2
-        L = 2 * math.pi * (rr + FLUID_WALL_GAP + FLUID_WALL_T) / FLUID_SEGS * 1.15
+        rc = rr + FLUID_WALL_GAP + wall_t / 2
+        L = 2 * math.pi * (rr + FLUID_WALL_GAP + wall_t) / FLUID_SEGS * 1.15
         h = (z1 - z0) + 0.003
         for s in range(FLUID_SEGS):
             a = 2 * math.pi * s / FLUID_SEGS
@@ -197,10 +214,38 @@ def write_walls(usd: str, scale: float, bottom_t: float = 0.005, bottom_up: floa
             cube.CreatePurposeAttr(UsdGeom.Tokens.guide)
             cube.AddTranslateOp().Set(Gf.Vec3d(c[0] + rc * math.cos(a), c[1] + rc * math.sin(a), (z0 + z1) / 2))
             cube.AddRotateZOp().Set(math.degrees(a))
-            cube.AddScaleOp().Set(Gf.Vec3f(FLUID_WALL_T, L, h))
+            cube.AddScaleOp().Set(Gf.Vec3f(wall_t, L, h))
             UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
             k += 1
-    rb = slabs[0][2] + FLUID_WALL_GAP + FLUID_WALL_T
+    # a step in the profile (a bottle's shoulder, a cup that widens) leaves an open annulus between the wider ring's
+    # inner face and the narrower ring's outer face: the rings only overlap in height. 12-15 cola_bottle/oyqdtz: 1.5 and
+    # 4.2 mm annuli at the shoulder, the liquid ran out through them as soon as the tilt brought it there (pour_sim_test:
+    # a second stream from under the shoulder, ~5 % on the table). A flat ring of boxes caps every such step. Named
+    # Cap_*, not Wall_*: fluid.cavity reads the Wall_* rings only, so the cavity it measures is unchanged.
+    n_cap = 0
+    for li in range(1, len(slabs)):
+        ra, rb_ = slabs[li - 1][2], slabs[li][2]
+        r_lo, r_hi = min(ra, rb_), max(ra, rb_)
+        inner = r_lo + FLUID_WALL_GAP                      # cap from the narrow ring's inner face ...
+        outer = r_hi + FLUID_WALL_GAP + wall_t       # ... to the wide ring's outer face
+        if r_hi + FLUID_WALL_GAP <= r_lo + FLUID_WALL_GAP + wall_t:
+            continue                                       # the two rings overlap radially: no hole
+        rc = (inner + outer) / 2
+        L = 2 * math.pi * outer / FLUID_SEGS * 1.15
+        zb = slabs[li][0]                                  # the boundary between the two slabs
+        for s in range(FLUID_SEGS):
+            a = 2 * math.pi * s / FLUID_SEGS
+            cube = UsdGeom.Cube.Define(ost, g.GetPath().AppendChild(f"Cap_{li}_{s}"))
+            cube.CreateSizeAttr(1.0)
+            cube.CreatePurposeAttr(UsdGeom.Tokens.guide)
+            cube.AddTranslateOp().Set(Gf.Vec3d(c[0] + rc * math.cos(a), c[1] + rc * math.sin(a), zb))
+            cube.AddRotateZOp().Set(math.degrees(a))
+            cube.AddScaleOp().Set(Gf.Vec3f(outer - inner, L, wall_t))
+            UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
+            n_cap += 1
+    if n_cap:
+        print(f"caps: {n_cap // FLUID_SEGS} profile step(s) closed")
+    rb = slabs[0][2] + FLUID_WALL_GAP + wall_t
     cube = UsdGeom.Cube.Define(ost, g.GetPath().AppendChild("Bottom"))
     cube.CreateSizeAttr(1.0)
     cube.CreatePurposeAttr(UsdGeom.Tokens.guide)
@@ -235,13 +280,40 @@ def write_walls(usd: str, scale: float, bottom_t: float = 0.005, bottom_up: floa
     return out
 
 
-def write_template(usd: str, scale: float, fill_h: float, color: str, wall_usd: Path) -> Path:
+def keep_outside(wall_usd: str) -> int:
+    """the asset's own collider pieces that lie wholly outside the wall rings' inner face stay on: a cup's handle. All of
+    them are off in write_walls, so a gripper closed through the handle (12-16 coffee_cup/ckkwmj: a handle grasp with
+    nothing to hold)"""
+    from pxr import Usd, UsdPhysics
+    from bmkgen import fluid
+    cav = fluid.cavity(wall_usd)
+    st = Usd.Stage.Open(wall_usd)
+    r = st.GetDefaultPrim()
+    n = 0
+    for p in Usd.PrimRange(r):
+        api = UsdPhysics.CollisionAPI(p) if p.HasAPI(UsdPhysics.CollisionAPI) else None
+        if api is None or api.GetCollisionEnabledAttr().Get() is not False:
+            continue
+        V = _meshes(r, lambda q, _p=p: q == _p)
+        if len(V) and float(np.hypot(V[:, 0] - cav["c"][0], V[:, 1] - cav["c"][1]).min()) > cav["r_in"] + FLUID_WALL_GAP:
+            api.GetCollisionEnabledAttr().Set(True)
+            n += 1
+    st.GetRootLayer().Save()
+    print(f"handle: {n} own collider pieces outside the cavity kept")
+    return n
+
+
+def write_template(usd: str, scale: float, fill_h: float, color: str, wall_usd: Path,
+                   spacing: float = FLUID_SPACING_M, overfill: float = FLUID_OVERFILL, out: str = None) -> Path:
+    """spacing / overfill: the defaults suit genie's liquid (a syrup). Water (fluid.PBD_PRESETS["water"]) rests
+    looser, ~4.3 mm^3 a particle: from 1.4 mm it bursts out of the container (12-15: column 4.4 m after 1.5 s), so
+    lay it looser than rest and let it fall: --spacing 0.0018 --overfill 1.45, then fluid_settle --pbd water."""
     from pxr import Gf, Sdf, Vt
     st, root, c, slabs, floor, top = profile(usd)
     pts = []
-    sp = FLUID_SPACING_M / scale            # grid in the unscaled frame, scaled below
+    sp = spacing / scale                    # grid in the unscaled frame, scaled below
     z = floor + FLUID_EDGE_M / scale
-    while z <= floor + fill_h / scale:
+    while z <= floor + overfill * fill_h / scale:
         rr = next((r for z0, z1, r in slabs if z0 <= z <= z1), slabs[-1][2]) - FLUID_EDGE_M / scale
         n = int(rr / sp)
         for i in range(-n, n + 1):
@@ -252,7 +324,9 @@ def write_template(usd: str, scale: float, fill_h: float, color: str, wall_usd: 
         z += sp
     P = np.array(pts) * scale
     src = Sdf.Layer.FindOrOpen(GENIE_TPL)
-    out = Path(usd).with_name(Path(usd).stem + "_fluid_tpl.usda")
+    out = Path(out) if out else Path(usd).with_name(Path(usd).stem + "_fluid_tpl.usda")
+    if out.exists():
+        out.unlink()
     lay = Sdf.Layer.CreateNew(str(out))
     for q in ("/World", "/World/Objects", "/World/Objects/jug"):
         sp_ = Sdf.CreatePrimInLayer(lay, q)
@@ -263,7 +337,12 @@ def write_template(usd: str, scale: float, fill_h: float, color: str, wall_usd: 
     pp.attributes["positions"].default = Vt.Vec3fArray([Gf.Vec3f(*map(float, p)) for p in P])
     pp.attributes["velocities"].default = Vt.Vec3fArray([Gf.Vec3f(0, 0, 0)] * len(P))
     pp.attributes["protoIndices"].default = Vt.IntArray([0] * len(P))
-    pp.attributes["physics:mass"].default = float(len(P) * PARTICLE_KG)
+    # water's mass for the cavity volume up to fill_h (the wall rings' inner faces), not per particle: the particles'
+    # volume depends on how far the column settles
+    zs = np.linspace(floor, floor + fill_h / scale, 200)
+    vol = sum(math.pi * (next((r for z0, z1, r in slabs if z0 <= zz <= z1), slabs[-1][2]) + FLUID_WALL_GAP) ** 2
+              for zz in zs) * (zs[1] - zs[0]) * scale ** 3
+    pp.attributes["physics:mass"].default = float(1000.0 * vol)
     iso = lay.GetPrimAtPath("/World/Objects/liquid/entity/System/Isosurface")
     for k in ("points", "normals", "faceVertexCounts", "faceVertexIndices"):     # stale blob at genie's jug pose
         if k in iso.attributes:
@@ -271,9 +350,10 @@ def write_template(usd: str, scale: float, fill_h: float, color: str, wall_usd: 
     sh = lay.GetPrimAtPath("/World/Objects/liquid/entity/Looks/OpaqueLiquid/Shader")
     sh.attributes["inputs:diffuseColor"].default = Gf.Vec3f(*COLORS[color])
     lay.customLayerData = {"bmkgen_fluid": {"asset": str(wall_usd), "count": int(len(P)), "fill_h": fill_h,
-                                            "scale": scale, "color": color, "ml": round(len(P) * PARTICLE_KG * 1000, 1)}}
+                                            "scale": scale, "color": color, "ml": round(vol * 1e6, 1)}}
     lay.Save()
-    print(f"template: {out} ({len(P)} particles, {len(P) * PARTICLE_KG * 1000:.0f} ml, fill {fill_h} m, {color})")
+    print(f"template: {out} ({len(P)} particles, {vol * 1e6:.0f} ml, fill {fill_h} m, {color}); settle it: "
+          f"tools/run_in_isaac.sh tools/fluid_settle.py {out}")
     return out
 
 
@@ -294,13 +374,21 @@ def main():
     ap.add_argument("--fill-h", type=float, default=0.04)
     ap.add_argument("--color", default="water", choices=sorted(COLORS))
     ap.add_argument("--walls-only", action="store_true")
+    ap.add_argument("--spacing", type=float, default=FLUID_SPACING_M, help="particle grid (m)")
+    ap.add_argument("--overfill", type=float, default=FLUID_OVERFILL, help="grid up to this x --fill-h")
+    ap.add_argument("--tpl-out", default=None, help="template path (default <id>_fluid_tpl.usda)")
+    ap.add_argument("--wall-t", type=float, default=FLUID_WALL_T, help="wall ring thickness (unscaled m)")
+    ap.add_argument("--walls-out", default=None, help="walls layer path (default <id>_fluid.usda)")
+    ap.add_argument("--keep-outside", action="store_true", help="own colliders outside the cavity (a handle) stay on")
     ap.add_argument("--bottom-t", type=float, default=0.005, help="bottom box thickness (unscaled m)")
     ap.add_argument("--bottom-up", type=float, default=0.0, help="bottom box top this far above the fillable floor")
     a = ap.parse_args()
     copy_mdl(a.usd)
-    w = write_walls(a.usd, a.scale, a.bottom_t, a.bottom_up)
+    w = write_walls(a.usd, a.scale, a.bottom_t, a.bottom_up, a.wall_t, a.walls_out)
+    if a.keep_outside:
+        keep_outside(str(w))
     if not a.walls_only:
-        write_template(a.usd, a.scale, a.fill_h, a.color, w)
+        write_template(a.usd, a.scale, a.fill_h, a.color, w, a.spacing, a.overfill, a.tpl_out)
 
 
 if __name__ == "__main__":

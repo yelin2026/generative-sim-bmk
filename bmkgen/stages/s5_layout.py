@@ -88,6 +88,9 @@ DIVERSE_EXTRA_M = 0.25           # ... or their params.diverse_xy (a second layo
 POUR_DIST_M = (0.17, 0.24)       # pour: receiver centre this far from the jug origin along the spout direction
 POUR_YAW_JITTER = 15.0           # pour: spout direction off the robot's lateral axis (deg)
 POUR_ABOVE_M = 0.06              # pour: reach target this far above the receiver's top (the hand at the pour)
+POUR_TRAY_TRIES = 60             # tasks.pour.tray: tray poses tried per jug + receiver spot
+POUR_TRAY_REACH_M = 0.80         # ... the receiver's spot on it at most this far from the stance
+POUR_TRAY_FOOT = 0.6             # ... a cup's foot radius / its half footprint (judge box)
 POUR_STANCE_TRIES = 8            # pour: stances drawn per sample ...
 POUR_SPOT_TRIES = 25             # ... jug spots tried in each
 POUR_MIN_AREA_M2 = 0.015         # pour: stance prefilter (free area of the surface in its reach sector)
@@ -372,6 +375,11 @@ class World:
             pass
         # planner model (bmkgen/primitives.py expand): one arm, waist pinned at the init body_state
         self.cfg = dict(PLAN_DEFAULTS, **((getattr(ctx.p, "raw", None) or {}).get("layout") or {}))
+        # layout.tuck_under {surface: inset m}: the base may go under this table top (nav.NavGrid.tucked), for a high
+        # top on a slim pedestal; 12-16 room_tidy: S04's reach band was 10 cm short with the chassis held off its edge
+        for sname, inset in (self.cfg.get("tuck_under") or {}).items():
+            self.grid = self.grid.tucked(self.surface(sname).polygon, float(inset))
+            print(f"[s5] base may tuck under {sname}: obstacle outline shrunk by {float(inset):.2f} m")
         if self.cfg.get("zone_r"):                     # layout.zone_r [lo, hi] m (12-09: long items on a table the stance keeps 0.49 m off)
             self.zone_r = tuple(float(v) for v in self.cfg["zone_r"])
         if self.cfg.get("zone_ang"):                   # layout.zone_ang deg (same)
@@ -1210,6 +1218,20 @@ class Sampler:
         return ((float(xy[0]), float(xy[1])),
                 float((self.w.ctx.p.raw.get("layout") or {}).get("irm_bearing_max_deg", IRM_BEARING_MAX_DEG)))
 
+    def face(self, s: "Surface", work=None):
+        """face= for irm.stances: the base heads at the work. layout.face_work_max_deg (12-16 hotel: the user wants the
+        robot facing what it works on; the IRM alone turned the G2 40-55 deg away, the work at its right side): the
+        heading within that of the centre of the task's work points `work` (grasped objects + place targets: facing the
+        grasp alone left the place 60 deg off and the carry across the body failed the posture check).
+        layout.face_surface_max_deg: squarely at the support s instead. Neither set: None (unchanged)"""
+        lay = self.w.ctx.p.raw.get("layout") or {}
+        if lay.get("face_work_max_deg") is not None and work:
+            c = np.mean(np.asarray([w_[:2] for w_ in work], float), axis=0)
+            return ((float(c[0]), float(c[1])), float(lay["face_work_max_deg"]))
+        if lay.get("face_surface_max_deg") is not None:
+            return (s.polygon, float(lay["face_surface_max_deg"]))
+        return None
+
     def _irm_pick(self, cands, target_xy=None, max_dist=None):
         if target_xy is not None and max_dist is not None:
             cands = [c for c in cands if math.hypot(target_xy[0] - c["stance"][0], target_xy[1] - c["stance"][1]) <= max_dist]
@@ -1252,7 +1274,7 @@ class Sampler:
             tg = I.Target.from_grasp_step(w.grasp_step(aid, (p[0], p[1], z), yaw, side_fwd=self._side_fwd))
             hand_dz = tg.obj["bottom_offset"] + PR.RELEASE_DZ_M + tg.obj["off"][2]      # place: hand above the support
             if mobile:
-                c1 = M.stances([tg], bearing=self.bearing(p), **q)
+                c1 = M.stances([tg], bearing=self.bearing(p), face=self.face(src, [p]), **q)
                 if not c1:
                     continue
                 pick1, st1 = self._irm_pick(c1, p)
@@ -1262,7 +1284,7 @@ class Sampler:
                     if g is None:
                         raise SampleError(f"no goal spot on {dst.name}")
                     pt = I.Target(xyz=[g[0], g[1], dst.top_z + hand_dz], kind="place", classes_base=[pick1["classes"][0]])
-                    c2 = M.stances([pt], dfield=w.dfield(st1[:2], w.grid), bearing=self.bearing(g), **q)
+                    c2 = M.stances([pt], dfield=w.dfield(st1[:2], w.grid), bearing=self.bearing(g), face=self.face(dst, [g]), **q)
                     if c2:
                         reach = float((self.w.ctx.p.raw.get("layout") or {}).get("place_reach_max_m", PLACE_REACH_MAX_M))
                         _, st2 = self._irm_pick(c2, g, reach if dst.kind == "shelf" else None)
@@ -1277,7 +1299,7 @@ class Sampler:
                 if g is None:
                     continue
                 pt = I.Target(xyz=[g[0], g[1], dst.top_z + hand_dz], kind="place", frames=tg.frames)
-                c1 = M.stances([tg, pt], bearing=self.bearing(p), **q)
+                c1 = M.stances([tg, pt], bearing=self.bearing(p), face=self.face(src, [p, g]), **q)
                 if c1:
                     _, st1 = self._irm_pick(c1, p)
                     st2 = st1
@@ -1406,7 +1428,7 @@ class Sampler:
         rj, rc = 0.5 * float(max(ja.size[:2])), 0.5 * float(max(ca.size[:2]))
         dmin = max(POUR_DIST_M[0], rj + rc + rules.OBJECT_GAP_M)
         dist = (dmin, dmin + (POUR_DIST_M[1] - POUR_DIST_M[0]))
-        found = None
+        found = tray = None
         for _ in range(POUR_STANCE_TRIES):          # the reach sector of one stance is small (11-30: mostly 0.01-0.09 m2)
             st = self.stance(src, need_area=POUR_MIN_AREA_M2, removed=removed, radius=min(rj, rc))
             zone = _sector(st[:2], st[2], self.w.zone_r, self.w.zone_ang)
@@ -1421,7 +1443,15 @@ class Sampler:
                 yaw = math.degrees(st[2]) + arm_sign * 90.0 + float(self.rng.uniform(-POUR_YAW_JITTER, POUR_YAW_JITTER))
                 d = np.array([math.cos(math.radians(yaw)), math.sin(math.radians(yaw))])
                 q = np.asarray(p) + d * float(self.rng.uniform(*dist)) + np.array([-d[1], d[0]]) * float(self.rng.uniform(-0.03, 0.03))
+                face = self.face(src, [p, q]) if self.w.ctx.p.raw.get("layout", {}).get("face_work_max_deg") is not None else None   # layout.face_work_max_deg: the base heads at the two containers
+                if face and abs((math.degrees(math.atan2(face[0][1] - st[1], face[0][0] - st[0]) - st[2]) + 180.0) % 360.0
+                                - 180.0) > face[1]:
+                    continue
                 if reg_c.contains(_pt(q)) and _pt(p).distance(_pt(q)) >= rj + rc + rules.OBJECT_GAP_M:
+                    if self.b.get("tray"):
+                        tray = self._pour_tray(region, st, p, q, rj, rc)
+                        if tray is None:
+                            continue
                     found = (st, p, q, yaw)
                     break
             if found:
@@ -1441,7 +1471,50 @@ class Sampler:
         L = self._layout(st, plc, [{"stance": _st(st), "targets": tg}], geo, removed=removed, primary=plc[0].xyz[:2])
         L.params["targets"] = {"src": [round(p[0], 4), round(p[1], 4), round(self.w.plane_z(src, p), 4)]}    # put the jug back here
         L.params["round_footprint"] = [jprim, cprim]
+        if tray is not None:                        # the tray and the spot in it the receiver goes to
+            tid, (txy, tyaw, spot) = self.b["tray"], tray
+            ta = self.w.asset(tid)
+            tprim = f"/World/Objects/{_name(tid)}"
+            tz = self.w.plane_z(src, txy) - ta.lo[2] + 0.002
+            L.placements.append(Placement(tprim, tid, (round(txy[0], 4), round(txy[1], 4), round(tz, 4)), round(tyaw, 2), src.name))
+            inn = ta.container_inner
+            base = POUR_TRAY_FOOT * rc                # the receiver's origin: its foot wholly on the tray's floor
+            L.params.setdefault("geo", {}).update(
+                tray_lo=[round(inn["lo"][0] + base, 4), round(inn["lo"][1] + base, 4), round(inn["lo"][2] - 0.01, 4)],
+                tray_hi=[round(inn["hi"][0] - base, 4), round(inn["hi"][1] - base, 4), round(inn["lo"][2] - float(ca.lo[2]) + 0.02, 4)])
+            L.params["card_objs"] = dict(L.params.get("card_objs") or {}, tray=tprim)
+            L.params["targets"]["tray_local"] = [round(float(v), 4) for v in spot]
         return L
+
+    def _pour_tray(self, region, st, p, q, rj, rc):
+        """((x, y), yaw deg, receiver spot in the tray frame) of a tray beside the source p and the receiver q, or None:
+        its rectangle on the free surface, clear of both, long or short side to the robot; the spot = a point of its
+        floor within the reach zone, towards the robot"""
+        ta = self.w.asset(self.b["tray"])
+        inn = ta.container_inner
+        if not inn:
+            raise SampleError(f"{self.b['tray']}: no container_inner (the tray's floor)")
+        inside = region.buffer(-0.01)
+        h = np.array([math.cos(st[2]), math.sin(st[2])])
+        left = np.array([-h[1], h[0]])
+        for _ in range(POUR_TRAY_TRIES):
+            x, y = float(self.rng.uniform(0.45, 0.95)), float(self.rng.uniform(-0.45, 0.45))
+            txy = np.asarray(st[:2]) + h * x + left * y
+            tyaw = math.degrees(st[2]) + float(self.rng.choice([0.0, 90.0])) + float(self.rng.uniform(-20, 20))
+            rect = rect_poly(txy, math.radians(tyaw), ta.lo, ta.hi)
+            if not inside.contains(rect) or rect.distance(_pt(p)) < rj + rules.OBJECT_GAP_M or rect.distance(_pt(q)) < rc + rules.OBJECT_GAP_M:
+                continue
+            m = rc + 0.005                            # the whole receiver, handle included, over the tray's floor
+            lo, hi = np.array(inn["lo"][:2]) + m, np.array(inn["hi"][:2]) - m
+            if (hi < lo).any():
+                raise SampleError(f"{self.b['tray']}: too small for the receiver")
+            R = _rot(math.radians(tyaw))
+            spots = [np.array([u, v]) for u in np.linspace(lo[0], hi[0], 5) for v in np.linspace(lo[1], hi[1], 5)]
+            dist = lambda s_: float(np.linalg.norm(txy + R @ s_ - np.asarray(st[:2])))
+            spots = sorted([s_ for s_ in spots if dist(s_) <= POUR_TRAY_REACH_M], key=dist)
+            if spots:
+                return (float(txy[0]), float(txy[1])), tyaw, spots[min(len(spots) - 1, int(self.rng.integers(6)))]
+        return None
 
     def _push_then_load(self):
         src = self.surf("src")

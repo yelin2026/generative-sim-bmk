@@ -193,6 +193,29 @@ def bearing_mask(S, xy, max_deg: float):
     return np.abs((b + 180.0) % 360.0 - 180.0) <= float(max_deg)
 
 
+def face_mask(S, polygon, max_deg: float, step_m: float = 0.01):
+    """stances S (n, 3) [x, y, yaw_rad] whose heading is within max_deg of the direction to the nearest point of the
+    support polygon: the base faces the work surface squarely, as a person stands at a table (layout.face_surface_max_deg;
+    12-16 hotel: the bearing limit alone left the G2 turned 40-55 deg off the table, the work at its right side)"""
+    P = np.asarray(polygon, float)[:, :2]
+    if len(P) < 2 or not len(S):
+        return np.ones(len(S), bool)
+    if np.allclose(P[0], P[-1]):
+        P = P[:-1]
+    seg = np.roll(P, -1, axis=0) - P
+    pts = [P[i] + seg[i] * t for i in range(len(P))
+           for t in np.linspace(0.0, 1.0, max(2, int(np.ceil(np.linalg.norm(seg[i]) / step_m))), endpoint=False)]
+    B = np.asarray(pts)
+    mask = np.zeros(len(S), bool)
+    for i in range(0, len(S), 4096):                      # chunks: candidates x boundary samples
+        s = S[i:i + 4096]
+        d = ((s[:, None, :2] - B[None, :, :]) ** 2).sum(-1)
+        q = B[np.argmin(d, axis=1)]
+        b = np.degrees(np.arctan2(q[:, 1] - s[:, 1], q[:, 0] - s[:, 0])) - np.degrees(s[:, 2])
+        mask[i:i + 4096] = np.abs((b + 180.0) % 360.0 - 180.0) <= float(max_deg)
+    return mask
+
+
 # ============================================================================ targets
 @dataclass
 class Target:
@@ -608,14 +631,16 @@ class IRM:
     def stances(self, targets: Sequence[Target], grid=None, fp=None, k: int = 20, scene=None, dfield=None,
                 walkable: Optional[Callable] = None, yaw_step_deg: float = YAW_STEP_DEG, min_clear=None,
                 scene_top: int = 60, log=None, max_exact: Optional[int] = None, robust: bool = False,
-                bearing: Optional[tuple] = None) -> List[dict]:
+                bearing: Optional[tuple] = None, face: Optional[tuple] = None) -> List[dict]:
         """ranked stances from which every target is reachable (see module doc). grid: nav.NavGrid (footprint
         clearance), fp: nav.Footprint, scene: primitives.SceneCloud (arm / carry clearance at the stance),
         dfield: nav.distance_field from the previous stance (nav cost), walkable(xy) -> bool (e.g. World.on_main),
         max_exact: stop after this many exact footprint tests (quick feasibility probes, s4); robust: the first
         (grasp) target in the eroded map (IRM.robust: survives s5's object perturbations); bearing = (xy, max_deg):
         only stances that see xy within max_deg of their heading, applied before the ranking (the sampler's bearing
-        limit; filtering the k best afterwards rejected 30-60 % of the fine / frc / grs draws, 12-04)"""
+        limit; filtering the k best afterwards rejected 30-60 % of the fine / frc / grs draws, 12-04); face = (xy or
+        polygon, max_deg): only stances heading at the work - xy: within max_deg of that point (the centre of the
+        task's grasp + place targets, s5 face_work); polygon: squarely at that support (face_mask) - before the ranking"""
         S, sc, cls0 = self.candidates(targets[0], yaw_step_deg, robust=robust and targets[0].kind == "grasp")
         info = {"irm_cand": len(S)}
         if not len(S):
@@ -629,6 +654,13 @@ class IRM:
             keep = bearing_mask(S, *bearing)
             S, sc, classes = S[keep], sc[keep], [c[keep] for c in classes]
             info["bearing"] = len(S)
+            if not len(S):
+                return []
+        if face is not None and len(S):
+            fx = np.asarray(face[0], float)
+            keep = bearing_mask(S, fx, face[1]) if fx.ndim == 1 else face_mask(S, fx, face[1])
+            S, sc, classes = S[keep], sc[keep], [c[keep] for c in classes]
+            info["face"] = len(S)
             if not len(S):
                 return []
         # dedupe on a 2 cm / yaw grid

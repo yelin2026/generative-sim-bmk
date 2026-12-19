@@ -50,6 +50,26 @@ DIAG_PAD_M = 0.03                          # spill diagnostics (fluid.spill_at_s
 
 
 # ============================================================================ host side
+# PBD materials for the liquid (physxPBDMaterial:<k>), as origin/pour-liq3 has them: PhysX's water preset and a
+# middle one. "template" = keep the baked one (genie pour_50ml: viscosity 2.5e6, cohesion 200 - a syrup). A template
+# is settled under ONE material (tools/fluid_settle.py --pbd): 12-15 the cola template settled as the syrup burst
+# under water (77.7 -> 99 mm in 0.1 s) and drove particles through the 5 mm bottom plate.
+# The liquid holds in its container only at the rate and solver iterations its template was settled at (120 Hz, the
+# particle system's 20). The GPU solver runs the whole scene at the largest position-iteration count of any body in it,
+# so a robot or an articulated BEHAVIOR-1K cup (both 32) changes the liquid: tools/fluid_leak_test.py 12-16, the cola
+# bottle standing still for 4 s: 120 Hz 0 %, 120 Hz next to a 32-iteration body 50 %, the same with the scene's
+# maximum at 20 0 %, 60 Hz 61 % (with or without the maximum). That is standing still: held by an arm (R1 Pro) the
+# bottle still lost 25 % at 120 Hz and 0 at 240 Hz.
+FLUID_MAX_POS_ITERS = 20
+PBD_PRESETS = {
+    "water": {"cohesion": 0.01, "damping": 0.0, "friction": 0.1, "surfaceTension": 0.0074, "viscosity": 1.7e-6,
+              "vorticityConfinement": 0.0},
+    "viscous": {"cohesion": 0.2, "damping": 0.0, "friction": 0.2, "surfaceTension": 0.1, "viscosity": 0.0017,
+                "vorticityConfinement": 0.0},
+    "template": None,
+}
+
+
 def _mat(prim):
     import numpy as np
     from pxr import UsdGeom

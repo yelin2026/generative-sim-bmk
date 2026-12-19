@@ -232,7 +232,11 @@ def enumerate_candidates(assets, scene, card, allowed, cfg=None, log=None):
                     if pc.get("surfaces") and s.name not in pc["surfaces"]:     # tasks.pour.surfaces: only these
                         continue
                     if _fits(a, s) and _fits(r, s):
-                        add("pour", {"obj": a.asset_id, "container": r.asset_id, "src": s.name}, False)
+                        # tasks.pour.tray (12-16 hotel lobby): after the pour the filled receiver goes onto this tray
+                        tr = {"tray": pc["tray"]} if pc.get("tray") in assets else {}
+                        if pc.get("tray") and not tr:
+                            raise ValueError(f"tasks.pour.tray: {pc['tray']} is not one of the project's assets")
+                        add("pour", {"obj": a.asset_id, "container": r.asset_id, "src": s.name, **tr}, False)
     for a in arts:
         # tasks.art_joint: the joint to open by name (12-09 tea-room base cabinet run: the first door is against the wall)
         j = next((x for x in a.joints if x.name == (cfg or {}).get("art_joint")), None) or _art_joint(a)
@@ -533,7 +537,21 @@ def _build_card(spec: TaskSpec, assets) -> dict:
         if f.get("put_back") is False:
             fails.pop("not_put_back")
         related = ["$obj", "$container"]
-        card = _hdr(spec.bindings["card_id"], spec.name_zh, "basic", spec.capabilities, params, related, spec.t_max_s, spec.instructions_zh)
+        if b.get("tray"):              # ... and the filled receiver stands on the tray at the end, nothing spilled on the way
+            params["tray"] = {"type": "object_ref", "category": cat(b["tray"])}
+            on = {"all": [{"in_local_box": {"obj": "$container", "frame": "$tray", "lo": "$geo.tray_lo", "hi": "$geo.tray_hi"}},
+                          {"released": {"obj": "$container"}}]}
+            hold_c = {"holding": {"obj": "$container"}}
+            steps += [{"id": "cup_grasp", "expr": {"all": [{"step_done": {"id": "poured"}}, hold_c]}, "keep_until": "on_tray", "keep": hold_c},
+                      {"id": "cup_lifted", "expr": {"all": [hold_c, {"lifted": {"obj": "$container", "min_cm": 3}}]}},
+                      {"id": "on_tray", "expr": {"all": [{"step_done": {"id": "cup_lifted"}}, on]}, "hold_s": 1.0, "keep_until": "end"}]
+            goal = {"all": goal["all"] + [{"step_done": {"id": "cup_lifted"}}, on]}
+            fails.update({
+                "cup_not_grasped": {"desc": "倒完没有抓起接水容器", "when": {"all": [{"step_done": {"id": "poured"}}, {"not": {"step_done": {"id": "cup_grasp"}}}]}},
+                "cup_dropped": {"desc": "接水容器放上托盘前脱手", "when": {"step_lost": {"id": "cup_grasp"}}},
+                "not_on_tray": {"desc": "回合结束时接水容器不在托盘里（或没松手）", "when": {"not": on}}})
+            related.append("$tray")
+        card = _hdr(spec.bindings["card_id"], spec.name_zh, "long_horizon" if b.get("tray") else "basic", spec.capabilities, params, related, spec.t_max_s, spec.instructions_zh)
         card.update(steps=steps, goal=goal, violations=VIOL, failure_tags={**fails, **_common_fail(related)})
         return card
     raise ValueError(f"no card builder for template {t}")
@@ -1027,7 +1045,7 @@ def run(ctx) -> dict:
             caps.append("MOB")
         spec = TaskSpec(task_id=task_id, template=c["template"], name_zh=(pour_cfg(cfg).get("name_zh") if c["template"] == "pour" else None) or c.get("name_zh") or zh[0],
                         instructions_zh=zh, instructions_en=en,
-                        bindings=dict(c["bindings"], geo_keys=GEO_KEYS[c["template"]], card_id=f"K{card_start + ci:02d}",
+                        bindings=dict(c["bindings"], geo_keys=GEO_KEYS[c["template"]] + (["tray_lo", "tray_hi"] if c["bindings"].get("tray") else []), card_id=f"K{card_start + ci:02d}",
                                       **({"fluid": pour_cfg(cfg)} if c["template"] == "pour" else {})),
                         skills=list(tp["skills"]), capabilities=caps, requires_mobile=c["mobile"],
                         t_max_s=float(T_MAX_GUESS[c["template"]]), t_hold_s=rules.T_HOLD_S,
