@@ -72,6 +72,12 @@ files under `requires`; all are present). The image contains no assets (`/genies
   model unless forced.
 - `replay_hotelbench.sh` (below) first checks the base assets against the benchmark's `SHA256SUMS` and stops if one
   was changed; it also names any top-level folder that is not part of the delivery.
+- The genie_sim source inside the evaluation package keeps upstream genie_sim's own asset downloader
+  (`geniesim assets`, `geniesim bootstrap`: they fetch the AgiBot GenieSim asset release from ModelScope or
+  HuggingFace). No step of this delivery calls it and these tasks do not need it; do not run it into this asset root.
+  (When the container starts, the image fetches only the libuipc wheel, a simulator library, not assets.)
+- Results are only comparable with ours when the asset root is the delivered one: if a model or a reference solution
+  behaves differently, first run the check above (and `bmk_docker.sh install`, which also verifies the asset root).
 
 ## 3. Replay the 7 reference solutions
 

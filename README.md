@@ -84,6 +84,8 @@ The asset root is the HotelBench benchmark's `assets/` plus the task packs insta
 - Do not add other asset libraries (for example the genie_sim / AgiBot asset release) to the asset root for these
   tasks. `robots/galaxea_r1pro/tools/replay_hotelbench.sh` checks the delivered base assets against the benchmark's
   `SHA256SUMS` before it runs and names any folder that is not part of the delivery.
+- The genie_sim source in the evaluation package has upstream genie_sim's asset downloader (`geniesim assets`); it is
+  not needed for anything here, do not run it into this asset root.
 - The generator's built-in default robot (Agibot G2, used when a project has no `robot:` section) and the G2 project
   types read robot and scene files from a genie_sim asset release; they are not part of this delivery. Every project
   here sets `robot: {preset: r1pro}`.
